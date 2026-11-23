@@ -58,6 +58,9 @@ pub mod visual_session;
 pub mod voice;
 pub mod workflow;
 pub mod workspace;
+pub mod workspace_account;
+pub use workspace_account::ChatOwnership;
+pub mod workspace_agreement;
 pub mod zappers;
 
 pub use agent::*;
@@ -119,6 +122,7 @@ pub mod simulators;
 pub mod slack;
 
 pub mod computer_tasks;
+pub mod workspace_automation;
 
 pub mod activity;
 pub mod attention;

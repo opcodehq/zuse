@@ -512,6 +512,8 @@ impl Mailbox {
             {
                 return Err("command-expiry-invalid");
             }
+            let mut command = command;
+            command.author = member_source(envelope, self.organization.as_deref());
             return Ok(DecodedCommand::Session(Box::new(command)));
         }
         let payload: MessageSend =
@@ -526,6 +528,10 @@ impl Mailbox {
         }
         if payload.source.is_some() && !slack {
             return Err("command-message-source-not-allowed");
+        }
+        let mut payload = payload;
+        if !slack {
+            payload.source = member_source(envelope, self.organization.as_deref());
         }
         if let Some(category) = payload.limitation() {
             return Err(category);
@@ -845,7 +851,8 @@ fn execution_identity(envelope: &CommandEnvelope, organization: Option<&str>) ->
                 .map_err(|_| anyhow::anyhow!("command-author-invalid"))?;
             ensure!(
                 actor.organization_id == organization
-                    && matches!(actor.role.as_str(), "member" | "admin")
+                    && zuse_protocol::workspace_account::WorkspaceRole::parse(&actor.role)
+                        .is_some_and(|role| role.can_run())
                     && [&actor.subject, &actor.membership_id, &actor.organization_id]
                         .iter()
                         .all(|s| !s.is_empty()
@@ -861,6 +868,36 @@ fn execution_identity(envelope: &CommandEnvelope, organization: Option<&str>) ->
         }
         _ => bail!("command-author-scope-mismatch"),
     }
+}
+/// The workspace member behind a command, for the "Sent by" record on its
+/// message. Built only from the server-attached actor (identity) and author
+/// (display profile); personal workspaces and Slack commands have none.
+fn member_source(
+    envelope: &CommandEnvelope,
+    organization: Option<&str>,
+) -> Option<zuse_protocol::slack::MessageSource> {
+    let organization = organization?;
+    let actor: CommandActor = serde_json::from_value(envelope.actor.clone()?).ok()?;
+    if actor.organization_id != organization {
+        return None;
+    }
+    let author = envelope.author.as_ref();
+    let text = |key: &str, limit: usize| {
+        author
+            .and_then(|author| author[key].as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    let email = text("email", 320);
+    let name = text("name", 200).unwrap_or_else(|| "Workspace member".into());
+    Some(zuse_protocol::slack::MessageSource::Member {
+        subject: actor.subject,
+        membership_id: actor.membership_id,
+        name,
+        email,
+        image_url: text("imageUrl", 2048).filter(|url| url.starts_with("https://")),
+    })
 }
 fn code(error: &anyhow::Error) -> Option<&'static str> {
     error.downcast_ref::<Failure>().map(|v| v.code)
@@ -882,6 +919,24 @@ fn retry(error: &anyhow::Error) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn member_attribution_comes_only_from_the_server_attached_actor() {
+        let mut envelope: CommandEnvelope = serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"ws","sessionId":"session","commandId":"command","kind":"zuse.session.run","fingerprint":"hmac-sha256:fixture","schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":0,"iv":"iv","ciphertext":"sealed","dependencies":[]})).unwrap();
+        // Personal workspaces and unattributed commands record no sender.
+        assert!(member_source(&envelope, None).is_none());
+        assert!(member_source(&envelope, Some("org-a")).is_none());
+        envelope.actor = Some(json!({"subject":"user-b","membershipId":"m-b","organizationId":"org-a","role":"member"}));
+        assert!(member_source(&envelope, Some("org-b")).is_none());
+        // Without a profile the account still identifies the sender.
+        let bare = member_source(&envelope, Some("org-a")).unwrap();
+        assert!(matches!(&bare, zuse_protocol::slack::MessageSource::Member { subject, name, image_url: None, .. } if subject == "user-b" && name == "Workspace member"));
+        envelope.author = Some(json!({"name":" Bruno Silva ","email":"b@example.com","imageUrl":"http://insecure.example/p.png"}));
+        let named = member_source(&envelope, Some("org-a")).unwrap();
+        assert!(matches!(&named, zuse_protocol::slack::MessageSource::Member { name, email: Some(email), image_url: None, membership_id, .. } if name == "Bruno Silva" && email == "b@example.com" && membership_id == "m-b"));
+        envelope.author = Some(json!({"name":"Bad\u{7}name","imageUrl":"https://img.example/p.png"}));
+        let sanitized = member_source(&envelope, Some("org-a")).unwrap();
+        assert!(matches!(&sanitized, zuse_protocol::slack::MessageSource::Member { name, image_url: Some(url), .. } if name == "Workspace member" && url == "https://img.example/p.png"));
+    }
+    #[test]
     fn organization_author_is_scoped_and_retained_in_exact_execution_identity() {
         let mut envelope: CommandEnvelope = serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"ws","sessionId":"session","commandId":"command","kind":"messages.send","fingerprint":"hmac-sha256:fixture","schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":0,"iv":"iv","ciphertext":"sealed","dependencies":[]})).unwrap();
         assert_eq!(
@@ -901,7 +956,12 @@ mod tests {
             original,
             execution_identity(&envelope, Some("org-a")).unwrap()
         );
+        // Owners send in their own chats; billing members never run commands.
         envelope.actor.as_mut().unwrap()["role"] = json!("owner");
+        assert!(execution_identity(&envelope, Some("org-a")).is_ok());
+        envelope.actor.as_mut().unwrap()["role"] = json!("developer");
+        assert!(execution_identity(&envelope, Some("org-a")).is_ok());
+        envelope.actor.as_mut().unwrap()["role"] = json!("billing");
         assert!(execution_identity(&envelope, Some("org-a")).is_err());
         envelope.actor.as_mut().unwrap()["role"] = json!("admin");
         envelope.actor.as_mut().unwrap()["untrusted"] = json!(true);

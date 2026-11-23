@@ -164,6 +164,7 @@ async fn verify_identity(
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| RpcError::Transport("Invalid computer identity".into()))?;
                 Ok(EngineInfo {
+                    profile_id: None,
                     device_id: device.into(),
                     workspace_scope: WorkspaceScope::Synced,
                     cursor_sdk_version: None,
@@ -349,6 +350,11 @@ pub(super) async fn bootstrap(
         "The controller account connection closed"
     );
     let (client, control) = RpcClient::reconnecting();
+    client.bind_workspace_profile(info.capabilities.iter().find_map(|value| {
+        value
+            .strip_prefix("workspace-runtime-binding:")
+            .map(str::to_owned)
+    }));
     let lease = control.attach(channel)?;
     let (status, snapshots) = tokio::sync::watch::channel(Status::Ready);
     let retry = Arc::new(tokio::sync::Notify::new());

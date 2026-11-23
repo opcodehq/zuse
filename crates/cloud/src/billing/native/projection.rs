@@ -8,6 +8,7 @@ impl BillingControl {
             .native
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
+        native.engine.refresh(&self.pool, owner).await?;
         let customer = native
             .engine
             .call("customers.get", json!({"customerId":owner}))
@@ -49,10 +50,26 @@ impl BillingControl {
             .as_array()
             .ok_or_else(|| ApiError::unavailable("invalid_billing_result"))?
         {
-            if !cloud_plan(&value["plan"]["id"]) {
-                continue;
-            }
-            native.validate_compute_plan(&value["plan"])?;
+            // Public plans keep the terms `project_subscription` writes; an
+            // agreement's period gets its price and included machine minutes.
+            let agreement = if cloud_plan(&value["plan"]["id"]) {
+                native.validate_compute_plan(&value["plan"])?;
+                None
+            } else {
+                let Some(terms) = self.subscription_terms(owner, &value["plan"], &mut tx).await? else {
+                    continue;
+                };
+                agreements::validate_plan(&terms, &value["plan"])?;
+                let seats = value["workspaceSeatQuantity"].as_u64().unwrap_or(0);
+                let price = i128::from(terms.price_micros)
+                    + i128::from(terms.seat_price_micros.unwrap_or(0)) * i128::from(seats);
+                let price = i64::try_from(price)
+                    .map_err(|_| ApiError::unavailable("invalid_billing_result"))?;
+                let minutes = zuse_protocol::cloud_billing::plans::machine_minutes_micros(
+                    terms.period_machine_minutes(),
+                );
+                Some((minutes, price))
+            };
             let provider = value["provider"].as_str().unwrap_or("stripe");
             let sub = project(owner, value)?;
             if sub.paid_through <= sub.period_start {
@@ -70,11 +87,23 @@ impl BillingControl {
             );
             self.project_subscription(&mut tx, provider, &event, &sub, now, false)
                 .await?;
-            // The wallet grant is the allowance; the wallet balance is the hold.
-            sqlx::query("UPDATE api_cloud_billing_periods SET shared_credit_account=true,included_provider_cost_micros=$4,usage_hold=false,hold_reason=NULL WHERE account_id=$1 AND provider_subscription_id=$2 AND period_start=$3").bind(owner).bind(&sub.id).bind(sub.period_start).bind(plan_credit_micros(&value["plan"])).execute(&mut *tx).await?;
+            // Embedded billing has no metered overage: its periods stop at the
+            // allowance (cap 0), and the hold is recomputed from the ledger.
+            let period: Option<String> = sqlx::query_scalar("UPDATE api_cloud_billing_periods SET price_catalog_version=$4,plan_id=COALESCE($5,plan_id),included_provider_cost_micros=COALESCE($6,included_provider_cost_micros),base_price_micros=COALESCE($7,base_price_micros),markup_basis_points=0,overage_cap_micros=0 WHERE account_id=$1 AND provider_subscription_id=$2 AND period_start=$3 RETURNING period_id")
+                .bind(owner)
+                .bind(&sub.id)
+                .bind(sub.period_start)
+                .bind(crate::billing::plans::CATALOG_VERSION)
+                .bind(agreement.map(|_| zuse_protocol::cloud_billing::plans::PlanId::Agreement.as_str()))
+                .bind(agreement.map(|(minutes, _)| minutes))
+                .bind(agreement.map(|(_, price)| price))
+                .fetch_optional(&mut *tx)
+                .await?;
+            if let Some(period) = period {
+                crate::billing::plans::refresh_hold(&mut tx, &period).await?;
+            }
         }
         tx.commit().await?;
-        self.sync_credit_capacity(owner).await?;
         Ok(())
     }
     pub(in crate::billing) async fn native_webhook(
@@ -153,6 +182,7 @@ impl BillingControl {
         let Some(owner) = owner else {
             return Ok(None);
         };
+        let owner = self.financial_host_owner(&owner).await?;
         if !native.enrolled(&self.pool, &owner).await? {
             return Ok(None);
         }

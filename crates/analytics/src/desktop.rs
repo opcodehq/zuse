@@ -96,6 +96,7 @@ catalog!(Screen {
     Settings
 });
 catalog!(SettingsPage {
+    Workspace,
     Cloud,
     CloudRepositories,
     CloudEnvironments,

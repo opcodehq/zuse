@@ -167,6 +167,7 @@ icon_assets![
     (TUNING, "tuning"),
     (EYE, "eye"),
     (EYE_CLOSED, "eye-closed"),
+    (USERS_GROUP_ROUNDED, "users-group-rounded"),
     (PAPERCLIP, "paperclip"),
     (PIN, "pin"),
     (PEN, "pen"),

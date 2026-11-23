@@ -6749,10 +6749,28 @@ fn slash_error_message(err: &RpcError, skill: bool) -> SharedString {
 #[derive(Clone)]
 struct AttachmentDestination {
     key: String,
+    profile_epoch: u64,
     account: Option<String>,
     organization: Option<String>,
 }
+/// In-memory drafts belong to the immutable authenticated profile, including its membership.
+#[derive(Default)]
+struct ProfileDrafts {
+    sending: bool,
+    cloud: cloud::Launch,
+    drafts: draft_store::DraftStore,
+    appshot_entrances: HashMap<String, Instant>,
+    cleared_drafts: Vec<editing::RecallEntry>,
+    cloud_canvas_key: Option<String>,
+    retired_cloud_canvas_keys: HashSet<String>,
+    known_cloud_canvas_keys: HashSet<String>,
+    cloud_canvas_scope: Option<(Option<String>, Option<String>)>,
+}
+
 pub struct Composer {
+    profile_scope: String,
+    pub(crate) profile_epoch: u64,
+    profile_drafts: HashMap<String, ProfileDrafts>,
     cloud: cloud::Launch,
     /// Commands the cloud chat in front asks to run on the owner's computers.
     computers: computers::State,
@@ -7687,7 +7705,11 @@ impl Composer {
             }
         });
         let current_key = state.read(cx).selected_chat.clone().unwrap_or_default();
+        let profile_scope = Self::state_profile_scope(state.read(cx));
         let mut composer = Self {
+            profile_scope,
+            profile_epoch: 0,
+            profile_drafts: HashMap::new(),
             state,
             input,
             pickers,
@@ -8087,13 +8109,15 @@ impl Composer {
         let state = self.state.read(cx);
         AttachmentDestination {
             key: self.current_key.clone(),
+            profile_epoch: self.profile_epoch,
             account: state.cloud_user_id().map(str::to_owned),
             organization: state.cloud_organization_id().map(str::to_owned),
         }
     }
     fn attachment_destination_valid(&self, destination: &AttachmentDestination, cx: &App) -> bool {
         let state = self.state.read(cx);
-        !self.retired_cloud_canvas_keys.contains(&destination.key)
+        self.profile_epoch == destination.profile_epoch
+            && !self.retired_cloud_canvas_keys.contains(&destination.key)
             && !state.vanished_chats.contains(&destination.key)
             && state.cloud_user_id() == destination.account.as_deref()
             && state.cloud_organization_id() == destination.organization.as_deref()
@@ -8138,6 +8162,9 @@ impl Composer {
         cx.spawn(async move |this, cx| {
             let results = cx.background_executor().spawn(async move { stage() }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.profile_epoch != destination.profile_epoch {
+                    return;
+                }
                 this.staging_in_flight = this.staging_in_flight.saturating_sub(1);
                 this.finish_attachment_staging(destination, results, cx)
             });
@@ -8857,8 +8884,8 @@ impl Composer {
             .as_deref()
             .is_none_or(|device| state.device_online(device, chrono::Utc::now()));
         format!(
-            "{engine:?}:{:?}:{:?}:{online}",
-            state.connection, state.connectivity.state
+            "{}:{}:{engine:?}:{:?}:{:?}:{online}",
+            self.profile_scope, self.profile_epoch, state.connection, state.connectivity.state
         )
     }
 
@@ -10025,7 +10052,131 @@ impl Composer {
         }
     }
 
+    fn state_profile_scope(state: &AppState) -> String {
+        if state.workspace_content_revoked{return format!("content-revoked:{:?}",state.engine().and_then(|engine|engine.profile_id()));}
+        if let Some(profile) = state.engine().and_then(|engine| engine.profile_id()) {
+            return format!("profile:{profile}");
+        }
+        // Older local engines have no account profile. Separate connections while
+        // preserving historical offline/local operation.
+        format!(
+            "legacy:{:?}:{:?}:{}",
+            state.cloud_user_id(),
+            state.cloud_organization_id(),
+            state
+                .engine()
+                .map(|engine| engine.client() as *const _ as usize)
+                .unwrap_or(0)
+        )
+    }
+
+    fn switch_profile_scope(&mut self, scope: String, cx: &mut Context<Self>) {
+        if self.profile_scope == scope {
+            return;
+        }
+        self.close_list(true, cx);
+        self.clear_queue_edit_local(cx);
+        if self.wizard.is_none() {
+            let text = self
+                .recall
+                .unsent_draft()
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.input.read(cx).text().to_owned());
+            self.drafts.save_text(&self.current_key, text);
+        }
+        self.cloud.task = None;
+        self.cloud.pause_task = None;
+        let saved = ProfileDrafts {
+            sending: self.sending,
+            cloud: std::mem::take(&mut self.cloud),
+            drafts: std::mem::take(&mut self.drafts),
+            appshot_entrances: std::mem::take(&mut self.appshot_entrances),
+            cleared_drafts: std::mem::take(&mut self.cleared_drafts),
+            cloud_canvas_key: std::mem::take(&mut self.cloud_canvas_key),
+            retired_cloud_canvas_keys: std::mem::take(&mut self.retired_cloud_canvas_keys),
+            known_cloud_canvas_keys: std::mem::take(&mut self.known_cloud_canvas_keys),
+            cloud_canvas_scope: std::mem::take(&mut self.cloud_canvas_scope),
+        };
+        self.profile_drafts
+            .insert(self.profile_scope.clone(), saved);
+        let restored = self.profile_drafts.remove(&scope).unwrap_or_default();
+        self.sending = restored.sending;
+        self.cloud = restored.cloud;
+        self.drafts = restored.drafts;
+        self.appshot_entrances = restored.appshot_entrances;
+        self.cleared_drafts = restored.cleared_drafts;
+        self.cloud_canvas_key = restored.cloud_canvas_key;
+        self.retired_cloud_canvas_keys = restored.retired_cloud_canvas_keys;
+        self.known_cloud_canvas_keys = restored.known_cloud_canvas_keys;
+        self.cloud_canvas_scope = restored.cloud_canvas_scope;
+        self.profile_scope = scope;
+        self.profile_epoch = self.profile_epoch.wrapping_add(1);
+        self.file_picker_generation = self.file_picker_generation.wrapping_add(1);
+        self.flash_seq = self.flash_seq.wrapping_add(1);
+        self.picker_task = None;
+        self.permission_rules_task = None;
+        self.permission_inspector = None;
+        self.advance_task = None;
+        self.action_task = None;
+        self.unarchive_task = None;
+        self.unarchiving = None;
+        // Commands already captured their engine. Let dispatch finish there;
+        // completion callbacks below are fenced from the newly selected profile.
+        if let Some(task) = self.send_task.take() {
+            task.detach();
+        }
+        self.interrupt_tasks.clear();
+        self.interrupting.clear();
+        self.queue_full_preview = None;
+        self.queue_previews.clear();
+        self.queue_removing.clear();
+        self.queue_drag = None;
+        self.todo_cache = Default::default();
+        self.todo_panels.clear();
+        self.tray = Default::default();
+        self.slash_cache.clear();
+        self.slash_recent = None;
+        self.reset_mention(None, cx);
+        self.reset_slash(None, cx);
+        self.configuration_notice_seen = None;
+        self.answered_requests.clear();
+        self.wizard = None;
+        self.clear_private_input(cx);
+        self.preview = None;
+        self.permission_open = false;
+        self.add_menu_open = false;
+        self.dictation_hold = None;
+        self.dictation_ready_task = None;
+        self.dictation_ready = Default::default();
+        self.staging_in_flight = 0;
+        self.launching_new_chat = false;
+        self.failure = None;
+        self.failure_key = None;
+        self.worktree_progress = None;
+        self.flash = None;
+        self.emoji = None;
+        self.emoji_dismissed = None;
+        self.recall.reset();
+        self.escape_presses.reset();
+        self.clear_presses.reset();
+        self.current_key = self
+            .state
+            .read(cx)
+            .selected_chat
+            .clone()
+            .or_else(|| self.cloud_canvas_key.clone())
+            .unwrap_or_default();
+        let text = self.drafts.text(&self.current_key).to_owned();
+        self.input.update(cx, |input, cx| {
+            input.cancel_dictation();
+            input.set_text(text, cx);
+        });
+        self.focus_pending = true;
+    }
+
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
+        let scope = Self::state_profile_scope(self.state.read(cx));
+        self.switch_profile_scope(scope, cx);
         self.drop_revoked_canvas_scope(cx);
         let notice = self.state.read(cx).configuration_notice();
         if notice != self.configuration_notice_seen {
@@ -11011,6 +11162,8 @@ impl Composer {
 
         let err_chat_id = chat_id.clone();
         let err_message_id = message_id.clone();
+        let send_profile_epoch = self.profile_epoch;
+        let send_profile_scope = self.profile_scope.clone();
         self.send_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Option<String>, String> = async {
                 // Attachments stage FIRST — before the chat row or anything
@@ -11039,6 +11192,7 @@ impl Composer {
                     {
                         let progress = progress.clone();
                         this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                             composer.state.update(cx, |s, cx| {
                                 s.begin_upload_progress(total, progress);
                                 cx.notify();
@@ -11074,6 +11228,7 @@ impl Composer {
                     {
                         let progress = progress.clone();
                         this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                             composer.state.update(cx, |s, cx| {
                                 s.begin_upload_progress(total, progress);
                                 cx.notify();
@@ -11130,6 +11285,7 @@ impl Composer {
                         let echo_chat_id = chat_id.clone();
                         let text = content.clone();
                         this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                             composer.state.update(cx, |s, cx| {
                                 let refreshed =
                                     s.user_echo(&message_id, "t0".into(), text, created_at);
@@ -11289,6 +11445,7 @@ impl Composer {
                     }
                     let saved = chat_id.clone();
                     this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                         composer
                             .state
                             .update(cx, |s, cx| s.side_chat_saved(&saved, cx));
@@ -11424,6 +11581,7 @@ impl Composer {
                                                     .ok()
                                             });
                                         this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                                             composer.set_worktree_progress(&poll_chat_id, progress, cx)
                                         })
                                         .ok();
@@ -11439,6 +11597,7 @@ impl Composer {
                                             .and_then(|value| value.as_str())
                                             .map(str::to_string);
                                         this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                                             composer.set_worktree_progress(&poll_chat_id, None, cx);
                                             cx.emit(ComposerEvent::WorktreeSetup {
                                                 chat_id: poll_chat_id.clone(),
@@ -11463,6 +11622,7 @@ impl Composer {
                                 "worktree setup handoff timed out"
                             );
                             this.update(cx, |composer, cx| {
+                            if composer.profile_epoch != send_profile_epoch { return; }
                                 composer.set_worktree_progress(&poll_chat_id, None, cx)
                             })
                             .ok();
@@ -11491,6 +11651,28 @@ impl Composer {
                 .await;
             }
             this.update(cx, |composer, cx| {
+                if composer.profile_epoch != send_profile_epoch {
+                    // Failure recovery belongs to the captured profile, never the
+                    // currently visible editor. Preserve drafts created meanwhile.
+                    let key = if is_new { String::new() } else { err_chat_id.clone() };
+                    if composer.profile_scope == send_profile_scope {
+                        composer.sending = false;
+                        if result.is_err() && !keep_draft {
+                            composer.return_draft(take, &key, &[err_chat_id.as_str()], None, cx);
+                        }
+                        cx.notify();
+                    } else {
+                        let bin = composer.profile_drafts.entry(send_profile_scope.clone()).or_default();
+                        bin.sending = false;
+                        if result.is_err() && !keep_draft {
+                            let recovered = bin.drafts.hand_back(take, &key, &[err_chat_id.as_str()]);
+                            if bin.drafts.text(&key).is_empty() {
+                                bin.drafts.save_text(&key, recovered);
+                            }
+                        }
+                    }
+                    return;
+                }
                 composer.sending = false;
                 composer
                     .state
@@ -14860,6 +15042,78 @@ mod tests {
         set_caret(cx, handle, false);
         cx.simulate_keystrokes(handle.into(), "up");
         assert_eq!(composer_text(cx, handle), "older");
+    }
+
+    #[gpui::test]
+    fn workspace_profiles_isolate_duplicate_chat_and_canvas_drafts(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |composer, _, cx| {
+                composer.switch_profile_scope("membership-a".into(), cx);
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("a canvas", cx));
+                composer.drafts.insert_files(
+                    "",
+                    vec![attachments::stage_png_bytes("a.png".into(), vec![])],
+                );
+                composer.stage_appshot(appshots::tests::shot(), cx);
+                composer.switch_profile_scope("membership-b".into(), cx);
+                assert_eq!(composer.input.read(cx).text(), "");
+                assert!(composer.staged().is_empty());
+                assert!(composer.staged_appshots().is_empty());
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("b canvas", cx));
+                composer.switch_profile_scope("membership-a".into(), cx);
+                assert_eq!(composer.input.read(cx).text(), "a canvas");
+                assert_eq!(composer.staged().len(), 1);
+                assert_eq!(composer.staged_appshots().len(), 1);
+                composer.current_key = "same-chat".into();
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("a private", cx));
+                composer.switch_profile_scope("membership-b".into(), cx);
+                composer.current_key = "same-chat".into();
+                assert!(!composer.drafts.holds("same-chat"));
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("b private", cx));
+                composer.switch_profile_scope("membership-a".into(), cx);
+                assert_eq!(
+                    composer.drafts.text("same-chat"),
+                    "a private"
+                );
+                assert_eq!(composer.input.read(cx).text(), "a canvas");
+                composer.switch_profile_scope("membership-a-reinvited".into(), cx);
+                assert!(composer.drafts.keys().next().is_none());
+                assert!(composer.drafts.stages_nothing());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn staging_completion_is_fenced_even_after_returning_to_the_same_profile(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |composer, _, cx| {
+                let scope = composer.profile_scope.clone();
+                let destination = composer.attachment_destination(cx);
+                let context = composer.completion_connection_context(cx);
+                composer.switch_profile_scope("other-membership".into(), cx);
+                composer.switch_profile_scope(scope, cx);
+                assert!(!composer.attachment_destination_valid(&destination, cx));
+                assert_ne!(composer.completion_connection_context(cx), context);
+                composer.finish_attachment_staging(
+                    destination,
+                    vec![Ok(attachments::stage_png_bytes("old.png".into(), vec![]))],
+                    cx,
+                );
+                assert!(composer.staged().is_empty());
+            })
+            .unwrap();
     }
 
     #[gpui::test]

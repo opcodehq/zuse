@@ -7,6 +7,16 @@ pub(super) struct MachineView {
     version: Option<MachineVersion>,
     setup: Entity<TextInput>,
     instructions: Entity<TextInput>,
+    /// The caller's own instructions in a workspace (added to the chats they
+    /// start; theirs win over the workspace's).
+    personal_instructions: Entity<TextInput>,
+    /// The personal skill being edited: `Some(None)` adds one.
+    skill_edit: Option<Option<usize>>,
+    skill_name: Entity<TextInput>,
+    skill_content: Entity<TextInput>,
+    /// Personal instructions to save once the shared save lands, so the two
+    /// replies never race.
+    personal_draft: Option<String>,
     pub error: Option<String>,
     pub(super) notice: Option<String>,
     /// Refreshes the status while a build is waiting or running and the
@@ -59,13 +69,41 @@ impl MachineView {
             )
             .proportional()
         });
-        for input in [&setup, &instructions] {
+        let personal_instructions = cx.new(|cx| {
+            TextInput::script(
+                "Your own preferences, added to the chats you start. For example: explain changes briefly and ask before large refactors.",
+                window,
+                cx,
+            )
+            .proportional()
+        });
+        let skill_name = cx.new(|cx| TextInput::new("skill-name", window, cx));
+        let skill_content = cx.new(|cx| {
+            TextInput::script(
+                "---\nname: release-notes\ndescription: Writes release notes from merged PRs\n---\n\nSteps the agent follows…",
+                window,
+                cx,
+            )
+        });
+        for input in [
+            &setup,
+            &instructions,
+            &personal_instructions,
+            &skill_name,
+            &skill_content,
+        ] {
             cx.observe(input, |_, _, cx| cx.notify()).detach();
         }
         Self {
             version: None,
             setup,
             instructions,
+            personal_instructions,
+            skill_edit: None,
+            skill_name,
+            skill_content,
+            personal_draft: None,
+
             error: None,
             notice: None,
             poll: None,
@@ -88,12 +126,25 @@ impl MachineView {
         self.error = None;
         self.notice = None;
         self.stop_polling();
-        for input in [&self.setup, &self.instructions] {
+        self.skill_edit = None;
+        self.personal_draft = None;
+        for input in [
+            &self.setup,
+            &self.instructions,
+            &self.personal_instructions,
+            &self.skill_name,
+            &self.skill_content,
+        ] {
             input.update(cx, |input, cx| input.set_value(String::new(), cx));
         }
     }
     pub(super) fn version(&self) -> Option<&MachineVersion> {
         self.version.as_ref()
+    }
+    /// Owners, admins and developers in a workspace; always in a personal
+    /// account. Decided by the server.
+    pub(super) fn editable(&self) -> bool {
+        self.version.as_ref().is_some_and(|v| v.can_edit)
     }
     pub(super) fn image_state(&self) -> Option<&str> {
         self.version.as_ref().map(|v| v.image_state.as_str())
@@ -197,7 +248,7 @@ pub(super) fn error_copy(code: &str) -> &'static str {
         "user_image_managed_base_unavailable" | "user_image_provider_unavailable" => {
             "Waiting for build capacity."
         }
-        "cloud_billing_period_missing" | "cloud_billing_hold" | "shared_credit_exhausted" => {
+        "cloud_billing_period_missing" | "cloud_billing_hold" | "cloud_usage_hold" => {
             "Builds use cloud compute. Check your plan to build this image."
         }
         _ => "The build didn't finish. Rebuild to try again.",
@@ -284,6 +335,31 @@ impl RepositoryPanel {
                     self.machine.instructions.update(cx, |input, cx| {
                         input.set_value(version.recipe.instructions.clone(), cx)
                     });
+                    self.machine.personal_instructions.update(cx, |input, cx| {
+                        input.set_value(
+                            version
+                                .personal
+                                .as_ref()
+                                .map(|p| p.instructions.clone())
+                                .unwrap_or_default(),
+                            cx,
+                        )
+                    });
+                }
+                let readonly = !version.can_edit;
+                for input in [&self.machine.setup, &self.machine.instructions] {
+                    input.update(cx, |input, cx| input.set_readonly(readonly, cx));
+                }
+                let personal_saved = matches!(
+                    (
+                        self.machine.version.as_ref().and_then(|v| v.personal.as_ref()),
+                        version.personal.as_ref()
+                    ),
+                    (Some(before), Some(after)) if before.revision < after.revision
+                );
+                if personal_saved {
+                    self.machine.notice =
+                        Some("Saved. Chats you start from now on get your instructions.".into());
                 }
                 if saved {
                     self.machine.notice = Some(saved_notice(&version.recipe).into());
@@ -299,6 +375,12 @@ impl RepositoryPanel {
                 self.machine.poll = None;
                 self.schedule_machine_poll(cx);
                 self.schedule_image_check(cx);
+                if let Some(draft) = self.machine.personal_draft.take() {
+                    self.machine.personal_instructions.update(cx, |input, cx| {
+                        input.set_value(draft, cx)
+                    });
+                    self.save_personal_machine(cx);
+                }
             }
             Err(_) => {
                 self.machine.error =
@@ -358,6 +440,86 @@ impl RepositoryPanel {
         );
         cx.notify();
     }
+    /// Restore an earlier shared version as a new version.
+    fn restore_machine(&mut self, revision: i64, cx: &mut Context<Self>) {
+        let Some(version) = self.machine.version.as_ref() else {
+            return;
+        };
+        if !version.can_edit || self.pending.values().any(|p| p.kind.starts_with("machine")) {
+            return;
+        }
+        self.machine.error = None;
+        self.machine.notice = None;
+        self.call(
+            "machine-restore",
+            methods::CLOUD_MACHINE_SAVE,
+            json!({"expectedRevision":version.revision,"recipe":version.recipe,"restoreRevision":revision}),
+            cx,
+        );
+        cx.notify();
+    }
+    pub(super) fn personal_machine_dirty(&self, cx: &App) -> bool {
+        self.machine
+            .version
+            .as_ref()
+            .and_then(|v| v.personal.as_ref())
+            .is_some_and(|p| {
+                self.machine.personal_instructions.read(cx).value(cx).trim()
+                    != p.instructions.trim()
+            })
+    }
+    fn save_personal_machine(&mut self, cx: &mut Context<Self>) {
+        let Some(skills) = self
+            .machine
+            .version
+            .as_ref()
+            .and_then(|v| v.personal.as_ref())
+            .map(|p| p.skills.clone())
+        else {
+            return;
+        };
+        self.save_personal_skills(skills, cx);
+    }
+    /// Saves your instructions as typed with `skills` as your skill list.
+    fn save_personal_skills(&mut self, skills: Vec<MachineSkill>, cx: &mut Context<Self>) {
+        let Some(personal) = self
+            .machine
+            .version
+            .as_ref()
+            .and_then(|v| v.personal.clone())
+        else {
+            return;
+        };
+        if self.pending.values().any(|p| p.kind.starts_with("machine")) {
+            return;
+        }
+        let recipe = MachineRecipe {
+            instructions: self.machine.personal_instructions.read(cx).value(cx),
+            skills,
+            ..Default::default()
+        };
+        if let Err(code) = recipe.validate_personal() {
+            self.machine.error = Some(match code {
+                "machine_recipe_text_too_large" => {
+                    "Keep your instructions and each skill under 64 KiB.".into()
+                }
+                "machine_recipe_too_many_entries" => "You can keep up to 64 skills.".into(),
+                _ => "Skill names use lowercase letters, digits, - and _, and must be unique."
+                    .into(),
+            });
+            cx.notify();
+            return;
+        }
+        self.machine.error = None;
+        self.machine.notice = None;
+        self.call(
+            "machine-personal-save",
+            methods::CLOUD_MACHINE_SAVE,
+            json!({"expectedRevision":personal.revision,"recipe":recipe,"scope":"personal"}),
+            cx,
+        );
+        cx.notify();
+    }
     pub(super) fn machine_dirty(&self, cx: &App) -> bool {
         self.machine.version.as_ref().is_some_and(|v| {
             self.machine.setup.read(cx).value(cx).trim() != v.recipe.setup_script.trim()
@@ -375,9 +537,100 @@ impl RepositoryPanel {
         self.machine.instructions.update(cx, |input, cx| {
             input.set_value(version.recipe.instructions.clone(), cx)
         });
+        let personal = version
+            .personal
+            .as_ref()
+            .map(|p| p.instructions.clone())
+            .unwrap_or_default();
+        self.machine
+            .personal_instructions
+            .update(cx, |input, cx| input.set_value(personal, cx));
         self.machine.error = None;
         self.machine.notice = None;
         cx.notify();
+    }
+    /// The Machine page's save: the shared recipe (when you may edit it),
+    /// then your own instructions once that reply lands.
+    pub(super) fn save_machine_page(&mut self, cx: &mut Context<Self>) {
+        if self.pending.values().any(|p| p.kind.starts_with("machine")) {
+            return;
+        }
+        let shared = self.machine_dirty(cx) && self.machine.editable();
+        let personal = self.personal_machine_dirty(cx);
+        if shared {
+            if personal {
+                self.machine.personal_draft =
+                    Some(self.machine.personal_instructions.read(cx).value(cx));
+            }
+            self.save_machine(cx);
+        } else if personal {
+            self.save_personal_machine(cx);
+        }
+    }
+    fn open_skill(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let skill = index.and_then(|i| {
+            self.machine
+                .version
+                .as_ref()
+                .and_then(|v| v.personal.as_ref())
+                .and_then(|p| p.skills.get(i).cloned())
+        });
+        let (name, content) = skill.map(|k| (k.name, k.content)).unwrap_or_default();
+        self.machine
+            .skill_name
+            .update(cx, |input, cx| input.set_value(name, cx));
+        self.machine
+            .skill_content
+            .update(cx, |input, cx| input.set_value(content, cx));
+        self.machine.skill_edit = Some(index);
+        self.machine.error = None;
+        cx.notify();
+    }
+    fn save_skill(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.machine.skill_edit else {
+            return;
+        };
+        let Some(mut skills) = self
+            .machine
+            .version
+            .as_ref()
+            .and_then(|v| v.personal.as_ref())
+            .map(|p| p.skills.clone())
+        else {
+            return;
+        };
+        let name = self.machine.skill_name.read(cx).value(cx).trim().to_owned();
+        let content = self.machine.skill_content.read(cx).value(cx);
+        if name.is_empty() || content.trim().is_empty() {
+            self.machine.error = Some("Give the skill a name and its SKILL.md.".into());
+            cx.notify();
+            return;
+        }
+        let skill = MachineSkill { name, content };
+        match edit.filter(|i| *i < skills.len()) {
+            Some(i) => skills[i] = skill,
+            None => skills.push(skill),
+        }
+        self.save_personal_skills(skills, cx);
+        if self.machine.error.is_none() {
+            self.machine.skill_edit = None;
+        }
+    }
+    fn remove_skill(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(mut skills) = self
+            .machine
+            .version
+            .as_ref()
+            .and_then(|v| v.personal.as_ref())
+            .map(|p| p.skills.clone())
+        else {
+            return;
+        };
+        if index < skills.len() {
+            skills.remove(index);
+            self.machine.skill_edit = None;
+            self.save_personal_skills(skills, cx);
+        }
     }
     /// The machine's size: the default every plan starts chats on, and the
     /// larger Cloud Max size. Choosing a size per chat isn't offered yet, so
@@ -526,7 +779,7 @@ impl RepositoryPanel {
             body = body.child(div().px(px(kit::INSET)).pb(px(12.)).child(kit::help(line)));
         }
         // It builds by itself; a manual rebuild stays in the "…" menu.
-        let rebuild = (version.image_state != "none" && self.can_manage()).then(|| {
+        let rebuild = (version.image_state != "none" && version.can_edit).then(|| {
             self.overflow_menu(
                 "cloud-machine-more".into(),
                 "More image actions".into(),
@@ -559,6 +812,216 @@ impl RepositoryPanel {
             Some(actions),
             body,
         )
+    }
+
+    /// Every saved version, newest first. Restoring saves an earlier
+    /// version again as a new one; nothing is rewritten.
+    fn machine_history(
+        &self,
+        version: &MachineVersion,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        use super::presentation::MenuItem;
+        use crate::cloud_settings::kit;
+        if version.history.len() < 2 {
+            return None;
+        }
+        let mut rows = column();
+        for (index, entry) in version.history.iter().enumerate() {
+            let current = entry.revision == version.revision;
+            let mut detail = vec![day(entry.created_at)];
+            detail.push(if entry.by_you { "by you".into() } else { "by a teammate".into() });
+            if let Some(from) = entry.restored_from {
+                detail.push(format!("restored version {from}"));
+            }
+            if !entry.summary.is_empty() {
+                detail.push(entry.summary.clone());
+            }
+            let revision = entry.revision;
+            let trailing = if current {
+                Some(kit::pill("Current", kit::Tone::Ready).into_any_element())
+            } else if version.can_edit {
+                Some(self.overflow_menu(
+                    SharedString::from(format!("cloud-machine-version-{revision}")),
+                    format!("More for version {revision}").into(),
+                    busy,
+                    vec![MenuItem {
+                        id: SharedString::from(format!("cloud-machine-restore-{revision}")),
+                        glyph: "restart",
+                        label: "Restore this version".into(),
+                        danger: false,
+                        run: std::rc::Rc::new(move |this: &mut RepositoryPanel, _, cx| {
+                            this.restore_machine(revision, cx)
+                        }),
+                    }],
+                    cx,
+                ))
+            } else {
+                None
+            };
+            rows = rows.child(kit::row_item(
+                index == 0,
+                Some(kit::icon_tile("history", 28.).into_any_element()),
+                format!("Version {revision}"),
+                detail.join(" · "),
+                trailing,
+            ));
+        }
+        Some(kit::section(
+            "Version history",
+            if version.can_edit {
+                "Every save is kept. Restoring saves that version again as the newest one."
+            } else {
+                "Every save is kept. Owners, admins and developers can restore one."
+            },
+            None,
+            rows,
+        ))
+    }
+
+    /// The caller's own instructions and skills in a workspace.
+    fn personal_machine_section(
+        &self,
+        version: &MachineVersion,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        use super::form;
+        use super::presentation::MenuItem;
+        use crate::cloud_settings::kit;
+        let personal = version.personal.as_ref()?;
+        let mut body = column().child(
+            column()
+                .gap(px(6.))
+                .p(px(kit::INSET))
+                .child(kit::title_with_tip(
+                    "Instructions",
+                    "Your own preferences, added after the workspace's in the chats you start.",
+                ))
+                .child(form::script_box(self.machine.personal_instructions.clone())),
+        );
+        for (i, skill) in personal.skills.iter().enumerate() {
+            if self.machine.skill_edit == Some(Some(i)) {
+                body = body.child(self.skill_editor(busy, cx));
+                continue;
+            }
+            let summary = skill
+                .content
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("description:"))
+                .map(|line| line.trim_start_matches("description:").trim().to_owned())
+                .unwrap_or_else(|| format!("{} lines", skill.content.lines().count()));
+            let name = skill.name.clone();
+            let menu = self.overflow_menu(
+                SharedString::from(format!("cloud-skill-more-{name}")),
+                format!("More for {name}").into(),
+                busy,
+                vec![
+                    MenuItem {
+                        id: SharedString::from(format!("cloud-skill-edit-{name}")),
+                        glyph: "pen",
+                        label: "Edit".into(),
+                        danger: false,
+                        run: std::rc::Rc::new(move |this: &mut RepositoryPanel, _, cx| {
+                            this.open_skill(Some(i), cx)
+                        }),
+                    },
+                    MenuItem {
+                        id: SharedString::from(format!("cloud-skill-remove-{name}")),
+                        glyph: "trash-bin-minimalistic",
+                        label: "Remove".into(),
+                        danger: true,
+                        run: std::rc::Rc::new(move |this: &mut RepositoryPanel, _, cx| {
+                            this.remove_skill(i, cx)
+                        }),
+                    },
+                ],
+                cx,
+            );
+            body = body.child(kit::row_item(
+                false,
+                Some(kit::icon_tile("document", 28.).into_any_element()),
+                name,
+                summary,
+                Some(menu),
+            ));
+        }
+        if self.machine.skill_edit == Some(None) {
+            body = body.child(self.skill_editor(busy, cx));
+        }
+        let add = (self.machine.skill_edit.is_none()).then(|| {
+            cs::icon_label_button("cloud-skill-add", "plus", "Add skill", false, busy, false)
+                .on_click(cx.listener(|this, _, _, cx| this.open_skill(None, cx)))
+                .into_any_element()
+        });
+        Some(kit::section(
+            "Your instructions and skills",
+            PERSONAL_NOTE,
+            add,
+            body,
+        ))
+    }
+
+    fn skill_editor(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+        use super::form;
+        use crate::cloud_settings::kit;
+        let adding = self.machine.skill_edit == Some(None);
+        column()
+            .gap(px(10.))
+            .p(px(kit::INSET))
+            .border_t_1()
+            .border_color(kit::hairline())
+            .bg(s::frame_bg().opacity(0.35))
+            .child(s::title_text(if adding { "New skill" } else { "Edit skill" }))
+            .child(
+                row()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().w(px(96.)).flex_none().child(kit::title_with_tip(
+                        "Name",
+                        "Lowercase letters, digits, - and _. A skill with the same name as a workspace skill replaces it in your chats.",
+                    )))
+                    .child(form::line_field(self.machine.skill_name.clone())),
+            )
+            .child(
+                column()
+                    .gap(px(6.))
+                    .child(kit::title_with_tip(
+                        "SKILL.md",
+                        "The skill's instructions, with a name and description in its front matter.",
+                    ))
+                    .child(form::script_box(self.machine.skill_content.clone())),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(kit::quiet_button("cloud-skill-cancel", "Cancel").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.machine.skill_edit = None;
+                            this.machine.error = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        kit::primary_button(
+                            "cloud-skill-save",
+                            if busy {
+                                "Saving…"
+                            } else if adding {
+                                "Add skill"
+                            } else {
+                                "Save skill"
+                            },
+                            !busy,
+                        )
+                        .when(!busy, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.save_skill(cx)))
+                        }),
+                    ),
+            )
     }
 
     /// The setup script alone, with its save bar: the onboarding step.
@@ -621,18 +1084,34 @@ impl RepositoryPanel {
             }
             return root;
         };
+        root = root.child(self.machine_image_card(version, busy, cx));
+        // Members without edit rights read the shared recipe; the pill says
+        // why there is nothing to save.
+        let view_only = |what: &'static str| {
+            (!version.can_edit).then(|| {
+                row()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(kit::pill("View only", kit::Tone::Neutral))
+                    .child(kit::info_tip(what, READ_ONLY_NOTE))
+                    .into_any_element()
+            })
+        };
         root = root
-            .child(self.machine_image_card(version, busy, cx))
             .child(kit::section(
                 "Setup script",
                 "Runs once with sudo when your image is built. Install what every repository needs: apt packages, runtimes, global CLIs.",
-                None,
+                view_only("Setup script is view only"),
                 div().p(px(kit::INSET)).child(form::script_box(self.machine.setup.clone())),
             ))
             .child(kit::section(
-                "Instructions",
+                if self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
+                    "Workspace instructions"
+                } else {
+                    "Instructions"
+                },
                 "Given to every agent in every new chat, alongside the repository's own AGENTS.md. Applies as soon as you save; no image build needed.",
-                None,
+                view_only("Instructions are view only"),
                 div().p(px(kit::INSET)).child(form::script_box(self.machine.instructions.clone())),
             ));
         let recipe = &version.recipe;
@@ -657,6 +1136,12 @@ impl RepositoryPanel {
                 rows,
             ));
         }
+        if let Some(history) = self.machine_history(version, busy, cx) {
+            root = root.child(history);
+        }
+        if let Some(personal) = self.personal_machine_section(version, busy, cx) {
+            root = root.child(personal);
+        }
         if let Some(notice) = &self.machine.notice {
             root = root.child(form::message(notice, false));
         }
@@ -666,14 +1151,19 @@ impl RepositoryPanel {
         root.child(form::save_bar(
             "cloud-machine",
             self.viewport,
-            self.machine_dirty(cx) && self.can_manage(),
+            (self.machine_dirty(cx) && version.can_edit) || self.personal_machine_dirty(cx),
             busy,
             |this, cx| this.discard_machine(cx),
-            |this, cx| this.save_machine(cx),
+            |this, cx| this.save_machine_page(cx),
             cx,
         ))
     }
 }
+
+/// Shown to workspace members and billing roles instead of a save bar.
+pub(super) const READ_ONLY_NOTE: &str = "Only owners, admins and developers change the workspace machine. Your own instructions and skills are below.";
+/// How personal and workspace settings combine.
+pub(super) const PERSONAL_NOTE: &str = "Added to the chats you start, at start; never built into the image. Yours win over the workspace's, and a repository's own AGENTS.md wins over both.";
 
 /// The pill tone for a machine image state.
 pub(super) fn image_tone(state: &str) -> crate::cloud_settings::kit::Tone {

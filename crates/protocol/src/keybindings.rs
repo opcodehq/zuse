@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Command {
+    #[serde(rename = "switch-workspace")]
+    SwitchWorkspace,
     #[serde(rename = "new-chat")]
     NewChat,
     #[serde(rename = "new-chat-without-project")]
@@ -113,7 +115,8 @@ pub enum Command {
     EditorAnnotate,
 }
 impl Command {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 55] = [
+        Self::SwitchWorkspace,
         Self::NewChat,
         Self::NewChatWithoutProject,
         Self::OpenProject,
@@ -181,6 +184,7 @@ impl Command {
             Self::ToggleToolDetails => "mod-shift-o",
             Self::ToggleTaskList if mac => "ctrl-t",
             Self::ToggleTaskList => "mod-shift-t",
+            Self::SwitchWorkspace => "mod-alt-w",
             Self::NewChat => "mod-n",
             Self::NewChatWithoutProject => "mod-alt-n",
             Self::OpenProject => "mod-o",
@@ -237,6 +241,7 @@ impl Command {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::SwitchWorkspace => "Switch workspace",
             Self::NewChat => "New chat",
             Self::NewChatWithoutProject => "New chat without a project",
             Self::OpenProject => "Open project",

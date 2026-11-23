@@ -15,6 +15,7 @@ struct Host {
 }
 fn info() -> EngineInfo {
     EngineInfo {
+        profile_id: None,
         device_id: "account-test-host".into(),
         workspace_scope: WorkspaceScope::Local,
         cursor_sdk_version: None,

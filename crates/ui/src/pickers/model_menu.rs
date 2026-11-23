@@ -583,6 +583,21 @@ impl Pickers {
             && self.defaults.is_favorite(row.harness, &row.model.id))
         .then(|| self.account_tag(row))
         .flatten();
+        // What the model runs on: this computer's login, your subscription or a key.
+        let runs_on = zuse_viewport::model_runs_on::harness(
+            &String::from(row.harness),
+            &row.model.id,
+            None,
+        )
+        .map(|runs_on| {
+            ui::runs_on_badge(
+                ("model-runs-on", index),
+                gpui::svg()
+                    .path(SharedString::from(format!("icons/{}.svg", runs_on.glyph)))
+                    .text_color(theme.text_muted),
+                runs_on.tooltip,
+            )
+        });
         let item = div()
             .id(("model-row", index))
             .debug_selector(move || selector)
@@ -663,6 +678,7 @@ impl Pickers {
                         )
                     }),
             )
+            .when_some(runs_on, |el, badge| el.child(badge))
             .when(is_default, |el| {
                 el.child(
                     div()

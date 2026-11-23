@@ -32,6 +32,9 @@ impl Confirmation {
 struct Pending {
     action: String,
     tenant: Option<String>,
+    /// The snapshot a write reconciles: a workspace snapshot also manages
+    /// the account's personal plugins, written in their own tenant.
+    refresh: Option<String>,
 }
 #[derive(Default)]
 pub struct PluginState {
@@ -55,7 +58,77 @@ impl PluginState {
     pub fn active_attempt(&self) -> bool {
         self.attempt["state"] == "pending"
             && self.attempt["id"].is_string()
-            && self.attempt_tenant.as_deref() == self.tenant()
+            && self
+                .attempt_tenant
+                .as_deref()
+                .is_some_and(|tenant| self.manages(tenant))
+    }
+    /// The tenant of the current sign-in attempt, for polling or cancelling it.
+    pub fn attempt_tenant(&self) -> Option<&str> {
+        self.attempt_tenant.as_deref()
+    }
+    /// The account's Personal tenant, as listed by the snapshot.
+    pub fn personal_tenant(&self) -> Option<&str> {
+        self.snapshot["tenants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|tenant| tenant["kind"] == "personal")
+            .and_then(|tenant| tenant["id"].as_str())
+            .or_else(|| self.tenant().filter(|id| id.starts_with("personal:")))
+    }
+    /// True for a workspace snapshot (which also lists personal plugins).
+    pub fn is_workspace(&self) -> bool {
+        self.tenant()
+            .is_some_and(|tenant| tenant.starts_with("organization:"))
+    }
+    /// Where new connections go: Personal, also from a workspace snapshot
+    /// (members share them afterwards); the snapshot's tenant otherwise.
+    pub fn connect_tenant(&self) -> Option<&str> {
+        if self.is_workspace() {
+            self.personal_tenant().or(self.tenant())
+        } else {
+            self.tenant()
+        }
+    }
+    /// Whether the caller may add plugins from this snapshot.
+    pub fn can_add(&self) -> bool {
+        self.snapshot["canManage"] != false
+            || self
+                .connect_tenant()
+                .is_some_and(|tenant| Some(tenant) != self.tenant())
+    }
+    /// The connection row with this id (or member sign-in id).
+    pub fn row(&self, id: &str) -> Option<&Value> {
+        self.snapshot["connections"]
+            .as_array()?
+            .iter()
+            .find(|row| row["id"] == id || row["memberConnectionId"] == id)
+    }
+    /// The tenant that manages a row: its own `tenantId` (personal rows of a
+    /// workspace snapshot), else the snapshot's tenant.
+    pub fn row_tenant(&self, id: &str) -> Option<&str> {
+        self.row(id)
+            .and_then(|row| row["tenantId"].as_str())
+            .filter(|tenant| !tenant.is_empty())
+            .or(self.tenant())
+    }
+    /// Whether the caller may turn off, rename or disconnect a row.
+    pub fn can_manage_row(&self, id: &str) -> bool {
+        self.snapshot["canManage"] != false
+            || self.row(id).is_some_and(|row| {
+                row["tenantId"].as_str().is_some_and(|t| Some(t) != self.tenant())
+                    || row["memberConnectionId"] == id
+            })
+    }
+    fn manages(&self, tenant: &str) -> bool {
+        Some(tenant) == self.tenant()
+            || Some(tenant) == self.personal_tenant()
+            || self.snapshot["connections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["tenantId"] == tenant)
     }
     pub fn refresh(&self) -> Value {
         Self::list(if self.selection_uncertain {
@@ -103,6 +176,8 @@ impl PluginState {
                 | "complete"
                 | "disconnect"
                 | "setEnabled"
+                | "share"
+                | "unshare"
         ) {
             return Err("Choose a supported plugin action.");
         }
@@ -113,11 +188,20 @@ impl PluginState {
         }
         let tenant = request["tenantId"].as_str().map(str::to_owned);
         if action != "list" {
-            if self.snapshot["canManage"] == false {
-                return Err("Only workspace administrators can manage these connections.");
-            }
-            if tenant.as_deref().is_none() || tenant.as_deref() != self.tenant() {
+            let Some(target) = tenant.as_deref().filter(|tenant| self.manages(tenant)) else {
                 return Err("Refresh the selected workspace before changing plugins.");
+            };
+            // Members manage their personal plugins and their own sign-ins,
+            // and share or sign in for workspace plugins; the service checks
+            // each row. Adding workspace plugins directly needs an admin.
+            let member = Some(target) != self.tenant()
+                || matches!(
+                    action.as_str(),
+                    "share" | "unshare" | "poll" | "cancel" | "complete" | "disconnect"
+                )
+                || (action == "connect" && request["workspacePluginId"].is_string());
+            if self.snapshot["canManage"] == false && !member {
+                return Err("Only workspace administrators can manage these connections.");
             }
         }
         if self.active_attempt()
@@ -137,7 +221,16 @@ impl PluginState {
         if action != "list" && action != "poll" {
             self.notice = None;
         }
-        self.pending = Some(Pending { action, tenant });
+        let refresh = if action == "list" {
+            tenant.clone()
+        } else {
+            self.tenant().map(str::to_owned)
+        };
+        self.pending = Some(Pending {
+            action,
+            tenant,
+            refresh,
+        });
         Ok(request)
     }
     /// What an empty plugins page says when no snapshot is loaded and nothing
@@ -221,7 +314,7 @@ impl PluginState {
                 self.load_error = None;
                 self.snapshot = response.clone();
                 if self.confirmation.as_ref().is_some_and(|c| {
-                    c.tenant != tenant_id.as_str() || self.removable(c.kind, &c.id).is_none()
+                    !self.manages(&c.tenant) || self.removable(c.kind, &c.id).is_none()
                 }) {
                     self.confirmation = None;
                 }
@@ -246,20 +339,27 @@ impl PluginState {
                         "The plugin service returned a different sign-in attempt. Refresh connections.",
                     );
                 }
+                let refresh = pending.refresh.clone();
                 self.attempt = response.clone();
                 self.attempt_tenant = tenant.clone();
-                self.pending = None;
                 self.notice = match state.as_str() {
                     "failed" => Some("Plugin connection failed. Try connecting again.".into()),
                     "cancelled" => Some("Plugin sign-in canceled.".into()),
                     _ => None,
                 };
-                Ok((state != "pending").then(|| Self::list(tenant.as_deref())))
+                self.pending = None;
+                Ok((state != "pending").then(|| Self::list(refresh.as_deref())))
             }
             PluginResponse::Ok => {
                 if !matches!(
                     pending.action.as_str(),
-                    "removeServer" | "disconnect" | "setEnabled" | "cancel" | "complete"
+                    "removeServer"
+                        | "disconnect"
+                        | "setEnabled"
+                        | "cancel"
+                        | "complete"
+                        | "share"
+                        | "unshare"
                 ) {
                     return Err(
                         "The plugin service did not confirm the requested action. Refresh connections.",
@@ -268,7 +368,7 @@ impl PluginState {
                 if pending.action == "removeServer" {
                     self.confirmation = None;
                 }
-                let next = Self::list(pending.tenant.as_deref());
+                let next = Self::list(pending.refresh.as_deref());
                 if matches!(pending.action.as_str(), "cancel" | "complete") {
                     self.attempt = Value::Null;
                     self.attempt_tenant = None;
@@ -296,7 +396,7 @@ impl PluginState {
                 "The plugin action could not be confirmed. Check connections before trying again."
                     .into(),
             );
-            Some(Self::list(pending.tenant.as_deref()))
+            Some(Self::list(pending.refresh.as_deref()))
         }
     }
     pub fn interrupted(&mut self) {
@@ -316,16 +416,29 @@ impl PluginState {
         self.snapshot[key]
             .as_array()?
             .iter()
-            .find(|row| row[id_field] == id && (kind != Removal::Server || row["custom"] == true))
+            .find(|row| {
+                (row[id_field] == id
+                    || (kind == Removal::Connection && row["memberConnectionId"] == id))
+                    && (kind != Removal::Server || row["custom"] == true)
+            })
     }
     pub fn ask_removal(&mut self, kind: Removal, id: &str) -> Result<(), &'static str> {
         if self.pending.is_some() || self.active_attempt() {
             return Err("Finish the current plugin action first.");
         }
-        if self.snapshot["canManage"] == false {
+        let allowed = match kind {
+            Removal::Connection => self.can_manage_row(id),
+            Removal::Server => self.snapshot["canManage"] != false,
+        };
+        if !allowed {
             return Err("Only workspace administrators can manage these connections.");
         }
-        let tenant = self.tenant().ok_or("Choose a workspace first.")?.to_owned();
+        let tenant = match kind {
+            Removal::Connection => self.row_tenant(id),
+            Removal::Server => self.tenant(),
+        }
+        .ok_or("Choose a workspace first.")?
+        .to_owned();
         let row = self
             .removable(kind, id)
             .ok_or("This connection or custom server is no longer available.")?;
@@ -353,8 +466,12 @@ impl PluginState {
             .confirmation
             .as_ref()
             .ok_or("Choose a connection or custom server to remove.")?;
-        if self.snapshot["canManage"] == false
-            || self.tenant() != Some(confirmed.tenant.as_str())
+        let allowed = match confirmed.kind {
+            Removal::Connection => self.can_manage_row(&confirmed.id),
+            Removal::Server => self.snapshot["canManage"] != false,
+        };
+        if !allowed
+            || !self.manages(&confirmed.tenant)
             || self.removable(confirmed.kind, &confirmed.id).is_none()
         {
             self.confirmation = None;
@@ -378,6 +495,60 @@ impl PluginState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn workspace_snapshots_manage_personal_rows_in_their_own_tenant_and_reconcile_the_workspace() {
+        let mut state = PluginState::default();
+        state
+            .begin(json!({"action":"list","tenantId":"organization:team"}))
+            .unwrap();
+        let mut response = snapshot("organization:team");
+        response["canManage"] = json!(false);
+        response["tenants"] = json!([{"id":"personal:me","kind":"personal","name":"Personal"},{"id":"organization:team","kind":"organization","name":"Team"}]);
+        response["connections"] = json!([
+            {"id":"mine","pluginId":"custom","label":"My tools","owner":"user","state":"connected","createdAt":0,"tenantId":"personal:me","canShare":true},
+            {"id":"shared","pluginId":"catalog","label":"Team tools","owner":"organization","state":"needs-auth","createdAt":0,"signIn":"member","sharedBy":{"membershipId":"m1","name":"Ada"}},
+            {"id":"each","pluginId":"catalog","label":"Each","owner":"organization","state":"connected","createdAt":0,"signIn":"member","memberConnectionId":"own"}
+        ]);
+        state.apply(&response).unwrap();
+        assert_eq!(state.connect_tenant(), Some("personal:me"));
+        assert!(state.can_add());
+        assert_eq!(state.row_tenant("mine"), Some("personal:me"));
+        assert_eq!(state.row_tenant("shared"), Some("organization:team"));
+        assert!(state.can_manage_row("mine") && state.can_manage_row("own"));
+        assert!(!state.can_manage_row("shared"));
+        // A member cannot add to the workspace directly or toggle its plugins…
+        assert!(state.begin(json!({"action":"setEnabled","tenantId":"organization:team","connectionId":"shared","enabled":false})).is_err());
+        assert!(state.begin(json!({"action":"connect","tenantId":"organization:team","pluginId":"catalog","label":"","requestId":"r"})).is_err());
+        // …but shares a personal plugin and the write reconciles the workspace.
+        let share = json!({"action":"share","tenantId":"organization:team","connectionId":"mine","label":"Team custom","signIn":"shared"});
+        state.begin(share).unwrap();
+        assert_eq!(
+            state.apply(&json!({"kind":"ok"})).unwrap(),
+            Some(json!({"action":"list","tenantId":"organization:team"}))
+        );
+        state.apply(&response).ok();
+        // Personal writes go to Personal and still refresh the workspace view.
+        state.begin(json!({"action":"disconnect","tenantId":"personal:me","connectionId":"mine"})).unwrap();
+        assert_eq!(
+            state.apply(&json!({"kind":"ok"})).unwrap(),
+            Some(json!({"action":"list","tenantId":"organization:team"}))
+        );
+        state.begin(json!({"action":"list","tenantId":"organization:team"})).unwrap();
+        state.apply(&response).unwrap();
+        // Signing in for a workspace plugin, and removing your own sign-in.
+        state.begin(json!({"action":"connect","tenantId":"organization:team","pluginId":"catalog","label":"","requestId":"r","workspacePluginId":"shared"})).unwrap();
+        state.apply(&attempt("r", "pending")).unwrap();
+        assert!(state.active_attempt());
+        assert_eq!(state.attempt_tenant(), Some("organization:team"));
+        state.begin(json!({"action":"cancel","tenantId":"organization:team","attemptId":"r"})).unwrap();
+        state.apply(&json!({"kind":"ok"})).unwrap();
+        state.ask_removal(Removal::Connection, "own").unwrap();
+        assert_eq!(
+            state.confirm_removal().unwrap(),
+            json!({"action":"disconnect","tenantId":"organization:team","connectionId":"own"})
+        );
+        // Another tenant stays out of reach.
+        assert!(state.begin(json!({"action":"disconnect","tenantId":"personal:other","connectionId":"mine"})).is_err());
+    }
     fn snapshot(tenant: &str) -> Value {
         json!({"kind":"snapshot","canManage":true,"tenants":[{"id":tenant,"kind":"organization","name":"Team"}],"tenantId":tenant,"endpoint":"https://fixture.invalid","catalog":[{"id":"custom","name":"Custom tools","description":"Fixture","custom":true},{"id":"catalog","name":"Catalog tools","description":"Fixture"}],"connections":[{"id":"connection","pluginId":"custom","label":"Shared tools","owner":"owner","state":"connected","createdAt":0,"enabled":true}]})
     }

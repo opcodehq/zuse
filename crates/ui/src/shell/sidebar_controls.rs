@@ -14,7 +14,7 @@ impl Shell {
             Event::Cancel(id) => {
                 this.sidebar_control_tasks.remove(id);
             }
-            Event::CloudSettings => this.open_settings(SettingsSection::Cloud, cx),
+            Event::CloudSettings => this.open_settings(SettingsSection::Billing, cx),
             Event::FullUsage => this.open_usage(None, false, cx),
             Event::Call { id, method, params } => {
                 let Some(engine) = crate::computers::local_engine(cx) else {

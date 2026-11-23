@@ -110,6 +110,23 @@ impl NativeGithub {
         Ok(())
     }
 
+    async fn chat_permission(
+        connection: &mut sqlx::PgConnection,
+        access: &Access,
+        workspace: &str,
+    ) -> Result<crate::access::Permission, ApiError> {
+        let config: Value = sqlx::query_scalar(
+            "SELECT COALESCE(to_jsonb(w)->'request_config', 'null'::jsonb) FROM api_cloud_workspaces w
+             WHERE workspace_id=$1 AND account_id=$2 AND desired_state<>'deleted'",
+        )
+        .bind(workspace)
+        .bind(&access.owner_id)
+        .fetch_optional(connection)
+        .await?
+        .ok_or_else(|| ApiError::forbidden("cloud_workspace_access_denied"))?;
+        access.workspace_permission(&access.owner_id, &config)
+    }
+
     /// Make `chat_key` the owner of a pull request. A branch claim never takes
     /// a pull request another chat owns; it returns the current owner instead.
     pub async fn claim_pull_request(
@@ -133,12 +150,12 @@ impl NativeGithub {
         {
             return Err(invalid());
         }
-        // A cloud chat's computer must belong to this account.
         if let Some(workspace) = &request.workspace_id {
-            let owned: bool = sqlx::query_scalar("SELECT to_regclass('api_cloud_workspaces') IS NOT NULL AND EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE workspace_id=$1 AND account_id=$2 AND desired_state<>'deleted')")
-                .bind(workspace).bind(&access.owner_id).fetch_one(&self.pool).await.unwrap_or(false);
-            if !owned {
-                return Err(ApiError::forbidden("cloud_workspace_access_denied"));
+            let mut connection = self.pool.acquire().await?;
+            if Self::chat_permission(&mut connection, access, workspace).await?
+                != crate::access::Permission::Edit
+            {
+                return Err(ApiError::forbidden("cloud_workspace_edit_required"));
             }
         }
         let grant = self
@@ -181,8 +198,14 @@ impl NativeGithub {
             }
             (None, None) => return Err(invalid()),
         };
-        self.store_claim(access, request, &pr, grant.installation_id)
-            .await
+        let owner = self
+            .store_claim(access, request, &pr, grant.installation_id)
+            .await?;
+        if let Some(workspace) = &owner.workspace_id {
+            let mut connection = self.pool.acquire().await?;
+            Self::chat_permission(&mut connection, access, workspace).await?;
+        }
+        Ok(owner)
     }
 
     /// Record a claim for pull request `pr` (a REST pull request object).
@@ -294,10 +317,19 @@ impl NativeGithub {
             return Err(invalid());
         }
         let policy = serde_json::to_value(policy).map_err(|_| invalid())?;
+        let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!("UPDATE zuse_rust_pull_request_owners SET policy=$6,updated_at=$7 WHERE account_id=$1 AND actor_id=$2 AND chat_key=$3 AND lower(repository)=lower($4) AND number=$5 RETURNING {OWNER_COLUMNS}"))
             .bind(&access.owner_id).bind(&access.actor.account_id).bind(chat_key).bind(repository).bind(number as i64).bind(policy).bind(now())
-            .fetch_optional(&self.pool).await?.ok_or_else(not_found)?;
-        owned(&row)
+            .fetch_optional(&mut *tx).await?.ok_or_else(not_found)?;
+        let owner = owned(&row)?;
+        if let Some(workspace) = &owner.workspace_id
+            && Self::chat_permission(&mut tx, access, workspace).await?
+                != crate::access::Permission::Edit
+        {
+            return Err(ApiError::forbidden("cloud_workspace_edit_required"));
+        }
+        tx.commit().await?;
+        Ok(owner)
     }
 
     /// Every pull request a chat of this member owns.
@@ -309,7 +341,34 @@ impl NativeGithub {
         let rows = sqlx::query(&format!("SELECT {OWNER_COLUMNS} FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND actor_id=$2 ORDER BY claimed_at DESC LIMIT $3"))
             .bind(&access.owner_id).bind(&access.actor.account_id).bind(LIST_LIMIT)
             .fetch_all(&self.pool).await?;
-        rows.iter().map(owned).collect()
+        let mut owners = rows.iter().map(owned).collect::<Result<Vec<_>, _>>()?;
+        if access.membership.is_some() {
+            let ids: Vec<&str> = owners
+                .iter()
+                .filter_map(|owner| owner.workspace_id.as_deref())
+                .collect();
+            if !ids.is_empty() {
+                let rows: Vec<(String, Value)> = sqlx::query_as(
+                    "SELECT workspace_id, request_config FROM api_cloud_workspaces
+                     WHERE account_id=$1 AND workspace_id=ANY($2) AND desired_state<>'deleted'",
+                )
+                .bind(&access.owner_id)
+                .bind(&ids)
+                .fetch_all(&self.pool)
+                .await?;
+                let visible: BTreeSet<String> = rows
+                    .into_iter()
+                    .filter(|(_, config)| {
+                        access.workspace_permission(&access.owner_id, config).is_ok()
+                    })
+                    .map(|(workspace, _)| workspace)
+                    .collect();
+                owners.retain(|owner| {
+                    owner.workspace_id.as_ref().is_none_or(|id| visible.contains(id))
+                });
+            }
+        }
+        Ok(owners)
     }
 
     /// Events waiting for this member's chats, oldest first.

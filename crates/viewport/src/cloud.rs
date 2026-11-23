@@ -263,7 +263,7 @@ impl WorkspaceView {
         self.settings = true;
         self.billing.tab = crate::cloud_settings::Tab::Setup;
         self.cloud.sync.open = false;
-        self.select_settings_section(crate::settings_view::Section::Cloud, cx);
+        self.select_settings_section(crate::settings_view::Section::CloudAgents, cx);
         if let (Some(account), Some(target)) =
             (self.cloud.account.clone(), self.cloud.target.clone())
         {
@@ -1674,6 +1674,12 @@ impl WorkspaceView {
             }
             view.cloud.guest = true;
             view.cloud.cached = true;
+            view.chat_view_only = self
+                .cloud
+                .target
+                .as_ref()
+                .and_then(crate::chat_sharing::row_sharing)
+                .and_then(|sharing| sharing.view_only_note);
             view.cloud.local_navigation = navigation;
             view.cloud.guest_status = status.clone();
             view.cloud.guest_workspace = self
@@ -1755,7 +1761,7 @@ impl WorkspaceView {
             if !view.draft_journal_ready && view.device_id.is_some() {
                 let _ = view
                     .requests
-                    .unbounded_send(json!({"ui":"loadDrafts","deviceId":view.device_id}));
+                    .unbounded_send(json!({"ui":"loadDrafts","deviceId":view.device_id,"profileScope":view.runtime_profile_id}));
             }
 
             view.status = if pending.is_some() {
@@ -2161,6 +2167,7 @@ impl WorkspaceView {
                         .child(icon("git-branch").size(px(14.)))
                         .child(label(SharedString::from(branch)))
                         .child(div().flex_1())
+                        .child(self.chat_sharing.clone())
                         .child(self.cloud_details_button(window, cx)),
                 )
             })
@@ -2173,6 +2180,10 @@ impl WorkspaceView {
                         .absolute()
                         .top(px(4.))
                         .right(px(44.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(self.chat_sharing.clone())
                         .child(self.cloud_details_button(window, cx)),
                 )
             })

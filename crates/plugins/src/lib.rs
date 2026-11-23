@@ -199,7 +199,11 @@ impl PluginClient {
             }];
             for org in organizations
                 .into_iter()
-                .filter(|org| matches!(org.role.as_str(), "admin" | "member"))
+                // Every role with content access; billing-only members use no plugins.
+                .filter(|org| {
+                    zuse_protocol::workspace_account::WorkspaceRole::parse(&org.role)
+                        .is_some_and(|role| role.can_run())
+                })
             {
                 let id = format!("organization:{}", org.id);
                 scoped_route("/v1/plugins", Some(&id), &self.subject)?;

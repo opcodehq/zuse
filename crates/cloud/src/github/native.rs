@@ -18,6 +18,7 @@ pub(crate) const GITHUB_WEBHOOK_BODY_LIMIT: usize = 25 * 1024 * 1024;
 
 mod browser;
 mod confirmation;
+pub(crate) mod cutover;
 mod enrollment;
 mod fork_push;
 mod installations;
@@ -139,7 +140,7 @@ fn can_manage(access: &Access) -> bool {
     access
         .membership
         .as_ref()
-        .is_none_or(|member| member.role.slug == "admin")
+        .is_none_or(|member| matches!(member.role.slug.as_str(), "owner" | "admin"))
 }
 impl NativeGithub {
     /// Empty rollout is a no-op; credentials are not read until explicitly enabled.

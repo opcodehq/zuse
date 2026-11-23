@@ -10,6 +10,7 @@ mod bridge_tasks;
 #[cfg(test)]
 mod bridge_tests;
 mod cloud_orchestration;
+pub(crate) mod chat_sharing;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
@@ -18,6 +19,12 @@ mod provider_connections;
 mod recreations;
 mod refusal_log;
 mod task_commands;
+pub(crate) mod workspace_administration;
+mod workspace_automations;
+mod workspace_defaults;
+pub(crate) mod workspace_members;
+pub(crate) mod workspace_model_controls;
+mod workspace_models;
 use crate::{
     access::{self, Access, AccessKind},
     archive,
@@ -58,10 +65,23 @@ impl AppState {
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
         let access = self.setup_access(headers, kind).await?;
+        if matches!(kind, AccessKind::Content) {
+            if let (access::Scope::Organization { organization_id }, Some(member)) =
+                (&access.scope, &access.membership)
+            {
+                workspace_members::require_workspace_seat(
+                    &self.store.pool,
+                    organization_id,
+                    &member.id,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await?;
+            }
+        }
         // Native configured servers apply the same departure/enrollment gate to
         // fresh history and settings as to execution. Keep read-only bridge
         // fixtures/deployments compatible until that authority is configured.
-        if access.membership.is_some() && !matches!(kind, AccessKind::Billing) {
+        if access.membership.is_some() && matches!(kind, AccessKind::Content) {
             if let Some(runtime) = self
                 .runtime
                 .as_ref()
@@ -77,14 +97,29 @@ impl AppState {
         headers: &HeaderMap,
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
-        access::authorize(
+        let mut organizations = self.organization_ids.as_ref().clone();
+        if self.organizations_enabled {
+            if let Some(org) = headers
+                .get("x-zuse-workspace")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.strip_prefix("organization:"))
+            {
+                if !organizations.iter().any(|id| id == org)
+                    && self.store.registered_workspace_organization(org).await?
+                {
+                    organizations.push(org.to_owned());
+                }
+            }
+        }
+        let access = access::authorize(
             self.identity.as_ref(),
             headers,
             kind,
             self.organizations_enabled,
-            &self.organization_ids,
+            &organizations,
         )
-        .await
+        .await?;
+        Ok(access)
     }
 }
 
@@ -195,6 +230,8 @@ mod gateway_listener_tests {
 }
 
 pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
+    workspace_automations::spawn(state.clone());
+
     let github_webhook_gate = body_deadline::webhook_gate();
     let origins = Arc::new(origins);
     let gateway_origins = origins.clone();
@@ -290,6 +327,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route(
             "/v1/cloud/workspaces/{workspace}/chats/{chat}/computer-results",
             get(bridge_tasks::results),
+        )
+        .route(
+            "/v1/cloud/workspaces/{workspace}/chats/{chat}/computer-owners",
+            get(bridge_tasks::owners),
         )
         .route(
             "/v1/cloud/bridge/computers",
@@ -429,6 +470,13 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(worker_effect_scope),
         )
         .merge(github_organizations::routes())
+        .merge(workspace_members::routes())
+        .merge(chat_sharing::routes())
+        .merge(workspace_administration::routes())
+        .merge(workspace_models::routes())
+        .merge(workspace_model_controls::routes())
+        .merge(workspace_automations::routes())
+        .merge(workspace_defaults::routes())
         .route("/v1/cloud/github", get(github_catalog))
         .route("/v1/cloud/github/install", post(github_install))
         .route("/v1/cloud/github/connect", get(github_connect))
@@ -534,6 +582,12 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route(
             "/v1/cloud/billing/cap",
             post(billing_cap).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/v1/cloud/billing/member-limits",
+            get(member_limits_get)
+                .post(member_limits_post)
+                .layer(DefaultBodyLimit::max(131_072)),
         )
         .route("/v1/cloud/workspaces", get(workspaces))
         .route("/v1/cloud/workspaces/{id}", get(workspace))
@@ -1129,29 +1183,18 @@ async fn context(
     }
     let mut connection_metadata = Vec::new();
     let connections = if state.store.connections.is_some() {
-        let mut connections = state.store.agent_connections(&access.owner_id).await?;
+        let connections = available_agent_connections(&state, &access).await?;
         for connection in &connections {
             let mut value = serde_json::to_value(connection)
                 .map_err(|_| ApiError::unavailable("agent_connection_metadata_invalid"))?;
-            value["connectionScope"] = json!(if access.membership.is_some() {
+            value["connectionScope"] = json!(if connection.owner_scope
+                == Some(zuse_protocol::cloud_connections::ConnectionScope::Workspace)
+            {
                 "organization"
             } else {
                 "personal"
             });
             connection_metadata.push(value);
-        }
-        if access.membership.is_some() && access.owner_id != access.actor.account_id {
-            let personal = state
-                .store
-                .agent_connections(&access.actor.account_id)
-                .await?;
-            for connection in &personal {
-                let mut value = serde_json::to_value(connection)
-                    .map_err(|_| ApiError::unavailable("agent_connection_metadata_invalid"))?;
-                value["connectionScope"] = json!("personal");
-                connection_metadata.push(value);
-            }
-            connections.extend(personal);
         }
         Some(connections)
     } else {
@@ -1214,45 +1257,146 @@ async fn context(
     ))
 }
 
+async fn available_agent_connections(
+    state: &AppState,
+    access: &Access,
+) -> Result<Vec<zuse_protocol::cloud_connections::AgentConnection>, ApiError> {
+    // Personal subscriptions and keys are the default; workspace fallback only
+    // exposes API keys. Existing explicitly pinned legacy connections remain valid.
+    let mut connections = state
+        .store
+        .agent_connections(&access.actor.account_id)
+        .await?;
+    for connection in &mut connections {
+        connection.owner_scope = Some(zuse_protocol::cloud_connections::ConnectionScope::Personal);
+    }
+    if access.owner_id != access.actor.account_id {
+        connections.extend(
+            state
+                .store
+                .agent_connections(&access.owner_id)
+                .await?
+                .into_iter()
+                .filter(|connection| {
+                    connection.method == zuse_protocol::cloud_connections::ConnectionMethod::ApiKey
+                })
+                .map(|mut connection| {
+                    connection.owner_scope =
+                        Some(zuse_protocol::cloud_connections::ConnectionScope::Workspace);
+                    connection
+                }),
+        );
+    }
+    Ok(connections)
+}
+
 async fn agent_connections(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
+    let connections = available_agent_connections(&state, &access).await?;
     Ok(Json(
-        json!({"connections":state.store.agent_connections(&access.owner_id).await?,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true}),
+        json!({"connections":connections,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true}),
     ))
 }
+// IDs are globally unique; caller-supplied scope never selects an owner.
+async fn agent_connection_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+    operation: bool,
+) -> Result<String, ApiError> {
+    let access = state.access(headers, AccessKind::Content).await?;
+    let sql = if operation {
+        "SELECT owner_id FROM cloud_auth_operations WHERE operation_id=$1 AND owner_id IN($2,$3)"
+    } else {
+        "SELECT owner_id FROM cloud_agent_connections WHERE connection_id=$1 AND owner_id IN($2,$3)"
+    };
+    let owner: Option<String> = sqlx::query_scalar(sql)
+        .bind(id)
+        .bind(&access.actor.account_id)
+        .bind(&access.owner_id)
+        .fetch_optional(&state.store.pool)
+        .await?;
+    // An unknown or foreign sign-in operation is indistinguishable from a missing one.
+    let owner = owner.ok_or_else(|| {
+        if operation {
+            ApiError::not_found("agent_login_not_found")
+        } else {
+            ApiError::forbidden("agent_connection_not_owned")
+        }
+    })?;
+    if owner != access.actor.account_id {
+        state.access(headers, AccessKind::Administration).await?;
+    }
+    Ok(owner)
+}
+
 async fn configure_agent_connection(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<zuse_protocol::cloud_connections::ConfigureConnection>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_connections::AgentConnection>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_agent_connection"))?;
+    use zuse_protocol::cloud_connections::{ConnectionMethod, ConnectionScope};
+    let scope = request
+        .connection_scope
+        .unwrap_or(if request.method == ConnectionMethod::ApiKey {
+            ConnectionScope::Workspace
+        } else {
+            ConnectionScope::Personal
+        });
+    if scope == ConnectionScope::Workspace && request.method != ConnectionMethod::ApiKey {
+        return Err(ApiError::bad_request(
+            "workspace_subscriptions_must_be_personal",
+        ));
+    }
+    let access = state
+        .access(
+            &headers,
+            if scope == ConnectionScope::Personal {
+                AccessKind::Content
+            } else {
+                AccessKind::Administration
+            },
+        )
+        .await?;
+    let owner = if scope == ConnectionScope::Personal {
+        &access.actor.account_id
+    } else {
+        &access.owner_id
+    };
     let control = state
         .store
         .connections
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
-    Ok(Json(
-        control
-            .configure(
-                &access.owner_id,
-                &access.actor.account_id,
-                request,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let mut connection = control
+        .configure(
+            owner,
+            &access.actor.account_id,
+            request,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    connection.owner_scope = Some(scope);
+    Ok(Json(connection))
 }
 async fn start_agent_login(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<zuse_protocol::cloud_connections::StartConnectionLogin>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_device_login"))?;
+    if request.connection_scope
+        == Some(zuse_protocol::cloud_connections::ConnectionScope::Workspace)
+    {
+        return Err(ApiError::bad_request(
+            "workspace_subscriptions_must_be_personal",
+        ));
+    }
+    let access = state.access(&headers, AccessKind::Content).await?;
     let control = state
         .store
         .connections
@@ -1261,7 +1405,7 @@ async fn start_agent_login(
     Ok(Json(
         control
             .start_login(
-                &access.owner_id,
+                &access.actor.account_id,
                 &access.actor.account_id,
                 request,
                 chrono::Utc::now().timestamp_millis(),
@@ -1274,7 +1418,7 @@ async fn agent_login_operation(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let owner = agent_connection_owner(&state, &headers, &id, true).await?;
     let control = state
         .store
         .connections
@@ -1282,7 +1426,7 @@ async fn agent_login_operation(
         .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
     Ok(Json(
         control
-            .operation(&access.owner_id, &id, chrono::Utc::now().timestamp_millis())
+            .operation(&owner, &id, chrono::Utc::now().timestamp_millis())
             .await?,
     ))
 }
@@ -1291,7 +1435,7 @@ async fn cancel_agent_login(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let owner = agent_connection_owner(&state, &headers, &id, true).await?;
     let control = state
         .store
         .connections
@@ -1299,7 +1443,7 @@ async fn cancel_agent_login(
         .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
     Ok(Json(
         control
-            .cancel(&access.owner_id, &id, chrono::Utc::now().timestamp_millis())
+            .cancel(&owner, &id, chrono::Utc::now().timestamp_millis())
             .await?,
     ))
 }
@@ -1308,14 +1452,14 @@ async fn disconnect_agent(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let owner = agent_connection_owner(&state, &headers, &id, false).await?;
     let control = state
         .store
         .connections
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
     control
-        .disconnect(&access.owner_id, &id, chrono::Utc::now().timestamp_millis())
+        .disconnect(&owner, &id, chrono::Utc::now().timestamp_millis())
         .await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -1350,14 +1494,16 @@ async fn machine(
     headers: HeaderMap,
 ) -> Result<Json<zuse_protocol::cloud_computers::MachineVersion>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(state.store.machine(&access.owner_id).await?))
+    Ok(Json(state.store.machine_for(&access).await?))
 }
 async fn save_machine(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<zuse_protocol::cloud_computers::SaveMachine>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_computers::MachineVersion>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    // The shared recipe needs an environment editor (owner, admin or
+    // developer); personal skills and instructions any chat-capable member.
+    let access = state.access(&headers, AccessKind::Content).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_machine_recipe"))?;
     Ok(Json(
         state
@@ -1370,7 +1516,7 @@ async fn rebuild_machine(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<zuse_protocol::cloud_computers::MachineVersion>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let access = state.access(&headers, AccessKind::Environment).await?;
     Ok(Json(
         state
             .store
@@ -1384,12 +1530,16 @@ async fn project_environment(
     Path(id): Path<String>,
 ) -> Result<Json<zuse_protocol::cloud_computers::EnvironmentVersion>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        state
-            .store
-            .project_environment(&access.owner_id, &id)
-            .await?,
-    ))
+    let mut version = state
+        .store
+        .project_environment(&access.owner_id, &id)
+        .await?;
+    version.can_edit = access.can_edit_environment();
+    version.history = state
+        .store
+        .project_environment_history(&access.owner_id, &id)
+        .await?;
+    Ok(Json(version))
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1523,7 +1673,7 @@ async fn save_project_environment(
     Path(id): Path<String>,
     body: Result<Json<zuse_protocol::cloud_computers::SaveEnvironment>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_computers::EnvironmentVersion>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let access = state.access(&headers, AccessKind::Environment).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_environment_recipe"))?;
     Ok(Json(
         state
@@ -1742,6 +1892,12 @@ async fn workspace(
     let access = state.access(&headers, AccessKind::Content).await?;
     let workspace = state.store.workspace(&access, &id).await?;
     let mut public = workspace.public();
+    if let Some(sharing) = chat_sharing::row_sharing(&access, &workspace.row["request_config"]) {
+        let mut rows = [sharing];
+        chat_sharing::name_creators(state.store.workspace_directory.as_deref(), &mut rows).await;
+        let [(sharing, _)] = rows;
+        public["sharing"] = sharing;
+    }
     let can_edit = access
         .workspace_permission(&access.owner_id, &workspace.row["request_config"])?
         == crate::access::Permission::Edit;
@@ -1973,6 +2129,37 @@ async fn command_data_key(
         .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
     Ok(Json(runtime.command_data_key(&id, &access).await?))
 }
+/// Names the member behind each workspace command so the computer can record
+/// who sent a message. Display only; the authenticated `actor` is unchanged.
+async fn attach_command_authors(
+    state: &AppState,
+    page: &mut zuse_protocol::cloud_commands::LeasePage,
+) {
+    let Some(directory) = state.store.workspace_directory.as_deref() else {
+        return;
+    };
+    let users: Vec<String> = page
+        .leases
+        .iter()
+        .filter_map(|lease| lease.command.actor.as_ref()?["subject"].as_str())
+        .map(str::to_owned)
+        .collect();
+    if users.is_empty() {
+        return;
+    }
+    let profiles = chat_sharing::cached_profiles(directory, users).await;
+    for lease in &mut page.leases {
+        let subject = lease
+            .command
+            .actor
+            .as_ref()
+            .and_then(|actor| actor["subject"].as_str());
+        if let Some(profile) = subject.and_then(|subject| profiles.get(subject)) {
+            lease.command.author = Some(profile.author());
+        }
+    }
+}
+
 async fn command_lease(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1994,7 +2181,7 @@ async fn command_lease(
     let mut events = runtime.mailbox_changes.subscribe();
     let mut authorized: Option<zuse_protocol::cloud_commands::LeasePage> = None;
     loop {
-        let page = match runtime
+        let mut page = match runtime
             .command_lease(
                 &id,
                 credential,
@@ -2013,6 +2200,7 @@ async fn command_lease(
                 _ => return Err(error),
             },
         };
+        attach_command_authors(&state, &mut page).await;
         if !page.leases.is_empty()
             || page.fence_required
             || request
@@ -2446,7 +2634,7 @@ async fn delete_account(
         Err(error) => return Err(error),
     };
     deletions
-        .request(&account, chrono::Utc::now().timestamp_millis())
+        .request(&state, &account, chrono::Utc::now().timestamp_millis())
         .await?;
     state.identity.refuse(&account);
     Ok(accepted())
@@ -2530,6 +2718,40 @@ async fn billing_cap(
             .store
             .billing_set_cap(
                 &access.owner_id,
+                body,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+
+/// Per-member monthly machine-minute limits. Reading and changing them both
+/// need billing access: owners, admins and billing members.
+async fn member_limits_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<zuse_protocol::cloud_billing::MemberLimits>, ApiError> {
+    let access = state.access(&headers, AccessKind::Billing).await?;
+    Ok(Json(
+        state
+            .store
+            .member_limits(&access.owner_id, chrono::Utc::now().timestamp_millis())
+            .await?,
+    ))
+}
+async fn member_limits_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<zuse_protocol::cloud_billing::MemberLimitsUpdate>, JsonRejection>,
+) -> Result<Json<zuse_protocol::cloud_billing::MemberLimits>, ApiError> {
+    let access = state.access(&headers, AccessKind::Billing).await?;
+    let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_member_limits"))?;
+    Ok(Json(
+        state
+            .store
+            .set_member_limits(
+                &access.owner_id,
+                &access.actor.account_id,
                 body,
                 chrono::Utc::now().timestamp_millis(),
             )
@@ -2741,16 +2963,7 @@ async fn prepaid_checkout(
         json!({"checkoutUrl":state.store.prepaid_checkout_with_key(&access.owner_id,body.amount_cents,chrono::Utc::now().timestamp_millis(),body.idempotency_key.as_deref()).await?}),
     ))
 }
-#[derive(Deserialize)]
-struct PrepaidReturn {
-    funding: Option<String>,
-}
-async fn prepaid_complete(Query(query): Query<PrepaidReturn>) -> Response {
-    let funding = if query.funding.as_deref() == Some("shared-credits") {
-        "These credits fund cloud compute and models billed by Zuse from one balance. Your own agent subscriptions are billed separately."
-    } else {
-        "Credits apply automatically to future Zuse invoices, including subscriptions."
-    };
+async fn prepaid_complete() -> Response {
     browser_page_response(zuse_browser_page::receipt(&zuse_browser_page::Receipt {
         payment: zuse_browser_page::Payment::Pending,
         status: "Thanks for your purchase",
@@ -2758,7 +2971,7 @@ async fn prepaid_complete(Query(query): Query<PrepaidReturn>) -> Response {
         amount: None,
         reference: None,
         message: "Your balance updates once payment is confirmed. Return to Zuse and refresh Cloud to see your credits.",
-        hint: funding,
+        hint: "Credits apply automatically to future Zuse invoices, including subscriptions.",
     }))
 }
 
@@ -3191,10 +3404,14 @@ async fn github_browser_access(
             .strip_prefix("organization:")
             .ok_or_else(|| ApiError::forbidden("github_browser_scope_mismatch"))?;
         if !state.organizations_enabled
-            || !state
+            || (!state
                 .organization_ids
                 .iter()
                 .any(|id| id == organization_id)
+                && !state
+                    .store
+                    .registered_workspace_organization(organization_id)
+                    .await?)
         {
             return Err(ApiError::forbidden("organization_workspaces_disabled"));
         }
@@ -3205,7 +3422,8 @@ async fn github_browser_access(
         if member.status != "active"
             || member.user_id != actor.account_id
             || member.organization_id != organization_id
-            || !matches!(member.role.slug.as_str(), "admin" | "member")
+            || !zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
+                .is_some_and(|role| role.can_run())
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
@@ -3477,7 +3695,9 @@ async fn save_workload_secret(
     Path(project): Path<String>,
     body: Result<Json<crate::runtime::workload_secrets::SaveWorkloadSecret>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    // Shared secrets need an environment editor, personal ones only a
+    // chat-capable member; checked by the vault.
+    let access = state.access(&headers, AccessKind::Content).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_workload_secret"))?;
     let runtime = state
         .runtime
@@ -3505,7 +3725,7 @@ async fn revoke_workload_secret(
     Path((project, secret)): Path<(String, String)>,
     Query(revision): Query<SecretRevision>,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let access = state.access(&headers, AccessKind::Content).await?;
     let runtime = state
         .runtime
         .as_ref()

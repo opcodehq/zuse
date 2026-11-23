@@ -1,9 +1,9 @@
 //! Public Slack settings and attribution. Installation credentials are server-owned.
 use serde::{Deserialize, Serialize};
 
-/// Where a user-role message came from when no person typed it into this chat.
-/// The message's text parts keep exactly what the agent received; `text` is
-/// the short version the transcript shows.
+/// Where a user-role message came from when no person typed it into this chat
+/// (Slack, a Zapper turn) or which workspace member typed it. Set by the
+/// server, engine or cloud computer, never by the client sending it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "_tag", rename_all = "lowercase")]
 pub enum MessageSource {
@@ -40,17 +40,33 @@ pub enum MessageSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<String>,
     },
+    /// A workspace member who sent the message in a shared cloud chat.
+    #[serde(rename_all = "camelCase")]
+    Member {
+        /// Account id of the sender.
+        subject: String,
+        membership_id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        email: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_url: Option<String>,
+    },
 }
 impl MessageSource {
     /// A coordinator turn that only carries what the owner typed.
     pub fn is_typed(&self) -> bool {
         matches!(self, Self::Zapper { typed: true, .. })
     }
-    pub fn text(&self) -> &str {
+    /// Text to show instead of the stored prompt. Slack prompts carry thread
+    /// context and Zapper turns their brief; a member's message is shown as
+    /// typed, so it has none.
+    pub fn text(&self) -> Option<&str> {
         match self {
             Self::Slack { text, .. } | Self::Zapper { text, .. } | Self::GitHub { text, .. } => {
-                text
+                Some(text)
             }
+            Self::Member { .. } => None,
         }
     }
     /// The header shown above the short text.
@@ -67,6 +83,7 @@ impl MessageSource {
                 (None, Some(channel)) => format!("From #{channel} · Slack"),
                 _ => "From Slack".into(),
             },
+            Self::Member { name, .. } => format!("From {name}"),
         }
     }
     /// Who sent it, for a "Sent by …" header: "Ada in #eng · Slack", or "Slack".
@@ -90,6 +107,7 @@ impl MessageSource {
                 (None, Some(channel)) => format!("#{channel} · Slack"),
                 _ => "Slack".into(),
             },
+            Self::Member { name, .. } => name.clone(),
         }
     }
     /// The same attribution header Zapper messages use, so every message sent
@@ -98,12 +116,30 @@ impl MessageSource {
         if let Self::Zapper { sender, .. } = self {
             return sender.clone();
         }
+        let person = match self {
+            Self::Member {
+                subject,
+                email,
+                image_url,
+                ..
+            } => Some(crate::presentation::zapper_message::SenderPerson {
+                subject: subject.clone(),
+                email: email.clone(),
+                image_url: image_url.clone(),
+            }),
+            _ => None,
+        };
         crate::presentation::zapper_message::ZapperSender {
-            zapper_id: if self.is_github() { "github" } else { "slack" }.into(),
+            zapper_id: match self {
+                Self::Member { membership_id, .. } => format!("member:{membership_id}"),
+                Self::GitHub { .. } => "github".into(),
+                _ => "slack".into(),
+            },
             chat_id: String::new(),
             name: self.sender_name(),
             avatar: None,
             activity: false,
+            person,
         }
     }
     pub fn is_slack(&self) -> bool {
@@ -288,4 +324,27 @@ pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool 
             }) && choices.iter().any(|choice| choice["id"] == "personal")
                 && choices.iter().any(|choice| choice["id"] == expected)
         })
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn slack_optional_names_have_a_plain_fallback() {
+        let source: MessageSource =
+            serde_json::from_value(serde_json::json!({"_tag":"slack","text":"Fix it"})).unwrap();
+        assert_eq!(source.label(), "From Slack");
+        assert_eq!(source.text(), Some("Fix it"));
+        let member: MessageSource = serde_json::from_value(serde_json::json!({"_tag":"member","subject":"user-b","membershipId":"m-b","name":"Bruno Silva","imageUrl":"https://img.example/b.png"})).unwrap();
+        assert_eq!(member.text(), None);
+        assert!(!member.is_slack());
+        let sender = member.sender();
+        assert_eq!(sender.name, "Bruno Silva");
+        assert_eq!(sender.person.unwrap().subject, "user-b");
+        assert_eq!(
+            serde_json::to_value(source).unwrap(),
+            serde_json::json!({"_tag":"slack","text":"Fix it"})
+        );
+    }
 }

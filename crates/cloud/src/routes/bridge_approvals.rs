@@ -16,19 +16,149 @@ pub(super) struct Choice {
     decision: Decision,
 }
 
-pub(super) async fn personal_owner(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<String, ApiError> {
-    let access = state.access(headers, AccessKind::Content).await?;
-    if !matches!(access.scope, access::Scope::Personal) {
-        return Err(ApiError::forbidden("bridge_personal_account_required"));
+/// Who a bridge call acts for: `person` (the signed-in user, or the sender
+/// of the message the agent is answering) and `account`, the chat's account
+/// (the person themself for a personal chat, `organization:<id>` for a
+/// workspace chat). Computers, grants and requests always belong to the
+/// person; `account` scopes them to the chat. `name` is the person's display
+/// name in a workspace chat, shown to teammates.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Who<'a> {
+    pub person: &'a str,
+    pub account: &'a str,
+    pub name: Option<&'a str>,
+}
+/// A personal chat: the person's own account.
+impl<'a> From<&'a str> for Who<'a> {
+    fn from(person: &'a str) -> Self {
+        Self {
+            person,
+            account: person,
+            name: None,
+        }
     }
-    Ok(access.actor.account_id)
 }
 
-/// The owner's computer exists and is in a usable state.
-const OPEN_WORKSPACE: &str = "EXISTS (SELECT FROM api_cloud_workspaces w WHERE w.workspace_id=$2 AND w.account_id=$1
+/// [`Who`], owned.
+#[derive(Clone, Debug)]
+pub(super) struct Member {
+    pub person: String,
+    pub account: String,
+    pub name: Option<String>,
+}
+impl Member {
+    pub fn who(&self) -> Who<'_> {
+        Who {
+            person: &self.person,
+            account: &self.account,
+            name: self.name.as_deref(),
+        }
+    }
+}
+
+/// The signed-in person, from personal or workspace scope. Computers and
+/// their "always" grants are theirs in every scope; `owner_id` is the
+/// account whose chats a grant listed or revoked here covers.
+pub(super) async fn person(state: &AppState, headers: &HeaderMap) -> Result<Access, ApiError> {
+    state.access(headers, AccessKind::Membership).await
+}
+
+/// The signed-in person in chat `workspace`: their own personal chat, or a
+/// workspace chat they can currently use (Edit when `edit`). Checked on
+/// every call, so losing access to the chat applies at once.
+pub(super) async fn chat_member(
+    state: &AppState,
+    headers: &HeaderMap,
+    workspace: &str,
+    edit: bool,
+) -> Result<Member, ApiError> {
+    let access = person(state, headers).await?;
+    let person = access.actor.account_id.clone();
+    let control = runtime(state)?;
+    let row: Option<(String, Value)> = sqlx::query_as(
+        "SELECT account_id, request_config FROM api_cloud_workspaces WHERE workspace_id=$1",
+    )
+    .bind(workspace)
+    .fetch_optional(&control.shared_pool())
+    .await?;
+    let Some((account, config)) = row else {
+        return Err(ApiError::not_found("bridge_chat_unavailable"));
+    };
+    if account == person {
+        return Ok(Member {
+            person: account.clone(),
+            account,
+            name: None,
+        });
+    }
+    if !account.starts_with("organization:") {
+        return Err(ApiError::not_found("bridge_chat_unavailable"));
+    }
+    // A call made in another workspace's scope never reaches this one.
+    if matches!(access.scope, access::Scope::Organization { .. }) && access.owner_id != account {
+        return Err(ApiError::forbidden("workspace_access_denied"));
+    }
+    // The current membership, whichever scope the call came from (a
+    // computer's connector always calls from the personal one).
+    let member = if access.owner_id == account {
+        access
+    } else {
+        control.scope_actor(&account, &person).await?
+    };
+    access::require_bridge(&member, &account, &config, edit)?;
+    let name = display_name(state, &person).await;
+    Ok(Member {
+        person,
+        account,
+        name,
+    })
+}
+
+/// The person's display name for teammates (never an email); `None` when
+/// the directory can't say.
+pub(super) async fn display_name(state: &AppState, person: &str) -> Option<String> {
+    let directory = state.store.workspace_directory.as_deref()?;
+    super::chat_sharing::cached_profiles(directory, [person.to_owned()])
+        .await
+        .remove(person)
+        .map(|profile| profile.name().to_owned())
+}
+
+/// A member left workspace `account` (removed, or now billing only): their
+/// computers stop serving its chats. Their requests there are removed (an
+/// unstarted one never runs; a running one stops at its next check), along
+/// with their default computers, chat grants and the workspace's "always"
+/// grants. Their computers and personal grants stay theirs.
+pub(crate) async fn member_departed(
+    conn: &mut sqlx::PgConnection,
+    account: &str,
+    person: &str,
+) -> Result<(), ApiError> {
+    let installed: bool =
+        sqlx::query_scalar("SELECT to_regclass('api_bridge_attachments') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await?;
+    if !installed || !account.starts_with("organization:") {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM api_bridge_attachments a USING api_cloud_workspaces w
+         WHERE w.workspace_id=a.workspace_id AND w.account_id=$1 AND a.owner_id=$2",
+    )
+    .bind(account)
+    .bind(person)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM api_bridge_always_grants WHERE account_id=$1 AND owner_id=$2")
+        .bind(account)
+        .bind(person)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The chat ($2, $3) is open and belongs to account $4.
+const OPEN_WORKSPACE: &str = "EXISTS (SELECT FROM api_cloud_workspaces w WHERE w.workspace_id=$2 AND w.account_id=$4
     AND w.desired_state IN ('ready','paused') AND w.state NOT IN ('archived','archiving','deleting','deleted'))";
 
 pub(super) async fn pending(
@@ -36,19 +166,27 @@ pub(super) async fn pending(
     headers: HeaderMap,
     Path((workspace, chat)): Path<(String, String)>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, false).await?;
     Ok(Json(
-        pending_for(&runtime(&state)?.shared_pool(), &owner, &workspace, &chat).await?,
+        pending_for(
+            &runtime(&state)?.shared_pool(),
+            member.who(),
+            &workspace,
+            &chat,
+        )
+        .await?,
     ))
 }
 
-/// Requests waiting for the owner's decision, oldest first.
-pub(super) async fn pending_for(
+/// Requests waiting for the person's decision, oldest first. Only their
+/// own: in a shared chat each member approves commands for their computers.
+pub(super) async fn pending_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    let who = who.into();
     Ok(sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object('id',r.request_id,'deviceId',r.enrollment_id,
             'computerName',r.computer_name,'osUser',r.os_user,'shell',r.shell,'cwd',r.cwd,
@@ -59,9 +197,10 @@ pub(super) async fn pending_for(
            AND NOT b.claimed AND b.result IS NULL AND {OPEN_WORKSPACE}
          ORDER BY r.created_at, r.request_id"
     ))
-    .bind(owner)
+    .bind(who.person)
     .bind(workspace)
     .bind(chat)
+    .bind(who.account)
     .fetch_all(pool)
     .await?)
 }
@@ -72,11 +211,11 @@ pub(super) async fn decide(
     Path((workspace, chat, request)): Path<(String, String, uuid::Uuid)>,
     Json(choice): Json<Choice>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, true).await?;
     let control = runtime(&state)?;
     decide_for(
         &control.shared_pool(),
-        &owner,
+        member.who(),
         &workspace,
         &chat,
         request,
@@ -88,17 +227,19 @@ pub(super) async fn decide(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Record the owner's decision once. "This session" and "always" also grant
-/// later requests from this chat, or from any of the owner's chats, on the
-/// same enrolled computer.
-pub(super) async fn decide_for(
+/// Record the person's decision once, for a request on their own computer.
+/// "This session" and "always" also grant their later requests from this
+/// chat, or from any chat of the same account (their personal chats, or
+/// this workspace's), on the same enrolled computer.
+pub(super) async fn decide_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     request: uuid::Uuid,
     decision: Decision,
 ) -> Result<(), ApiError> {
+    let who = who.into();
     let text = match decision {
         Decision::Once => "once",
         Decision::Session => "session",
@@ -108,16 +249,17 @@ pub(super) async fn decide_for(
     let mut tx = pool.begin().await?;
     let device: String = sqlx::query_scalar(&format!(
         "UPDATE api_bridge_requests r SET decision=$5
-         WHERE r.owner_id=$1 AND r.workspace_id=$2 AND r.chat_id=$3 AND r.request_id=$4::text::uuid
+         WHERE r.owner_id=$1 AND r.workspace_id=$2 AND r.chat_id=$3 AND r.request_id=$6::text::uuid
            AND {OPEN_WORKSPACE} AND r.decision IS NULL
            AND EXISTS (SELECT FROM api_bridge_runs b WHERE b.request_id=r.request_id AND NOT b.claimed AND b.result IS NULL)
          RETURNING r.enrollment_id"
     ))
-    .bind(owner)
+    .bind(who.person)
     .bind(workspace)
     .bind(chat)
-    .bind(request.to_string())
+    .bind(who.account)
     .bind(text)
+    .bind(request.to_string())
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::conflict("bridge_request_unavailable"))?;
@@ -127,7 +269,7 @@ pub(super) async fn decide_for(
                 "INSERT INTO api_bridge_session_grants(owner_id,workspace_id,chat_id,enrollment_id)
                  VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
             )
-            .bind(owner)
+            .bind(who.person)
             .bind(workspace)
             .bind(chat)
             .bind(device)
@@ -136,10 +278,12 @@ pub(super) async fn decide_for(
         }
         Decision::Always => {
             sqlx::query(
-                "INSERT INTO api_bridge_always_grants(owner_id,enrollment_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                "INSERT INTO api_bridge_always_grants(owner_id,enrollment_id,account_id) VALUES ($1,$2,$3)
+                 ON CONFLICT DO NOTHING",
             )
-            .bind(owner)
+            .bind(who.person)
             .bind(device)
+            .bind(who.account)
             .execute(&mut *tx)
             .await?;
         }
@@ -154,11 +298,11 @@ pub(super) async fn detach(
     headers: HeaderMap,
     Path((workspace, chat, enrollment)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, false).await?;
     sqlx::query(
         "DELETE FROM api_bridge_attachments WHERE owner_id=$1 AND workspace_id=$2 AND chat_id=$3 AND enrollment_id=$4",
     )
-    .bind(owner)
+    .bind(&member.person)
     .bind(workspace)
     .bind(chat)
     .bind(enrollment)
@@ -167,39 +311,53 @@ pub(super) async fn detach(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Revoke "always" for this computer in the caller's current account: their
+/// personal chats from personal scope, that workspace's chats from its scope.
 pub(super) async fn revoke_always(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(enrollment): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let access = person(&state, &headers).await?;
     let control = runtime(&state)?;
-    revoke_always_for(&control.shared_pool(), &owner, &enrollment).await?;
+    let who = Who {
+        person: &access.actor.account_id,
+        account: &access.owner_id,
+        name: None,
+    };
+    revoke_always_for(&control.shared_pool(), who, &enrollment).await?;
     control.bridge_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// End an "always" grant. Requests it approved that haven't started go back
-/// to waiting for a decision; running ones stop at their next check.
-pub(super) async fn revoke_always_for(
+/// End an "always" grant in one account. Requests it approved there that
+/// haven't started go back to waiting for a decision; running ones stop at
+/// their next check.
+pub(super) async fn revoke_always_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     enrollment: &str,
 ) -> Result<(), ApiError> {
+    let who = who.into();
     let mut tx = pool.begin().await?;
-    super::bridge_tasks::grant_lock(&mut tx, owner, enrollment).await?;
-    sqlx::query("DELETE FROM api_bridge_always_grants WHERE owner_id=$1 AND enrollment_id=$2")
-        .bind(owner)
-        .bind(enrollment)
-        .execute(&mut *tx)
-        .await?;
+    super::bridge_tasks::grant_lock(&mut tx, who.person, enrollment).await?;
+    sqlx::query(
+        "DELETE FROM api_bridge_always_grants WHERE owner_id=$1 AND enrollment_id=$2 AND account_id=$3",
+    )
+    .bind(who.person)
+    .bind(enrollment)
+    .bind(who.account)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE api_bridge_requests r SET decision=NULL
          WHERE r.owner_id=$1 AND r.enrollment_id=$2 AND r.decision='always'
+           AND EXISTS (SELECT FROM api_cloud_workspaces w WHERE w.workspace_id=r.workspace_id AND w.account_id=$3)
            AND EXISTS (SELECT FROM api_bridge_runs b WHERE b.request_id=r.request_id AND NOT b.claimed AND b.result IS NULL)",
     )
-    .bind(owner)
+    .bind(who.person)
     .bind(enrollment)
+    .bind(who.account)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

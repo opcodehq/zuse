@@ -39,6 +39,7 @@ impl RpcService for CaptureRpc {
         self.calls.lock().unwrap().push(method.into());
         match method {
             methods::ENGINE_INFO => RpcReply::value(&zuse_protocol::EngineInfo {
+                profile_id: None,
                 device_id: "local".into(),
                 workspace_scope: zuse_protocol::WorkspaceScope::Development,
                 cursor_sdk_version: None,

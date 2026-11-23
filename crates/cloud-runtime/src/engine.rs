@@ -138,7 +138,7 @@ impl crate::mailbox::Executor for EngineExecutor {
         };
         self.core
             .chat_runtime
-            .admit(&payload.session_id, entry, None)
+            .admit(&payload.session_id, entry, payload.author.as_ref())
             .await?;
         Ok(())
     }

@@ -100,7 +100,7 @@ impl RepositoryPanel {
         self.secrets
             .rows
             .iter()
-            .find(|row| row["name"] == name && row["revoked"] != true)
+            .find(|row| row["name"] == name && row["revoked"] != true && self.secrets.in_scope(row))
             .and_then(|row| row["revision"].as_i64())
             .unwrap_or(0)
     }
@@ -190,6 +190,10 @@ impl RepositoryPanel {
         };
         match overlay {
             Overlay::Add { secret, .. } => {
+                // Personal values are always secrets; plain variables are
+                // part of the shared setup.
+                let secret = secret || self.secrets.personal;
+                let scope = self.secrets.scope();
                 let parsed = self.pending_variables(cx);
                 if parsed.rows.is_empty() {
                     self.secrets.error = Some("Add at least one NAME=value line.".into());
@@ -208,7 +212,7 @@ impl RepositoryPanel {
                         self.call(
                             "secret-save",
                             methods::CLOUD_PROJECT_SECRET_SAVE,
-                            json!({"projectId":project,"name":name,"value":value,"expectedRevision":revision}),
+                            json!({"projectId":project,"name":name,"value":value,"expectedRevision":revision,"scope":scope}),
                             cx,
                         );
                     } else if !self.environment.set_variable(&name, Some(value)) {
@@ -246,7 +250,7 @@ impl RepositoryPanel {
                     self.call(
                         "secret-save",
                         methods::CLOUD_PROJECT_SECRET_SAVE,
-                        json!({"projectId":project,"name":name,"value":value,"expectedRevision":revision}),
+                        json!({"projectId":project,"name":name,"value":value,"expectedRevision":revision,"scope":self.secrets.scope()}),
                         cx,
                     );
                 }
@@ -329,10 +333,13 @@ impl RepositoryPanel {
             .values()
             .any(|pending| pending.kind.starts_with("secret-"));
         let managed = self.environment.repository_managed();
-        let manage = self.can_manage();
+        let personal = self.secrets.personal;
+        // Shared secrets: owners, admins and developers. Personal: yourself.
+        let manage = personal || self.secrets.can_edit_shared;
+        let edit_variables = self.environment.editable();
         let mut body = column();
         let mut count = 0;
-        if let Some(vars) = self.environment.variables() {
+        if let Some(vars) = self.environment.variables().filter(|_| !personal) {
             for (name, value) in vars {
                 let reveal = name.clone();
                 let edit = name.clone();
@@ -359,7 +366,7 @@ impl RepositoryPanel {
                             cx.notify();
                         })),
                     )
-                    .when(manage && !managed, |v| {
+                    .when(edit_variables && !managed, |v| {
                         v.child(
                             cs::icon_button(
                                 SharedString::from(format!("edit-variable-{name}")),
@@ -418,7 +425,7 @@ impl RepositoryPanel {
             ) else {
                 continue;
             };
-            if item["revoked"] == true {
+            if item["revoked"] == true || !self.secrets.in_scope(item) {
                 continue;
             }
             let used = self.environment.secret_selected(id);
@@ -472,7 +479,9 @@ impl RepositoryPanel {
                 true,
                 format!(
                     "Encrypted · version {revision}{}",
-                    if used {
+                    if personal {
+                        " · only in chats you start"
+                    } else if used {
                         " · available to setup commands"
                     } else {
                         ""
@@ -484,9 +493,11 @@ impl RepositoryPanel {
             count += 1;
         }
         if count == 0 {
-            body = body.child(form::empty(
-                "None yet. Paste a .env to add tokens and settings your setup and agent need.",
-            ));
+            body = body.child(form::empty(if personal {
+                "No personal secrets yet."
+            } else {
+                "None yet. Paste a .env to add tokens and settings."
+            }));
         }
         if let Some(notice) = &self.secrets.notice {
             body = body.child(
@@ -506,9 +517,19 @@ impl RepositoryPanel {
                 );
             }
         }
-        let header_actions = manage.then(|| {
+        let scope = self.secrets.personal_available.then(|| {
+            super::super::connections::segmented(
+                "secret-scope",
+                &[(false, "Shared"), (true, "Personal")],
+                personal,
+                true,
+                cx,
+                |this, personal, cx| this.select_secret_tab(personal, cx),
+            )
+        });
+        let add = manage.then(|| {
             row()
-                .gap(px(8.))
+                .gap(px(6.))
                 .child(
                     cs::icon_label_button(
                         "open-env-paste",
@@ -549,11 +570,24 @@ impl RepositoryPanel {
                         )
                     })),
                 )
+        });
+        let header_actions = (scope.is_some() || add.is_some()).then(|| {
+            row()
+                .items_center()
+                .gap(px(8.))
+                .when_some(scope, |v, scope| v.child(scope))
+                .when_some(add, |v, add| v.child(add))
                 .into_any_element()
         });
         let section = form::section(
             "Variables",
-            "Given to this repository's setup commands, services and agent. Secrets are encrypted and can't be read back.",
+            if personal {
+                "Personal: only chats you start receive these, and they win over shared secrets with the same name. Encrypted; agents never see the values."
+            } else if self.secrets.personal_available {
+                "Shared: every member's chats in this repository get these. Secrets are encrypted and can't be read back."
+            } else {
+                "Given to this repository's setup commands, services and agent. Secrets are encrypted and can't be read back."
+            },
             header_actions,
             body,
         );

@@ -160,28 +160,26 @@ Events run without waiting for the worker:
 
 - A verified payment notification (subscription change, top-up, payment) for
   an embedded billing account is projected in the API process right after it
-  commits: engine work, subscription and period projection, compute debits
-  and the hold. Engine retries and expiries caused in the API process
+  commits: engine work and subscription and period projection. Engine retries and expiries caused in the API process
   (automatic top-ups, model reservations) run there at their due time. Each
   account gets at most one such task. A restarted API process only loses
   latency: the worker's next pass does the same work.
-- Model request reserve, increase, settle and release recompute the hold in
-  the same request.
-- Each settlement pass is followed at once by compute debits and a hold
-  recompute.
+- Each settlement pass recomputes the period's usage hold and the settled
+  member's monthly limit hold (migration 0070) in the same transaction.
 
 **Why caps stay exact.** Spending only changes on events: a closed day's
 provider usage is settled, a storage interval is settled, a payment
 notification is projected, a model request changes state, an engine retry
 runs, or a reservation or grant expires. Legacy overage accounts are checked
 at admission against the settled ledger and unexpired reservations, so nothing
-there depends on elapsed time. For shared-credit accounts each of those events
-recomputes `api_cloud_billing_periods.shared_credit_hold`. Expiries are known
-in advance and scheduled exactly. Unchanged holds are not rewritten. When a
-hold turns on, the trigger from optional migration `0047_billing_wakeups.sql`
-(installed with the embedded billing migrations by `apply-brokeboy`) sends
-`NOTIFY idle_sleep`, so the runtime worker pauses that account's computers
-right away. Its idle scan remains the fallback.
+there depends on elapsed time. Machine-minute periods recompute
+`api_cloud_billing_periods.usage_hold` and `api_cloud_member_usage.held`
+whenever usage settles or the cap or member limits change. Unchanged holds are
+not rewritten. When a hold turns on, the triggers from migrations
+`0054_machine_minute_plans.sql` and `0073_member_minute_limits.sql` send
+`NOTIFY idle_sleep`, so the runtime worker pauses the held computers right
+away: every computer of the account for a plan hold, only that member's for a
+member limit. Its idle scan remains the fallback.
 
 **What a projected-deadline cap would need.** Workspace cost is known only
 once provider usage for a closed day is settled, so a running machine's spend

@@ -371,6 +371,53 @@ pub struct EnvironmentVersion {
     pub source: EnvironmentSource,
     pub recipe: EnvironmentRecipe,
     pub created_at: i64,
+    /// Whether the caller may change it: owners, admins and developers in a
+    /// workspace; always in a personal account.
+    #[serde(default = "machine_editable")]
+    pub can_edit: bool,
+    /// Earlier saves, newest first, with their recipes so any can be saved
+    /// again as a new version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<EnvironmentHistoryEntry>,
+}
+
+/// One saved version of a repository's environment.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentHistoryEntry {
+    pub revision: i64,
+    pub created_at: i64,
+    pub source: EnvironmentSource,
+    pub recipe: EnvironmentRecipe,
+}
+
+impl EnvironmentRecipe {
+    /// "Install · 2 services · 3 variables", or "Empty".
+    pub fn summary(&self) -> String {
+        let mut parts = vec![];
+        if self.scripts.initialize.is_some() {
+            parts.push("Install".to_owned());
+        }
+        if self.scripts.refresh.is_some() {
+            parts.push("Refresh".to_owned());
+        }
+        let count = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        };
+        parts.extend(count(self.startup.len(), "service", "services"));
+        parts.extend(count(
+            self.environment.len() + self.secret_bindings.len(),
+            "variable",
+            "variables",
+        ));
+        if parts.is_empty() {
+            "Empty".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -604,6 +651,142 @@ pub struct MachineVersion {
     /// waiting, running or has failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_good_image: Option<MachineImageBuild>,
+    /// Whether the caller may change the shared recipe. In a workspace only
+    /// owners, admins and developers may; personal accounts always may.
+    #[serde(default = "machine_editable")]
+    pub can_edit: bool,
+    /// Earlier saves, newest first. Any of them can be restored as a new
+    /// version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<MachineHistoryEntry>,
+    /// The caller's own skills and instructions in a workspace. They are
+    /// added to the chats this person starts, at start, and are never built
+    /// into the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<PersonalMachine>,
+}
+
+fn machine_editable() -> bool {
+    true
+}
+
+/// One saved version of the shared machine recipe.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineHistoryEntry {
+    pub revision: i64,
+    pub created_at: i64,
+    /// Saved by the person reading the history.
+    #[serde(default)]
+    pub by_you: bool,
+    /// Set when this version restored an earlier one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_from: Option<i64>,
+    /// Short description of what the version holds, e.g.
+    /// "Setup script · 2 skills · Instructions".
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// A workspace member's own skills and instructions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalMachine {
+    pub revision: i64,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub skills: Vec<MachineSkill>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+impl MachineRecipe {
+    /// "Setup script · 2 skills · Instructions · 1 file", or "Empty".
+    pub fn summary(&self) -> String {
+        let mut parts = vec![];
+        if !self.setup_script.trim().is_empty() {
+            parts.push("Setup script".to_owned());
+        }
+        match self.skills.len() {
+            0 => {}
+            1 => parts.push("1 skill".into()),
+            n => parts.push(format!("{n} skills")),
+        }
+        if !self.instructions.trim().is_empty() {
+            parts.push("Instructions".into());
+        }
+        match self.files.len() {
+            0 => {}
+            1 => parts.push("1 file".into()),
+            n => parts.push(format!("{n} files")),
+        }
+        if parts.is_empty() {
+            "Empty".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+    /// A member's personal part: instructions and skills only. Setup
+    /// scripts and home files belong to the shared recipe.
+    pub fn validate_personal(&self) -> Result<(), &'static str> {
+        if !self.setup_script.trim().is_empty() || !self.files.is_empty() {
+            return Err("personal_machine_recipe_invalid");
+        }
+        self.validate()
+    }
+}
+
+/// Personal settings win over the workspace's: a personal skill replaces a
+/// workspace skill with the same name, and personal instructions follow the
+/// workspace's under a heading that says they take precedence. The
+/// repository's own `AGENTS.md` stays above both because it lives in the
+/// checkout, and built-in agent defaults stay below.
+pub fn merge_personal_delivery(
+    workspace: Option<MachineDelivery>,
+    personal: &PersonalMachine,
+) -> Option<MachineDelivery> {
+    if personal.instructions.trim().is_empty() && personal.skills.is_empty() {
+        return workspace;
+    }
+    let mut merged = workspace.unwrap_or(MachineDelivery {
+        revision: 0,
+        instructions: String::new(),
+        skills: vec![],
+        files: vec![],
+    });
+    let personal_instructions = personal.instructions.trim();
+    if !personal_instructions.is_empty() {
+        merged.instructions = if merged.instructions.trim().is_empty() {
+            personal_instructions.to_owned()
+        } else {
+            format!(
+                "{}\n\n# Personal instructions\n\nThese come from the person who started this chat. Where they differ from the workspace instructions above, follow these.\n\n{personal_instructions}\n",
+                merged.instructions.trim_end()
+            )
+        };
+    }
+    for skill in &personal.skills {
+        merged.skills.retain(|s| s.name != skill.name);
+        merged.skills.push(skill.clone());
+    }
+    Some(merged)
+}
+
+/// Which settings a machine save changes.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MachineScope {
+    /// The shared recipe: the account's, or the workspace's.
+    #[default]
+    Workspace,
+    /// The caller's own skills and instructions in a workspace.
+    Personal,
+}
+impl MachineScope {
+    fn is_workspace(&self) -> bool {
+        *self == Self::Workspace
+    }
 }
 
 /// One user image build as the owner sees it.
@@ -655,11 +838,17 @@ pub struct MachineImageRepository {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveMachine {
     pub expected_revision: i64,
     pub recipe: MachineRecipe,
+    #[serde(default, skip_serializing_if = "MachineScope::is_workspace")]
+    pub scope: MachineScope,
+    /// Restore this earlier shared revision as a new revision. `recipe` is
+    /// ignored; the stored recipe of that revision is saved again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_revision: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -708,6 +897,74 @@ mod tests {
 #[cfg(test)]
 mod machine_recipe_tests {
     use super::*;
+    #[test]
+    fn personal_skills_and_instructions_win_over_the_workspace() {
+        let skill = |name: &str, content: &str| MachineSkill {
+            name: name.into(),
+            content: content.into(),
+        };
+        let workspace = MachineDelivery {
+            revision: 3,
+            instructions: "Use pnpm.".into(),
+            skills: vec![skill("review", "workspace"), skill("deploy", "workspace")],
+            files: vec![MachineFile {
+                path: ".gitconfig".into(),
+                content: "[user]".into(),
+            }],
+        };
+        let personal = PersonalMachine {
+            revision: 1,
+            instructions: "Answer briefly.".into(),
+            skills: vec![skill("review", "mine")],
+            created_at: 0,
+        };
+        let merged = merge_personal_delivery(Some(workspace.clone()), &personal).unwrap();
+        assert_eq!(merged.revision, 3);
+        assert!(merged.instructions.starts_with("Use pnpm."));
+        assert!(merged.instructions.contains("# Personal instructions"));
+        assert!(merged.instructions.trim_end().ends_with("Answer briefly."));
+        assert_eq!(merged.skills.len(), 2);
+        assert_eq!(
+            merged.skills.iter().find(|s| s.name == "review").unwrap().content,
+            "mine"
+        );
+        assert_eq!(merged.files, workspace.files);
+        // Nothing personal leaves the workspace delivery untouched.
+        assert_eq!(
+            merge_personal_delivery(Some(workspace.clone()), &PersonalMachine::default()),
+            Some(workspace)
+        );
+        // Personal settings alone are still delivered.
+        let alone = merge_personal_delivery(None, &personal).unwrap();
+        assert_eq!(alone.instructions, "Answer briefly.");
+        assert_eq!(alone.validate(), Ok(()));
+    }
+    #[test]
+    fn personal_recipes_hold_only_skills_and_instructions() {
+        let mut recipe = MachineRecipe {
+            instructions: "Mine".into(),
+            ..Default::default()
+        };
+        assert_eq!(recipe.validate_personal(), Ok(()));
+        recipe.setup_script = "apt-get install jq".into();
+        assert_eq!(
+            recipe.validate_personal(),
+            Err("personal_machine_recipe_invalid")
+        );
+        assert_eq!(recipe.summary(), "Setup script · Instructions");
+        assert_eq!(MachineRecipe::default().summary(), "Empty");
+    }
+    #[test]
+    fn older_save_requests_still_parse() {
+        let save: SaveMachine =
+            serde_json::from_value(serde_json::json!({"expectedRevision":1,"recipe":{}})).unwrap();
+        assert_eq!(save.scope, MachineScope::Workspace);
+        assert_eq!(save.restore_revision, None);
+        assert_eq!(
+            serde_json::to_value(&save).unwrap(),
+            serde_json::json!({"expectedRevision":1,"recipe":MachineRecipe::default()})
+        );
+    }
 
     #[test]
     fn machine_recipe_rejects_credential_paths_and_bad_names() {

@@ -55,10 +55,14 @@ impl Directory for FakeDirectory {
         actor: &str,
         previous: Option<&str>,
     ) -> Result<Member, ApiError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let generation = self.calls.fetch_add(1, Ordering::SeqCst);
         let mut member = member(actor);
+        member.id = format!("membership-{actor}-{generation}");
         if let Some(id) = previous {
-            member.id = id.into();
+            self.members
+                .lock()
+                .unwrap()
+                .retain(|member| member.id != id);
         }
         let mut members = self.members.lock().unwrap();
         members.retain(|m| m.user_id != actor);
@@ -68,16 +72,11 @@ impl Directory for FakeDirectory {
         }
         Ok(member)
     }
-    async fn deactivate(&self, id: &str) -> Result<(), ApiError> {
-        for member in self
-            .members
+    async fn remove(&self, id: &str) -> Result<(), ApiError> {
+        self.members
             .lock()
             .unwrap()
-            .iter_mut()
-            .filter(|m| m.id == id)
-        {
-            member.status = "inactive".into();
-        }
+            .retain(|member| member.id != id);
         Ok(())
     }
 }
@@ -177,7 +176,12 @@ async fn durable_join_seats_invitations_races_and_uncertain_workos_recovery() {
     );
     assert!(!joining.join("lost", 43, "team", 9, now + 1).await.unwrap());
     let e:Value=sqlx::query_scalar("SELECT data FROM api_github_enrollments WHERE organization_id='team' AND account_id='lost'").fetch_one(&pool).await.unwrap();
-    assert_eq!(e["memberId"], "membership-lost");
+    assert!(
+        e["memberId"]
+            .as_str()
+            .unwrap()
+            .starts_with("membership-lost-")
+    );
     assert_eq!(e["reservedUntil"], 0);
     assert_eq!(directory.calls.load(Ordering::SeqCst), 2);
     let identity = VerifiedIdentity {
@@ -265,7 +269,7 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
     assert!(joining.join("returning", 44, "team", 9, now).await.unwrap());
     let members = directory.members.lock().unwrap().clone();
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].id, "original-membership");
+    assert_ne!(members[0].id, "original-membership");
     assert_eq!(
         joining
             .block(&access("ordinary", "member"), "returning")
@@ -274,10 +278,19 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
             .code,
         "organization_admin_required"
     );
+    let first_incarnation = members[0].id.clone();
     joining
         .block(&access("administrator", "admin"), "returning")
         .await
         .unwrap();
+    assert!(
+        !directory
+            .members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.id == first_incarnation)
+    );
     assert_eq!(
         joining
             .join("returning", 44, "team", 9, now)
@@ -291,6 +304,18 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
         .await
         .unwrap();
     assert!(joining.join("returning", 44, "team", 9, now).await.unwrap());
+    let rejoined = directory
+        .members
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.user_id == "returning")
+        .unwrap()
+        .clone();
+    assert_ne!(
+        rejoined.id, first_incarnation,
+        "reinviting the same user never restores the previous private-chat binding"
+    );
     let mut directory_member = member("directory-user");
     directory_member.status = "inactive".into();
     directory_member.directory_managed = true;
@@ -306,20 +331,13 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
     let mut tx = pool.begin().await.unwrap();
     Joining::save(&mut tx, &directory_enrollment).await.unwrap();
     tx.commit().await.unwrap();
-    joining
-        .join("directory-user", 45, "team", 9, now)
-        .await
-        .unwrap();
-    assert_ne!(
-        directory
-            .members
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|m| m.user_id == "directory-user")
-            .unwrap()
-            .status,
-        "inactive"
+    assert_eq!(
+        joining
+            .join("directory-user", 45, "team", 9, now)
+            .await
+            .unwrap_err()
+            .code,
+        "organization_access_denied"
     );
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))

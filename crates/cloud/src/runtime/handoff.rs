@@ -241,9 +241,13 @@ impl RuntimeControl {
         let row = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
+        if row["request_config"]["sharingPolicy"] != early["request_config"]["sharingPolicy"] {
+            return Err(ApiError::conflict("workspace_sharing_changed"));
+        }
         let existing: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE owner_id=$1 AND idempotency_digest=$2").bind(&access.owner_id).bind(&digest).fetch_optional(&mut *tx).await?;
         if let Some(existing) = existing {
-            if existing["workspace_id"] != id
+            if existing["actor_id"] != access.actor.account_id
+                || existing["workspace_id"] != id
                 || existing["session_id"] != request.session_id.as_str()
                 || existing["destination_device_id"] != request.destination_device_id.as_str()
             {
@@ -347,10 +351,11 @@ impl RuntimeControl {
         }
         self.handoff_schema().await?;
         let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE handoff_id=$1 AND owner_id=$2",
+            "SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE handoff_id=$1 AND owner_id=$2 AND actor_id=$3",
         )
         .bind(handoff)
         .bind(&access.owner_id)
+        .bind(&access.actor.account_id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found(wire::NOT_FOUND))?;

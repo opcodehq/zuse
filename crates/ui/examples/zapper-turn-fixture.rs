@@ -70,6 +70,7 @@ fn main() -> anyhow::Result<()> {
         name: "zappers stuff".into(),
         avatar: None,
         activity: false,
+        person: None,
     };
     let source = |text: &str| {
         json!({"id": "source", "kind": "messageSource",

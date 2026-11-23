@@ -70,6 +70,7 @@ async fn native_paired_reconnect_uses_fresh_encryption_without_replaying_a_write
     let target = zuse_remote::PairedTarget::new(&format!("http://{address}"), invitation).unwrap();
     let service = Arc::new(Service {
         info: RwLock::new(EngineInfo {
+            profile_id: None,
             device_id: "paired-host".into(),
             workspace_scope: WorkspaceScope::Local,
             cursor_sdk_version: None,

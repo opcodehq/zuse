@@ -9,6 +9,15 @@ pub struct WorkosDirectory {
     origin: Url,
 }
 impl WorkosDirectory {
+    #[cfg(test)]
+    pub(crate) fn fixture(origin: Url) -> Self {
+        assert_eq!(origin.host_str(), Some("127.0.0.1"));
+        Self {
+            http: reqwest::Client::new(),
+            key: Zeroizing::new("fixture".into()),
+            origin,
+        }
+    }
     pub fn from_config(config: &crate::config::Config) -> Result<Self, ApiError> {
         let key = config
             .workos_api_key
@@ -25,7 +34,7 @@ impl WorkosDirectory {
             origin: Url::parse("https://api.workos.com/").unwrap(),
         })
     }
-    async fn request(
+    pub(crate) async fn request(
         &self,
         method: Method,
         url: Url,
@@ -70,7 +79,7 @@ impl WorkosDirectory {
         serde_json::from_slice(&bytes)
             .map_err(|_| ApiError::unavailable("organizations_invalid_response"))
     }
-    fn endpoint(&self, segments: &[&str]) -> Url {
+    pub(crate) fn endpoint(&self, segments: &[&str]) -> Url {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .expect("constant hierarchical origin")
@@ -78,10 +87,18 @@ impl WorkosDirectory {
             .extend(segments);
         url
     }
-    async fn list<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn list<T: serde::de::DeserializeOwned>(
         &self,
         resource: &str,
         org: &str,
+    ) -> Result<Vec<T>, ApiError> {
+        self.list_filtered(resource, "organization_id", org).await
+    }
+    pub(crate) async fn list_filtered<T: serde::de::DeserializeOwned>(
+        &self,
+        resource: &str,
+        filter: &str,
+        id: &str,
     ) -> Result<Vec<T>, ApiError> {
         let mut after = None::<String>;
         let mut seen = BTreeSet::new();
@@ -90,8 +107,7 @@ impl WorkosDirectory {
             let mut url = self.endpoint(&["user_management", resource]);
             {
                 let mut q = url.query_pairs_mut();
-                q.append_pair("organization_id", org)
-                    .append_pair("limit", "100");
+                q.append_pair(filter, id).append_pair("limit", "100");
                 if let Some(cursor) = &after {
                     q.append_pair("after", cursor);
                 }
@@ -142,40 +158,33 @@ impl Directory for WorkosDirectory {
         actor: &str,
         previous: Option<&str>,
     ) -> Result<Member, ApiError> {
-        let (method, url, body) = if let Some(id) = previous {
-            (
-                Method::PUT,
-                self.endpoint(&[
-                    "user_management",
-                    "organization_memberships",
-                    id,
-                    "reactivate",
-                ]),
-                json!({}),
-            )
-        } else {
-            (
+        if let Some(id) = previous {
+            self.remove(id).await?;
+        }
+        serde_json::from_value(
+            self.request(
                 Method::POST,
                 self.endpoint(&["user_management", "organization_memberships"]),
-                json!({"organization_id":org,"user_id":actor,"role_slug":"member"}),
+                Some(json!({"organization_id":org,"user_id":actor,"role_slug":"member"})),
             )
-        };
-        serde_json::from_value(self.request(method, url, Some(body)).await?)
-            .map_err(|_| ApiError::unavailable("organizations_invalid_response"))
-    }
-    async fn deactivate(&self, id: &str) -> Result<(), ApiError> {
-        self.request(
-            Method::PUT,
-            self.endpoint(&[
-                "user_management",
-                "organization_memberships",
-                id,
-                "deactivate",
-            ]),
-            Some(json!({})),
+            .await?,
         )
-        .await?;
-        Ok(())
+        .map_err(|_| ApiError::unavailable("organizations_invalid_response"))
+    }
+
+    async fn remove(&self, id: &str) -> Result<(), ApiError> {
+        match self
+            .request(
+                Method::DELETE,
+                self.endpoint(&["user_management", "organization_memberships", id]),
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -227,6 +236,41 @@ mod tests {
             "reactivate",
         ]);
         assert!(url.path().contains("id%2F..%2Fbad"));
+        server.abort();
+    }
+    #[tokio::test]
+    async fn removal_uses_delete_with_empty_204_and_reinvite_allocates_new_membership() {
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            routing::{delete, post},
+        };
+        use std::sync::{Arc, Mutex};
+        let active = Arc::new(Mutex::new(Some("membership-old".to_owned())));
+        let app = Router::new().route("/user_management/organization_memberships/{id}", delete(|State(active):State<Arc<Mutex<Option<String>>>>,Path(id):Path<String>| async move {
+            let mut current=active.lock().unwrap();
+            if current.as_deref()==Some(id.as_str()) { *current=None; axum::http::StatusCode::NO_CONTENT }
+            else { axum::http::StatusCode::NOT_FOUND }
+        })).route("/user_management/organization_memberships",post(|State(active):State<Arc<Mutex<Option<String>>>>,Json(body):Json<Value>| async move {
+            assert_eq!(body["user_id"],"same-user");
+            assert!(active.lock().unwrap().is_none(),"old authority must be deleted before re-admission");
+            *active.lock().unwrap()=Some("membership-new".into());
+            Json(json!({"id":"membership-new","user_id":"same-user","organization_id":"team","status":"active","role":{"slug":"member"}}))
+        })).with_state(active.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let directory = WorkosDirectory::fixture(
+            Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        directory.remove("membership-old").await.unwrap();
+        directory.remove("membership-old").await.unwrap(); // lost-ack retry's 404
+        let new = directory
+            .admit("team", "same-user", Some("membership-old"))
+            .await
+            .unwrap();
+        assert_eq!(new.user_id, "same-user");
+        assert_ne!(new.id, "membership-old");
+        assert_eq!(new.id, "membership-new");
         server.abort();
     }
 }

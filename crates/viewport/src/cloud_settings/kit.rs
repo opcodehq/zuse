@@ -302,6 +302,109 @@ pub fn menu_item(
         .child(label)
 }
 
+/// A hairline between groups of a [`menu_surface`].
+pub fn menu_separator() -> Div {
+    div().h(px(1.)).mx(px(-4.)).my(px(4.)).bg(s::card_border())
+}
+
+/// The trigger of a select: the current value and a chevron. It opens a
+/// [`menu_surface`] of [`select_option`]s; the caller sets the width.
+pub fn select_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    open: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::ComboBox)
+        .aria_label(label.clone())
+        .aria_expanded(open)
+        .tab_index(0)
+        .flex_none()
+        .h(px(s::CONTROL_HEIGHT))
+        .pl(px(10.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if open {
+            palette::rgb(MUTED)
+        } else {
+            palette::rgb(BORDER)
+        })
+        .bg(if open { s::frame_bg() } else { s::card_bg() })
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(palette::rgb(TEXT))
+        .hover(|v| v.bg(s::frame_bg()))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            icon("alt-arrow-down")
+                .size(px(12.))
+                .text_color(palette::rgb(MUTED)),
+        )
+}
+
+/// One choice of a select's menu: a title, an optional one-line
+/// description, and a check on the current value.
+pub fn select_option(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    let title = title.into();
+    let description = description.into();
+    div()
+        .id(id)
+        .role(Role::MenuItemRadio)
+        .aria_label(title.clone())
+        .aria_selected(selected)
+        .tab_index(0)
+        .min_h(px(28.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .cursor_pointer()
+        .hover(|v| v.bg(s::frame_bg()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette::rgb(TEXT))
+                        .child(title),
+                )
+                .when(!description.is_empty(), |v| {
+                    v.child(s::description_text(description))
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |v| {
+                    v.child(icon("check").size(px(13.)).text_color(accent()))
+                }),
+        )
+}
+
 /// A titled Cloud section: the shared settings double card
 /// ([`s::section`]), the same frame, header and inner card every local
 /// settings page uses. The description is help text behind an info glyph

@@ -792,6 +792,7 @@ impl RuntimeControl {
             payload: payload.clone(),
             based_on,
             expires_at: None,
+            author: None,
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,
@@ -861,6 +862,7 @@ impl RuntimeControl {
             ciphertext: String::new(),
             dependencies: vec![],
             actor: authorized_actor(access),
+            author: None,
         };
         let (iv, ciphertext) = key
             .encrypt(&envelope, &bytes)

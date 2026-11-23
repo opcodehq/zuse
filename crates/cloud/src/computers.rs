@@ -132,6 +132,7 @@ impl ComputerControl {
         request: SaveEnvironment,
         now: i64,
     ) -> Result<EnvironmentVersion, ApiError> {
+        access.require_environment_editor()?;
         let actor=access.membership.as_ref().map(|m|serde_json::json!({"subject":access.actor.account_id,"membershipId":m.id,"organizationId":m.organization_id,"role":m.role.slug}));
         self.save_environment_as(
             &access.owner_id,
@@ -210,6 +211,8 @@ impl ComputerControl {
             source: EnvironmentSource::Project,
             recipe: request.recipe,
             created_at: now,
+            can_edit: true,
+            history: vec![],
         })
     }
 }
@@ -374,6 +377,8 @@ impl Store {
                 source: EnvironmentSource::Project,
                 recipe: EnvironmentRecipe::default(),
                 created_at: 0,
+                can_edit: true,
+                history: vec![],
             }),
             Some((revision, source, recipe, created_at)) => Ok(EnvironmentVersion {
                 project_id: project.into(),
@@ -386,8 +391,41 @@ impl Store {
                 recipe: serde_json::from_value(recipe)
                     .map_err(|_| ApiError::unavailable("environment_record_invalid"))?,
                 created_at,
+                can_edit: true,
+                history: vec![],
             }),
         }
+    }
+    /// Saved versions of a repository's environment, newest first.
+    pub async fn project_environment_history(
+        &self,
+        owner: &str,
+        project: &str,
+    ) -> Result<Vec<zuse_protocol::cloud_computers::EnvironmentHistoryEntry>, ApiError> {
+        const LIMIT: i64 = 30;
+        let rows: Vec<(i64, String, Value, i64)> = sqlx::query_as(
+            "SELECT revision,source,recipe,created_at FROM cloud_environment_versions WHERE owner_id=$1 AND project_id=$2 ORDER BY revision DESC LIMIT $3",
+        )
+        .bind(owner)
+        .bind(project)
+        .bind(LIMIT)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(revision, source, recipe, created_at)| {
+                Some(zuse_protocol::cloud_computers::EnvironmentHistoryEntry {
+                    revision,
+                    created_at,
+                    source: match source.as_str() {
+                        "project" => EnvironmentSource::Project,
+                        "repository" => EnvironmentSource::Repository,
+                        _ => return None,
+                    },
+                    recipe: serde_json::from_value(recipe).ok()?,
+                })
+            })
+            .collect())
     }
     pub async fn save_project_environment_scoped(
         &self,

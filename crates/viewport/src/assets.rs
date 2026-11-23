@@ -89,7 +89,17 @@ assets!(
     "info-circle",
     "more-horizontal",
     "restart",
-    "return"
+    "return",
+    "users-group-rounded",
+    "dither-branch",
+    "dither-cloud",
+    "dither-key",
+    "dither-lock",
+    "dither-monitor",
+    "dither-plug",
+    "dither-send",
+    "dither-sliders",
+    "dither-term"
 );
 
 pub(super) fn icon(name: &str) -> Svg {

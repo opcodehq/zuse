@@ -21,6 +21,7 @@ use zuse_protocol::{
 };
 #[cfg(feature = "engine")]
 mod brokers;
+mod local_proxy;
 #[cfg(feature = "engine")]
 pub use brokers::ProviderBrokers;
 
@@ -48,6 +49,7 @@ struct Plaintext {
     access_token: Option<Secret>,
     method: Option<String>,
     credential_kind: Option<String>,
+    proxy_base_url: Option<String>,
     secret: Option<Secret>,
     issued_at: i64,
     expires_at: i64,
@@ -65,6 +67,7 @@ pub struct Credential {
     pub expires_at: i64,
     pub account_id: Option<String>,
     pub plan_type: Option<String>,
+    pub proxy_base_url: Option<String>,
 }
 impl Credential {
     fn copy(&self) -> Self {
@@ -75,6 +78,7 @@ impl Credential {
             expires_at: self.expires_at,
             account_id: self.account_id.clone(),
             plan_type: self.plan_type.clone(),
+            proxy_base_url: self.proxy_base_url.clone(),
         }
     }
 }
@@ -188,7 +192,7 @@ impl GrantRecipient {
         } else {
             let method = value
                 .method
-                .filter(|m| matches!(m.as_str(), "subscription" | "api-key" | "custom"))
+                .filter(|m| matches!(m.as_str(), "subscription" | "api-key" | "custom" | "proxy"))
                 .ok_or_else(|| anyhow::anyhow!("provider_grant_method_unsupported"))?;
             let kind = value
                 .credential_kind
@@ -207,6 +211,7 @@ impl GrantRecipient {
             expires_at: value.expires_at,
             account_id: value.provider_account_id.or(value.chatgpt_account_id),
             plan_type: value.chatgpt_plan_type,
+            proxy_base_url: value.proxy_base_url,
         })
     }
 }
@@ -226,6 +231,8 @@ pub struct ProviderBroker {
     bootstrap: watch::Receiver<CloudRuntimeBootstrap>,
     state: Mutex<State>,
     revision: AtomicU64,
+    weak: std::sync::Weak<Self>,
+    local_proxy: Mutex<Option<local_proxy::Endpoint>>,
 }
 impl ProviderBroker {
     pub fn new(
@@ -234,7 +241,9 @@ impl ProviderBroker {
         authority: Authority,
         bootstrap: watch::Receiver<CloudRuntimeBootstrap>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|weak| Self {
+            weak: weak.clone(),
+            local_proxy: Mutex::new(None),
             #[cfg(feature = "engine")]
             native_memory_sessions: zuse_providers::codex::memory::ManagedMemorySessions::new(),
             #[cfg(feature = "engine")]
@@ -270,6 +279,27 @@ impl ProviderBroker {
         self.secret_filter
             .set(filter)
             .map_err(|_| anyhow::anyhow!("runtime_secret_filter_already_configured"))
+    }
+    pub(crate) async fn child_credential(
+        &self,
+        unauthorized: bool,
+        previous: Option<&str>,
+    ) -> Result<Credential> {
+        let mut credential = self.resolve_credential(unauthorized, previous).await?;
+        if credential.method == "proxy" {
+            let mut proxy = self.local_proxy.lock().await;
+            if proxy.is_none() {
+                *proxy = Some(local_proxy::Endpoint::start(self.weak.clone()).await?);
+            }
+            let endpoint = proxy.as_ref().unwrap();
+            credential.secret = Zeroizing::new(endpoint.secret.to_string());
+            credential.proxy_base_url = Some(endpoint.url.clone());
+            #[cfg(feature = "engine")]
+            if let Some(filter) = self.secret_filter.get() {
+                filter.record(&credential.secret)?;
+            }
+        }
+        Ok(credential)
     }
     pub async fn credential(&self) -> Result<Credential> {
         self.resolve_credential(false, None).await
@@ -359,6 +389,21 @@ impl ProviderBroker {
         let sealed: SealedProviderGrant = serde_json::from_value(response)
             .map_err(|_| anyhow::anyhow!("provider_grant_response_invalid"))?;
         let value = self.recipient.open(self.provider, &id, &sealed, now_ms())?;
+        if value.method == "proxy" {
+            self.authority.model_proxy_url(
+                self.provider,
+                value
+                    .proxy_base_url
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("provider_proxy_url_missing"))?,
+            )?;
+            ensure!(value.kind == "api-key", "provider_proxy_kind_invalid");
+        } else {
+            ensure!(
+                value.proxy_base_url.is_none(),
+                "provider_proxy_url_unexpected"
+            );
+        }
         let latest = self.bootstrap.borrow();
         ensure!(
             latest.runtime_generation == self.recipient.generation
@@ -404,7 +449,7 @@ impl zuse_providers::credentials::CredentialResolver for ProviderBroker {
         zuse_providers::credentials::ChildEnvironment,
         zuse_providers::HarnessError,
     > {
-        let credential = self.credential().await.map_err(|_| {
+        let credential = self.child_credential(false, None).await.map_err(|_| {
             zuse_providers::HarnessError::Protocol(self.provider.reconnecting().into())
         })?;
         if self.provider != CloudAuthProvider::Claude || credential.method == "custom" {
@@ -417,16 +462,36 @@ impl zuse_providers::credentials::CredentialResolver for ProviderBroker {
         } else {
             "ANTHROPIC_API_KEY"
         };
-        Ok(zuse_providers::credentials::ChildEnvironment::new(
-            key,
-            credential.secret,
-        ))
+        let mut environment =
+            zuse_providers::credentials::ChildEnvironment::new(key, credential.secret);
+        if let Some(base) = credential.proxy_base_url {
+            environment = environment.and(
+                "ANTHROPIC_BASE_URL",
+                Zeroizing::new(base.trim_end_matches("/v1").to_owned()),
+            );
+        }
+        Ok(environment)
     }
 }
 
 #[cfg(feature = "engine")]
 #[async_trait::async_trait]
 impl zuse_providers::codex::auth::CredentialResolver for ProviderBroker {
+    async fn environment(
+        &self,
+    ) -> std::result::Result<
+        zuse_providers::credentials::ChildEnvironment,
+        zuse_providers::HarnessError,
+    > {
+        let credential = self.child_credential(false, None).await.map_err(|_| {
+            zuse_providers::HarnessError::Protocol("codex-auth-reconnecting".into())
+        })?;
+        Ok(match credential.proxy_base_url {
+            Some(base) => zuse_providers::credentials::ChildEnvironment::empty()
+                .and("OPENAI_BASE_URL", Zeroizing::new(base)),
+            None => zuse_providers::credentials::ChildEnvironment::empty(),
+        })
+    }
     async fn before_turn(
         &self,
     ) -> std::result::Result<zuse_providers::codex::auth::Credential, zuse_providers::HarnessError>
@@ -448,11 +513,11 @@ impl zuse_providers::codex::auth::CredentialResolver for ProviderBroker {
             return Err(error());
         }
         let credential = self
-            .resolve_credential(unauthorized, previous_account)
+            .child_credential(unauthorized, previous_account)
             .await
             .map_err(|_| error())?;
         match (credential.method.as_str(), credential.kind.as_str()) {
-            ("api-key", "api-key") => Ok(Codex::ApiKey(credential.secret)),
+            ("api-key" | "proxy", "api-key") => Ok(Codex::ApiKey(credential.secret)),
             ("subscription", "oauth-token") => Ok(Codex::ChatGpt {
                 access_token: credential.secret,
                 account_id: credential
@@ -553,6 +618,146 @@ mod tests {
                 .open(CloudAuthProvider::Codex, "request", &sealed, 3_550_000)
                 .is_err()
         );
+    }
+    #[tokio::test]
+    async fn stable_guest_proxy_rotates_upstream_credentials_and_fences_revocation() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let captured = observed.clone();
+        let app = Router::new().route(
+            "/v1/runtime/models/codex/responses",
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<serde_json::Value>| {
+                    let captured = captured.clone();
+                    async move {
+                        captured.lock().await.push((headers, body));
+                        Json(json!({"id":"synthetic-response"}))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace-original","zuseAccountId":"user-original","chatId":"chat","initialSessionId":"session","runtimeCredential":"synthetic-runtime","runtimeGeneration":2,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9999999999999i64,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap();
+        let (updates, receiver) = watch::channel(boot.clone());
+        let broker = ProviderBroker::new(
+            recipient(),
+            CloudAuthProvider::Codex,
+            Authority::new(&origin).unwrap(),
+            receiver,
+        );
+        let credential = |token: &str| Credential {
+            method: "proxy".into(),
+            kind: "api-key".into(),
+            secret: Zeroizing::new(token.into()),
+            expires_at: now_ms() + 3_600_000,
+            account_id: None,
+            plan_type: None,
+            proxy_base_url: Some(format!("{origin}/v1/runtime/models/codex")),
+        };
+        broker.state.lock().await.cached = Some(credential("ticket-first"));
+        let local = broker.child_credential(false, None).await.unwrap();
+        assert_ne!(local.secret.as_str(), "ticket-first");
+        let url = format!("{}/responses", local.proxy_base_url.as_deref().unwrap());
+        let client = reqwest::Client::new();
+        assert_eq!(
+            client
+                .post(&url)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        for ticket in ["ticket-first", "ticket-second"] {
+            broker.state.lock().await.cached = Some(credential(ticket));
+            let next = broker.child_credential(false, None).await.unwrap();
+            assert_eq!(next.secret.as_str(), local.secret.as_str());
+            assert_eq!(next.proxy_base_url, local.proxy_base_url);
+            let response = client
+                .post(&url)
+                .bearer_auth(local.secret.as_str())
+                .header("cookie", "must-not-forward")
+                .header("x-zuse-workspace", "organization:other")
+                .header("openai-beta", "responses=v1")
+                .json(&json!({"model":"test-model"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let seen = observed.lock().await;
+            let (headers, body) = seen.last().unwrap();
+            assert_eq!(headers["authorization"], format!("Bearer {ticket}"));
+            assert!(!headers.contains_key("cookie"));
+            assert!(!headers.contains_key("x-zuse-workspace"));
+            assert_eq!(headers["openai-beta"], "responses=v1");
+            assert_eq!(body["model"], "test-model");
+        }
+        assert_eq!(
+            client
+                .post(format!(
+                    "{}/unknown",
+                    local.proxy_base_url.as_deref().unwrap()
+                ))
+                .bearer_auth(local.secret.as_str())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        // An upstream origin cannot be substituted even in an otherwise valid cached grant.
+        broker
+            .state
+            .lock()
+            .await
+            .cached
+            .as_mut()
+            .unwrap()
+            .proxy_base_url = Some("https://other.invalid/v1/runtime/models/codex".into());
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth(local.secret.as_str())
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        broker.state.lock().await.cached = Some(credential("ticket-second"));
+        let mut changed = boot;
+        changed.runtime_generation += 1;
+        updates.send(changed).unwrap();
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth(local.secret.as_str())
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(observed.lock().await.len(), 2);
+        drop(broker);
+        assert!(
+            client
+                .post(&url)
+                .bearer_auth(local.secret.as_str())
+                .json(&json!({}))
+                .send()
+                .await
+                .is_err()
+        );
+        server.abort();
     }
     #[test]
     fn original_node_grants_decrypt_and_reject_changed_scope_expiry_and_authenticated_metadata() {

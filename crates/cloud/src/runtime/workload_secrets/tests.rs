@@ -57,6 +57,7 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
         name: "PROJECT_REGISTRY_TOKEN".into(),
         value: "private-workload-token".into(),
         expected_revision: revision,
+        scope: SecretScope::Shared,
     };
     let first = control
         .save_workload_secret(&access, "repo", save(0), 10)
@@ -122,6 +123,7 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
             name: name.into(),
             value: "secret".into(),
             expected_revision: 0,
+            scope: SecretScope::Shared,
         };
         assert_eq!(
             control
@@ -254,4 +256,242 @@ fn every_cloud_provider_key_is_a_reserved_workload_secret_name() {
     }
     assert!(!valid_name("PRIZED_API_KEY"));
     assert!(valid_name("PROJECT_REGISTRY_TOKEN"));
+}
+
+fn open_grant(key: &RsaPrivateKey, grant: &Value) -> Value {
+    use aes_gcm::{
+        Aes256Gcm, KeyInit, Nonce,
+        aead::{Aead, Payload},
+    };
+    let parts: Vec<_> = grant["sealedGrant"].as_str().unwrap().split('.').collect();
+    let cek = key
+        .decrypt(rsa::Oaep::new::<Sha256>(), &B64.decode(parts[1]).unwrap())
+        .unwrap();
+    let mut ciphertext = B64.decode(parts[3]).unwrap();
+    ciphertext.extend(B64.decode(parts[4]).unwrap());
+    let iv = B64.decode(parts[2]).unwrap();
+    let plain = Aes256Gcm::new_from_slice(&cek)
+        .unwrap()
+        .decrypt(
+            Nonce::from_slice(&iv),
+            Payload {
+                msg: &ciphertext,
+                aad: parts[0].as_bytes(),
+            },
+        )
+        .unwrap();
+    serde_json::from_slice(&plain).unwrap()
+}
+
+/// Every caller is an active member with ID `membership-<user>`.
+struct Members;
+#[async_trait::async_trait]
+impl crate::auth::Identity for Members {
+    async fn verify(&self, _: &str) -> Result<Principal, ApiError> {
+        unreachable!()
+    }
+    async fn membership(&self, actor: &str, org: &str) -> Result<crate::auth::Membership, ApiError> {
+        Ok(crate::auth::Membership {
+            id: format!("membership-{actor}"),
+            user_id: actor.into(),
+            organization_id: org.into(),
+            status: "active".into(),
+            role: crate::auth::MembershipRole { slug: "member".into() },
+        })
+    }
+}
+
+fn member_access(role: &str, user: &str, membership: &str) -> Access {
+    Access {
+        actor: Principal {
+            account_id: user.into(),
+        },
+        scope: Scope::Organization {
+            organization_id: "team".into(),
+        },
+        owner_id: "organization:team".into(),
+        membership: Some(crate::auth::Membership {
+            id: membership.into(),
+            user_id: user.into(),
+            organization_id: "team".into(),
+            status: "active".into(),
+            role: crate::auth::MembershipRole { slug: role.into() },
+        }),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn personal_secrets_reach_only_their_creators_chats_and_win_over_shared_ones() {
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated database required");
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("127.0.0.1" | "localhost" | "::1")
+    ));
+    let admin = PgPool::connect(&url).await.unwrap();
+    let schema = format!("personal_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let scope = schema.clone();
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .after_connect(move |connection, _| {
+            let scope = scope.clone();
+            Box::pin(async move {
+                sqlx::query(&format!("SET search_path={scope}"))
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE api_cloud_projects(project_id text PRIMARY KEY,account_id text,included boolean); CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,project_id text,request_config jsonb,state text,desired_state text,runtime_credential_hash text); CREATE TABLE zuse_rust_control_owners(resource_kind text,resource_id text,backend text,generation bigint); INSERT INTO api_cloud_projects VALUES('repo','organization:team',true); INSERT INTO zuse_rust_control_owners VALUES('workspace','alice-chat','rust',1),('workspace','bob-chat','rust',1); CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb)").execute(&pool).await.unwrap();
+    for migration in [
+        include_str!("../../../migrations/0019_workload_secrets.sql"),
+        include_str!("../../../migrations/0072_workspace_environment.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    let master = MasterKey::parse(&B64.encode([71; 32])).unwrap();
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[72; 32]);
+    let signer=TicketSigner::from_jwk(&json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([72;32]),"x":B64.encode(signing.verifying_key().as_bytes())}).to_string(),"https://fixture.example").unwrap();
+    let control = RuntimeControl::from_pool(pool.clone(), master, signer);
+    control
+        .configure_scope_authority(std::sync::Arc::new(Members), None, vec!["team".into()])
+        .unwrap();
+    let developer = member_access("developer", "alice", "membership-alice");
+    let member = member_access("member", "bob", "membership-bob");
+    let save = |name: &str, value: &str, scope| SaveWorkloadSecret {
+        name: name.into(),
+        value: value.into(),
+        expected_revision: 0,
+        scope,
+    };
+    // Members cannot change shared secrets; developers can.
+    assert_eq!(
+        control
+            .save_workload_secret(&member, "repo", save("NPM_TOKEN", "shared-value", SecretScope::Shared), 10)
+            .await
+            .unwrap_err()
+            .code,
+        "workspace_environment_editor_required"
+    );
+    let shared = control
+        .save_workload_secret(&developer, "repo", save("NPM_TOKEN", "shared-value", SecretScope::Shared), 10)
+        .await
+        .unwrap();
+    let shared_id = shared["secretId"].as_str().unwrap().to_owned();
+    // Anyone who runs chats keeps personal secrets of their own.
+    let mine = control
+        .save_workload_secret(&member, "repo", save("NPM_TOKEN", "bob-value", SecretScope::Personal), 11)
+        .await
+        .unwrap();
+    assert_eq!(mine["scope"], "personal");
+    let mine_id = mine["secretId"].as_str().unwrap().to_owned();
+    assert!(mine_id.starts_with("psecret_"));
+    let extra = control
+        .save_workload_secret(&member, "repo", save("BOB_ONLY", "bob-extra", SecretScope::Personal), 12)
+        .await
+        .unwrap();
+    let extra_id = extra["secretId"].as_str().unwrap().to_owned();
+    // Listing shows shared secrets and only the caller's own personal ones.
+    let bob_list = control.workload_secrets(&member, "repo").await.unwrap();
+    assert_eq!(bob_list["secrets"].as_array().unwrap().len(), 3);
+    assert_eq!(bob_list["canEditShared"], false);
+    assert_eq!(bob_list["personalAvailable"], true);
+    let alice_list = control.workload_secrets(&developer, "repo").await.unwrap();
+    assert_eq!(alice_list["secrets"].as_array().unwrap().len(), 1);
+    assert!(!alice_list.to_string().contains("bob-value"));
+    // Nobody else can delete a personal secret.
+    assert!(
+        control
+            .revoke_workload_secret(&developer, "repo", &mine_id, 1, 13)
+            .await
+            .is_err()
+    );
+    // New chats bind their creator's personal secrets only.
+    let mut tx = pool.begin().await.unwrap();
+    let bob_bindings = control
+        .personal_workload_bindings_tx(&mut tx, "organization:team", "repo", "membership-bob")
+        .await
+        .unwrap();
+    let alice_bindings = control
+        .personal_workload_bindings_tx(&mut tx, "organization:team", "repo", "membership-alice")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(bob_bindings.len(), 2);
+    assert!(alice_bindings.is_empty());
+
+    let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+    let public = RsaPublicKey::from(&key);
+    let jwk=json!({"kty":"RSA","e":B64.encode(public.e().to_bytes_be()),"n":B64.encode(public.n().to_bytes_be())}).to_string();
+    let thumb = credential_thumbprint(&jwk).unwrap();
+    let chat = |id: &str, creator: &str, bindings: Vec<String>| json!({"rustActorId":creator,"runtimeGeneration":1,"gatewayEpoch":1,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"runtimeBootstrapReceipt":{"workspaceId":id,"generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":10000,"runtimeCredentialKeyThumbprint":thumb,"rustWorkloadSecretsVersion":1,"workloadSecretBindings":bindings,"sharingPolicy":{"creatorSubject":creator,"creatorMembershipId":format!("membership-{creator}"),"audience":"organization","permission":"edit","grants":[],"revision":1}});
+    let mut bob_all = vec![shared_id.clone()];
+    bob_all.extend(bob_bindings.clone());
+    for (id, config) in [
+        ("bob-chat", chat("bob-chat", "bob", bob_all.clone())),
+        // Alice's chat even lists Bob's secret IDs: never delivered.
+        ("alice-chat", chat("alice-chat", "alice", bob_all.clone())),
+    ] {
+        sqlx::query(
+            "INSERT INTO api_cloud_workspaces VALUES($1,'organization:team','repo',$2,'ready','ready',$3)",
+        )
+        .bind(id)
+        .bind(config)
+        .bind(hash("runtime-token"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let request = |bindings: Vec<String>| WorkloadGrantRequest {
+        protocol_version: 1,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        runtime_generation: 1,
+        credential_public_jwk: jwk.clone(),
+        bindings,
+    };
+    let grant = control
+        .workload_grant("bob-chat", "runtime-token", request(bob_all.clone()), 100)
+        .await
+        .unwrap();
+    let value = open_grant(&key, &grant);
+    assert_eq!(value["environment"]["NPM_TOKEN"], "bob-value");
+    assert_eq!(value["environment"]["BOB_ONLY"], "bob-extra");
+    assert_eq!(value["bindings"].as_object().unwrap().len(), 3);
+    // Alice's chat gets the shared value and never Bob's personal one.
+    assert_eq!(
+        control
+            .workload_grant("alice-chat", "runtime-token", request(vec![shared_id.clone(), extra_id.clone()]), 100)
+            .await
+            .unwrap_err()
+            .code,
+        "workload_secret_revoked"
+    );
+    let grant = control
+        .workload_grant("alice-chat", "runtime-token", request(vec![shared_id.clone()]), 100)
+        .await
+        .unwrap();
+    assert_eq!(open_grant(&key, &grant)["environment"]["NPM_TOKEN"], "shared-value");
+    // Removing the personal value falls back to the shared one.
+    control
+        .revoke_workload_secret(&member, "repo", &mine_id, 1, 200)
+        .await
+        .unwrap();
+    let grant = control
+        .workload_grant("bob-chat", "runtime-token", request(vec![shared_id.clone()]), 201)
+        .await
+        .unwrap();
+    assert_eq!(open_grant(&key, &grant)["environment"]["NPM_TOKEN"], "shared-value");
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
 }

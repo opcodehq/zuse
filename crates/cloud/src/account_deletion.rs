@@ -6,7 +6,8 @@
 //! images, and finally its rows. Every step can run again, so a pass that
 //! stops halfway is simply repeated until nothing is left.
 //!
-//! Organizations are never touched: what a team owns stays with the team.
+//! Team resources and subscriptions stay with the workspace. The member's
+//! access and personal workspace data are removed before their sign-in.
 //! Billing records and content-free tombstones stay too (see [`KEPT`]).
 use crate::{
     access::{Access, Scope},
@@ -111,6 +112,9 @@ const RECORDS: &[(&str, &str)] = &[
     ("zuse_rust_account_event_outbox", "owner_id"),
     ("zuse_rust_account_events", "owner_id"),
     ("zuse_rust_account_event_cursors", "owner_id"),
+    ("zuse_workspace_personal_secrets", "user_id"),
+    ("zuse_workspace_personal_machine", "user_id"),
+    ("zuse_workspace_native_chats", "creator_user_id"),
 ];
 
 /// Account-tied tables this never deletes from, and why. A test checks that
@@ -128,10 +132,14 @@ const KEPT: &[&str] = &[
     "api_cloud_billing_reservations",
     "api_cloud_billing_usage",
     "api_cloud_workspace_usage",
+    "api_cloud_member_limit_policies",
+    "api_cloud_member_limits",
+    "api_cloud_member_usage",
     "api_machines",
     "zuse_brokeboy_accounts",
     "zuse_brokeboy_checkout_requests",
-    "zuse_brokeboy_compute_charges",
+    "zuse_brokeboy_agreement_changes",
+    "zuse_brokeboy_workspace_agreements",
     "zuse_brokeboy_model_requests",
     "zuse_rust_project_cache_resources",
     // Content-free tombstones that billing rows reference; scrubbed below.
@@ -158,6 +166,13 @@ const KEPT: &[&str] = &[
     // Removed through the plugin service, which also revokes them upstream.
     "zuse_plugin_connections",
     "zuse_plugin_servers",
+    // Workspace-owned settings, billing receipts, and administrative history.
+    "zuse_workspace_audit_events",
+    "zuse_workspace_deletions",
+    "zuse_workspace_member_changes",
+    "zuse_workspace_model_connection_preferences",
+    "zuse_workspace_provisioning",
+    "zuse_workspace_seat_intents",
     // Alerts about machines, not people.
     "zuse_rust_operator_alerts",
     // The request itself.
@@ -204,15 +219,18 @@ impl AccountDeletions {
     }
 
     /// Records the request. Asking again changes nothing.
-    pub async fn request(&self, account: &str, now: i64) -> Result<(), ApiError> {
+    pub async fn request(&self, state: &AppState, account: &str, now: i64) -> Result<(), ApiError> {
         if account.is_empty() || account.starts_with("organization:") {
             return Err(ApiError::bad_request("invalid_account"));
         }
+        let mut tx = self.pool.begin().await?;
+        state.record_account_workspace_departures(&mut tx, account, now).await?;
         sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES($1,$2,$2) ON CONFLICT(account_id) DO NOTHING")
             .bind(account)
             .bind(now)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         self.wake.notify_one();
         Ok(())
     }
@@ -321,6 +339,7 @@ impl AccountDeletions {
         let mut waiting = vec![];
         let mut error = None;
         for step in [
+            "workspace-memberships",
             "subscription",
             "sign-in",
             "github",
@@ -335,11 +354,14 @@ impl AccountDeletions {
                 continue;
             }
             // Nobody is left without a sign-in while still being charged.
-            if step == "sign-in" && waiting.contains(&"subscription") {
+            if step == "sign-in"
+                && (waiting.contains(&"subscription") || waiting.contains(&"workspace-memberships"))
+            {
                 waiting.push(step);
                 continue;
             }
             let result = match step {
+                "workspace-memberships" => state.finish_account_workspace_departures(account).await,
                 "subscription" => self.cancel_subscription(state, account, now).await,
                 "sign-in" => state.identity.delete_account(account).await.map(|()| true),
                 "github" => self.disconnect_github(state, account).await,

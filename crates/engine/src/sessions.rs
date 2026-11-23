@@ -388,6 +388,7 @@ struct Inner {
     /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
     turn_listener: OnceLock<TurnListener>,
     provider_context: OnceLock<ProviderContext>,
+    execution_admission: OnceLock<ExecutionAdmission>,
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
@@ -432,6 +433,11 @@ pub type TurnListener =
 
 /// Host context applied only to provider delivery, after the original user
 /// message is persisted. It must not mutate transcript or retry identities.
+pub type ExecutionAdmission = Arc<
+    dyn Fn(HarnessId) -> futures::future::BoxFuture<'static, Result<CancellationToken, EngineError>>
+        + Send
+        + Sync,
+>;
 pub type ProviderContext = Arc<dyn Fn(&mut RunRequest) -> Result<(), EngineError> + Send + Sync>;
 
 // Permission matching retains its exact host-only ToolApproval. Only the new
@@ -603,6 +609,7 @@ impl SessionsEngine {
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
+                execution_admission: OnceLock::new(),
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
                 zappers: OnceLock::new(),
@@ -718,6 +725,86 @@ impl SessionsEngine {
         let _ = self.inner.turn_listener.set(listener);
     }
 
+    pub fn set_execution_admission(
+        &self,
+        admission: ExecutionAdmission,
+    ) -> Result<(), EngineError> {
+        self.inner
+            .execution_admission
+            .set(admission)
+            .map_err(|_| EngineError::Other("execution_admission_already_configured".into()))
+    }
+    pub(crate) fn monitor_workspace_authority(
+        &self,
+        authority: Arc<crate::workspace_authority::WorkspaceAuthority>,
+    ) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(crate::workspace_authority::POLL).await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let engine = Self { inner };
+                // Retained idle harnesses still hold live credentials and may
+                // own background tasks. Renew while a runtime exists, not only
+                // while its foreground turn is marked Working.
+                if lock(&engine.inner.runs).is_empty() {
+                    continue;
+                }
+                if authority.refresh().await.is_err() && authority.cancelled() {
+                    let chats = engine
+                        .watch_sessions()
+                        .borrow()
+                        .iter()
+                        .map(|session| session.chat_id.clone())
+                        .collect::<Vec<_>>();
+                    for chat in chats {
+                        let _ = engine.terminate(&chat).await;
+                    }
+                }
+            }
+        });
+    }
+    pub fn stop_on_account_change(
+        &self,
+        mut account: watch::Receiver<crate::account::AccountStatus>,
+    ) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let mut owner = account.borrow().user.as_ref().map(|user| user.id.clone());
+            while account.changed().await.is_ok() {
+                let current = account
+                    .borrow_and_update()
+                    .user
+                    .as_ref()
+                    .map(|user| user.id.clone());
+                if current == owner {
+                    continue;
+                }
+                owner = current;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let engine = Self { inner };
+                let chats = engine
+                    .watch_sessions()
+                    .borrow()
+                    .iter()
+                    .map(|session| session.chat_id.clone())
+                    .collect::<Vec<_>>();
+                for chat in chats {
+                    let _ = engine.terminate(&chat).await;
+                }
+            }
+        });
+    }
     pub fn set_provider_context(&self, context: ProviderContext) -> Result<(), EngineError> {
         self.inner
             .provider_context
@@ -1233,6 +1320,16 @@ impl SessionsEngine {
         idle: bool,
         turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
+        let account_lifetime = if let Some(admission) = self.inner.execution_admission.get() {
+            admission(harness_id).await?
+        } else {
+            CancellationToken::new()
+        };
+        if account_lifetime.is_cancelled() {
+            return Err(EngineError::Other(
+                "Your account changed during execution admission.".into(),
+            ));
+        }
         if !self.agent_preparation_ready() {
             return Err(EngineError::Other("runtime_preparation_pending".into()));
         }
@@ -1246,6 +1343,7 @@ impl SessionsEngine {
                 startup_retry,
                 idle,
                 turn_protection,
+                account_lifetime,
             ))
             .await;
         // A Zapper turn that never started was never seen: its next turn
@@ -1268,6 +1366,7 @@ impl SessionsEngine {
         startup_retry: bool,
         idle: bool,
         turn_protection: Option<Arc<str>>,
+        account_lifetime: CancellationToken,
     ) -> Result<String, EngineError> {
         let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
@@ -1640,7 +1739,7 @@ impl SessionsEngine {
                 rx
             })
         };
-        let interrupt_token = CancellationToken::new();
+        let interrupt_token = account_lifetime.child_token();
         let turn = TurnControl::default();
         // Mirror the runtime's background tasks onto the chat's session row
         // until the runtime (and its control) goes away.
@@ -6600,6 +6699,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn account_execution_admission_refuses_before_any_harness_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "device".into(),
+            Arc::new(RunJournal::open(dir.path()).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        sessions
+            .set_execution_admission(Arc::new(|_| {
+                Box::pin(async { Err(EngineError::Other("account ownership changed".into())) })
+            }))
+            .unwrap();
+        let error = sessions
+            .dispatch("chat", HarnessId::Mock, request(), None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("account ownership changed"));
+        assert!(!sessions.any_active());
+        assert!(sessions.watch_sessions().borrow().is_empty());
+    }
     #[tokio::test]
     async fn steering_waits_for_stop_settlement_even_after_reserving_mailbox_capacity() {
         let registry = Arc::new(HarnessRegistry::new());

@@ -683,6 +683,7 @@ impl Shell {
                 serde_json::json!({"chatId": uuid::Uuid::new_v4().to_string(), "threadId": root, "targetDeviceId": device})).await;
             let created = result.as_ref().ok().map(|chat| (chat.id.clone(), chat.device_id.clone()));
             let _ = this.update(cx, |this, cx| {
+                if this.state.read(cx).workspace_content_revoked || !this.state.read(cx).engine().is_some_and(|current|current.same_connection(&engine)){return;}
                 this.thread_conversation_creating = false;
                 this.finish_thread_conversation(runtime_generation, &origin, result.map_err(|error| error.to_string()), cx);
                 cx.notify();
@@ -1374,6 +1375,9 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(4.))
+                    .when(!takeover && !on_canvas, |row| {
+                        row.children(self.chat_sharing.clone())
+                    })
                     .children(cloud_info)
                     .children(agent_usage)
                     .children(open_in)

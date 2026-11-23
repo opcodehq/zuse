@@ -284,33 +284,51 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
     ) -> Result<Value, ApiError> {
-        // One command id across both passes, so a retried archive replays as
-        // the same command.
-        let command = command
-            .map(str::to_owned)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        match self
-            .lifecycle_action_once(id, access, action, Some(&command), now)
+        self.lifecycle_action_with_retry(id, access, action, command, now, false)
             .await
-        {
-            // The computer's storage committed between the archive check and
-            // the retirement taking its lock: it now has state to capture, so
-            // this pass sees that and takes the normal archive path.
-            Err(e) if e.code == super::deletion::ARCHIVE_STATE_CHANGED => {
-                self.lifecycle_action_once(id, access, action, Some(&command), now)
-                    .await
-            }
-            result => result,
-        }
     }
-
-    async fn lifecycle_action_once(
+    /// Administrative cleanup returns no private task projection.
+    pub async fn administrative_lifecycle_action(
         &self,
         id: &str,
         access: &Access,
         action: Action,
         command: Option<&str>,
         now: i64,
+    ) -> Result<Value, ApiError> {
+        access.require_workspace_administration()?;
+        if !matches!(action, Action::Pause | Action::Archive) {
+            return Err(ApiError::forbidden("workspace_cleanup_only"));
+        }
+        self.lifecycle_action_authorized(id, access, action, command, now, true)
+            .await?;
+        Ok(json!({"resourceId":id,"requestedAction":action.as_str(),"accepted":true}))
+    }
+    async fn lifecycle_action_with_retry(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+        administrative: bool,
+    ) -> Result<Value, ApiError> {
+        let command = command.map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        match self.lifecycle_action_authorized(id, access, action, Some(&command), now, administrative).await {
+            Err(error) if error.code == super::deletion::ARCHIVE_STATE_CHANGED => {
+                self.lifecycle_action_authorized(id, access, action, Some(&command), now, administrative).await
+            }
+            result => result,
+        }
+    }
+    async fn lifecycle_action_authorized(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+        administrative: bool,
     ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
         {
@@ -319,19 +337,27 @@ impl RuntimeControl {
         let command = command
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.scope_admission(access).await?;
-        self.scope_access(id, Some(&access.actor.account_id), true)
-            .await?;
+        if !administrative {
+            self.scope_admission(access).await?;
+            self.scope_access(id, Some(&access.actor.account_id), true)
+                .await?;
+        }
         let mut tx = self.pool.begin().await?;
         // Restore admission advances ownership; take its exclusive lock before the workspace row.
         let (row, generation, _) = locking::workspace(&mut tx, id, true).await?;
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        if access.workspace_permission(&access.owner_id, &row["request_config"])?
-            != crate::access::Permission::Edit
+        if !administrative
+            && access.workspace_permission(&access.owner_id, &row["request_config"])?
+                != crate::access::Permission::Edit
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
+        }
+        // Sleep and wake follow Edit so a teammate can continue a shared chat;
+        // archiving a shared chat stays with its creator.
+        if !administrative && matches!(action, Action::Archive | Action::Unarchive) {
+            access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
         }
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
@@ -345,7 +371,7 @@ impl RuntimeControl {
         if action == Action::Archive {
             if row["request_config"]["rustDeleteOperation"].is_object() {
                 tx.rollback().await?;
-                return self.delete_workspace(id, access, Some(&command), now).await;
+                return self.retire_workspace(id, access, Some(&command), now, super::deletion::Retire::Archive, administrative).await;
             }
             if empty_archive(&row) {
                 tx.commit().await?;
@@ -360,6 +386,7 @@ impl RuntimeControl {
                         Some(&command),
                         now,
                         super::deletion::Retire::Archive,
+                        administrative,
                     )
                     .await;
             }
@@ -1106,7 +1133,17 @@ pub(super) async fn require_resume_capacity(
     if !entitled {
         return Err(ApiError::forbidden("cloud_entitlement_required"));
     }
-    crate::billing::require_capacity(tx, account, now).await
+    if !(row["state"] == "ready" && row["desired_state"] == "ready") {
+        crate::billing::require_hosted_execution_capacity(
+            tx,
+            account,
+            Some(required(row, "workspace_id")?),
+            now,
+        )
+        .await?;
+    }
+    crate::billing::require_capacity(tx, account, now).await?;
+    crate::billing::require_creator_capacity(tx, row, now).await
 }
 fn clock_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()

@@ -1766,9 +1766,13 @@ impl DocHost {
         // device has since cut over to chat2 would otherwise serve its frozen
         // fat lineage forever (the host writes only to the chat2 room now;
         // this device's s2 room has gone permanently silent).
+        // A quarantined registry binding is an authorization failure, never
+        // evidence of a new chat. Propagate it before cached handles or disk.
         let chat_row = self
             .workspace()
-            .and_then(|w| w.chat(chat_id).ok().flatten());
+            .map(|w| w.chat(chat_id))
+            .transpose()?
+            .flatten();
         // A row that EXISTS without `roomGen` is a pre-cutover legacy chat
         // (gen 1). A MISSING row is a chat being born right now: its
         // CreateChat mint (which stamps roomGen 2) is racing this open —

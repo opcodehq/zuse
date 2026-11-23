@@ -2957,13 +2957,67 @@ pub fn sender_header_labeled(
         Some(avatar) => zapper_face(&known_face(&sender.zapper_id, avatar), 14.).into_any_element(),
         None => icon("terminal").size(px(12.)).into_any_element(),
     };
-    row()
+    let header = row()
         .gap(px(6.))
         .pb(px(5.))
         .text_size(px(12.))
-        .text_color(rgb(0x959595))
-        .child(lead)
-        .child(label.to_owned())
+        .text_color(rgb(0x959595));
+    match &sender.person {
+        // A teammate in a shared chat: their photo (or initials) and name.
+        Some(person) => header
+            .child(member_avatar(
+                &sender.name,
+                person.image_url.as_deref(),
+                16.,
+            ))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(crate::shell::TEXT))
+                    .child(sender.name.clone()),
+            ),
+        None => header.child(lead).child(label.to_owned()),
+    }
+}
+
+/// Round profile photo for a workspace member, or their initials.
+fn member_avatar(name: &str, image_url: Option<&str>, size: f32) -> Div {
+    match image_url {
+        Some(url) => div()
+            .size(px(size))
+            .flex_none()
+            .rounded_full()
+            .overflow_hidden()
+            .child(
+                img(SharedString::from(url.to_owned()))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            ),
+        None => person_avatar(name, size),
+    }
+}
+
+/// The signed-in account, so transcripts skip "sent by" on the viewer's own
+/// messages. Hosts set it when the account changes.
+#[derive(Clone, Default)]
+pub struct ViewerAccount(pub Option<String>);
+impl Global for ViewerAccount {}
+
+/// Attribution worth showing to this viewer: agents and Slack always, a
+/// workspace member only when it isn't the viewer.
+pub fn visible_sender(
+    sender: Option<zuse_protocol::presentation::zapper_message::ZapperSender>,
+    cx: &App,
+) -> Option<zuse_protocol::presentation::zapper_message::ZapperSender> {
+    let viewer = cx
+        .try_global::<ViewerAccount>()
+        .and_then(|v| v.0.as_deref());
+    sender.filter(|sender| {
+        sender
+            .person
+            .as_ref()
+            .is_none_or(|person| Some(person.subject.as_str()) != viewer)
+    })
 }
 
 pub fn sender_footer(body: String, timestamp: i64) -> Div {
@@ -3220,5 +3274,40 @@ fn relative_time(millis: i64) -> String {
         format!("{}h ago", seconds / 3600)
     } else {
         format!("{}d ago", seconds / 86400)
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use std::prelude::v1::test;
+    use super::*;
+
+    #[gpui::test]
+    fn teammates_are_attributed_but_the_viewer_is_not(cx: &mut gpui::TestAppContext) {
+        let member = |subject: &str| {
+            zuse_protocol::slack::MessageSource::Member {
+                subject: subject.into(),
+                membership_id: format!("m-{subject}"),
+                name: "Bruno Silva".into(),
+                email: None,
+                image_url: None,
+            }
+            .sender()
+        };
+        cx.update(|cx| {
+            cx.set_global(ViewerAccount(Some("alice".into())));
+            assert!(visible_sender(Some(member("alice")), cx).is_none());
+            assert_eq!(
+                visible_sender(Some(member("bruno")), cx).unwrap().name,
+                "Bruno Silva"
+            );
+            let slack = zuse_protocol::slack::MessageSource::Slack {
+                text: "hi".into(),
+                author: None,
+                channel: None,
+            }
+            .sender();
+            assert!(visible_sender(Some(slack), cx).is_some());
+        });
     }
 }

@@ -8,6 +8,12 @@ const HOSTED_CONTROLLER_BUSY: &str = "Zuse is busy. Close an unused browser tab 
 
 impl WorkspaceView {
     pub(super) fn require_connection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.workspace_content_revoked {
+            self.error =
+                Some("Your workspace role does not allow chat content or execution.".into());
+            cx.notify();
+            return false;
+        }
         if self.cloud.cached {
             let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
             return false;
@@ -29,6 +35,9 @@ impl WorkspaceView {
     pub(super) fn receive_connection(&mut self, frame: &Value, cx: &mut Context<Self>) {
         if frame["controllerBusy"] == true {
             self.error = Some(HOSTED_CONTROLLER_BUSY.into());
+        }
+        if frame["actorChanged"] == true && self.runtime_profile_id.is_some() {
+            self.retire_runtime_profile(cx);
         }
         if frame["hostedSessionRevoked"] == true {
             // A new anonymous cloud controller cannot inherit the previous
@@ -204,6 +213,7 @@ impl WorkspaceView {
             self.status = "Engine identity unavailable".into();
             return;
         };
+        self.observe_runtime_profile(value, cx);
         let cloud_controller = value["capabilities"]
             .as_array()
             .is_some_and(|caps| caps.iter().any(|v| v == "cloud-controller-v1"));
@@ -245,12 +255,20 @@ impl WorkspaceView {
         }
         let first_identity = self.device_id.is_none();
         self.device_id = Some(device.into());
-        if first_identity {
-            let _ = self
-                .requests
-                .unbounded_send(json!({"ui":"loadDrafts","deviceId":device}));
+        if first_identity || !self.draft_journal_ready {
+            let _ = self.requests.unbounded_send(
+                json!({"ui":"loadDrafts","deviceId":device,"profileScope":self.runtime_profile_id}),
+            );
         }
         self.connected = true;
+        let owner = self.cloud_account["user"]["id"].as_str().map(|account| {
+            (
+                account.to_owned(),
+                self.cloud_account["orgId"].as_str().map(str::to_owned),
+            )
+        });
+        self.team_card
+            .update(cx, |card, cx| card.reconnect_owner(owner, cx));
         self.status = if self.cloud.guest {
             "Cloud workspace connected"
         } else if cloud_controller {
@@ -270,6 +288,7 @@ impl WorkspaceView {
         self.watch_zapper_home(device.to_owned());
         self.call(methods::ENGINE_INFO, json!({}));
         for method in [
+            methods::WATCH_WORKSPACE_CONTENT_ACCESS,
             methods::AUTH_STATUS,
             methods::CLOUD_ACCOUNT_STATUS,
             methods::LIST_HARNESSES,

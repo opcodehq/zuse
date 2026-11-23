@@ -55,6 +55,8 @@ pub struct SidebarControls {
     usage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     detail_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Workspace switcher shown in the account slot once signed in.
+    workspace: Option<(Entity<crate::workspace_team::TeamCard>, Subscription)>,
 }
 impl EventEmitter<Event> for SidebarControls {}
 impl SidebarControls {
@@ -85,6 +87,66 @@ impl SidebarControls {
             usage_bounds: Default::default(),
             menu_bounds: Default::default(),
             detail_bounds: Default::default(),
+            workspace: None,
+        }
+    }
+    /// Lend the host's workspace card to the footer. The account slot then
+    /// shows the workspace switcher, and plan actions move into its menu.
+    pub fn set_workspace_switcher(
+        &mut self,
+        card: Option<Entity<crate::workspace_team::TeamCard>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.as_ref().map(|(current, _)| current.entity_id())
+            == card.as_ref().map(|card| card.entity_id())
+        {
+            return;
+        }
+        self.workspace = card.map(|card| {
+            let observed = cx.observe(&card, |_, _, cx| cx.notify());
+            (card, observed)
+        });
+        cx.notify();
+    }
+    /// Full-width workspace switcher for the footer's bottom row, once signed in.
+    /// Plan actions that the account button used to run live in its menu.
+    pub fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = self.workspace.as_ref()?.0.clone();
+        if self.owner.is_none() || self.properties.account.is_none() {
+            return None;
+        }
+        let label = account_plan_label(true, self.subscribed, self.plan_error.is_some());
+        let upgrade = self.subscribed == Some(false) && self.plan_error.is_none();
+        let menu = self.account_menu(label, upgrade, cx);
+        Some(crate::workspace_team::TeamCard::switcher(&card, menu, cx))
+    }
+    fn account_menu(&self, label: &str, upgrade: bool, cx: &mut Context<Self>) -> crate::workspace_team::AccountMenu {
+        let user = self.properties.account.as_ref().map(|a| &a["user"]);
+        let email = user
+            .and_then(|u| u["email"].as_str())
+            .filter(|e| !e.is_empty())
+            .map(|e| SharedString::from(e.to_owned()));
+        let name = user
+            .and_then(|u| u["name"].as_str())
+            .filter(|n| !n.is_empty())
+            .map(|n| SharedString::from(n.to_owned()));
+        let plan_label = match label {
+            "Upgrade" => Some("Upgrade to Cloud"),
+            "Cloud" => Some("Cloud plan"),
+            "Account" => Some("Plan and billing"),
+            _ => None,
+        };
+        let entity = cx.entity().downgrade();
+        crate::workspace_team::AccountMenu {
+            identity: name.or_else(|| email.clone()),
+            email,
+            plan: plan_label.map(|label| {
+                let action: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
+                    let _ = entity.update(cx, |this, cx| this.account_action(cx));
+                });
+                (SharedString::from(label), action)
+            }),
+            upgrade,
         }
     }
     pub fn set_properties(&mut self, properties: Properties, cx: &mut Context<Self>) {
@@ -259,6 +321,8 @@ impl SidebarControls {
         self.account_error = None;
         if self.owner.is_none() {
             self.request("signin", methods::CLOUD_ACCOUNT_SIGN_IN, json!({}), cx);
+        } else if self.owner.as_ref().is_some_and(|(_, org)| org.is_some()) {
+            cx.emit(Event::CloudSettings);
         } else if self.subscribed == Some(false) && self.plan_error.is_none() {
             self.request(
                 "checkout",
@@ -645,6 +709,8 @@ impl Render for SidebarControls {
             .or(self.plan_error.as_ref())
             .cloned()
             .unwrap_or_else(|| label.to_owned());
+        // The host renders the switcher on its own row (see `workspace_switcher`).
+        let switcher_shown = signed_in && self.workspace.is_some();
         let account = footer_button("sidebar-account", label.clone())
             .debug_selector(|| "sidebar-account".into())
             .min_w_0()
@@ -758,7 +824,7 @@ impl Render for SidebarControls {
             .items_center()
             .gap(px(2.))
             .when(
-                crate::cloud_gate::enabled()
+                crate::cloud_gate::enabled() && !switcher_shown
                     && !(signed_in && self.subscribed.is_none() && self.plan_error.is_none()),
                 |v| v.child(account),
             )

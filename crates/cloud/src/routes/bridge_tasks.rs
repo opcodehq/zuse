@@ -1,6 +1,10 @@
 //! A host advertises one immutable command per task ID. Chat callers supply only that ID,
 //! or, for a computer's shell task, the command an owner approves before it runs.
-use super::{bridge_approvals::personal_owner, bridge_proof::host_key, *};
+use super::{
+    bridge_approvals::{Member, Who, chat_member, person},
+    bridge_proof::host_key,
+    *,
+};
 use zuse_protocol::computer_tasks::{self as protocol, UNKNOWN_AFTER_SECS};
 
 /// Undecided requests a chat may hold at once; more wait for the owner first.
@@ -9,12 +13,15 @@ const MAX_PENDING_PER_CHAT: i64 = 10;
 const MAX_OUTPUT_BYTES: usize = 98_304;
 
 /// A request's grant still holds: decided once, or covered by a remaining
-/// chat or computer grant. Shared by claim and every running check.
+/// chat or computer grant. A computer's "always" holds only in the account
+/// it was granted in (the person's own chats, or one workspace's). Shared by
+/// claim and every running check.
 const GRANTED: &str = "(r.decision='once'
     OR (r.decision='session' AND EXISTS(SELECT FROM api_bridge_session_grants g
         WHERE (g.owner_id,g.workspace_id,g.chat_id,g.enrollment_id)=(r.owner_id,r.workspace_id,r.chat_id,r.enrollment_id)))
     OR (r.decision='always' AND EXISTS(SELECT FROM api_bridge_always_grants g
-        WHERE g.owner_id=r.owner_id AND g.enrollment_id=r.enrollment_id)))";
+        JOIN api_cloud_workspaces gw ON gw.account_id=g.account_id
+        WHERE g.owner_id=r.owner_id AND g.enrollment_id=r.enrollment_id AND gw.workspace_id=r.workspace_id)))";
 
 /// Whether computer `c` is the one the owner is typing on in chat ($2, $3):
 /// `primary`, or another of their computers: `secondary`. Agent-facing only.
@@ -22,10 +29,15 @@ const ROLE: &str = "CASE WHEN EXISTS(SELECT FROM api_bridge_primaries p
     WHERE p.owner_id=c.owner_id AND p.workspace_id=$2 AND p.chat_id=$3 AND p.enrollment_id=c.enrollment_id)
     THEN 'primary' ELSE 'secondary' END";
 
-/// The owner's active chat on a usable cloud computer.
-const OWNED_CHAT: &str = "EXISTS(SELECT FROM api_cloud_workspaces w JOIN zuse_rust_task_command_sessions s USING(workspace_id)
-    WHERE w.account_id=$1 AND w.workspace_id=$2 AND s.session_id=$3 AND s.state='active'
-      AND w.desired_state IN ('ready','paused') AND w.state NOT IN ('archived','archiving','deleting','deleted'))";
+/// The account's (`account`, a bind parameter) active chat ($2, $3) on a
+/// usable cloud computer.
+fn owned_chat(account: &str) -> String {
+    format!(
+        "EXISTS(SELECT FROM api_cloud_workspaces w JOIN zuse_rust_task_command_sessions s USING(workspace_id)
+    WHERE w.account_id={account} AND w.workspace_id=$2 AND s.session_id=$3 AND s.state='active'
+      AND w.desired_state IN ('ready','paused') AND w.state NOT IN ('archived','archiving','deleting','deleted'))"
+    )
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
@@ -69,7 +81,9 @@ pub(super) async fn host(
     headers: HeaderMap,
     Json(action): Json<Action>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    // The computer's own person, in any scope; their computers serve every
+    // chat they send from.
+    let owner = person(&state, &headers).await?.actor.account_id;
     let control = runtime(&state)?;
     let pool = control.shared_pool();
     let key = host_key(&pool, &headers, "/v1/cloud/bridge/host-task").await?;
@@ -110,7 +124,7 @@ pub(super) async fn host(
 
 /// Request `request` changed (made, decided, claimed, finished or stopped):
 /// long-polls in this process re-read now, and a `computer-request` hint
-/// tells the owner's apps (and other API processes, by NOTIFY). The change is
+/// tells the computer owner's apps (and other API processes, by NOTIFY). The change is
 /// committed: a hint that fails (a database before migration 0057) only
 /// leaves the apps to their polling.
 pub(super) async fn changed(control: &crate::runtime::RuntimeControl, request: uuid::Uuid) {
@@ -120,14 +134,19 @@ pub(super) async fn changed(control: &crate::runtime::RuntimeControl, request: u
     }
 }
 
-/// Add request `request`'s chat hint to the account feed and NOTIFY 'bridge'.
+/// Add request `request`'s chat hint to its chat's account feed and NOTIFY
+/// 'bridge'. In a workspace the hint names the computer's owner (`actorId`),
+/// so only their apps take it.
 pub(super) async fn hint(pool: &sqlx::PgPool, request: uuid::Uuid) -> Result<(), ApiError> {
     sqlx::query(
         "WITH hint AS (
             INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at)
-            SELECT owner_id,'computer-request',chat_id,workspace_id,'{}'::jsonb,
+            SELECT w.account_id,'computer-request',r.chat_id,r.workspace_id,
+                CASE WHEN w.account_id=r.owner_id THEN '{}'::jsonb
+                     ELSE jsonb_build_object('actorId',r.owner_id) END,
                 (extract(epoch FROM clock_timestamp())*1000)::bigint
-            FROM api_bridge_requests WHERE request_id=$1::text::uuid
+            FROM api_bridge_requests r JOIN api_cloud_workspaces w USING(workspace_id)
+            WHERE r.request_id=$1::text::uuid
             RETURNING 1)
          SELECT pg_notify(left('zuse_cloud_work:' || current_schema(), 63), 'bridge') FROM hint",
     )
@@ -389,60 +408,76 @@ pub(super) async fn list(
     headers: HeaderMap,
     Path((workspace, chat)): Path<(String, String)>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, false).await?;
     Ok(Json(
-        list_for(&runtime(&state)?.shared_pool(), &owner, &workspace, &chat).await?,
+        list_for(
+            &runtime(&state)?.shared_pool(),
+            member.who(),
+            &workspace,
+            &chat,
+        )
+        .await?,
     ))
 }
 
-pub(super) async fn list_for(
+pub(super) async fn list_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    let who = who.into();
     Ok(sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object('task',t.task_id,'deviceId',t.enrollment_id,'dynamic',t.dynamic,
             'command',t.command,'cwd',t.cwd,'user',t.os_user,'computer',c.label,'role',{ROLE})
          FROM api_bridge_tasks t JOIN api_bridge_computers c USING(owner_id,enrollment_id)
-         WHERE c.owner_id=$1 AND t.expires_at>now() AND {OWNED_CHAT}
-         ORDER BY c.label,t.command"
+         WHERE c.owner_id=$1 AND t.expires_at>now() AND {}
+         ORDER BY c.label,t.command",
+        owned_chat("$4")
     ))
-    .bind(owner)
+    .bind(who.person)
     .bind(workspace)
     .bind(chat)
+    .bind(who.account)
     .fetch_all(pool)
     .await?)
 }
 
-/// The owner's enrolled computers, the one they are typing on first, online
-/// or not, with their shell connector's details while online.
-pub(super) async fn computers_for(
+/// The person's enrolled computers, the one they are typing on first, online
+/// or not, with their shell connector's details while online. In a
+/// workspace chat each also names its owner (`owner`), so the agent can say
+/// whose computer it is.
+pub(super) async fn computers_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    let who = who.into();
     Ok(sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object('deviceId',c.enrollment_id,'name',c.label,'platform',c.platform,
             'role',{ROLE},'online',t.task_id IS NOT NULL,'shell',t.command,'user',t.os_user,
             'cwd',CASE WHEN t.task_id IS NOT NULL THEN coalesce(a.synced_cwd,t.cwd) END,
             'syncedCheckout',a.synced_cwd,
             'defaultTimeoutSeconds',$4::int,'maxTimeoutSeconds',$5::int)
+            || CASE WHEN $7::text IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('owner',$7::text) END
          FROM api_bridge_computers c
          LEFT JOIN LATERAL (SELECT task_id,command,os_user,cwd FROM api_bridge_tasks t
              WHERE t.owner_id=c.owner_id AND t.enrollment_id=c.enrollment_id AND t.dynamic AND t.expires_at>now()
              ORDER BY t.expires_at DESC LIMIT 1) t ON true
          LEFT JOIN api_bridge_attachments a ON a.owner_id=c.owner_id AND a.workspace_id=$2
              AND a.chat_id=$3 AND a.enrollment_id=c.enrollment_id
-         WHERE c.owner_id=$1 AND {OWNED_CHAT}
-         ORDER BY {ROLE} <> 'primary', lower(c.label), c.enrollment_id"
+         WHERE c.owner_id=$1 AND {}
+         ORDER BY {ROLE} <> 'primary', lower(c.label), c.enrollment_id",
+        owned_chat("$6")
     ))
-    .bind(owner)
+    .bind(who.person)
     .bind(workspace)
     .bind(chat)
     .bind(protocol::DEFAULT_TIMEOUT_SECS as i32)
     .bind(protocol::MAX_TIMEOUT_SECS as i32)
+    .bind(who.account)
+    .bind(who.name.filter(|_| who.account != who.person))
     .fetch_all(pool)
     .await?)
 }
@@ -466,21 +501,30 @@ pub(super) async fn request(
     Path((workspace, chat)): Path<(String, String)>,
     Json(input): Json<Request>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, true).await?;
     let control = runtime(&state)?;
     let request = input.request_id;
-    let out = request_for(&control.shared_pool(), &owner, &workspace, &chat, input).await?;
+    let out = request_for(
+        &control.shared_pool(),
+        member.who(),
+        &workspace,
+        &chat,
+        input,
+    )
+    .await?;
     changed(&control, request).await;
     Ok(Json(out))
 }
 
-pub(super) async fn request_for(
+pub(super) async fn request_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     input: Request,
 ) -> Result<Value, ApiError> {
+    let who = who.into();
+    let owner = who.person;
     if input
         .command
         .as_ref()
@@ -522,7 +566,7 @@ pub(super) async fn request_for(
     if waiting >= MAX_PENDING_PER_CHAT {
         return Err(ApiError::conflict("too_many_pending_computer_requests"));
     }
-    // Lock the owner's chat and computer row so an archive commits either
+    // Lock the account's chat and computer row so an archive commits either
     // before this request (and it is refused) or after it (and its cleanup
     // removes the request).
     sqlx::query(
@@ -531,7 +575,7 @@ pub(super) async fn request_for(
            AND w.desired_state IN ('ready','paused') AND w.state NOT IN ('archived','archiving','deleting','deleted')
          FOR SHARE OF w, s",
     )
-    .bind(owner)
+    .bind(who.account)
     .bind(workspace)
     .bind(chat)
     .fetch_optional(&mut *tx)
@@ -564,14 +608,15 @@ pub(super) async fn request_for(
     .await?;
     let added = sqlx::query(&format!(
         "INSERT INTO api_bridge_requests(request_id,owner_id,workspace_id,chat_id,enrollment_id,computer_name,
-            os_user,shell,cwd,command,timeout_ms,decision,role)
+            os_user,shell,cwd,command,timeout_ms,decision,role,owner_name)
          SELECT $4::text::uuid,owner_id,workspace_id,chat_id,enrollment_id,label,os_user,
             CASE WHEN dynamic THEN t.command ELSE 'direct executable' END,
             coalesce($7,CASE WHEN dynamic THEN a.synced_cwd END,t.cwd),coalesce($6,t.command),$8,
-            CASE WHEN EXISTS(SELECT FROM api_bridge_always_grants g WHERE g.owner_id=a.owner_id AND g.enrollment_id=a.enrollment_id) THEN 'always'
+            CASE WHEN EXISTS(SELECT FROM api_bridge_always_grants g WHERE g.owner_id=a.owner_id
+                     AND g.enrollment_id=a.enrollment_id AND g.account_id=$9) THEN 'always'
                  WHEN EXISTS(SELECT FROM api_bridge_session_grants g
                      WHERE (g.owner_id,g.workspace_id,g.chat_id,g.enrollment_id)=(a.owner_id,a.workspace_id,a.chat_id,a.enrollment_id)) THEN 'session' END,
-            {ROLE}
+            {ROLE},$10
          FROM api_bridge_tasks t JOIN api_bridge_computers c USING(owner_id,enrollment_id)
          JOIN api_bridge_attachments a USING(owner_id,enrollment_id)
          WHERE owner_id=$1 AND workspace_id=$2 AND chat_id=$3 AND task_id=$5 AND expires_at>now()
@@ -585,6 +630,11 @@ pub(super) async fn request_for(
     .bind(&input.command)
     .bind(&input.cwd)
     .bind(timeout_ms)
+    .bind(who.account)
+    .bind(
+        who.name
+            .filter(|name| who.account != who.person && !name.is_empty() && name.len() <= 200),
+    )
     .execute(&mut *tx)
     .await?;
     if added.rows_affected() != 1 {
@@ -605,7 +655,8 @@ pub(super) async fn request_for(
         .execute(&mut *tx)
         .await?;
     let created: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',request_id,'deviceId',enrollment_id,'computer',computer_name,'role',role,'cwd',cwd)
+        "SELECT jsonb_build_object('id',request_id,'deviceId',enrollment_id,'computer',computer_name,'role',role,'cwd',cwd,
+            'ownerName',owner_name)
          FROM api_bridge_requests WHERE request_id=$1::text::uuid",
     )
     .bind(&id)
@@ -639,7 +690,8 @@ async fn existing_request(
         Some(false) => Err(ApiError::conflict("computer_request_id_reused")),
         Some(true) => {
             let summary: Option<Value> = sqlx::query_scalar(
-                "SELECT jsonb_build_object('id',request_id,'deviceId',enrollment_id,'computer',computer_name,'role',role,'cwd',cwd)
+                "SELECT jsonb_build_object('id',request_id,'deviceId',enrollment_id,'computer',computer_name,'role',role,'cwd',cwd,
+                    'ownerName',owner_name)
                  FROM api_bridge_requests WHERE request_id=$1::text::uuid",
             )
             .bind(id)
@@ -671,10 +723,59 @@ pub(super) async fn results(
     headers: HeaderMap,
     Path((workspace, chat)): Path<(String, String)>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, false).await?;
     Ok(Json(
-        results_for(&runtime(&state)?.shared_pool(), &owner, &workspace, &chat).await?,
+        results_for(
+            &runtime(&state)?.shared_pool(),
+            member.who(),
+            &workspace,
+            &chat,
+        )
+        .await?,
     ))
+}
+
+/// Teammates' requests in a shared chat: for each, its computer and whose
+/// it is, never its output. Transcripts name the computer a command ran on
+/// ("Bruno's MacBook"); the requests themselves stay their owner's.
+pub(super) async fn owners(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((workspace, chat)): Path<(String, String)>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let member = chat_member(&state, &headers, &workspace, false).await?;
+    Ok(Json(
+        owners_for(
+            &runtime(&state)?.shared_pool(),
+            member.who(),
+            &workspace,
+            &chat,
+        )
+        .await?,
+    ))
+}
+
+pub(super) async fn owners_for<'a>(
+    pool: &sqlx::PgPool,
+    who: impl Into<Who<'a>>,
+    workspace: &str,
+    chat: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let who = who.into();
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT jsonb_build_object('deviceId',r.enrollment_id,'computer',r.computer_name,
+            'platform',c.platform,'ownerName',coalesce(r.owner_name,'A teammate'),'command',r.command)
+         FROM api_bridge_requests r JOIN api_bridge_computers c USING(owner_id,enrollment_id)
+         WHERE r.owner_id<>$1 AND r.workspace_id=$2 AND r.chat_id=$3 AND {}
+         ORDER BY r.created_at DESC, r.request_id LIMIT 100",
+        owned_chat("$4")
+    ))
+    .bind(who.person)
+    .bind(workspace)
+    .bind(chat)
+    .bind(who.account)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Recent requests for a chat, newest first. `state` is one of `pending`,
@@ -682,12 +783,13 @@ pub(super) async fn results(
 /// `result.status` is the readable form. A claimed request with no report
 /// inside the unknown window, or past its own deadline, is `unknown` and is
 /// never re-run.
-pub(super) async fn results_for(
+pub(super) async fn results_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    let owner = who.into().person;
     Ok(sqlx::query_scalar(&format!(
         "WITH rows AS (
             SELECT r.*, b.claimed, b.claimed_at, b.result, b.progress,
@@ -705,7 +807,7 @@ pub(super) async fn results_for(
             WHERE r.owner_id=$1 AND r.workspace_id=$2 AND r.chat_id=$3
             ORDER BY r.created_at DESC, r.request_id LIMIT 30)
          SELECT jsonb_build_object('id',request_id,'deviceId',enrollment_id,'computer',computer_name,
-            'role',role,'command',command,'cwd',cwd,'timeoutMs',timeout_ms,
+            'role',role,'command',command,'cwd',cwd,'timeoutMs',timeout_ms,'ownerName',owner_name,
             'createdAt',(extract(epoch FROM created_at)*1000)::bigint,'state',run_state,
             'result',CASE WHEN result IS NOT NULL THEN result ELSE jsonb_build_object(
                 'status',CASE run_state WHEN 'denied' THEN 'Denied' WHEN 'pending' THEN 'Waiting for approval'
@@ -736,9 +838,22 @@ pub(super) async fn runtime_tasks(
     Json(input): Json<RuntimeRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let control = runtime(&state)?;
-    let owner = control
+    // Whose computers: the person who sent the message the agent is
+    // answering (the owner, in a personal chat).
+    let sender = control
         .computer_task_owner(&workspace, &input.chat_id, runtime_bearer(&headers)?)
         .await?;
+    let name = if sender.account == sender.person {
+        None
+    } else {
+        super::bridge_approvals::display_name(&state, &sender.person).await
+    };
+    let member = Member {
+        person: sender.person,
+        account: sender.account,
+        name,
+    };
+    let owner = member.who();
     let pool = control.shared_pool();
     let chat = &input.chat_id;
     let Task::Wait {
@@ -750,7 +865,7 @@ pub(super) async fn runtime_tasks(
             Task::Run { request_id, .. } | Task::Command { request_id, .. } => Some(*request_id),
             _ => None,
         };
-        let out = runtime_request(&pool, &owner, &workspace, chat, input.request).await?;
+        let out = runtime_request(&pool, owner, &workspace, chat, input.request).await?;
         if let Some(request) = submitted {
             // The owner's apps show its approval; one this chat or computer
             // already allows is claimable now.
@@ -762,15 +877,15 @@ pub(super) async fn runtime_tasks(
         return Err(ApiError::bad_request("invalid_computer_wait"));
     }
     let wait = std::time::Duration::from_millis(u64::from(wait_ms));
-    let rows = wait_settled(&pool, &owner, &workspace, chat, request_id, wait, &*control).await?;
+    let rows = wait_settled(&pool, owner, &workspace, chat, request_id, wait, &*control).await?;
     Ok(Json(json!(rows)))
 }
 
 /// This chat's results, answered as soon as request `id` settles (or is no
 /// longer listed) or after `wait`.
-pub(super) async fn wait_settled(
+pub(super) async fn wait_settled<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     id: uuid::Uuid,
@@ -778,10 +893,11 @@ pub(super) async fn wait_settled(
     changes: &impl Changes,
 ) -> Result<Vec<Value>, ApiError> {
     let id = id.to_string();
+    let who = who.into();
     long_poll(
         wait,
         changes,
-        || results_for(pool, owner, workspace, chat),
+        || results_for(pool, who, workspace, chat),
         |rows: &Vec<Value>| {
             rows.iter()
                 .find(|row| row["id"].as_str() == Some(id.as_str()))
@@ -793,13 +909,15 @@ pub(super) async fn wait_settled(
 }
 
 /// A request from the chat's own runtime, after its credential and chat are verified.
-pub(super) async fn runtime_request(
+pub(super) async fn runtime_request<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     request: protocol::Request,
 ) -> Result<Value, ApiError> {
+    let who = who.into();
+    let owner = who.person;
     // A retried submission is recognized before the computer's current
     // offer is resolved: the computer may have gone offline or restarted.
     if let Task::Run { request_id, .. } | Task::Command { request_id, .. } = &request {
@@ -812,8 +930,8 @@ pub(super) async fn runtime_request(
         }
     }
     Ok(match request {
-        Task::List => json!(list_for(pool, owner, workspace, chat).await?),
-        Task::Computers => json!(computers_for(pool, owner, workspace, chat).await?),
+        Task::List => json!(list_for(pool, who, workspace, chat).await?),
+        Task::Computers => json!(computers_for(pool, who, workspace, chat).await?),
         Task::Run {
             task,
             request_id,
@@ -821,7 +939,7 @@ pub(super) async fn runtime_request(
         } => {
             request_for(
                 pool,
-                owner,
+                who,
                 workspace,
                 chat,
                 Request {
@@ -841,8 +959,9 @@ pub(super) async fn runtime_request(
             request_id,
             timeout_seconds,
         } => {
-            // No device means the computer the owner is typing on. Their
-            // other computers are only ever explicit targets.
+            // No device means the computer the person is typing on. Their
+            // other computers are only ever explicit targets; nobody else's
+            // computer is ever reachable.
             let device_id = match device_id {
                 Some(device) => device,
                 None => sqlx::query_scalar(
@@ -877,7 +996,7 @@ pub(super) async fn runtime_request(
             .ok_or_else(|| ApiError::conflict("computer_offline"))?;
             request_for(
                 pool,
-                owner,
+                who,
                 workspace,
                 chat,
                 Request {
@@ -893,7 +1012,7 @@ pub(super) async fn runtime_request(
         }
         // The waiting form is answered by `runtime_tasks`; here it reads once.
         Task::Results | Task::Wait { .. } => {
-            json!(results_for(pool, owner, workspace, chat).await?)
+            json!(results_for(pool, who, workspace, chat).await?)
         }
     })
 }
@@ -903,22 +1022,31 @@ pub(super) async fn cancel(
     headers: HeaderMap,
     Path((workspace, chat, request)): Path<(String, String, uuid::Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    // Stopping a command on your own computer needs no Edit access.
+    let member = chat_member(&state, &headers, &workspace, false).await?;
     let control = runtime(&state)?;
-    cancel_for(&control.shared_pool(), &owner, &workspace, &chat, request).await?;
+    cancel_for(
+        &control.shared_pool(),
+        member.who(),
+        &workspace,
+        &chat,
+        request,
+    )
+    .await?;
     changed(&control, request).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Stop a request: an unclaimed one is never claimed, and a running one's
 /// next check tells its host to stop the process group.
-pub(super) async fn cancel_for(
+pub(super) async fn cancel_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     request: uuid::Uuid,
 ) -> Result<(), ApiError> {
+    let owner = who.into().person;
     sqlx::query(
         "UPDATE api_bridge_runs b SET claimed=true, result=jsonb_build_object('status','Cancelled','output',coalesce(b.progress,''))
          FROM api_bridge_requests r WHERE r.request_id=b.request_id AND r.owner_id=$1 AND r.workspace_id=$2

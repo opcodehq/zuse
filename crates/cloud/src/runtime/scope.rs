@@ -105,6 +105,10 @@ impl RuntimeControl {
     /// Admission/upload has no task row yet; it still checks existing membership
     /// and the same GitHub-managed enrollment/revision policy as execution.
     pub(crate) async fn scope_admission(&self, access: &Access) -> Result<(), ApiError> {
+        if let Some(org) = access.owner_id.strip_prefix("organization:") {
+            crate::routes::workspace_administration::require_open(&self.pool, org).await?;
+        }
+
         if !super::creation::creation_actor_allowed(access) {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
@@ -130,22 +134,21 @@ impl RuntimeControl {
             .get()
             .ok_or_else(|| ApiError::conflict("workspace_scope_authority_required"))?;
         if !authority.organizations.iter().any(|id| id == org) {
-            return Err(ApiError::forbidden("organization_workspaces_disabled"));
-        }
-        let enrollment:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
-        if let Some(record) = &enrollment {
-            let e = &record["enrollment"];
-            let p = &record["policy"];
-            if e["blocked"] != false
-                || e["githubOrgId"] != p["githubOrgId"]
-                || record["installationId"] != e["installationId"]
-                || p["installationId"] != record["installationId"]
-                || e["revision"].as_str().is_none()
-                || p["revision"].as_str().is_none()
-            {
-                return Err(ApiError::forbidden("organization_access_denied"));
+            let installed: bool =
+                sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
+                    .fetch_one(&self.pool)
+                    .await?;
+            let registered = if installed {
+                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM zuse_workspace_provisioning WHERE organization_id=$1)").bind(org).fetch_one(&self.pool).await?
+            } else {
+                false
+            };
+            if !registered {
+                return Err(ApiError::forbidden("organization_workspaces_disabled"));
             }
         }
+        let mut enrollment:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
+        let enrollment_observation = enrollment.clone();
         let key = (actor.to_owned(), org.to_owned());
         let entry = {
             let mut map = authority.members.lock().await;
@@ -170,9 +173,32 @@ impl RuntimeControl {
             if membership.status != "active"
                 || membership.user_id != actor
                 || membership.organization_id != org
-                || !matches!(membership.role.slug.as_str(), "admin" | "member")
+                || !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
+                    .is_some_and(|role| role.can_run())
             {
                 return Err(ApiError::forbidden("organization_access_denied"));
+            }
+            // A durable GitHub block controls automatic enrollment, not a later
+            // explicit WorkOS invitation with a new immutable membership ID.
+            if enrollment.as_ref().is_some_and(|record| {
+                record["enrollment"]["memberId"]
+                    .as_str()
+                    .is_some_and(|id| id != membership.id)
+            }) {
+                enrollment = None;
+            }
+            if let Some(record) = &enrollment {
+                let e = &record["enrollment"];
+                let p = &record["policy"];
+                if e["blocked"] != false
+                    || e["githubOrgId"] != p["githubOrgId"]
+                    || record["installationId"] != e["installationId"]
+                    || p["installationId"] != record["installationId"]
+                    || e["revision"].as_str().is_none()
+                    || p["revision"].as_str().is_none()
+                {
+                    return Err(ApiError::forbidden("organization_access_denied"));
+                }
             }
             if let Some(record) = &enrollment {
                 let e = &record["enrollment"];
@@ -204,7 +230,7 @@ impl RuntimeControl {
             }
             *cached = Some(Observation {
                 membership: membership.clone(),
-                enrollment: enrollment.clone(),
+                enrollment: enrollment_observation,
                 until: Instant::now() + Duration::from_secs(10),
                 github_revision: authority
                     .github
@@ -213,6 +239,21 @@ impl RuntimeControl {
             });
             membership
         };
+        if enrollment.as_ref().is_some_and(|record| {
+            record["enrollment"]["memberId"]
+                .as_str()
+                .is_none_or(|id| id == membership.id)
+                && record["enrollment"]["blocked"] != false
+        }) {
+            return Err(ApiError::forbidden("organization_access_denied"));
+        }
+        crate::routes::workspace_members::require_workspace_seat(
+            &self.pool,
+            org,
+            &membership.id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
         drop(cached);
         Ok(Access {
             actor: crate::auth::Principal {
@@ -460,11 +501,40 @@ mod tests {
             control
                 .scope_access("task", Some("admin"), true)
                 .await
-                .is_ok()
+                .is_err()
         );
         let calls = identity.calls.load(Ordering::SeqCst);
         control.scope_access("task", None, true).await.unwrap();
         assert_eq!(identity.calls.load(Ordering::SeqCst), calls);
+        // An explicit WorkOS re-invitation has a new membership incarnation.
+        // A historical automatic-join block must not block its new resources.
+        sqlx::query("INSERT INTO api_github_enrollments VALUES('team','creator',9,$1)")
+            .bind(
+                json!({"memberId":"removed-membership","blocked":true,"revision":"old-enrollment"}),
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        control
+            .invalidate_organization_access("team", "creator")
+            .await;
+        assert_eq!(
+            control
+                .scope_actor("organization:team", "creator")
+                .await
+                .unwrap()
+                .membership
+                .unwrap()
+                .id,
+            "membership-creator"
+        );
+        assert!(
+            control
+                .scope_access("task", None, true)
+                .await
+                .unwrap()
+                .is_some()
+        );
         // Sharing changes are checked from current durable policy despite cached membership.
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"removed-membership\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();
         assert!(control.scope_access("task", None, true).await.is_err());

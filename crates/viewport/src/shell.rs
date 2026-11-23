@@ -78,6 +78,44 @@ pub(super) fn provider_icon(id: &str) -> &'static str {
 }
 
 impl WorkspaceView {
+    /// The Share control's chat: cloud conversations in an organization
+    /// workspace can be shared; local chats show it disabled.
+    fn chat_sharing_subject(&self, cx: &App) -> crate::chat_sharing::Subject {
+        use crate::chat_sharing::{Subject, Target};
+        if self.cloud.guest || self.cached_only {
+            return Subject::Hidden;
+        }
+        if let Some(target) = &self.cloud.target {
+            let (Some(account), Some(organization), Some(workspace)) = (
+                self.cloud.account.clone(),
+                self.cloud.organization.clone(),
+                target["workspaceId"].as_str().filter(|id| !id.is_empty()),
+            ) else {
+                return Subject::Hidden;
+            };
+            let chat = ["chatId", "initialSessionId"]
+                .iter()
+                .find_map(|key| target[*key].as_str().filter(|id| !id.is_empty()))
+                .unwrap_or(workspace);
+            return Subject::Cloud(Target {
+                account,
+                organization,
+                workspace_id: workspace.to_owned(),
+                chat_id: chat.to_owned(),
+            });
+        }
+        let organization = self
+            .team_card
+            .read(cx)
+            .scope()
+            .is_some_and(|(_, organization)| organization.is_some());
+        if organization && self.selected.is_some() {
+            Subject::Local
+        } else {
+            Subject::Hidden
+        }
+    }
+
     pub(super) fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         row()
             .h(px(36.))
@@ -184,6 +222,9 @@ impl WorkspaceView {
                         .on_click(cx.listener(|this, _, _, cx| this.end_browser_voice(None, cx))),
                 )
             })
+            .when(self.selected.is_some() && !self.cloud.guest, |d| {
+                d.child(self.chat_sharing.clone())
+            })
             .when(self.selected.is_some(), |d| {
                 d.child(
                     icon_button(
@@ -212,7 +253,13 @@ impl WorkspaceView {
                 )
             })
             .when(self.cloud.guest, |view| {
-                view.child(div().w(px(28.)).h(px(28.)))
+                // Room for the host's Share and computer controls drawn over this bar.
+                let share = if self.cloud.organization.is_some() {
+                    crate::chat_sharing::BUTTON_WIDTH + 4.
+                } else {
+                    0.
+                };
+                view.child(div().w(px(28. + share)).h(px(28.)))
             })
             .child(
                 icon_button(
@@ -232,6 +279,21 @@ impl WorkspaceView {
     pub(super) fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.browser_voice_replaces_composer() {
             return self.browser_voice_stage(cx);
+        }
+        if let Some(note) = self.chat_view_only.clone() {
+            return row()
+                .id("chat-view-only-note")
+                .role(Role::Status)
+                .w_full()
+                .justify_center()
+                .px_4()
+                .py_3()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(icon("eye").size(px(14.)).text_color(rgb(FAINT)))
+                .child(note)
+                .into_any_element();
         }
         if self
             .selected
@@ -509,6 +571,11 @@ impl WorkspaceView {
                                     })
                                     .role(Role::Button)
                                     .aria_label(tr(cx, msg::providers::model_picker_change_model))
+                                    .when_some(self.selected_model_runs_on(cx), |chip, tip| {
+                                        chip.tooltip(move |_, cx| {
+                                            crate::model_picker_style::runs_on_tooltip(tip.clone(), cx)
+                                        })
+                                    })
                                     .cursor_pointer()
                                     .h(px(28.))
                                     .w(px((self.content_width * 0.4).clamp(104., 160.)))
@@ -774,9 +841,9 @@ impl WorkspaceView {
                                 let kind = part["kind"].as_str().unwrap_or_default();
                                 match kind {
                                     "text" => {
-                                        let text = if user {source.map(|s|s.text()).unwrap_or_else(||part["text"].as_str().unwrap_or_default())}else{part["text"].as_str().unwrap_or_default()};
+                                        let text = if user {source.and_then(|s|s.text()).unwrap_or_else(||part["text"].as_str().unwrap_or_default())}else{part["text"].as_str().unwrap_or_default()};
                                         Some(if user {
-                                            let attribution = zuse_protocol::presentation::zapper_message::parse_display(text).or_else(|| source.map(|s| (s.sender(), text)));
+                                            let attribution = zuse_protocol::presentation::zapper_message::parse_display(text).or_else(|| source.and_then(|s| crate::zapper_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
                                             let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_,body)|*body).unwrap_or(text));
                                             if let Some((sender, body)) = attribution.as_ref().filter(|(s,_)|s.activity) {
                                                 crate::zapper_issues::activity_notice(sender, body, entry.created_at).into_any_element()
@@ -1242,6 +1309,14 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Transcripts skip "sent by" on the signed-in person's own messages.
+        let viewer = self.cloud_account["user"]["id"].as_str().map(str::to_owned);
+        if cx
+            .try_global::<crate::zapper_issues::ViewerAccount>()
+            .is_none_or(|current| current.0 != viewer)
+        {
+            cx.set_global(crate::zapper_issues::ViewerAccount(viewer));
+        }
         let light = match self.preferences.appearance {
             zuse_protocol::presentation::AppearanceMode::Light => true,
             zuse_protocol::presentation::AppearanceMode::Dark => false,
@@ -1258,6 +1333,9 @@ impl Render for WorkspaceView {
                 .child(self.transcript(cx))
                 .into_any_element();
         }
+        let sharing = self.chat_sharing_subject(cx);
+        self.chat_sharing
+            .update(cx, |card, cx| card.set_subject(sharing, cx));
         if self.cloud.target.is_some() && !self.settings {
             return self.cloud_workspace(window, cx);
         }
@@ -1380,6 +1458,19 @@ impl Render for WorkspaceView {
                 }),
             )
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(
+                |this, action: &keyboard_shortcuts::BrowserShortcut, window, cx| {
+                    this.browser_shortcut(action.0, window, cx)
+                },
+            ))
+            .on_action(cx.listener(|this, _: &SwitchWorkspace, window, cx| {
+                this.sidebar_open = true;
+                this.team_card.update(cx, |card, cx| {
+                    card.toggle_switcher(cx);
+                    card.focus_switcher(window, cx);
+                });
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {
                 if this.thread_dialog.is_none() {
                     this.toggle_search(window, cx);

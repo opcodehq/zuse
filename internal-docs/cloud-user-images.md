@@ -16,7 +16,9 @@ managed base (operator, one per provider/region)
             when the repository isn't baked), repository setup script, agent
 ```
 
-- **Machine recipe** (account-level, edited in Settings → Cloud → Machine):
+- **Machine recipe** (account-level, edited in Settings → Cloud → Machine; in
+  a workspace only owners, admins and developers can save it, and every save
+  is a version that can be restored as a new version):
   - setup script run once at build time as `zuse` with sudo (apt packages,
     `bun`/`pnpm`/`uv` installs, global `npm i -g`, warming a pnpm store by
     installing a seed lockfile, …);
@@ -78,6 +80,12 @@ included) and writes it before any agent starts
 | Instructions | `$CLAUDE_CONFIG_DIR/CLAUDE.md` (default `~/.claude/CLAUDE.md`), `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`) |
 | Skill `name` | `~/.claude/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md` |
 | File `path` | `~/<path>` (credential and runtime paths refused) |
+
+In a workspace the delivery also carries the chat creator's personal
+instructions and skills, merged by the server (personal skills replace
+workspace skills with the same name; personal instructions follow the
+workspace's under their own heading). The runtime is unchanged. See
+[workspace accounts](workspace-accounts.md#workspace-environment-secrets-and-defaults).
 
 Files are written atomically, owner-only, never through a link and never
 inside the checkout, so the repository's own `AGENTS.md` stays authoritative

@@ -144,7 +144,7 @@ impl Shell {
     /// local thread's by its root, a cloud computer's by its workspace. The
     /// new-chat canvas keeps its own per-space layout.
     pub(super) fn panel_key(&self, cx: &App) -> String {
-        if self.active_chat.is_empty() {
+        let raw = if self.active_chat.is_empty() {
             crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
         } else if let Some(view) = self.front.cloud() {
             cloud_panel_key(&view.read(cx).target)
@@ -156,7 +156,8 @@ impl Shell {
                 .find(|chat| chat.id == self.active_chat)
                 .map(|chat| chat.thread_id().to_owned())
                 .unwrap_or_else(|| self.active_chat.clone())
-        }
+        };
+        self.panel_cache_key(&raw, cx)
     }
 
     pub(super) fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
@@ -494,7 +495,8 @@ mod tests {
             .unwrap();
         let _entered = runtime.enter();
         let setup = setup(&runtime, cx);
-        let cloud_panel = cloud_panel_key(&target(&setup, "w", "s"));
+        let prefix = super::super::panel_cache_prefix(None);
+        let cloud_panel = format!("{prefix}{}", cloud_panel_key(&target(&setup, "w", "s")));
         let chat = |id: &str| NavEntry::Chat(id.into());
 
         step(&setup, cx, |shell, cx| shell.open_chat("b".into(), cx));
@@ -505,7 +507,7 @@ mod tests {
                 listening: false,
                 selected: Some("b".into()),
                 active: "b".into(),
-                panel: "a".into(),
+                panel: format!("{prefix}a"),
                 history: chat("b"),
             },
             "a local chat shares its thread's panels"
@@ -536,7 +538,7 @@ mod tests {
                 listening: false,
                 selected: Some("a".into()),
                 active: "a".into(),
-                panel: "a".into(),
+                panel: format!("{prefix}a"),
                 history: chat("a"),
             },
             "a local chat clears the cloud conversation"

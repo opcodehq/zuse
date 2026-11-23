@@ -9,8 +9,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<CloudBillingPage> {
-        if let Some(page) = &self.cloud_billing_page {
-            return page.clone();
+        if let Some(page) = self.cloud_billing_page.clone() {
+            self.sync_cloud_page_identity(&page, cx);
+            return page;
         }
         let state = self.state.clone();
         let page = cx.new(|cx| CloudBillingPage::new(state, window, cx));
@@ -28,6 +29,7 @@ impl Shell {
             },
         ));
         self.cloud_billing_page = Some(page.clone());
+        self.sync_cloud_page_identity(&page, cx);
         page
     }
 
@@ -307,6 +309,24 @@ impl Shell {
         let page = self.ensure_cloud_page(window, cx);
         page.update(cx, |page, cx| page.open_onboarding(step, cx));
         self.open_settings(SettingsSection::Cloud, cx);
+    }
+
+    /// Billing names the active workspace; Usage names members who spent.
+    fn sync_cloud_page_identity(&self, page: &Entity<CloudBillingPage>, cx: &mut Context<Self>) {
+        let (name, members) = self
+            .workspace_card
+            .as_ref()
+            .map(|card| {
+                let card = card.read(cx);
+                let name = card.current_name();
+                (
+                    (!matches!(name.as_str(), "Local workspace" | "Choose workspace"))
+                        .then_some(name),
+                    card.members(),
+                )
+            })
+            .unwrap_or_default();
+        page.update(cx, |page, cx| page.set_identity(name, members, cx));
     }
 
     /// Subscribing, or a subscription ending, applies at once: the Settings

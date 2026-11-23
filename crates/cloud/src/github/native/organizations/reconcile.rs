@@ -95,7 +95,10 @@ impl Joining {
                         && Some(m.id.as_str()) == e.member_id.as_deref()
                         && m.status == "active"
                 }) {
-                    self.directory.deactivate(&member.id).await?;
+                    // Ownership changes require the explicit workspace owner flow.
+                    if member.role.slug != "owner" {
+                        self.directory.remove(&member.id).await?;
+                    }
                 }
             }
             tx.commit().await?;
@@ -137,6 +140,9 @@ impl Joining {
             .iter()
             .filter(|m| m.organization_id == org && m.user_id == actor && m.status == "active")
         {
+            if m.role.slug == "owner" {
+                return Err(ApiError::forbidden("workspace_owner_change_required"));
+            }
             if m.role.slug == "admin"
                 && members
                     .iter()
@@ -150,7 +156,7 @@ impl Joining {
             {
                 return Err(ApiError::conflict("organization_last_admin"));
             }
-            self.directory.deactivate(&m.id).await?;
+            self.directory.remove(&m.id).await?;
         }
         e.blocked = true;
         e.reserved_until = 0;

@@ -17,6 +17,11 @@ pub struct BillingControl {
     pub(super) payments: Option<Arc<super::PaymentProviders>>,
     pub(super) native: Option<Arc<super::native::NativeBilling>>,
     pub(super) follow_ups: Option<Arc<super::native::FollowUps>>,
+    pub(super) cutover_master: Option<Arc<crate::crypto::MasterKey>>,
+    pub(super) cutover_github: Option<(
+        Arc<crate::github::native::NativeGithub>,
+        crate::access::Access,
+    )>,
 }
 impl BillingControl {
     pub fn from_pool(pool: PgPool, accounts: impl Into<crate::access_policy::Accounts>) -> Self {
@@ -26,7 +31,9 @@ impl BillingControl {
             pool,
             payments: None,
             native: None,
-            follow_ups: None,
+            cutover_master: None,
+            cutover_github: None,
+                        follow_ups: None,
             accounts: accounts.into(),
         }
     }
@@ -76,6 +83,11 @@ impl BillingControl {
             || request.idempotency_key.len() > 1024
         {
             return Err(ApiError::bad_request("invalid_billing_cap"));
+        }
+        // Embedded billing has no metered pay as you go: its periods stop at
+        // the allowance, so there is no cap to raise.
+        if self.has_native_enrollment(owner).await? {
+            return Err(ApiError::conflict("billing_cap_unavailable"));
         }
         let mut tx = self.owned_transaction(owner).await?;
         // Serialize cap edits with subscription renewal, which carries this cap forward.
@@ -165,7 +177,7 @@ impl Store {
         );
         let mut result = summary(&p, totals)?;
         result.storage_cost_micros = safe(i128::from(row.try_get::<i64, _>("storage")?))?;
-        if super::plans::period_plan(&p).is_some() && p["shared_credit_account"] != true {
+        if super::plans::period_plan(&p).is_some() {
             let (used, charged) = super::plans::usage_totals(&mut *tx, id).await?;
             plan_summary(&mut result, &p, used, charged)?;
         }
@@ -178,25 +190,18 @@ impl Store {
             result.last_polar_reconciled_at = result.last_billing_reconciled_at;
         }
         tx.commit().await?;
-        if p["shared_credit_account"] == true {
-            let control = self.billing.as_ref().ok_or_else(invalid)?;
-            let available = control.shared_available_micros(owner).await?;
-            result.shared_credits = true;
-            let included = number(&p, "included_provider_cost_micros")?;
-            result.included_provider_cost_micros = included;
-            result.included_remaining_micros = available;
-            result.included_used_micros = (included - available).max(0);
-            result.plan = super::plans::plan_usage(&p, result.included_used_micros, 0);
-            result.overage_charge_micros = 0;
-            result.current_invoice_estimate_micros = result.base_price_micros;
-            result.status = match p["status"].as_str() {
-                Some("active" | "pending") if available > 0 && p["shared_credit_hold"] != true => {
-                    BillingStatus::Active
+        // A negotiated agreement names the plan; its minutes are on the period.
+        if let Some(control) = self.billing.as_ref() {
+            if let Some(terms) = control.workspace_agreement(owner, now).await? {
+                if let Some(plan) = result
+                    .plan
+                    .as_mut()
+                    .filter(|plan| plan.plan_id == plans::PlanId::Agreement)
+                {
+                    plan.plan_name = terms.name.clone();
                 }
-                Some("manual") => BillingStatus::Manual,
-                Some("ended") => BillingStatus::Ended,
-                _ => BillingStatus::BillingHold,
-            };
+                result.agreement = Some(terms);
+            }
         }
         if let (Some(plan), Some(unsettled)) = (result.plan.as_mut(), unsettled) {
             plan.estimated_machine_minutes = unsettled.minutes();
@@ -220,7 +225,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let p = period(&mut tx, owner, now, false).await?;
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(items) FROM (SELECT u.entry_id,u.resource_kind,u.resource_id,u.provider,u.provider_execution_id,u.started_at,u.ended_at,u.vcpu_count,u.memory_mib,u.provider_cost_micros,u.status,(SELECT to_jsonb(l) FROM api_cloud_billing_ledger l WHERE l.entry_id='ledger:machine-time:'||u.entry_id) AS machine_time FROM api_cloud_billing_usage u WHERE u.period_id=$1 UNION ALL SELECT 'reservation:'||resource_kind||':'||resource_id,resource_kind,resource_id,provider,NULL,started_at,updated_at,vcpu_count,memory_mib,provider_cost_micros,'provisional',NULL FROM api_cloud_billing_reservations WHERE period_id=$1 AND expires_at>$3) items WHERE ($2::text IS NULL OR entry_id<$2) ORDER BY entry_id DESC LIMIT $4").bind(&p["period_id"].as_str().ok_or_else(invalid)?).bind(cursor).bind(now).bind((limit+1) as i64).fetch_all(&mut *tx).await?;
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(items)||jsonb_build_object('creator_user_id',w.request_config#>>'{sharingPolicy,creatorSubject}','creator_membership_id',w.request_config#>>'{sharingPolicy,creatorMembershipId}') FROM (SELECT u.entry_id,u.resource_kind,u.resource_id,u.provider,u.provider_execution_id,u.started_at,u.ended_at,u.vcpu_count,u.memory_mib,u.provider_cost_micros,u.status,(SELECT to_jsonb(l) FROM api_cloud_billing_ledger l WHERE l.entry_id='ledger:machine-time:'||u.entry_id) AS machine_time FROM api_cloud_billing_usage u WHERE u.period_id=$1 UNION ALL SELECT 'reservation:'||resource_kind||':'||resource_id,resource_kind,resource_id,provider,NULL,started_at,updated_at,vcpu_count,memory_mib,provider_cost_micros,'provisional',NULL FROM api_cloud_billing_reservations WHERE period_id=$1 AND expires_at>$3) items LEFT JOIN api_cloud_workspaces w ON items.resource_kind='workspace' AND w.workspace_id=items.resource_id AND w.account_id=$5 WHERE ($2::text IS NULL OR entry_id<$2) ORDER BY entry_id DESC LIMIT $4").bind(&p["period_id"].as_str().ok_or_else(invalid)?).bind(cursor).bind(now).bind((limit+1) as i64).bind(owner).fetch_all(&mut *tx).await?;
         let has_next = rows.len() > limit;
         let mut items = Vec::new();
         for row in rows.into_iter().take(limit) {
@@ -241,6 +246,9 @@ impl Store {
                 return Err(invalid());
             }
             items.push(BillingUsageItem {
+                workspace_id: owner.strip_prefix("organization:").map(str::to_owned),
+                creator_user_id: row["creator_user_id"].as_str().map(str::to_owned),
+                creator_membership_id: row["creator_membership_id"].as_str().map(str::to_owned),
                 entry_id: text("entry_id")?,
                 resource_kind: if kind == "snapshot" {
                     "other".into()
@@ -361,8 +369,8 @@ fn summary(
         last_billing_reconciled_at: None,
         last_polar_reconciled_at: None,
         usage_provisional: false,
-        shared_credits: false,
         plan: None,
+        agreement: None,
     })
 }
 

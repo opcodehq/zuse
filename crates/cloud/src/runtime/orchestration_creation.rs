@@ -128,6 +128,13 @@ impl RuntimeControl {
             chrono::Utc::now().timestamp_millis(),
         )?;
         self.authorize_task_command_row(&source, access, true)?;
+        if matches!(access.scope, crate::access::Scope::Organization { .. })
+            && super::cloud_orchestration::orchestration_sender(&mut **tx, id, fence.session)
+                .await?
+                != access.actor.account_id
+        {
+            return Err(ApiError::conflict("cloud_orchestration_source_changed"));
+        }
         if source["request_config"]["sharingPolicy"]
             != fence.snapshot["request_config"]["sharingPolicy"]
             || source["request_config"]["rustActorId"]

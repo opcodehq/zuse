@@ -74,7 +74,29 @@ fn validate_id(id: &str) -> Result<(), Error> {
 }
 impl Vault {
     pub fn local(root: &Path) -> Result<Self, Error> {
+        // Retained workspace graphs share one personal vault. Sharing the
+        // backend also shares the provider refresh leases, not just SQLite.
+        static LOCAL: std::sync::OnceLock<
+            std::sync::Mutex<
+                std::collections::BTreeMap<std::path::PathBuf, (std::sync::Weak<Local>, String)>,
+            >,
+        > = std::sync::OnceLock::new();
+        let mut vaults = LOCAL
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let directory = root.join("model-accounts");
+        std::fs::create_dir_all(&directory).map_err(|_| Error::Storage)?;
+        let directory = directory.canonicalize().map_err(|_| Error::Storage)?;
+        if let Some((inner, host_id)) = vaults
+            .get(&directory)
+            .and_then(|(inner, host)| inner.upgrade().map(|inner| (inner, host.clone())))
+        {
+            return Ok(Self {
+                inner: Backend::Local(inner),
+                host_id,
+            });
+        }
         std::fs::create_dir_all(&directory).map_err(|_| Error::Storage)?;
         private(&directory, 0o700)?;
         let key = key_file(&directory)?;
@@ -93,12 +115,14 @@ impl Vault {
         let host_id: String = db
             .query_row("SELECT host_id FROM identity WHERE id=1", [], |r| r.get(0))
             .map_err(|_| Error::Storage)?;
+        let inner = Arc::new(Local {
+            db: Mutex::new(db),
+            cipher,
+            gate: [Arc::new(AsyncMutex::new(())), Arc::new(AsyncMutex::new(()))],
+        });
+        vaults.insert(directory, (Arc::downgrade(&inner), host_id.clone()));
         Ok(Self {
-            inner: Backend::Local(Arc::new(Local {
-                db: Mutex::new(db),
-                cipher,
-                gate: [Arc::new(AsyncMutex::new(())), Arc::new(AsyncMutex::new(()))],
-            })),
+            inner: Backend::Local(inner),
             host_id,
         })
     }
@@ -529,6 +553,21 @@ mod tests {
                 );
             }
         }
+    }
+    #[tokio::test]
+    async fn independent_workspace_managers_share_provider_refresh_authority() {
+        let directory = tempfile::tempdir().unwrap();
+        let a = Vault::local(directory.path()).unwrap();
+        let b = Vault::local(directory.path()).unwrap();
+        let lease = a.acquire(Provider::Chatgpt).await.unwrap();
+        let waiting = tokio::spawn(async move { b.acquire(Provider::Chatgpt).await });
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "a second workspace must not concurrently refresh the same personal token"
+        );
+        lease.finish().await;
+        waiting.await.unwrap().unwrap().finish().await;
     }
     #[tokio::test]
     async fn a_damaged_key_is_never_replaced_and_provider_locks_are_independent() {

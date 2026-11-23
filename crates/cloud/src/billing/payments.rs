@@ -63,7 +63,6 @@ pub trait PortalProvider: Send + Sync {
             credit_cents: 0,
             debit_cents: 0,
             currency: "usd".into(),
-            funding: String::new(),
             invoice_credit_cents: None,
         })
     }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 use zuse_protocol::cloud_connections::*;
 pub mod credentials;
+mod model_controls;
 pub mod discovery;
 pub mod due;
 mod reconfiguration;

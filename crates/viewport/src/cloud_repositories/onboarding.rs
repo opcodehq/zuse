@@ -551,7 +551,7 @@ impl RepositoryPanel {
     /// continue") instead of a second save bar.
     fn onboarding_footer(&self, current: Step, progress: &Progress, cx: &mut Context<Self>) -> Div {
         let done = progress.done(current);
-        let unsaved = current == Step::Setup && self.machine_dirty(cx) && self.can_manage();
+        let unsaved = current == Step::Setup && self.machine_dirty(cx) && self.machine.editable();
         let (label, enabled): (&'static str, bool) = match current {
             Step::Welcome => ("Get started", true),
             Step::Start if progress.ready() => ("Start first chat", true),
@@ -591,7 +591,7 @@ impl RepositoryPanel {
                             cx.notify();
                         }
                         Step::Setup => {
-                            if this.machine_dirty(cx) && this.can_manage() {
+                            if this.machine_dirty(cx) && this.machine.editable() {
                                 this.save_machine(cx);
                             }
                             this.schedule_image_check(cx);

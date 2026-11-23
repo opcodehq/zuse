@@ -102,8 +102,20 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
     ) -> Result<Value, ApiError> {
-        self.retire_workspace(id, access, command, now, Retire::Delete)
+        self.retire_workspace(id, access, command, now, Retire::Delete, false)
             .await
+    }
+    pub async fn administrative_delete_workspace(
+        &self,
+        id: &str,
+        access: &crate::access::Access,
+        command: Option<&str>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        access.require_workspace_administration()?;
+        self.retire_workspace(id, access, command, now, Retire::Delete, true)
+            .await?;
+        Ok(json!({"resourceId":id,"requestedAction":"delete","accepted":true}))
     }
     pub(super) async fn retire_workspace(
         &self,
@@ -112,14 +124,17 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
         mode: Retire,
+        administrative: bool,
     ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 128 || s.chars().any(char::is_control))
         {
             return Err(ApiError::bad_request("invalid_lifecycle_command_id"));
         }
-        self.scope_admission(access).await?;
-        self.scope_access(id, Some(&access.actor.account_id), true)
-            .await?;
+        if !administrative {
+            self.scope_admission(access).await?;
+            self.scope_access(id, Some(&access.actor.account_id), true)
+                .await?;
+        }
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("cloud-create:{}", access.owner_id))
@@ -130,10 +145,9 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        if access.workspace_permission(&access.owner_id, &row["request_config"])?
-            != crate::access::Permission::Edit
-        {
-            return Err(ApiError::forbidden("workspace_access_denied"));
+        // Deleting a shared chat stays with its creator; Edit does not grant it.
+        if !administrative {
+            access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
         }
         let ready: bool = crate::db::schema::present_in(
             &mut *tx,

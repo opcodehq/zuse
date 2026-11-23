@@ -366,6 +366,8 @@ impl Store {
                     SaveMachine {
                         expected_revision: machine.revision,
                         recipe,
+                        scope: Default::default(),
+                        restore_revision: None,
                     },
                     now,
                 )

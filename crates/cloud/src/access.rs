@@ -5,6 +5,7 @@ use crate::{
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zuse_protocol::workspace_account::WorkspaceRole;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -39,11 +40,15 @@ impl Scope {
 
 #[derive(Clone, Copy)]
 pub enum AccessKind {
+    Membership,
     Content,
     Administration,
+    /// Workspace machine recipe, environment setup and shared secrets.
+    Environment,
     Billing,
 }
 
+#[derive(Clone)]
 pub struct Access {
     pub actor: Principal,
     pub scope: Scope,
@@ -88,9 +93,21 @@ pub async fn authorize(
             let member = identity
                 .membership(&actor.account_id, organization_id)
                 .await?;
-            let allowed = member.role.slug == "admin"
-                || (matches!(kind, AccessKind::Content) && member.role.slug == "member")
-                || (matches!(kind, AccessKind::Billing) && member.role.slug == "billing");
+            if member.status != "active"
+                || member.user_id != actor.account_id
+                || member.organization_id != *organization_id
+            {
+                return Err(ApiError::forbidden("organization_access_denied"));
+            }
+            let role = WorkspaceRole::parse(&member.role.slug)
+                .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
+            let allowed = match kind {
+                AccessKind::Membership => true,
+                AccessKind::Content => role.can_run(),
+                AccessKind::Administration => role.can_manage(),
+                AccessKind::Environment => role.can_edit_environment(),
+                AccessKind::Billing => role.can_bill(),
+            };
             if !allowed {
                 return Err(ApiError::forbidden("workspace_access_denied"));
             }
@@ -105,82 +122,498 @@ pub async fn authorize(
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Permission {
     View,
     Edit,
 }
-#[derive(Deserialize)]
+impl Permission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Edit => "edit",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Audience {
+pub enum Audience {
     Private,
     Organization,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Grant {
-    membership_id: String,
-    permission: Permission,
+impl Audience {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Organization => "organization",
+        }
+    }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Policy {
-    audience: Audience,
-    permission: Permission,
-    creator_subject: String,
-    creator_membership_id: String,
-    grants: Vec<Grant>,
-    revision: Option<u64>,
+pub struct Grant {
+    pub membership_id: String,
+    pub permission: Permission,
+}
+/// Durable `request_config.sharingPolicy`. Missing optional fields mean the
+/// least privilege (private, no grants); present but malformed fields fail closed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingPolicy {
+    #[serde(default = "private_audience")]
+    pub audience: Audience,
+    #[serde(default = "view_permission")]
+    pub permission: Permission,
+    pub creator_subject: String,
+    pub creator_membership_id: String,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub revision: u64,
+    /// Idempotency receipt of the change that produced `revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_change: Option<Value>,
+}
+fn private_audience() -> Audience {
+    Audience::Private
+}
+fn view_permission() -> Permission {
+    Permission::View
+}
+impl SharingPolicy {
+    pub fn parse(config: &Value) -> Result<Self, ApiError> {
+        let invalid = || ApiError::forbidden("workspace_sharing_policy_invalid");
+        let raw = config.get("sharingPolicy").ok_or_else(invalid)?;
+        if raw.get("audience").is_some_and(|a| a == "organization")
+            && raw.get("permission").is_none()
+        {
+            return Err(invalid());
+        }
+        let policy: Self = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+        if policy.creator_subject.is_empty()
+            || policy.creator_membership_id.is_empty()
+            || policy.grants.iter().any(|g| {
+                g.membership_id.is_empty() || g.membership_id == policy.creator_membership_id
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(policy)
+    }
+    /// Shared with anyone besides its creator.
+    pub fn shared(&self) -> bool {
+        self.audience == Audience::Organization || !self.grants.is_empty()
+    }
+    pub(crate) fn is_creator(&self, actor: &str, membership: &str) -> bool {
+        self.creator_subject == actor && self.creator_membership_id == membership
+    }
+    /// The access a non-creator membership receives; `None` is no access.
+    pub fn member_permission(&self, membership: &str) -> Option<Permission> {
+        self.grants
+            .iter()
+            .filter(|g| g.membership_id == membership)
+            .map(|g| g.permission)
+            .chain((self.audience == Audience::Organization).then_some(self.permission))
+            .max()
+    }
 }
 
 impl Access {
+    pub fn require_workspace_administration(&self) -> Result<(), ApiError> {
+        let member = self
+            .membership
+            .as_ref()
+            .ok_or_else(|| ApiError::forbidden("workspace_admin_required"))?;
+        if member.status != "active"
+            || member.user_id != self.actor.account_id
+            || self.owner_id != format!("organization:{}", member.organization_id)
+            || !WorkspaceRole::parse(&member.role.slug).is_some_and(|role| role.can_manage())
+        {
+            return Err(ApiError::forbidden("workspace_admin_required"));
+        }
+        Ok(())
+    }
+    /// The caller's active membership role in this workspace; `None` in a
+    /// personal account.
+    pub fn workspace_role(&self) -> Option<WorkspaceRole> {
+        let member = self.membership.as_ref()?;
+        (member.status == "active"
+            && member.user_id == self.actor.account_id
+            && self.owner_id == format!("organization:{}", member.organization_id))
+        .then(|| WorkspaceRole::parse(&member.role.slug))
+        .flatten()
+    }
+    /// Whether the caller may change the shared machine recipe, environment
+    /// setup and shared secrets. Personal accounts always may.
+    pub fn can_edit_environment(&self) -> bool {
+        match &self.scope {
+            Scope::Personal => self.membership.is_none() && self.owner_id == self.actor.account_id,
+            Scope::Organization { .. } => self
+                .workspace_role()
+                .is_some_and(WorkspaceRole::can_edit_environment),
+        }
+    }
+    pub fn require_environment_editor(&self) -> Result<(), ApiError> {
+        if self.can_edit_environment() {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden("workspace_environment_editor_required"))
+        }
+    }
+    /// The caller's chat-capable membership ID when this is a workspace;
+    /// personal settings (secrets, skills, instructions) are keyed by it so a
+    /// re-invited person never inherits a former membership's values.
+    pub fn personal_membership(&self) -> Result<Option<&str>, ApiError> {
+        match &self.scope {
+            Scope::Personal => Ok(None),
+            Scope::Organization { .. } => {
+                if !self.workspace_role().is_some_and(WorkspaceRole::can_run) {
+                    return Err(ApiError::forbidden("workspace_access_denied"));
+                }
+                Ok(self.membership.as_ref().map(|m| m.id.as_str()))
+            }
+        }
+    }
+    /// The caller's current, active, chat-capable membership in this scope.
+    fn content_member(&self, owner_id: &str) -> Result<Option<&Membership>, ApiError> {
+        if owner_id != self.owner_id {
+            return Err(ApiError::forbidden("workspace_access_denied"));
+        }
+        let Some(member) = &self.membership else {
+            return Ok(None);
+        };
+        // Billing never receives chat access, even when a chat is shared with it.
+        if !WorkspaceRole::parse(&member.role.slug).is_some_and(|role| role.can_run())
+            || member.status != "active"
+            || member.user_id != self.actor.account_id
+            || self.owner_id != format!("organization:{}", member.organization_id)
+        {
+            return Err(ApiError::forbidden("workspace_access_denied"));
+        }
+        Ok(Some(member))
+    }
+    /// Creator (subject and membership incarnation) gets Edit; anyone else gets
+    /// the best of their grant and the organization audience. There is no
+    /// administrator bypass. Grants name immutable membership IDs, so a removed
+    /// member's grants are void even if the same user is invited again.
     pub fn workspace_permission(
         &self,
         owner_id: &str,
         config: &Value,
     ) -> Result<Permission, ApiError> {
-        if owner_id != self.owner_id {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
-        let Some(member) = &self.membership else {
+        let Some(member) = self.content_member(owner_id)? else {
             return Ok(Permission::Edit);
         };
-        if member.role.slug == "admin" {
+        let policy = SharingPolicy::parse(config)?;
+        if policy.is_creator(&self.actor.account_id, &member.id) {
             return Ok(Permission::Edit);
         }
-        if member.role.slug != "member" {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
-        let policy: Policy = serde_json::from_value(config["sharingPolicy"].clone())
-            .map_err(|_| ApiError::forbidden("workspace_sharing_policy_invalid"))?;
-        let _ = policy.revision;
-        if policy.creator_subject.is_empty()
-            || policy.creator_membership_id.is_empty()
-            || policy.grants.iter().any(|g| g.membership_id.is_empty())
-        {
-            return Err(ApiError::forbidden("workspace_sharing_policy_invalid"));
-        }
-        if policy.creator_subject == self.actor.account_id
-            && policy.creator_membership_id == member.id
-        {
-            return Ok(Permission::Edit);
-        }
-        let mut permissions = policy
-            .grants
-            .iter()
-            .filter(|g| g.membership_id == member.id)
-            .map(|g| g.permission)
-            .collect::<Vec<_>>();
-        if matches!(policy.audience, Audience::Organization) {
-            permissions.push(policy.permission);
-        }
-        if permissions.contains(&Permission::Edit) {
-            Ok(Permission::Edit)
-        } else if permissions.contains(&Permission::View) {
-            Ok(Permission::View)
+        policy
+            .member_permission(&member.id)
+            .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))
+    }
+    /// Destructive lifecycle and sharing changes: personal owner or the chat creator.
+    pub fn workspace_creator(&self, owner_id: &str, config: &Value) -> Result<bool, ApiError> {
+        let Some(member) = self.content_member(owner_id)? else {
+            return Ok(true);
+        };
+        Ok(SharingPolicy::parse(config)?.is_creator(&self.actor.account_id, &member.id))
+    }
+    pub fn require_workspace_creator(
+        &self,
+        owner_id: &str,
+        config: &Value,
+    ) -> Result<(), ApiError> {
+        if self.workspace_creator(owner_id, config)? {
+            Ok(())
         } else {
             Err(ApiError::forbidden("workspace_access_denied"))
         }
+    }
+}
+
+/// Whether a member may use the cloud bridge in workspace chat `owner_id`
+/// with sharing `config`: Edit to have commands run on their computers or
+/// to approve them (`edit`), any access to read their own requests. The
+/// same rules as the chat itself: no administrator bypass, and billing
+/// members never get chat access.
+pub fn require_bridge(
+    access: &Access,
+    owner_id: &str,
+    config: &Value,
+    edit: bool,
+) -> Result<(), ApiError> {
+    let permission = access.workspace_permission(owner_id, config)?;
+    if edit && permission != Permission::Edit {
+        return Err(ApiError::forbidden("bridge_chat_edit_required"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+    use crate::auth::{MembershipRole, Principal};
+    use serde_json::json;
+    fn access(role: &str, user: &str, membership: &str) -> Access {
+        Access {
+            actor: Principal {
+                account_id: user.into(),
+            },
+            scope: Scope::Organization {
+                organization_id: "team".into(),
+            },
+            owner_id: "organization:team".into(),
+            membership: Some(Membership {
+                id: membership.into(),
+                user_id: user.into(),
+                organization_id: "team".into(),
+                status: "active".into(),
+                role: MembershipRole { slug: role.into() },
+            }),
+        }
+    }
+    fn policy(audience: &str, permission: &str, grants: Value) -> Value {
+        json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":audience,"permission":permission,"grants":grants,"revision":2}})
+    }
+    fn permission(a: &Access, config: &Value) -> Option<Permission> {
+        a.workspace_permission("organization:team", config).ok()
+    }
+    #[test]
+    fn creator_edits_only_with_the_same_membership_incarnation() {
+        let config = policy("private", "view", json!([]));
+        for role in ["owner", "admin", "developer", "member"] {
+            assert_eq!(
+                permission(&access(role, "alice", "alice-member"), &config),
+                Some(Permission::Edit)
+            );
+            assert!(
+                access(role, "alice", "alice-member")
+                    .workspace_creator("organization:team", &config)
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            permission(&access("member", "alice", "new-membership"), &config),
+            None
+        );
+        assert!(
+            access("member", "alice", "alice-member")
+                .workspace_permission("organization:other", &config)
+                .is_err()
+        );
+    }
+    #[test]
+    fn grants_give_their_permission_and_never_creator_rights() {
+        let config = policy(
+            "private",
+            "view",
+            json!([{"membershipId":"bob-member","permission":"view"},{"membershipId":"carol-member","permission":"edit"}]),
+        );
+        let bob = access("member", "bob", "bob-member");
+        assert_eq!(permission(&bob, &config), Some(Permission::View));
+        assert!(!bob.workspace_creator("organization:team", &config).unwrap());
+        assert!(
+            bob.require_workspace_creator("organization:team", &config)
+                .is_err()
+        );
+        assert_eq!(
+            permission(&access("member", "carol", "carol-member"), &config),
+            Some(Permission::Edit)
+        );
+        assert_eq!(
+            permission(&access("member", "dave", "dave-member"), &config),
+            None
+        );
+    }
+    #[test]
+    fn organization_audience_reaches_every_chat_capable_member() {
+        let view = policy("organization", "view", json!([]));
+        let edit = policy("organization", "edit", json!([]));
+        for role in ["owner", "admin", "developer", "member"] {
+            assert_eq!(
+                permission(&access(role, "dave", "dave-member"), &view),
+                Some(Permission::View)
+            );
+            assert_eq!(
+                permission(&access(role, "dave", "dave-member"), &edit),
+                Some(Permission::Edit)
+            );
+        }
+        // The best of a grant and the audience wins.
+        let mixed = policy(
+            "organization",
+            "view",
+            json!([{"membershipId":"bob-member","permission":"edit"}]),
+        );
+        assert_eq!(
+            permission(&access("member", "bob", "bob-member"), &mixed),
+            Some(Permission::Edit)
+        );
+        // Permission applies only to the organization audience.
+        assert_eq!(
+            permission(
+                &access("member", "dave", "dave-member"),
+                &policy("private", "edit", json!([]))
+            ),
+            None
+        );
+    }
+    #[test]
+    fn administrators_without_a_share_are_denied() {
+        let config = policy(
+            "private",
+            "view",
+            json!([{"membershipId":"bob-member","permission":"edit"}]),
+        );
+        for role in ["owner", "admin"] {
+            assert_eq!(
+                permission(&access(role, "erin", "erin-member"), &config),
+                None
+            );
+        }
+    }
+    #[test]
+    fn billing_members_are_denied_even_when_shared() {
+        let config = policy(
+            "organization",
+            "edit",
+            json!([{"membershipId":"bob-member","permission":"edit"}]),
+        );
+        assert_eq!(
+            permission(&access("billing", "bob", "bob-member"), &config),
+            None
+        );
+        assert_eq!(
+            permission(&access("billing", "alice", "alice-member"), &config),
+            None
+        );
+    }
+    #[test]
+    fn inactive_or_replaced_grant_memberships_are_denied() {
+        let config = policy(
+            "private",
+            "view",
+            json!([{"membershipId":"bob-member","permission":"edit"}]),
+        );
+        let mut inactive = access("member", "bob", "bob-member");
+        inactive.membership.as_mut().unwrap().status = "inactive".into();
+        assert_eq!(permission(&inactive, &config), None);
+        // A re-invited user has a new membership ID; the old grant stays void.
+        assert_eq!(
+            permission(&access("member", "bob", "bob-rejoined"), &config),
+            None
+        );
+        let mut foreign = access("member", "bob", "bob-member");
+        foreign.membership.as_mut().unwrap().organization_id = "other".into();
+        assert_eq!(permission(&foreign, &config), None);
+    }
+    #[test]
+    fn malformed_policies_fail_closed() {
+        let bob = access("member", "bob", "bob-member");
+        let alice = access("admin", "alice", "alice-member");
+        for config in [
+            json!({}),
+            json!({"sharingPolicy":null}),
+            json!({"sharingPolicy":{"creatorSubject":"","creatorMembershipId":"alice-member"}}),
+            json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"everyone","permission":"edit","grants":[]}}),
+            json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"organization","grants":[]}}),
+            json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"private","permission":"admin","grants":[]}}),
+            json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"private","permission":"view","grants":[{"membershipId":"","permission":"edit"}]}}),
+            json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"private","permission":"view","grants":[{"membershipId":"bob-member","permission":"owner"}]}}),
+            json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"private","permission":"view","grants":{"bob-member":"edit"}}}),
+        ] {
+            assert_eq!(permission(&bob, &config), None, "{config}");
+            assert_eq!(permission(&alice, &config), None, "{config}");
+        }
+        // Historical creator-only bindings remain private to their creator.
+        let legacy = json!({"sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member"}});
+        assert_eq!(permission(&alice, &legacy), Some(Permission::Edit));
+        assert_eq!(permission(&bob, &legacy), None);
+    }
+    #[test]
+    fn environment_editors_are_owners_admins_and_developers() {
+        for (role, allowed) in [
+            ("owner", true),
+            ("admin", true),
+            ("developer", true),
+            ("member", false),
+            ("billing", false),
+        ] {
+            let a = access(role, "alice", "alice-member");
+            assert_eq!(a.can_edit_environment(), allowed, "{role}");
+            assert_eq!(a.require_environment_editor().is_ok(), allowed, "{role}");
+            assert_eq!(a.personal_membership().is_ok(), role != "billing", "{role}");
+        }
+        let mut inactive = access("developer", "alice", "alice-member");
+        inactive.membership.as_mut().unwrap().status = "inactive".into();
+        assert!(!inactive.can_edit_environment());
+        let personal = Access {
+            actor: Principal {
+                account_id: "alice".into(),
+            },
+            scope: Scope::Personal,
+            owner_id: "alice".into(),
+            membership: None,
+        };
+        assert!(personal.can_edit_environment());
+        assert_eq!(personal.personal_membership().unwrap(), None);
+    }
+    #[test]
+    fn only_editors_run_or_approve_computer_commands() {
+        let config = policy(
+            "private",
+            "view",
+            json!([{"membershipId":"bob-member","permission":"view"},{"membershipId":"carol-member","permission":"edit"}]),
+        );
+        let bridge = |a: &Access, edit: bool| require_bridge(a, "organization:team", &config, edit);
+        // The creator and an editor may have commands run and approve them.
+        assert!(bridge(&access("member", "alice", "alice-member"), true).is_ok());
+        assert!(bridge(&access("member", "carol", "carol-member"), true).is_ok());
+        // A viewer reads only their own requests; never runs or approves.
+        let viewer = access("member", "bob", "bob-member");
+        assert!(bridge(&viewer, false).is_ok());
+        assert_eq!(
+            bridge(&viewer, true).unwrap_err().code,
+            "bridge_chat_edit_required"
+        );
+        // Billing members, members without a share and administrators get
+        // nothing, even read.
+        for a in [
+            access("billing", "carol", "carol-member"),
+            access("member", "dave", "dave-member"),
+            access("admin", "erin", "erin-member"),
+        ] {
+            assert!(bridge(&a, false).is_err());
+            assert!(bridge(&a, true).is_err());
+        }
+        // Another workspace's chat is never reachable.
+        assert!(
+            require_bridge(
+                &access("member", "alice", "alice-member"),
+                "organization:other",
+                &config,
+                false
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn personal_scope_is_owner_edit() {
+        let a = Access {
+            actor: Principal {
+                account_id: "alice".into(),
+            },
+            scope: Scope::Personal,
+            owner_id: "alice".into(),
+            membership: None,
+        };
+        assert_eq!(
+            a.workspace_permission("alice", &json!({})).ok(),
+            Some(Permission::Edit)
+        );
+        assert!(a.workspace_creator("alice", &json!({})).unwrap());
+        assert!(a.workspace_permission("bob", &json!({})).is_err());
     }
 }

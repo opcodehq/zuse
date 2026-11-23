@@ -48,6 +48,7 @@ pub(super) struct Socket {
     socket: WebSocket,
     incoming: mpsc::Receiver<Incoming>,
     closed: Rc<Cell<bool>>,
+    actor_changed: Rc<Cell<bool>>,
     channel: Option<SecureChannel>,
     heartbeat: Option<Heartbeat>,
     account: Option<Account>,
@@ -59,11 +60,14 @@ pub(super) struct Socket {
     decoder: wasm_bindgen::JsValue,
     pending_text: Option<futures::future::LocalBoxFuture<'static, Result<String, String>>>,
     _open: Closure<dyn FnMut()>,
-    _close: Closure<dyn FnMut()>,
+    _close: Closure<dyn FnMut(web_sys::CloseEvent)>,
     _error: Closure<dyn FnMut()>,
     _message: Closure<dyn FnMut(MessageEvent)>,
 }
 impl Socket {
+    pub fn actor_changed(&self) -> bool {
+        self.actor_changed.get()
+    }
     pub fn account_dependency_blocked(&self) -> bool {
         self.account
             .as_ref()
@@ -137,17 +141,23 @@ impl Socket {
             }
         });
         let closed = Rc::new(Cell::new(false));
+        let actor_changed = Rc::new(Cell::new(false));
         let (sender, incoming) = mpsc::channel(32);
         let mut sender_close = sender.clone();
         let signal = ready.clone();
         let state = closed.clone();
-        let close = Closure::<dyn FnMut()>::new(move || {
-            state.set(true);
-            if let Some(tx) = signal.borrow_mut().take() {
-                let _ = tx.send(false);
-            }
-            let _ = sender_close.try_send(Incoming::Closed);
-        });
+        let actor_close = actor_changed.clone();
+        let close =
+            Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |event: web_sys::CloseEvent| {
+                if event.code() == 1008 && event.reason() == "workspace_actor_changed" {
+                    actor_close.set(true);
+                }
+                state.set(true);
+                if let Some(tx) = signal.borrow_mut().take() {
+                    let _ = tx.send(false);
+                }
+                let _ = sender_close.try_send(Incoming::Closed);
+            });
         let mut sender_error = sender.clone();
         let state = closed.clone();
         let error_socket = socket.clone();
@@ -193,6 +203,7 @@ impl Socket {
             socket,
             incoming,
             closed,
+            actor_changed,
             channel: None,
             heartbeat: None,
             account: None,

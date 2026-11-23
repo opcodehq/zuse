@@ -2075,11 +2075,13 @@ impl Composer {
         let renewal = self.queue_edit_renew_task.take();
         self.failure = None;
         self.clear_queue_edit_local(cx);
+        let profile_epoch = self.profile_epoch;
+        let chat = self.current_key.clone();
         self.queue_edit_saving = Some(cx.spawn(async move |this, cx| {
             // Renewal keeps the row out of delivery while the files travel.
             let renewal = renewal;
             let result: Result<serde_json::Value, String> = async {
-                let engine = match crate::composer::cloud::computer_engine(&this, cx).await {
+                let engine = match crate::composer::cloud::computer_engine(&this, profile_epoch, &chat, cx).await {
                     Ok(engine) => engine,
                     Err(crate::composer::cloud::ComputerWait::Gone) => {
                         return Err(String::new());
@@ -2126,6 +2128,9 @@ impl Composer {
             .await;
             let _ = this.update(cx, |composer, cx| {
                 composer.queue_edit_saving = None;
+                if composer.profile_epoch != profile_epoch {
+                    return;
+                }
                 let error = match result {
                     Ok(reply) => match reply.get("outcome").and_then(|v| v.as_str()) {
                         Some("committed") => {

@@ -105,6 +105,7 @@ pub(crate) async fn save(pool: &PgPool, owner: &str, expected: i64, script: &str
                     setup_script: script.into(),
                     ..Default::default()
                 },
+                ..Default::default()
             },
             now,
         )
@@ -161,6 +162,7 @@ async fn saved_setup_script_builds_one_verified_image_and_failures_keep_it() {
                     instructions: "Prefer pnpm".into(),
                     ..Default::default()
                 },
+                ..Default::default()
             },
             1_000,
         )
@@ -335,5 +337,182 @@ async fn setup_network_failures_rebuild_within_minutes_up_to_a_cap() {
         last["plan"]["setupScript"],
         "curl -fsSL https://sh.rustup.rs | sh"
     );
+    db.drop().await;
+}
+
+fn workspace_access(role: &str, user: &str) -> crate::access::Access {
+    crate::access::Access {
+        actor: crate::auth::Principal {
+            account_id: user.into(),
+        },
+        scope: crate::access::Scope::Organization {
+            organization_id: "team".into(),
+        },
+        owner_id: "organization:team".into(),
+        membership: Some(crate::auth::Membership {
+            id: format!("membership-{user}"),
+            user_id: user.into(),
+            organization_id: "team".into(),
+            status: "active".into(),
+            role: crate::auth::MembershipRole { slug: role.into() },
+        }),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
+    use zuse_protocol::cloud_computers::{MachineScope, MachineSkill};
+    let db = Database::new("ws_machine").await;
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0072_workspace_environment.sql"
+    ))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let owner = "organization:team";
+    let control =
+        crate::computers::ComputerControl::from_pool(db.pool.clone(), vec![owner.into()]);
+    let recipe = |instructions: &str| MachineRecipe {
+        instructions: instructions.into(),
+        skills: vec![MachineSkill {
+            name: "review".into(),
+            content: "workspace review".into(),
+        }],
+        ..Default::default()
+    };
+    let save = |expected, recipe| SaveMachine {
+        expected_revision: expected,
+        recipe,
+        ..Default::default()
+    };
+    // Members and billing roles cannot change the shared recipe.
+    for role in ["member", "billing"] {
+        assert_eq!(
+            control
+                .save_machine_scoped(&workspace_access(role, "chen"), save(0, recipe("x")), 1)
+                .await
+                .unwrap_err()
+                .code,
+            "workspace_environment_editor_required"
+        );
+    }
+    let developer = workspace_access("developer", "dana");
+    control
+        .save_machine_scoped(&developer, save(0, recipe("Use pnpm.")), 10)
+        .await
+        .unwrap();
+    control
+        .save_machine_scoped(&workspace_access("admin", "bruno"), save(1, recipe("Use npm.")), 20)
+        .await
+        .unwrap();
+    // Rollback saves version 1 again as version 3.
+    let restored = control
+        .save_machine_scoped(
+            &developer,
+            SaveMachine {
+                expected_revision: 2,
+                recipe: MachineRecipe::default(),
+                restore_revision: Some(1),
+                ..Default::default()
+            },
+            30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored.revision, 3);
+    assert_eq!(restored.recipe.instructions, "Use pnpm.");
+    let (actor, metadata): (String, Value) = sqlx::query_as(
+        "SELECT actor_id,actor FROM cloud_machine_versions WHERE owner_id=$1 AND revision=3",
+    )
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(actor, "dana");
+    assert_eq!(metadata["restoredFrom"], 1);
+    // A revision that doesn't exist yet can't be restored.
+    assert!(
+        control
+            .save_machine_scoped(
+                &developer,
+                SaveMachine {
+                    expected_revision: 3,
+                    recipe: MachineRecipe::default(),
+                    restore_revision: Some(3),
+                    ..Default::default()
+                },
+                40,
+            )
+            .await
+            .is_err()
+    );
+    // Any member keeps personal skills and instructions; no setup scripts.
+    let member = workspace_access("member", "chen");
+    assert!(
+        control
+            .save_machine_scoped(
+                &member,
+                SaveMachine {
+                    expected_revision: 0,
+                    recipe: MachineRecipe {
+                        setup_script: "apt-get install jq".into(),
+                        ..Default::default()
+                    },
+                    scope: MachineScope::Personal,
+                    ..Default::default()
+                },
+                50,
+            )
+            .await
+            .is_err()
+    );
+    control
+        .save_machine_scoped(
+            &member,
+            SaveMachine {
+                expected_revision: 0,
+                recipe: MachineRecipe {
+                    instructions: "Answer briefly.".into(),
+                    skills: vec![MachineSkill {
+                        name: "review".into(),
+                        content: "my review".into(),
+                    }],
+                    ..Default::default()
+                },
+                scope: MachineScope::Personal,
+                ..Default::default()
+            },
+            60,
+        )
+        .await
+        .unwrap();
+    let mut connection = db.pool.acquire().await.unwrap();
+    // Chen's chats get the workspace recipe with Chen's settings on top.
+    let chen = crate::computers::machine::delivery(&mut connection, owner, Some("membership-chen"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chen.revision, 3);
+    assert!(chen.instructions.starts_with("Use pnpm."));
+    assert!(chen.instructions.contains("Answer briefly."));
+    assert_eq!(chen.skills.len(), 1);
+    assert_eq!(chen.skills[0].content, "my review");
+    // Someone else's chats never get them.
+    let dana = crate::computers::machine::delivery(&mut connection, owner, Some("membership-dana"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dana.instructions, "Use pnpm.");
+    assert_eq!(dana.skills[0].content, "workspace review");
+    // "New chats start": private until an owner or admin picks shared-read.
+    assert!(!crate::runtime::creation::new_chats_shared(&mut connection, "team").await.unwrap());
+    sqlx::query("INSERT INTO zuse_workspace_settings(organization_id,revision,new_chat_sharing,updated_by,updated_at) VALUES('team',1,'workspace-view','alice',1)")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(crate::runtime::creation::new_chats_shared(&mut connection, "team").await.unwrap());
+    assert!(!crate::runtime::creation::new_chats_shared(&mut connection, "other").await.unwrap());
+    drop(connection);
     db.drop().await;
 }

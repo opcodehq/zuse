@@ -108,6 +108,35 @@ struct Authorized {
 }
 #[async_trait::async_trait]
 impl RpcService for Authorized {
+    fn connection_lifetime(&self) -> Option<CancellationToken> {
+        self.inner.connection_lifetime()
+    }
+    async fn capture_connection(&self) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        if !self.grant.borrow().is_live() {
+            return Err(RpcError::Closed);
+        }
+        Ok(self.inner.capture_connection().await?.map(|inner| {
+            Arc::new(Authorized {
+                inner,
+                grant: self.grant.clone(),
+            }) as Arc<dyn RpcService>
+        }))
+    }
+    async fn capture_operation(
+        &self,
+        binding: Option<String>,
+    ) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        if !self.grant.borrow().is_live() {
+            return Err(RpcError::Closed);
+        }
+        Ok(self.inner.capture_operation(binding).await?.map(|inner| {
+            Arc::new(Authorized {
+                inner,
+                grant: self.grant.clone(),
+            }) as Arc<dyn RpcService>
+        }))
+    }
+
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let grant = self.grant.borrow().clone();
         if !grant.is_live() {
@@ -170,9 +199,14 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
         mpsc::channel::<zuse_rpc::OutputFrame>(crate::SOCKET_OUTPUT_CAPACITY);
     let (input, incoming) = mpsc::channel::<String>(16);
     let service = Arc::new(Authorized {
-        inner: server.service,
+        inner: match server.gateway().capture_connection().await {
+            Ok(Some(service)) => service,
+            Ok(None) => server.gateway(),
+            Err(_) => return,
+        },
         grant: current,
     });
+    let actor_lifetime = service.connection_lifetime();
     let dispatch = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
         zuse_rpc::serve_connection_bounded(service, output, incoming, crate::SOCKET_OUTPUT_BYTES),
     ));
@@ -223,6 +257,17 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
         _ = server.shutdown.cancelled() => {},
         _ = authorization_lifetime(lifetime) => {},
         _ = exchange => {},
+    }
+    if actor_lifetime
+        .as_ref()
+        .is_some_and(|actor| actor.is_cancelled())
+    {
+        let _ = writer
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "workspace_actor_changed".into(),
+            })))
+            .await;
     }
     drop(input);
     dispatch.abort();

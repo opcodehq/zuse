@@ -44,6 +44,75 @@ pub fn loopback(url: &url::Url) -> bool {
     }
 }
 
+/// A local proxy exception comes only from the selected profile's authenticated
+/// preview catalogue. A matching port or a `.localhost` suffix alone is not authority.
+pub(super) fn trusted_preview(snapshot: &zuse_protocol::PreviewSnapshot, url: &url::Url) -> bool {
+    snapshot.error.is_none()
+        && snapshot.proxy_port != 0
+        && url.scheme() == "http"
+        && url.port() == Some(snapshot.proxy_port)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(|host| {
+            host.ends_with(".localhost")
+                && host.len() > ".localhost".len()
+                && snapshot
+                    .services
+                    .iter()
+                    .any(|service| service.hostname == host)
+        })
+}
+
+#[cfg(test)]
+mod preview_authority_tests {
+    use super::*;
+    #[test]
+    fn dynamic_preview_port_requires_the_current_catalogue_hostname() {
+        let mut snapshot = zuse_protocol::PreviewSnapshot {
+            proxy_port: 49152,
+            services: vec![zuse_protocol::PreviewService {
+                id: "service".into(),
+                project_id: "project".into(),
+                project_name: "Project".into(),
+                project_cwd: "/project".into(),
+                device_id: "device".into(),
+                device_name: "Device".into(),
+                hostname: "trusted.localhost".into(),
+                name: "Web".into(),
+                port: 3000,
+                pid: 1,
+                cwd: "/project".into(),
+                started_at: 1,
+                zuse_owned: true,
+            }],
+            ..Default::default()
+        };
+        let allows = |snapshot: &zuse_protocol::PreviewSnapshot, address: &str| {
+            trusted_preview(snapshot, &url::Url::parse(address).unwrap())
+        };
+        assert!(allows(
+            &snapshot,
+            "http://trusted.localhost:49152/app?query=1"
+        ));
+        for address in [
+            "http://other.localhost:49152/",
+            "http://127.0.0.1:49152/",
+            "http://trusted.localhost:7331/",
+            "http://user:secret@trusted.localhost:49152/",
+            "https://trusted.localhost:49152/",
+        ] {
+            assert!(!allows(&snapshot, address), "{address}");
+        }
+        snapshot.proxy_port = 49153;
+        assert!(!allows(&snapshot, "http://trusted.localhost:49152/"));
+        snapshot.error = Some("authority expired".into());
+        assert!(!allows(&snapshot, "http://trusted.localhost:49153/"));
+        snapshot.error = None;
+        snapshot.services.clear();
+        assert!(!allows(&snapshot, "http://trusted.localhost:49153/"));
+    }
+}
+
 pub fn normalize_address(input: &str) -> Result<String, &'static str> {
     let text = input.trim();
     if text.is_empty() {

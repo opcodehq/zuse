@@ -462,7 +462,9 @@ impl RuntimeControl {
                 Some(selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?);
         }
         if !staging_allowance {
+            crate::billing::require_hosted_creation_capacity(&mut tx, owner, now).await?;
             if let Some(facts) = &facts {
+                crate::billing::require_hosted_capability(&mut tx, owner, now).await?;
                 crate::billing::validate_capacity_snapshot(
                     facts.optional("billingPeriod"),
                     facts.get("billingTotals"),
@@ -470,6 +472,14 @@ impl RuntimeControl {
             } else {
                 crate::billing::require_capacity(&mut tx, owner, now).await?;
             }
+            // A workspace member at their own monthly limit cannot start computers.
+            crate::billing::require_member_capacity(
+                &mut tx,
+                owner,
+                access.membership.as_ref().map(|m| m.id.as_str()),
+                now,
+            )
+            .await?;
             // Only Cloud Max sells machines larger than the default.
             let plan = if let Some(facts) = &facts {
                 facts
@@ -714,7 +724,7 @@ impl RuntimeControl {
                     .to_owned(),
             );
         }
-        let workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
+        let mut workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
         if !workload_bindings.is_empty() {
             if !managed || build["settings"]["rustWorkloadSecretsVersion"] != 1 {
                 return Err(ApiError::conflict(
@@ -740,6 +750,19 @@ impl RuntimeControl {
                 )
                 .await?;
             }
+        }
+        // The creator's personal secrets reach only this creator's chats. Shared
+        // bindings stay; the grant prefers the creator's value for a name both
+        // have. Runtimes without workload secrets simply don't get them.
+        if let Some(member) = &access.membership
+            && managed
+            && build["settings"]["rustWorkloadSecretsVersion"] == 1
+        {
+            workload_bindings.extend(
+                self.personal_workload_bindings_tx(&mut tx, owner, &body.project_id, &member.id)
+                    .await?,
+            );
+            workload_bindings.truncate(64);
         }
         if slack && build["settings"]["rustSlackVersion"] != 1 {
             return Err(ApiError::conflict("slack_runtime_update_required"));
@@ -1044,7 +1067,14 @@ impl RuntimeControl {
         }
         if let Some(member) = &access.membership {
             config["rustOrganizationExecutionVersion"] = json!(1);
-            config["sharingPolicy"] = json!({"audience":"private","permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
+            // Private unless the workspace chose "Shared with the workspace
+            // (read)" for new chats. The creator can change it afterwards.
+            let audience = if new_chats_shared(&mut *tx, &member.organization_id).await? {
+                "organization"
+            } else {
+                "private"
+            };
+            config["sharingPolicy"] = json!({"audience":audience,"permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
         }
         if managed {
             if build["settings"]["rustGithubCliVersion"] == 1 {
@@ -1344,6 +1374,30 @@ fn create_response(row: Value) -> Value {
 
 /// Task creation never enrolls a member or changes seats. Scope authorization has
 /// already checked the fresh membership; pin the same actor on the task.
+/// The workspace's "New chats start" setting: `true` when new chats are
+/// readable by every chat-capable member. Missing settings (or schema) mean
+/// private.
+pub(crate) async fn new_chats_shared(
+    connection: &mut sqlx::PgConnection,
+    organization: &str,
+) -> Result<bool, ApiError> {
+    if !crate::db::schema::present_in(
+        &mut *connection,
+        "SELECT to_regclass('zuse_workspace_settings') IS NOT NULL",
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let setting: Option<String> = sqlx::query_scalar(
+        "SELECT new_chat_sharing FROM zuse_workspace_settings WHERE organization_id=$1",
+    )
+    .bind(organization)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(setting.as_deref() == Some("workspace-view"))
+}
+
 pub(super) fn creation_actor_allowed(access: &Access) -> bool {
     match (&access.scope, &access.membership) {
         (crate::access::Scope::Personal, None) => access.owner_id == access.actor.account_id,
@@ -1352,7 +1406,8 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
                 && member.organization_id == *organization_id
                 && member.user_id == access.actor.account_id
                 && member.status == "active"
-                && matches!(member.role.slug.as_str(), "admin" | "member")
+                && zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
+                    .is_some_and(|role| role.can_run())
         }
         _ => false,
     }

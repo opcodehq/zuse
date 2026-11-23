@@ -7,7 +7,7 @@
 use super::paired::{Authorized, encrypted, send};
 use crate::BrowserServer;
 use axum::extract::ws::Message;
-use futures::{Sink, Stream, StreamExt};
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -24,7 +24,7 @@ use zuse_remote::{
     heartbeat,
     session::{self, AttachReply, AttachRequest, Control, Resume},
 };
-use zuse_rpc::RpcReply;
+use zuse_rpc::{RpcReply, RpcService};
 
 const MAX_SESSIONS: usize = 128;
 const MAX_SESSIONS_PER_PAIR: usize = 8;
@@ -41,6 +41,7 @@ struct Live {
     takeover: Mutex<CancellationToken>,
     attached: watch::Sender<bool>,
     stop: CancellationToken,
+    actor_lifetime: Option<CancellationToken>,
     _dispatch: AbortOnDropHandle<()>,
 }
 impl Live {
@@ -107,10 +108,11 @@ fn open(
     let (out_tx, out_rx) = mpsc::channel::<zuse_rpc::OutputFrame>(crate::SOCKET_OUTPUT_CAPACITY);
     let (in_tx, in_rx) = mpsc::channel::<String>(16);
     let service = Arc::new(Authorized {
-        inner: server.service.clone(),
+        inner: server.gateway(),
         credentials: credentials.clone(),
         device,
     });
+    let actor_lifetime = service.connection_lifetime();
     let dispatch = AbortOnDropHandle::new(tokio::spawn(zuse_rpc::serve_connection_bounded(
         service,
         out_tx,
@@ -128,6 +130,7 @@ fn open(
         takeover: Mutex::new(CancellationToken::new()),
         attached: watch::Sender::new(true),
         stop: CancellationToken::new(),
+        actor_lifetime,
         _dispatch: dispatch,
     });
     if !server.paired_sessions.admit(live.clone()) {
@@ -154,6 +157,7 @@ async fn expire(sessions: Arc<PairedSessions>, live: Arc<Live>, credentials: Arc
         }
     };
     tokio::select! { biased;
+        _=async {if let Some(actor)=&live.actor_lifetime{actor.cancelled().await}else{std::future::pending::<()>().await}}=>{},
         _ = sessions.closed.cancelled() => {},
         _ = credentials.revoked() => {},
         _ = live.stop.cancelled() => {},
@@ -168,7 +172,7 @@ async fn expire(sessions: Arc<PairedSessions>, live: Arc<Live>, credentials: Arc
 
 async fn engine_info(server: &BrowserServer) -> Option<serde_json::Value> {
     match server
-        .service
+        .gateway()
         .handle(zuse_rpc::methods::ENGINE_INFO, serde_json::json!({}))
         .await
     {
@@ -343,7 +347,19 @@ pub(super) async fn run<R, W, E>(
         _ = takeover.cancelled() => false,
         _ = exchange => false,
     };
-    if ended {
+    let actor_changed = live
+        .actor_lifetime
+        .as_ref()
+        .is_some_and(|actor| actor.is_cancelled());
+    if actor_changed {
+        let _ = writer
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "workspace_actor_changed".into(),
+            })))
+            .await;
+    }
+    if ended && !actor_changed {
         // Nothing can resume this; spare the client its retries.
         let _ = tokio::time::timeout(
             Duration::from_secs(2),

@@ -1522,7 +1522,7 @@ fn zapper_full_prompt(
         Some(
             source @ (zuse_protocol::slack::MessageSource::Zapper { typed: false, .. }
             | zuse_protocol::slack::MessageSource::GitHub { .. }),
-        ) if !raw.trim().is_empty() && raw.trim() != source.text().trim() => {
+        ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
         }
         _ => None,
@@ -1583,7 +1583,10 @@ pub fn rows_for_entry(
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {
             return rows;
         }
-        let raw = source.as_ref().map(|s| s.text().to_owned()).unwrap_or(raw);
+        let raw = source
+            .as_ref()
+            .and_then(|s| s.text().map(str::to_owned))
+            .unwrap_or(raw);
         // Attachment refs ride the plain text (the `withAttachments`
         // transport); split them back out for the thumbnail strip.
         let parsed = crate::attachments::parse_user_message_images(&raw);
@@ -9519,6 +9522,9 @@ impl Transcript {
                 let text = text.clone();
                 let mentions = mentions.clone();
                 let pending = *pending;
+                // A teammate's message carries their name; the viewer's own
+                // messages stay plain, right-aligned bubbles.
+                let sender = zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx);
                 // Chips ride ABOVE the bubble, right-aligned: context pills
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
@@ -10348,8 +10354,8 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
+                    let found = computer_label(device.as_deref(), &command, cx);
                     let command = single_line(&command);
-                    let found = computer_label(device.as_deref(), cx);
                     let verb = if live && !only.resolved {
                         "Running"
                     } else {
@@ -12214,7 +12220,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+        .and_then(|(command, device)| computer_label(device.as_deref(), &command, cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12837,6 +12843,14 @@ fn activity_rail(
     } else {
         theme.text_muted
     };
+    // A command on one of the owner's computers leads with that computer.
+    let device = (tool.kind == ToolItemKind::Call)
+        .then(|| computer_command(&tool.call))
+        .flatten()
+        .map(|(command, device)| {
+            computer_label(device.as_deref(), &command, cx)
+                .map_or(crate::icons::LAPTOP, |(_, icon)| icon)
+        });
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
         has_predecessor,
@@ -12848,12 +12862,12 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (tool.kind == ToolItemKind::Call)
+        match (device, (tool.kind == ToolItemKind::Call)
             .then(|| plugin_tool_logo(&tool.call))
-            .flatten()
+            .flatten())
         {
             // A plugin call shows its plugin's logo in place of the glyph.
-            Some(logo) => gpui::img(logo)
+            (None, Some(logo)) => gpui::img(logo)
                 .absolute()
                 .left(px(ACTIVITY_ICON_LEFT))
                 .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
@@ -12861,13 +12875,13 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            None => crate::icons::icon(match tool.kind {
+            (device, _) => crate::icons::icon(device.unwrap_or_else(|| match tool.kind {
                 ToolItemKind::Thought => crate::icons::BRAIN,
                 ToolItemKind::Note => crate::icons::PEN,
                 ToolItemKind::Call => computer_command(&tool.call)
-                    .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+                    .and_then(|(command, device)| computer_label(device.as_deref(), &command, cx))
                     .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
-            })
+            }))
             .absolute()
             .left(px(ACTIVITY_ICON_LEFT))
             .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
@@ -12907,10 +12921,15 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
     Some((command, computer.map(str::to_owned)))
 }
 
-/// The name and icon of a command's computer, from the account's computers.
-fn computer_label(device: Option<&str>, cx: &gpui::App) -> Option<(String, &'static str)> {
+/// The name and icon of a command's computer, from the account's computers
+/// or, in a shared chat, a teammate's ("Bruno's MacBook").
+fn computer_label(
+    device: Option<&str>,
+    command: &str,
+    cx: &gpui::App,
+) -> Option<(String, &'static str)> {
     cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label(device)
+        .label_for(device, command)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the

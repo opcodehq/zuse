@@ -22,7 +22,7 @@ fn config(secret: &str, price: &str) -> EventConfig {
     EventConfig {
         secret: Zeroizing::new(secret.into()),
         offers: HashMap::from([
-            (price.into(), "cloud-workspace-standard-v1".into()),
+            (price.into(), zuse_protocol::cloud_billing::plans::CLOUD_OFFER.into()),
             ("price_machine".into(), "persistent-standard-v1".into()),
         ]),
     }
@@ -178,7 +178,7 @@ impl Identity for AccountIdentity {
     }
 }
 fn stripe_subscription(id: &str, status: &str, start: i64, end: i64) -> Value {
-    json!({"id":id,"status":status,"customer":{"id":"cus_original","metadata":{"account_id":"user-alice"}},"metadata":{"account_id":"user-alice","offer_id":"cloud-workspace-standard-v1"},"items":{"data":[{"price":{"id":"price_cloud"},"current_period_start":start/1000,"current_period_end":end/1000}]}})
+    json!({"id":id,"status":status,"customer":{"id":"cus_original","metadata":{"account_id":"user-alice"}},"metadata":{"account_id":"user-alice","offer_id":"cloud-starter-v1"},"items":{"data":[{"price":{"id":"price_cloud"},"current_period_start":start/1000,"current_period_end":end/1000}]}})
 }
 async fn deliver(app: &Router, provider: &str, body: Value, now: i64) -> (StatusCode, Value) {
     let body = body.to_string();

@@ -134,6 +134,10 @@ impl BillingControl {
                 .bind(&credit.entry_id)
                 .execute(&mut *tx)
                 .await?;
+            if credited > 0 && let Some(member) = metadata["membershipId"].as_str() {
+                super::member_limits::record(&mut tx, &period, owner, member, -credited, now)
+                    .await?;
+            }
             *per_period.entry(period.clone()).or_default() += credited;
             entries.push(CreditedEntry {
                 entry_id: credit.entry_id.clone(),

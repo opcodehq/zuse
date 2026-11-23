@@ -17,6 +17,7 @@ use zuse_protocol::{
 mod agent_login_binding;
 mod agent_recovery;
 mod agents;
+mod connections;
 mod environment;
 mod form;
 mod github;
@@ -89,6 +90,7 @@ struct Pending {
 }
 pub struct RepositoryPanel {
     agents: agents::AgentView,
+    connections: connections::ConnectionsView,
     environment: environment::EnvironmentView,
     machine: machine::MachineView,
     secrets: secrets::SecretsView,
@@ -179,6 +181,7 @@ impl RepositoryPanel {
         cx.observe(&github_code, |_, _, cx| cx.notify()).detach();
         Self {
             agents: agents::AgentView::new(window, cx),
+            connections: connections::ConnectionsView::new(window, cx),
             environment: environment::EnvironmentView::new(window, cx),
             machine: machine::MachineView::new(window, cx),
             secrets: secrets::SecretsView::new(window, cx),
@@ -232,13 +235,20 @@ impl RepositoryPanel {
     }
     /// Cmd/Ctrl+S: save whichever form on this page has edits.
     fn save_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.can_manage() {
-            return;
-        }
-        if self.machine_dirty(cx) {
-            self.save_machine(cx);
-        } else if self.environment_dirty(cx) {
-            self.save_environment(cx);
+        match self.page {
+            CloudPage::Agents => {
+                if self.policy_dirty(cx) {
+                    self.save_policy(cx);
+                }
+            }
+            CloudPage::Machine => self.save_machine_page(cx),
+            _ => {
+                if self.environment_dirty(cx) && self.environment.editable() {
+                    self.save_environment(cx);
+                } else if self.page == CloudPage::All {
+                    self.save_machine_page(cx);
+                }
+            }
         }
     }
     pub fn set_page(&mut self, page: CloudPage, cx: &mut Context<Self>) {
@@ -258,6 +268,7 @@ impl RepositoryPanel {
         self.pending.clear();
         self.image = Default::default();
         self.agents.reset(cx);
+        self.connections.reset(cx);
         self.environment.reset(cx);
         self.machine.reset(cx);
         self.secrets.reset(cx);
@@ -341,6 +352,7 @@ impl RepositoryPanel {
         self.call("list", methods::CLOUD_PROJECTS, json!({}), cx);
         self.call("github", methods::CLOUD_GITHUB, json!({}), cx);
         self.call("agents", methods::CLOUD_AGENT_CONNECTIONS, json!({}), cx);
+        self.load_connections(cx);
         self.load_machine(cx);
         self.refresh_image(cx);
         self.call(
@@ -416,6 +428,19 @@ impl RepositoryPanel {
             self.receive_image(pending, result, cx);
             return;
         }
+        if pending.kind.starts_with("model-") {
+            let result = result.and_then(|value| {
+                if value["accountId"].as_str() != Some(pending.owner.0.as_str())
+                    || value["organizationId"].as_str() != pending.owner.1.as_deref()
+                {
+                    Err("Your account changed. Refresh to continue.".into())
+                } else {
+                    Ok(value["data"].clone())
+                }
+            });
+            self.receive_connections(pending.kind, result, cx);
+            return;
+        }
         if pending.kind.starts_with("plan-") {
             self.receive_plan(pending.kind, result, &pending.owner);
             cx.notify();
@@ -471,7 +496,18 @@ impl RepositoryPanel {
             return;
         }
         if pending.kind.starts_with("environment") {
+            let saved = matches!(pending.kind, "environment-save" | "environment-restore");
             self.receive_environment(data, cx);
+            // A save answers with the new version only; read it again for
+            // its history.
+            if let Some(project) = self.environment.project.clone().filter(|_| saved) {
+                self.call(
+                    "environment-read",
+                    methods::CLOUD_PROJECT_ENVIRONMENT,
+                    json!({"projectId":project}),
+                    cx,
+                );
+            }
             return;
         }
         if pending.kind.starts_with("machine") {

@@ -43,6 +43,7 @@ pub(crate) fn no_delay(stream: &mut tokio::net::TcpStream) {
 #[derive(Clone)]
 pub struct BrowserServer {
     service: Arc<dyn RpcService>,
+    gateway_service: Option<Arc<dyn RpcService>>,
     pairings: Option<(zuse_remote::authority::Authority, String)>,
     managed: Option<Arc<dyn managed::Authority>>,
     pair_requests: Option<Arc<dyn pair_requests::PairRequests>>,
@@ -82,6 +83,7 @@ impl BrowserServer {
         }
         Ok(Self {
             service,
+            gateway_service: None,
             pairings: None,
             managed: None,
             pair_requests: None,
@@ -98,6 +100,16 @@ impl BrowserServer {
     }
 
     /// Share the runtime owner's cancellation authority with upgraded sessions.
+    /// Listener/pairing ownership survives foreground selection but never an actor change.
+    pub fn with_gateway_service(mut self, service: Arc<dyn RpcService>) -> Self {
+        self.gateway_service = Some(service);
+        self
+    }
+    fn gateway(&self) -> Arc<dyn RpcService> {
+        self.gateway_service
+            .clone()
+            .unwrap_or_else(|| self.service.clone())
+    }
     pub fn with_shutdown_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
         self.shutdown = token;
         self
@@ -551,7 +563,7 @@ async fn browser_socket(
         return;
     }
     rpc_socket(
-        server.service,
+        server.gateway(),
         socket,
         server.shutdown.cancelled_owned(),
         compression,
@@ -567,6 +579,12 @@ pub(crate) async fn rpc_socket(
     compression: browser_io::Compression,
     transfer_notices: bool,
 ) {
+    let service = match service.capture_connection().await {
+        Ok(Some(captured)) => captured,
+        Ok(None) => service,
+        Err(_) => return,
+    };
+    let actor = service.connection_lifetime();
     let (writer, reader) = socket.split();
     let (out_tx, out_rx) = mpsc::channel::<zuse_rpc::OutputFrame>(SOCKET_OUTPUT_CAPACITY);
     let (in_tx, in_rx) = mpsc::channel::<String>(16);
@@ -575,7 +593,7 @@ pub(crate) async fn rpc_socket(
     ));
     tokio::select! { biased;
         _ = closed => {},
-        _ = browser_io::exchange(writer, reader, out_rx, in_tx, compression, transfer_notices) => {},
+        _ = browser_io::exchange_with_actor(writer, reader, out_rx, in_tx, compression, transfer_notices,actor) => {},
     }
     dispatch.abort();
     let _ = dispatch.await;
@@ -744,6 +762,24 @@ async fn upload(
     if input.name.is_empty() || input.name.len() > 1024 {
         return (StatusCode::BAD_REQUEST, "Invalid filename").into_response();
     }
+    let binding = match headers.get("x-zuse-profile") {
+        Some(value) => match value.to_str() {
+            Ok(value) if !value.is_empty() && value.len() <= 128 => Some(value.to_owned()),
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        },
+        None => None,
+    };
+    let service = match server.gateway().capture_operation(binding).await {
+        Ok(Some(service)) => service,
+        Ok(None) => server.gateway(),
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                "Workspace changed. Start the upload again.",
+            )
+                .into_response();
+        }
+    };
     let id = uuid::Uuid::new_v4().to_string();
     let mut data = body.into_data_stream();
     let mut carry = Vec::new();
@@ -760,8 +796,7 @@ async fn upload(
         carry.extend_from_slice(&chunk);
         while carry.len() >= 196608 {
             let bytes = carry.drain(..196608).collect::<Vec<_>>();
-            if server
-                .service
+            if service
                 .handle(
                     methods::UPLOAD_CHUNK,
                     serde_json::json!({"uploadId":id,"data":STANDARD.encode(bytes),"seq":seq}),
@@ -775,8 +810,7 @@ async fn upload(
         }
     }
     if !carry.is_empty() || seq == 0 {
-        if server
-            .service
+        if service
             .handle(
                 methods::UPLOAD_CHUNK,
                 serde_json::json!({"uploadId":id,"data":STANDARD.encode(carry),"seq":seq}),
@@ -787,8 +821,7 @@ async fn upload(
             return (StatusCode::BAD_GATEWAY, "Upload failed").into_response();
         }
     }
-    match server
-        .service
+    match service
         .handle(
             methods::UPLOAD_COMMIT,
             serde_json::json!({"uploadId":id,"fileName":input.name}),
@@ -801,97 +834,7 @@ async fn upload(
 }
 
 #[cfg(test)]
-mod upload_tests {
-    use super::*;
-    use async_trait::async_trait;
-    use axum::http::Request;
-    use std::sync::Mutex;
-    use tower::ServiceExt;
-    use zuse_rpc::{RpcError, RpcReply};
-
-    #[derive(Default)]
-    struct UploadLedger {
-        chunks: Mutex<Vec<(u64, String)>>,
-        committed: Mutex<Option<Vec<u8>>>,
-    }
-    #[async_trait]
-    impl RpcService for UploadLedger {
-        async fn handle(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<RpcReply, RpcError> {
-            match method {
-                zuse_protocol::methods::UPLOAD_CHUNK => {
-                    self.chunks.lock().unwrap().push((
-                        params["seq"].as_u64().unwrap(),
-                        params["data"].as_str().unwrap().into(),
-                    ));
-                    RpcReply::value(&serde_json::json!({"ok":true}))
-                }
-                zuse_protocol::methods::UPLOAD_COMMIT => {
-                    let mut chunks = self.chunks.lock().unwrap().clone();
-                    chunks.sort_by_key(|(seq, _)| *seq);
-                    let encoded = chunks.into_iter().map(|(_, data)| data).collect::<String>();
-                    *self.committed.lock().unwrap() = Some(STANDARD.decode(encoded).unwrap());
-                    RpcReply::value(&serde_json::json!({"path":"uploads/fixture/image.png"}))
-                }
-                _ => unreachable!(),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn browser_upload_preserves_bytes_across_arbitrary_http_chunks() {
-        let ledger = Arc::new(UploadLedger::default());
-        let server = BrowserServer::new(ledger.clone(), "a".repeat(64), None).unwrap();
-        let bytes = (0..500_003).map(|i| (i % 251) as u8).collect::<Vec<_>>();
-        let chunks = bytes
-            .chunks(100_001)
-            .map(|c| Ok::<_, std::io::Error>(c.to_vec()))
-            .collect::<Vec<_>>();
-        let request = Request::builder()
-            .method("POST")
-            .uri("/api/attachments?name=image.png")
-            .header("host", "127.0.0.1:27656")
-            .header("origin", "http://127.0.0.1:27656")
-            .header("cookie", format!("zuse_session={}", "a".repeat(64)))
-            .body(Body::from_stream(futures::stream::iter(chunks)))
-            .unwrap();
-        let response = server
-            .router(PathBuf::new())
-            .oneshot(request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            ledger.committed.lock().unwrap().as_deref(),
-            Some(bytes.as_slice())
-        );
-    }
-
-    #[tokio::test]
-    async fn foreign_origin_upload_cannot_write_to_the_engine() {
-        let ledger = Arc::new(UploadLedger::default());
-        let server = BrowserServer::new(ledger.clone(), "a".repeat(64), None).unwrap();
-        let request = Request::builder()
-            .method("POST")
-            .uri("/api/attachments?name=payload.txt")
-            .header("host", "127.0.0.1:27656")
-            .header("origin", "https://foreign.example")
-            .header("cookie", format!("zuse_session={}", "a".repeat(64)))
-            .body(Body::from("untrusted content"))
-            .unwrap();
-        let response = server
-            .router(PathBuf::new())
-            .oneshot(request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert!(ledger.chunks.lock().unwrap().is_empty());
-        assert!(ledger.committed.lock().unwrap().is_none());
-    }
-}
+mod upload_tests;
 
 /// Drain the engine on service-manager termination as well as interactive exit.
 async fn shutdown_signal() -> std::io::Result<()> {

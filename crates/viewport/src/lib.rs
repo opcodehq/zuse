@@ -14,6 +14,9 @@ pub mod assets;
 pub mod branding;
 mod browser;
 mod cloud;
+mod keyboard_shortcuts;
+pub mod workspace_team;
+pub mod chat_sharing;
 pub use cloud::preparation::{
     Progress as CloudPreparationProgress, Step as CloudPreparationStep,
     StepState as CloudPreparationStepState, progress as cloud_preparation_progress,
@@ -52,6 +55,7 @@ mod managed_access;
 mod model_catalog;
 mod model_config;
 mod model_picker;
+pub mod model_runs_on;
 pub mod model_picker_style;
 mod navigation;
 mod notifications;
@@ -61,6 +65,7 @@ pub mod plugin_catalog;
 pub mod plugin_detail;
 mod plugin_management;
 pub mod plugin_removal;
+pub mod plugin_share;
 pub mod plugin_setup;
 mod plugin_views;
 mod popover;
@@ -81,6 +86,7 @@ mod queue_edit;
 mod queue_render;
 mod recovery;
 pub mod remote_access_style;
+mod runtime_profile;
 pub mod settings_style;
 mod settings_view;
 mod shell;
@@ -121,7 +127,14 @@ use zuse_protocol::methods;
 
 actions!(
     zuse_client,
-    [Submit, SaveFile, ClosePreview, SearchSessions, NewSession]
+    [
+        Submit,
+        SaveFile,
+        ClosePreview,
+        SearchSessions,
+        NewSession,
+        SwitchWorkspace
+    ]
 );
 
 pub struct Transport {
@@ -143,6 +156,8 @@ pub struct WorkspaceView {
     cloud_settings_focus: [FocusHandle; 2],
     cloud_credit_focus: [FocusHandle; 4],
     billing_cap: Entity<input::TextInput>,
+    /// Member limits: the workspace default and the selected member's limit.
+    billing_limit_inputs: [Entity<input::TextInput>; 2],
     cloud_branch: Entity<input::TextInput>,
     cloud_sync_path: Entity<input::TextInput>,
     cached_only: bool,
@@ -197,6 +212,11 @@ pub struct WorkspaceView {
     secret_editing: Option<String>,
     expanded_parts: std::collections::HashSet<String>,
     device_id: Option<String>,
+    runtime_profile_id: Option<String>,
+    workspace_content_revoked: bool,
+    runtime_profile_binding: Option<String>,
+    runtime_profile_navigation: HashMap<String, Option<String>>,
+    runtime_profile_projects: HashMap<String, Option<Value>>,
     cloud_controller: bool,
     status: String,
     connected: bool,
@@ -340,6 +360,12 @@ pub struct WorkspaceView {
     plugin_catalog_page: usize,
     agent_picker: bool,
     preferences: zuse_protocol::presentation::WorkspacePreferences,
+    shortcut_inputs: Vec<(
+        zuse_protocol::keybindings::Command,
+        Entity<input::TextInput>,
+    )>,
+    installed_shortcut_keys: Vec<String>,
+    shortcut_error: Option<String>,
     preferences_loaded: bool,
     default_permission_menu: bool,
     default_permission_focus: FocusHandle,
@@ -400,6 +426,16 @@ pub struct WorkspaceView {
     cloud_account: Value,
     account_action_error: Option<String>,
     account_card: Entity<account_settings::AccountCard>,
+    team_card: Entity<workspace_team::TeamCard>,
+    _team_events: Subscription,
+    team_requests: std::collections::HashMap<u64, u64>,
+    chat_sharing: Entity<chat_sharing::ChatSharing>,
+    _chat_sharing_events: Subscription,
+    chat_sharing_requests: std::collections::HashMap<u64, u64>,
+    /// Set on a cloud conversation the signed-in member may only read.
+    chat_view_only: Option<String>,
+    provider_account_requests: std::collections::HashMap<u64, Option<String>>,
+    legacy_import_confirmation: bool,
     _account_card_events: Subscription,
     browser_local: bool,
     plugin_state: zuse_protocol::plugin_state::PluginState,
@@ -487,6 +523,25 @@ impl WorkspaceView {
         let repository_panel = cx.new(|cx| cloud_repositories::RepositoryPanel::new(window, cx));
         cx.observe(&repository_panel, |_, _, cx| cx.notify())
             .detach();
+        // Overview rows and in-page links open the other Cloud computer pages.
+        cx.subscribe(
+            &repository_panel,
+            |this, _, event: &cloud_repositories::OpenPage, cx| {
+                this.select_settings_section(
+                    settings_view::Section::from_cloud_page(event.0),
+                    cx,
+                );
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &repository_panel,
+            |this, _, _: &cloud_repositories::StartChat, cx| {
+                this.settings = false;
+                cx.notify();
+            },
+        )
+        .detach();
         cx.subscribe(
             &repository_panel,
             |this, _, event: &cloud_repositories::Request, _cx| match event {
@@ -730,10 +785,41 @@ impl WorkspaceView {
             }
             cx.notify();
         });
+        let team_card = cx.new(|cx| workspace_team::TeamCard::new(window, cx));
+        let team_events = cx.subscribe(
+            &team_card,
+            |this, _, request: &workspace_team::Request, cx| {
+                if request.method == workspace_team::OPEN_SETTINGS {
+                    this.settings = true;
+                    this.select_settings_section(settings_view::Section::Workspace, cx);
+                    return;
+                }
+                if request.method == workspace_team::OPEN_CONNECTIONS {
+                    this.settings = true;
+                    this.select_settings_section(settings_view::Section::CloudAgents, cx);
+                    return;
+                }
+                let remote = this.call(request.method, request.params.clone());
+                this.team_requests.insert(remote, request.id);
+                cx.notify();
+            },
+        );
+        let chat_sharing = cx.new(|cx| chat_sharing::ChatSharing::new(window, cx));
+        let chat_sharing_events = cx.subscribe(
+            &chat_sharing,
+            |this, _, request: &chat_sharing::Request, cx| {
+                let remote = this.call(request.method, request.params.clone());
+                this.chat_sharing_requests.insert(remote, request.id);
+                cx.notify();
+            },
+        );
         let cloud_sync_path =
             cx.new(|cx| input::TextInput::new("Absolute folder on host", window, cx));
         let cloud_branch = cx.new(|cx| input::TextInput::new("Branch (main)", window, cx));
         let sidebar_controls = Self::create_sidebar_controls(cx);
+        sidebar_controls.update(cx, |controls, cx| {
+            controls.set_workspace_switcher(Some(team_card.clone()), cx)
+        });
         let view = Self {
             environment: Default::default(),
             browser,
@@ -750,6 +836,8 @@ impl WorkspaceView {
             billing: Default::default(),
             cloud_settings_focus: std::array::from_fn(|_| cx.focus_handle()),
             cloud_credit_focus: std::array::from_fn(|_| cx.focus_handle()),
+            billing_limit_inputs: ["Minutes per member", "Minutes for this member"]
+            .map(|placeholder| cx.new(|cx| input::TextInput::new(placeholder, window, cx))),
             billing_cap: cx
                 .new(|cx| input::TextInput::new("Monthly overage cap in dollars", window, cx)),
             cloud_branch,
@@ -788,6 +876,11 @@ impl WorkspaceView {
             secret_editing: None,
             expanded_parts: Default::default(),
             device_id: None,
+            runtime_profile_id: None,
+            workspace_content_revoked: false,
+            runtime_profile_binding: None,
+            runtime_profile_navigation: HashMap::new(),
+            runtime_profile_projects: HashMap::new(),
             cloud_controller: false,
             status: "Connecting to your engine…".into(),
             connected: false,
@@ -929,6 +1022,21 @@ impl WorkspaceView {
             plugin_catalog_page: 0,
             agent_picker: false,
             preferences: Default::default(),
+            shortcut_inputs: keyboard_shortcuts::COMMANDS
+                .iter()
+                .map(|command| {
+                    (
+                        *command,
+                        cx.new(|cx| {
+                            let mut input = input::TextInput::new("Key combination", window, cx);
+                            input.set_value(command.default_combo().into(), cx);
+                            input
+                        }),
+                    )
+                })
+                .collect(),
+            installed_shortcut_keys: vec![],
+            shortcut_error: None,
             preferences_loaded: false,
             default_permission_menu: false,
             default_permission_focus: cx.focus_handle(),
@@ -989,6 +1097,15 @@ impl WorkspaceView {
             cloud_account: Value::Null,
             account_action_error: None,
             account_card,
+            team_card,
+            _team_events: team_events,
+            team_requests: Default::default(),
+            chat_sharing,
+            _chat_sharing_events: chat_sharing_events,
+            chat_sharing_requests: Default::default(),
+            chat_view_only: None,
+            provider_account_requests: Default::default(),
+            legacy_import_confirmation: false,
             _account_card_events: account_card_events,
             browser_local: false,
             plugin_state: Default::default(),
@@ -1081,12 +1198,33 @@ impl WorkspaceView {
         self.plugin_request_at = Some(web_time::Instant::now());
     }
 
-    fn call(&mut self, method: &str, params: Value) -> u64 {
+    fn call(&mut self, method: &str, mut params: Value) -> u64 {
         if self.cached_only {
             return 0;
         }
         let id = self.next_id;
         self.next_id += 1;
+        if !matches!(method, methods::LOCAL_DEVICE | methods::ENGINE_INFO) {
+            if let Some(binding) = &self.runtime_profile_binding {
+                if let Some(object) = params.as_object_mut() {
+                    object.insert("_zuseProfile".into(), json!(binding));
+                }
+            }
+        }
+        if matches!(
+            method,
+            methods::LIST_AGENT_ACCOUNTS
+                | methods::ACTIVATE_AGENT_ACCOUNT
+                | methods::FORGET_AGENT_ACCOUNT
+                | methods::START_AGENT_LOGIN
+                | methods::POLL_AGENT_LOGIN
+                | methods::COMPLETE_AGENT_LOGIN
+        ) {
+            self.provider_account_requests.insert(
+                id,
+                self.cloud_account["user"]["id"].as_str().map(str::to_owned),
+            );
+        }
         self.pending.insert(id, method.into());
         if self
             .requests
@@ -1099,6 +1237,19 @@ impl WorkspaceView {
     }
 
     fn receive(&mut self, frame: Value, cx: &mut Context<Self>) {
+        if self.receive_workspace_content_access(&frame, cx) {
+            return;
+        }
+        if let Some((id, owner)) = frame["id"].as_u64().and_then(|id| {
+            self.provider_account_requests
+                .remove(&id)
+                .map(|owner| (id, owner))
+        }) {
+            if owner.as_deref() != self.cloud_account["user"]["id"].as_str() {
+                self.pending.remove(&id);
+                return;
+            }
+        }
         self.receive_ui_block_reply(&frame, cx);
         if self.receive_creation_source(&frame, cx) {
             return;
@@ -1158,6 +1309,66 @@ impl WorkspaceView {
                 .update(cx, |panel, cx| panel.receive(local, result, cx));
             return;
         }
+        if let Some((remote, local)) = frame["id"]
+            .as_u64()
+            .and_then(|id| self.chat_sharing_requests.remove(&id).map(|local| (id, local)))
+        {
+            self.pending.remove(&remote);
+            let result = if let Some(error) = frame["err"].as_str() {
+                Err(error.to_owned())
+            } else {
+                frame
+                    .get("ok")
+                    .or_else(|| frame.get("item"))
+                    .cloned()
+                    .ok_or_else(|| "Sharing response was interrupted.".into())
+            };
+            self.chat_sharing
+                .update(cx, |card, cx| card.receive(local, result, cx));
+            return;
+        }
+        if let Some((remote, local)) = frame["id"]
+            .as_u64()
+            .and_then(|id| self.team_requests.remove(&id).map(|local| (id, local)))
+        {
+            let selection = self
+                .pending
+                .get(&remote)
+                .is_some_and(|method| method == methods::SELECT_ORG);
+            self.pending.remove(&remote);
+            if selection && frame["ok"]["profileChanged"] == true {
+                let value = &frame["ok"];
+                self.observe_runtime_profile(value, cx);
+                self.call(methods::LOCAL_DEVICE, json!({}));
+                return;
+            }
+            let result = if let Some(error) = frame["err"].as_str() {
+                Err(error.to_owned())
+            } else {
+                frame
+                    .get("ok")
+                    .or_else(|| frame.get("item"))
+                    .cloned()
+                    .ok_or_else(|| "Workspace response was interrupted.".into())
+            };
+            self.team_card
+                .update(cx, |card, cx| card.receive(local, result, cx));
+            return;
+        }
+        if frame["end"] == true
+            && self.runtime_profile_binding.is_some()
+            && frame["id"]
+                .as_u64()
+                .and_then(|id| self.pending.get(&id))
+                .is_some_and(|method| method == methods::CLOUD_ACCOUNT_STATUS)
+        {
+            self.call(methods::LOCAL_DEVICE, json!({}));
+        }
+        if frame["id"] == 0 && frame["ok"]["profileId"].is_string() {
+            if self.observe_runtime_profile(&frame["ok"], cx) {
+                self.call(methods::LOCAL_DEVICE, json!({}));
+            }
+        }
         if self.receive_billing(&frame, cx) {
             return;
         }
@@ -1196,6 +1407,7 @@ impl WorkspaceView {
                     self.preferences_loaded = true;
                 }
                 self.preferences = preferences;
+                self.load_shortcut_preferences(cx);
                 cx.notify();
             }
             return;
@@ -1245,6 +1457,7 @@ impl WorkspaceView {
                     && !self.cloud_models_active()
                     && frame["uploadRejected"] != true)
             {
+                self.recover_stale_attachment(&frame);
                 return;
             }
         }
@@ -1528,9 +1741,50 @@ impl WorkspaceView {
                     }
                 }
                 methods::CLOUD_ACCOUNT_STATUS => {
+                    if self.runtime_profile_id.is_some()
+                        && self.cloud_account["user"].is_object()
+                        && (self.cloud_account["user"]["id"] != value["user"]["id"]
+                            || self.cloud_account["orgId"] != value["orgId"])
+                    {
+                        // Clear private presentation immediately; a fresh identity
+                        // response binds the next foreground before reads resume.
+                        let actor_changed = self.cloud_account["user"]["id"] != value["user"]["id"];
+                        self.retire_runtime_profile(cx);
+                        if actor_changed {
+                            self.provider_logins.clear();
+                            self.legacy_import_confirmation = false;
+                        }
+                        self.cloud_account = value.clone();
+                        self.call(methods::LOCAL_DEVICE, json!({}));
+                        // Workspace controls may issue requests as soon as their
+                        // owner changes. Wait for the new profile handshake before
+                        // binding them; this transport remains open while the old
+                        // presentation is retired.
+                        cx.notify();
+                        return;
+                    }
+                    if self.cloud_account["user"]["id"] != value["user"]["id"] {
+                        self.accounts = Value::Null;
+                        self.provider_logins.clear();
+                        self.legacy_import_confirmation = false;
+                    }
                     let changed = self.cloud_account["user"]["id"] != value["user"]["id"]
                         || self.cloud_account["orgId"] != value["orgId"];
                     self.cloud_account = value.clone();
+                    // Bootstrap first-sign-in workspaces even when settings is closed.
+                    let owner = self
+                        .connected
+                        .then(|| {
+                            value["user"]["id"].as_str().map(|account| {
+                                (
+                                    account.to_owned(),
+                                    value["orgId"].as_str().map(str::to_owned),
+                                )
+                            })
+                        })
+                        .flatten();
+                    self.team_card
+                        .update(cx, |card, cx| card.set_owner(owner, cx));
                     self.update_cloud_account_catalog(changed, cx);
                     self.update_sidebar_controls(cx);
                     if changed || value["login"].is_object() {
@@ -1609,6 +1863,19 @@ impl WorkspaceView {
                         self.cancel(id);
                         self.call(methods::WATCH_CHATS, json!({"delta":true}));
                         return;
+                    }
+                    if self.selected.is_none() {
+                        let remembered = self
+                            .runtime_profile_id
+                            .as_ref()
+                            .and_then(|scope| self.runtime_profile_navigation.get(scope))
+                            .and_then(|chat| chat.as_ref());
+                        if let Some(chat) = remembered
+                            .and_then(|id| self.chats.iter().find(|chat| chat["id"] == *id))
+                            .cloned()
+                        {
+                            self.select(chat, cx);
+                        }
                     }
                     if self.cloud.guest {
                         self.chats =
@@ -2239,6 +2506,8 @@ pub fn initialize(cx: &mut App) {
     language_fonts::register(cx);
     input::bind_keys(cx);
     cx.bind_keys([
+        KeyBinding::new("cmd-alt-w", SwitchWorkspace, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-w", SwitchWorkspace, Some("Workspace")),
         KeyBinding::new("cmd-k", SearchSessions, Some("Workspace")),
         KeyBinding::new("ctrl-k", SearchSessions, Some("Workspace")),
         KeyBinding::new("cmd-n", NewSession, Some("Workspace")),

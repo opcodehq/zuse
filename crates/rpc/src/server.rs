@@ -62,9 +62,17 @@ async fn serve_connection_inner(
     out: crate::output::Output,
     mut inbound: mpsc::Receiver<String>,
 ) {
+    let mut service = match service.capture_connection().await {
+        Ok(Some(captured)) => captured,
+        Ok(None) => service,
+        Err(_) => return,
+    };
+    let mut capture_allowed = true;
     let mut running = RequestTasks::default();
     let history_openings = Arc::new(Semaphore::new(HISTORY_OPEN_CONCURRENCY));
-    while let Some(payload) = inbound.recv().await {
+    loop {
+        let lifetime = service.connection_lifetime();
+        let payload = tokio::select! {biased; _=async {if let Some(token)=lifetime {token.cancelled().await}else{std::future::pending::<()>().await}}=>break,value=inbound.recv()=>match value{Some(payload)=>payload,None=>break}};
         // ndjson: a transport may batch several frames per message.
         for line in payload.lines() {
             let line = line.trim();
@@ -89,6 +97,58 @@ async fn serve_connection_inner(
                 tracing::warn!(id = frame.id, "rpc: frame has neither method nor cancel");
                 continue;
             };
+            if method == "zuse.captureOperation" {
+                let result = if !capture_allowed {
+                    Err(RpcError::BadParams(
+                        "Capture must start on a fresh upload connection.".into(),
+                    ))
+                } else {
+                    service
+                        .capture_operation(
+                            frame
+                                .params
+                                .get("profileBinding")
+                                .and_then(|value| value.as_str())
+                                .map(str::to_owned),
+                        )
+                        .await
+                };
+                capture_allowed = false;
+                let reply = match result {
+                    Ok(Some(captured)) => {
+                        service = captured;
+                        ServerFrame {
+                            id: frame.id,
+                            ok: Some(serde_json::json!({"captured":true})),
+                            ..Default::default()
+                        }
+                    }
+                    Ok(None) => ServerFrame {
+                        id: frame.id,
+                        ok: Some(serde_json::json!({"captured":false})),
+                        ..Default::default()
+                    },
+                    Err(error) => ServerFrame {
+                        id: frame.id,
+                        err: Some(error.to_string()),
+                        ..Default::default()
+                    },
+                };
+                if let Ok(permit) = out.reserve().await {
+                    if let Ok(text) = serde_json::to_string(&reply) {
+                        let _ = permit.send(text).await;
+                    }
+                }
+                continue;
+            }
+            if !matches!(
+                method.as_str(),
+                crate::methods::ENGINE_INFO
+                    | crate::methods::LOCAL_DEVICE
+                    | crate::methods::ENGINE_READY
+            ) {
+                capture_allowed = false;
+            }
             let task = tokio::spawn(handle_request(
                 service.clone(),
                 out.clone(),
@@ -258,6 +318,13 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
             return;
         }
     };
+    let service = match service.capture_connection().await {
+        Ok(Some(captured)) => captured,
+        Ok(None) => service,
+        Err(_) => return,
+    };
+    let actor = service.connection_lifetime();
+    let actor_for_pump = actor.clone();
     let (mut sink, mut ws_stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<String>(SOCKET_OUTPUT_CAPACITY);
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
@@ -265,7 +332,11 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
     // Pump: socket <-> string channels. Ends when either side closes.
     let pump = tokio::spawn(async move {
         loop {
-            tokio::select! {
+            tokio::select! {biased;
+                _=async {if let Some(actor)=&actor_for_pump {actor.cancelled().await}else{std::future::pending::<()>().await}}=>{
+                    let _=sink.send(WsMessage::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame{code:tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy,reason:"workspace_actor_changed".into()}))).await;
+                    break;
+                },
                 frame = out_rx.recv() => match frame {
                     Some(text) => {
                         if sink.send(WsMessage::Text(text)).await.is_err() {
@@ -291,5 +362,9 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
     });
 
     serve_connection(service, out_tx, in_rx).await;
-    pump.abort();
+    if actor.as_ref().is_some_and(|actor| actor.is_cancelled()) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), pump).await;
+    } else {
+        pump.abort();
+    }
 }

@@ -12,19 +12,23 @@ const RECENT_FILES_PER_CHAT: usize = 20;
 
 impl Shell {
     /// Record `path` as the chat's most recently opened file.
-    pub(super) fn note_recent_file(&mut self, chat_id: &str, path: &str) {
+    pub(super) fn note_recent_file(&mut self, chat_id: &str, path: &str, cx: &App) {
         if chat_id.is_empty() {
             return;
         }
-        let recent = self.recent_files.entry(chat_id.to_owned()).or_default();
+        let key = self.panel_cache_key(chat_id, cx);
+        let recent = self.recent_files.entry(key).or_default();
         recent.retain(|candidate| candidate != path);
         recent.push_front(path.to_owned());
         recent.truncate(RECENT_FILES_PER_CHAT);
     }
 
     /// The chat's opened files, most recent first.
-    pub(super) fn recent_files(&self, chat_id: &str) -> impl Iterator<Item = &String> {
-        self.recent_files.get(chat_id).into_iter().flatten()
+    pub(super) fn recent_files(&self, chat_id: &str, cx: &App) -> impl Iterator<Item = &String> {
+        self.recent_files
+            .get(&self.panel_cache_key(chat_id, cx))
+            .into_iter()
+            .flatten()
     }
 }
 
@@ -240,10 +244,11 @@ impl Shell {
         if !state.chats_synced {
             return;
         }
+        let prefix = self.current_panel_cache_prefix(cx);
         let mut live = state
             .chats
             .iter()
-            .map(|chat| chat.thread_id().to_owned())
+            .map(|chat| format!("{prefix}{}", chat.thread_id()))
             .collect::<std::collections::HashSet<_>>();
         for view in self
             .cloud_tabs
@@ -251,17 +256,24 @@ impl Shell {
             .iter()
             .chain(self.front.cloud())
         {
-            live.insert(super::front_conversation::cloud_panel_key(
-                &view.read(cx).target,
+            live.insert(format!(
+                "{prefix}{}",
+                super::front_conversation::cloud_panel_key(&view.read(cx).target)
             ));
         }
-        // Only the tree is dropped: file tabs stay in the thread's strip.
-        // Retained cloud tabs keep their shared explorer alive too.
-        for key in self.files.keys().filter(|key| !live.contains(key.as_str())) {
+        // Hidden profile editors retain their drafts; they are never rebound to
+        // the foreground AppState and cannot be found through its panel keys.
+        for key in self
+            .files
+            .keys()
+            .filter(|key| key.starts_with(&prefix) && !live.contains(*key))
+        {
             self.panels.update(key, |panels| panels.files_open = false);
         }
-        self.files.retain(|key, _| live.contains(key.as_str()));
-        self.files_subs.retain(|key, _| live.contains(key.as_str()));
+        self.files
+            .retain(|key, _| !key.starts_with(&prefix) || live.contains(key));
+        self.files_subs
+            .retain(|key, _| !key.starts_with(&prefix) || live.contains(key));
     }
 
     /// Keep the tree's selection on the file tab the main area shows.
@@ -314,62 +326,68 @@ impl Shell {
             let sub = cx.subscribe_in(
                 &files,
                 window,
-                move |this: &mut Self, source, event, window, cx| match event {
-                    FilesEvent::HoldMutation { origin, paths } => {
-                        let surfaces = this
-                            .files
-                            .values()
-                            .chain(this.file_surfaces.values())
-                            .filter(|s| s.read(cx).shares_workspace(origin))
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        for surface in surfaces {
-                            surface.update(cx, |files, cx| files.hold_mutation(paths.clone(), cx));
+                move |this: &mut Self, source, event, window, cx| {
+                    if !source.read(cx).profile_matches(cx) {
+                        return;
+                    }
+                    match event {
+                        FilesEvent::HoldMutation { origin, paths } => {
+                            let surfaces = this
+                                .files
+                                .values()
+                                .chain(this.file_surfaces.values())
+                                .filter(|s| s.read(cx).shares_workspace(origin))
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            for surface in surfaces {
+                                surface
+                                    .update(cx, |files, cx| files.hold_mutation(paths.clone(), cx));
+                            }
                         }
-                    }
-                    FilesEvent::AddToChat {
-                        path,
-                        is_directory,
-                        origin,
-                    } => {
-                        let payload = WorkspacePathDrag::new(path.clone(), *is_directory)
-                            .with_origin(
-                                Some(origin.clone()),
-                                crate::files::WorkspacePathSource::Tree,
-                                None,
-                            );
-                        let composer = this.composer.clone();
-                        this.attach_workspace_drag(&payload, &composer, window, cx);
-                    }
-                    FilesEvent::Mutate(intent)
-                        if this.accepts_file_navigation(&owner, &source, cx) =>
-                    {
-                        this.start_file_mutation(source.clone(), intent.clone(), cx);
-                    }
-                    FilesEvent::MutateMany(intents)
-                        if this.accepts_file_navigation(&owner, &source, cx) =>
-                    {
-                        this.start_file_mutations(source.clone(), intents.clone(), cx);
-                    }
-                    FilesEvent::OpenFile(path)
-                        if this.accepts_file_navigation(&owner, &source, cx) =>
-                    {
-                        this.add_file_surface(path.clone(), window, cx);
-                    }
-                    FilesEvent::OpenIn { path, target } => {
-                        this.open_path_in(target.clone(), path.to_string_lossy().into_owned(), cx);
-                    }
-                    FilesEvent::OpenWebLink(activation) => {
-                        if let crate::markdown::render::LinkOutcome::External(url) =
-                            this.activate_session_link(activation, window, cx)
+                        FilesEvent::AddToChat {
+                            path,
+                            is_directory,
+                            origin,
+                        } => {
+                            let payload = WorkspacePathDrag::new(path.clone(), *is_directory)
+                                .with_origin(
+                                    Some(origin.clone()),
+                                    crate::files::WorkspacePathSource::Tree,
+                                    None,
+                                );
+                            let composer = this.composer.clone();
+                            this.attach_workspace_drag(&payload, &composer, window, cx);
+                        }
+                        FilesEvent::Mutate(intent)
+                            if this.accepts_file_navigation(&owner, &source, cx) =>
                         {
-                            cx.open_url(&url);
+                            this.start_file_mutation(source.clone(), intent.clone(), cx);
                         }
+                        FilesEvent::MutateMany(intents)
+                            if this.accepts_file_navigation(&owner, &source, cx) =>
+                        {
+                            this.start_file_mutations(source.clone(), intents.clone(), cx);
+                        }
+                        FilesEvent::OpenFile(path)
+                            if this.accepts_file_navigation(&owner, &source, cx) =>
+                        {
+                            this.add_file_surface(path.clone(), window, cx);
+                        }
+                        FilesEvent::OpenIn { path, target } => {
+                            this.open_path_in(target.clone(), path.to_string_lossy().into_owned(), cx);
+                        }
+                        FilesEvent::OpenWebLink(activation) => {
+                            if let crate::markdown::render::LinkOutcome::External(url) =
+                                this.activate_session_link(activation, window, cx)
+                            {
+                                cx.open_url(&url);
+                            }
+                        }
+                        FilesEvent::ShowAllFilesChanged(show_all) => {
+                            this.set_files_show_all(*show_all, cx)
+                        }
+                        _ => cx.notify(),
                     }
-                    FilesEvent::ShowAllFilesChanged(show_all) => {
-                        this.set_files_show_all(*show_all, cx)
-                    }
-                    _ => cx.notify(),
                 },
             );
             self.files.insert(key.clone(), files);

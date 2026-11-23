@@ -40,6 +40,9 @@ pub struct AccountNotice {
 }
 #[async_trait]
 trait Accounts: Send + Sync {
+    fn device_credentials_allowed(&self) -> bool {
+        true
+    }
     fn lifetime(&self, _: &str) -> CancellationToken {
         CancellationToken::new()
     }
@@ -48,6 +51,9 @@ trait Accounts: Send + Sync {
 }
 #[async_trait]
 impl Accounts for ModelConnections {
+    fn device_credentials_allowed(&self) -> bool {
+        self.device_credentials_allowed()
+    }
     fn lifetime(&self, id: &str) -> CancellationToken {
         self.lifetime(id)
     }
@@ -226,6 +232,7 @@ struct Transport {
     notices: broadcast::Sender<AccountNotice>,
     stop: CancellationToken,
     local: OnceLock<crate::harness_local::LocalModels>,
+    workspace: OnceLock<crate::workspace_models::WorkspaceModels>,
 }
 #[derive(Clone)]
 pub struct HarnessModels {
@@ -236,7 +243,8 @@ impl HarnessModels {
     pub fn new(accounts: ModelConnections, directory: PathBuf) -> Result<Self, Error> {
         let transport = NativeTransport::new()?;
         let keys = crate::harness_vendors::ApiKeys::open(directory.join("api-keys.json"));
-        Self::configured_api(
+        let workspace = accounts.workspace_models();
+        let result = Self::configured_api(
             crate::harness_api::ApiModels::load(&directory.join("providers.json"), keys)?,
             Arc::new(accounts),
             Arc::new(transport),
@@ -244,7 +252,11 @@ impl HarnessModels {
                 "https://api.openai.com/v1/models".into(),
                 "https://api.x.ai/v1/models".into(),
             ],
-        )
+        )?;
+        if let Some(workspace) = workspace {
+            let _ = result.transport.workspace.set(workspace);
+        }
+        Ok(result)
     }
     #[cfg(test)]
     fn configured(
@@ -279,6 +291,7 @@ impl HarnessModels {
             notices: broadcast::channel(128).0,
             stop: CancellationToken::new(),
             local: OnceLock::new(),
+            workspace: OnceLock::new(),
         });
         let broker = Arc::new(AccountBroker::new(transport.clone()));
         let _ = transport.broker.set(Arc::downgrade(&broker));
@@ -312,44 +325,83 @@ impl HarnessModels {
         if force {
             lock(&self.transport.caches).clear();
         }
-        let collect = async {
-            let local = match self.transport.local.get() {
-                Some(local) => local.models(force).await,
-                None => vec![],
-            };
-            let rows = self.transport.sync().await?;
-            let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();
-            if candidates.is_empty() {
-                let mut models = self.transport.api.models();
-                models.extend(local);
-                models.sort_by(|a, b| a.id.cmp(&b.id));
-                return Ok(models);
-            }
-            let inventories = join_all(
-                candidates
-                    .into_iter()
-                    .map(|connection| self.transport.models(connection)),
-            )
-            .await;
-            let mut result = BTreeMap::new();
-            let mut succeeded = false;
-            for inventory in inventories {
-                if let Ok(models) = inventory {
-                    succeeded = true;
-                    for model in models {
-                        result.entry(model.id.clone()).or_insert(model);
+        let collect =
+            async {
+                let local = match self.transport.local.get() {
+                    Some(local) => local.models(force).await,
+                    None => vec![],
+                };
+                let mut local = local;
+                if let Some(workspace) = self.transport.workspace.get() {
+                    local.extend(workspace.models().await.unwrap_or_default());
+                }
+                let rows = self.transport.sync().await?;
+                let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();
+                if candidates.is_empty() {
+                    let mut models = if self.transport.accounts.device_credentials_allowed() {
+                        self.transport.api.models()
+                    } else {
+                        vec![]
+                    };
+                    models.extend(local);
+                    models.sort_by(|a, b| a.id.cmp(&b.id));
+                    return Ok(models);
+                }
+                let inventories = join_all(
+                    candidates
+                        .into_iter()
+                        .map(|connection| self.transport.models(connection)),
+                )
+                .await;
+                let mut result = BTreeMap::new();
+                let mut succeeded = false;
+                for inventory in inventories {
+                    if let Ok(models) = inventory {
+                        succeeded = true;
+                        for model in models {
+                            result.entry(model.id.clone()).or_insert(model);
+                        }
                     }
                 }
-            }
-            if !succeeded && local.is_empty() && self.transport.api.models().is_empty() {
-                return Err(failure("model_inventory_unavailable", None));
-            }
-            for model in local.into_iter().chain(self.transport.api.models()) {
-                result.insert(model.id.clone(), model);
-            }
-            Ok(result.into_values().collect())
-        };
-        tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),_=cancel.cancelled()=>Err(Error::Interrupted),result=collect=>result}
+                if !succeeded
+                    && local.is_empty()
+                    && (if self.transport.accounts.device_credentials_allowed() {
+                        self.transport.api.models()
+                    } else {
+                        vec![]
+                    })
+                    .is_empty()
+                {
+                    return Err(failure("model_inventory_unavailable", None));
+                }
+                for model in local.into_iter().chain(
+                    if self.transport.accounts.device_credentials_allowed() {
+                        self.transport.api.models()
+                    } else {
+                        vec![]
+                    },
+                ) {
+                    result.insert(model.id.clone(), model);
+                }
+                Ok(result.into_values().collect())
+            };
+        let models: Vec<HarnessModel> = tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),_=cancel.cancelled()=>Err(Error::Interrupted),result=collect=>result}?;
+        if let Some(workspace) = self.transport.workspace.get() {
+            let policy = workspace.policy().await?;
+            Ok(models
+                .into_iter()
+                .filter(|model| {
+                    crate::workspace_models::WorkspaceModels::policy_allows(
+                        &policy,
+                        &model.id,
+                        model.id.starts_with("api/")
+                            && !self.transport.api.is_subscription(&model.id),
+                    )
+                })
+                .collect())
+        } else {
+            Ok(models)
+        }
     }
     pub async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),result=self.broker.request(input)=>result}
@@ -494,9 +546,134 @@ impl Transport {
         }
     }
 }
+impl Transport {
+    async fn require_model_policy(&self, model: &str) -> Result<(), Error> {
+        if let Some(workspace) = self.workspace.get() {
+            let policy = workspace.policy().await?;
+            if !crate::workspace_models::WorkspaceModels::policy_allows(
+                &policy,
+                model,
+                model.starts_with("api/") && !self.api.is_subscription(model),
+            ) {
+                return Err(Error::paused(
+                    "This model connection is restricted by the workspace policy.",
+                ));
+            }
+        }
+        Ok(())
+    }
+    async fn request_bound(
+        &self,
+        connection_id: &str,
+        mut input: ModelInput,
+    ) -> Result<ModelOutput, Error> {
+        if input.model.starts_with("workspace/") {
+            let workspace = self.workspace.get().ok_or(Error::AccountsUnavailable)?;
+            let (model, credential) = workspace.credential(&input.model, &input.root_id).await?;
+            if credential.connection_id != connection_id {
+                return Err(Error::paused(
+                    "The selected model connection changed. Retry with the current connection.",
+                ));
+            }
+            input.model = model;
+            let lifetime = self.accounts.lifetime(connection_id);
+            let request = self.wire.request(
+                input,
+                AccountCredential {
+                    connection_id: credential.connection_id,
+                    provider: "workspace".into(),
+                    access_token: credential.access_token,
+                    authorization_generation: credential.authorization_generation,
+                    route: Some(credential.route),
+                },
+            );
+            return tokio::select! {biased; _=lifetime.cancelled()=>Err(Error::Interrupted),result=request=>result};
+        }
+        if input.model.starts_with("local/") {
+            let local = self.local.get().ok_or(Error::AccountsUnavailable)?;
+            let (model, credential) = local.credential(&input.model).await?;
+            if credential.connection_id != connection_id {
+                return Err(Error::paused(
+                    "Local login changed. Retry with the selected account.",
+                ));
+            }
+            input.model = model;
+            let lifetime = self.accounts.lifetime(connection_id);
+            let request = self.wire.request(
+                input,
+                AccountCredential {
+                    connection_id: credential.connection_id,
+                    provider: "local".into(),
+                    access_token: credential.access_token,
+                    authorization_generation: credential.authorization_generation,
+                    route: Some(credential.route),
+                },
+            );
+            return tokio::select! { biased; _=lifetime.cancelled()=>Err(Error::Interrupted), result=request=>result };
+        }
+        if input.model.starts_with("api/") {
+            if !self.accounts.device_credentials_allowed() {
+                return Err(Error::AccountsUnavailable);
+            }
+
+            let (model, credential) = self.api.credential(&input.model)?;
+            if credential.connection_id != connection_id {
+                return Err(Error::AccountsUnavailable);
+            }
+            input.model = model;
+            let lifetime = self.accounts.lifetime(connection_id);
+            let request = self.wire.request(
+                input,
+                AccountCredential {
+                    connection_id: credential.connection_id,
+                    provider: "api".into(),
+                    access_token: credential.access_token,
+                    route: Some(credential.route),
+                    authorization_generation: credential.authorization_generation,
+                },
+            );
+            return tokio::select! { biased; _=lifetime.cancelled()=>Err(Error::Interrupted), result=request=>result };
+        }
+        let (provider, model) = parse_model(&input.model)?;
+        let model = model.to_owned();
+        let lifetime = self.accounts.lifetime(connection_id);
+        let credential = tokio::select! {biased;_=lifetime.cancelled()=>return Err(Error::Interrupted),credential=self.accounts.credential(connection_id)=>credential?};
+        if credential.provider != provider {
+            return Err(failure("model_provider_mismatch", None));
+        }
+        if input.cancel.is_cancelled() || self.stop.is_cancelled() {
+            return Err(Error::Interrupted);
+        }
+        input.model = model;
+        let authorization_generation = lock(&self.versions)
+            .get(connection_id)
+            .map_or(0, |(generation, _)| *generation);
+        tokio::select! {biased;_=lifetime.cancelled()=>Err(Error::Interrupted),result=self.wire
+        .request(
+            input,
+            AccountCredential {
+                connection_id: credential.connection_id,
+                provider: provider.as_str().into(),
+                access_token: credential.access_token,
+                route: None,
+                authorization_generation,
+            },
+        )=>result}
+    }
+}
 #[async_trait]
 impl BrokerHost for Transport {
     async fn connections(&self, input: &ModelInput) -> Result<Vec<BrokerConnection>, Error> {
+        self.require_model_policy(&input.model).await?;
+        if input.model.starts_with("workspace/") {
+            let workspace = self.workspace.get().ok_or(Error::AccountsUnavailable)?;
+            let (_, credential) = workspace.credential(&input.model, &input.root_id).await?;
+            return Ok(vec![BrokerConnection {
+                id: credential.connection_id,
+                authorized: true,
+                preferred: true,
+            }]);
+        }
         if input.model.starts_with("local/") {
             let local = self.local.get().ok_or(Error::AccountsUnavailable)?;
             let (_, credential) = local.credential(&input.model).await?;
@@ -507,6 +684,10 @@ impl BrokerHost for Transport {
             }]);
         }
         if input.model.starts_with("api/") {
+            if !self.accounts.device_credentials_allowed() {
+                return Err(Error::AccountsUnavailable);
+            }
+
             let id = self.api.connection(&input.model)?;
             return Ok(vec![BrokerConnection {
                 id,
@@ -536,79 +717,16 @@ impl BrokerHost for Transport {
         };
         tokio::select! {biased;_=self.stop.cancelled()=>Err(Error::Interrupted),_=input.cancel.cancelled()=>Err(Error::Interrupted),result=collect=>result}
     }
-    async fn request(
-        &self,
-        connection_id: &str,
-        mut input: ModelInput,
-    ) -> Result<ModelOutput, Error> {
-        if input.model.starts_with("local/") {
-            let local = self.local.get().ok_or(Error::AccountsUnavailable)?;
-            let (model, credential) = local.credential(&input.model).await?;
-            if credential.connection_id != connection_id {
-                return Err(Error::paused(
-                    "Local login changed. Retry with the selected account.",
-                ));
-            }
-            input.model = model;
-            return self
-                .wire
-                .request(
-                    input,
-                    AccountCredential {
-                        connection_id: credential.connection_id,
-                        provider: "local".into(),
-                        access_token: credential.access_token,
-                        authorization_generation: credential.authorization_generation,
-                        route: Some(credential.route),
-                    },
-                )
-                .await;
+    async fn request(&self, connection_id: &str, input: ModelInput) -> Result<ModelOutput, Error> {
+        let model = input.model.clone();
+        self.require_model_policy(&model).await?;
+        let request = self.request_bound(connection_id, input);
+        tokio::pin!(request);
+        let mut lease = tokio::time::interval(Duration::from_secs(5));
+        lease.tick().await;
+        loop {
+            tokio::select! {result=&mut request=>return result,_=lease.tick()=>self.require_model_policy(&model).await?}
         }
-        if input.model.starts_with("api/") {
-            let (model, credential) = self.api.credential(&input.model)?;
-            if credential.connection_id != connection_id {
-                return Err(Error::AccountsUnavailable);
-            }
-            input.model = model;
-            return self
-                .wire
-                .request(
-                    input,
-                    AccountCredential {
-                        connection_id: credential.connection_id,
-                        provider: "api".into(),
-                        access_token: credential.access_token,
-                        route: Some(credential.route),
-                        authorization_generation: credential.authorization_generation,
-                    },
-                )
-                .await;
-        }
-        let (provider, model) = parse_model(&input.model)?;
-        let model = model.to_owned();
-        let lifetime = self.accounts.lifetime(connection_id);
-        let credential = tokio::select! {biased;_=lifetime.cancelled()=>return Err(Error::Interrupted),credential=self.accounts.credential(connection_id)=>credential?};
-        if credential.provider != provider {
-            return Err(failure("model_provider_mismatch", None));
-        }
-        if input.cancel.is_cancelled() || self.stop.is_cancelled() {
-            return Err(Error::Interrupted);
-        }
-        input.model = model;
-        let authorization_generation = lock(&self.versions)
-            .get(connection_id)
-            .map_or(0, |(generation, _)| *generation);
-        tokio::select! {biased;_=lifetime.cancelled()=>Err(Error::Interrupted),result=self.wire
-        .request(
-            input,
-            AccountCredential {
-                connection_id: credential.connection_id,
-                provider: provider.as_str().into(),
-                access_token: credential.access_token,
-                route: None,
-                authorization_generation,
-            },
-        )=>result}
     }
     fn switched(&self, root_id: &str, previous: Option<&str>, next: &str) {
         let name = lock(&self.names)
