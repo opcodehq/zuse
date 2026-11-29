@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use zuse_i18n::{LanguagePreference, Locale, messages as msg};
 use zuse_protocol::{HarnessId, external_chat as external, methods, presentation::PermissionMode};
+use zuse_rpc::ChatConfigTarget;
 
 pub struct Finished {
     pub add_project: bool,
@@ -41,6 +42,71 @@ const COLUMN: f32 = 520.0;
 enum Source {
     Previous,
     App(HarnessId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PermissionError {
+    Offline,
+    Conflict {
+        count: usize,
+    },
+    Failed {
+        count: usize,
+        detail: String,
+    },
+    Mixed {
+        conflicts: usize,
+        failed: usize,
+        detail: String,
+    },
+}
+
+impl PermissionError {
+    fn can_retry(&self) -> bool {
+        matches!(
+            self,
+            Self::Offline | Self::Failed { .. } | Self::Mixed { .. }
+        )
+    }
+
+    fn message(&self, cx: &App) -> String {
+        match self {
+            Self::Offline => tr(cx, msg::onboarding::flow_launch_permissions_offline),
+            Self::Conflict { count } => tr(cx, |l| {
+                msg::onboarding::flow_launch_permissions_conflict(l, *count)
+            }),
+            Self::Failed { count, detail } => tr(cx, |l| {
+                msg::onboarding::flow_launch_permissions_failed(l, *count, detail.as_str())
+            }),
+            Self::Mixed {
+                conflicts,
+                failed,
+                detail,
+            } => tr(cx, |l| {
+                msg::onboarding::flow_launch_permissions_mixed(
+                    l,
+                    *conflicts,
+                    detail.as_str(),
+                    *failed,
+                )
+            }),
+        }
+    }
+}
+
+struct PendingPermissionUpdate {
+    target: ChatConfigTarget,
+    expected: zuse_protocol::ChatConfig,
+    desired: zuse_protocol::ChatConfig,
+}
+
+fn is_config_conflict(err: &zuse_rpc::RpcError) -> bool {
+    matches!(
+        err,
+        zuse_rpc::RpcError::Failed(message)
+            if message.contains("Chat configuration or host changed")
+                || message.contains("The chat or execution host changed")
+    )
 }
 
 pub struct Wizard {
@@ -71,9 +137,11 @@ pub struct Wizard {
     failed: usize,
     chats_task: Option<Task<()>>,
     /// Imported chats whose onboarding permission update already succeeded.
-    applied_permissions: BTreeMap<String, zuse_protocol::SandboxLevel>,
+    applied_permissions: BTreeMap<String, zuse_protocol::ChatConfig>,
+    /// Imported chats whose snapshot changed externally; never retried with the stale snapshot.
+    conflicted_permissions: BTreeSet<String>,
     permission_task: Option<Task<()>>,
-    permission_error: Option<String>,
+    permission_error: Option<PermissionError>,
     pending_finish: Option<(bool, Option<String>)>,
     language_open: bool,
     focus: FocusHandle,
@@ -122,6 +190,7 @@ impl Wizard {
             failed: 0,
             chats_task: None,
             applied_permissions: BTreeMap::new(),
+            conflicted_permissions: BTreeSet::new(),
             permission_task: None,
             permission_error: None,
             pending_finish: None,
@@ -314,21 +383,31 @@ impl Wizard {
     fn pending_imported_permission_updates(
         &self,
         sandbox: zuse_protocol::SandboxLevel,
-    ) -> Vec<(String, zuse_protocol::ChatConfig)> {
+    ) -> Vec<PendingPermissionUpdate> {
         self.imported
             .iter()
             .filter_map(|item| {
-                let mut config = item.chat.config.clone()?;
-                let current = self
-                    .applied_permissions
-                    .get(&item.chat.id)
-                    .copied()
-                    .unwrap_or(config.sandbox);
-                if current == sandbox {
+                if self.conflicted_permissions.contains(&item.chat.id) {
                     return None;
                 }
-                config.sandbox = sandbox;
-                Some((item.chat.id.clone(), config))
+                let expected = self
+                    .applied_permissions
+                    .get(&item.chat.id)
+                    .cloned()
+                    .or_else(|| item.chat.config.clone())?;
+                if expected.sandbox == sandbox {
+                    return None;
+                }
+                let mut desired = expected.clone();
+                desired.sandbox = sandbox;
+                Some(PendingPermissionUpdate {
+                    target: ChatConfigTarget {
+                        chat_id: item.chat.id.clone(),
+                        device_id: item.chat.device_id.clone(),
+                    },
+                    expected,
+                    desired,
+                })
             })
             .collect()
     }
@@ -374,56 +453,75 @@ impl Wizard {
             if !updates.is_empty() {
                 self.pending_finish = Some((add_project, open_chat));
                 let Some(engine) = self.engine(cx) else {
-                    self.permission_error = Some(
-                        "Unable to update imported chat permissions while offline. Retry once the engine connects."
-                            .into(),
-                    );
+                    self.permission_error = Some(PermissionError::Offline);
                     cx.notify();
                     return;
                 };
                 self.permission_error = None;
                 let job = gpui_tokio::Tokio::spawn(cx, async move {
                     let mut applied = Vec::new();
+                    let mut conflicted = Vec::new();
                     let mut failed = 0usize;
                     let mut first_error = None;
-                    for (chat_id, config) in updates {
+                    for update in updates {
                         match engine
                             .client()
-                            .call_scoped(
-                                methods::MUTATE,
-                                json!({
-                                    "op": "setChatConfig",
-                                    "chatId": chat_id,
-                                    "config": config,
-                                }),
+                            .compare_set_chat_config(
+                                &update.target,
+                                &Some(update.expected),
+                                &update.desired,
                             )
                             .await
                         {
-                            Ok(_) => applied.push(chat_id),
+                            Ok(()) => applied.push((update.target.chat_id, update.desired)),
+                            Err(err) if is_config_conflict(&err) => {
+                                conflicted.push(update.target.chat_id);
+                            }
                             Err(err) => {
                                 failed += 1;
                                 first_error.get_or_insert_with(|| err.to_string());
                             }
                         }
                     }
-                    (applied, failed, first_error)
+                    (applied, conflicted, failed, first_error)
                 });
                 self.permission_task = Some(cx.spawn(async move |this, cx| {
                     let outcome_result = job.await;
                     let _ = this.update(cx, |this, cx| {
                         this.permission_task = None;
-                        let (applied, failed, first_error) = match outcome_result {
+                        let (applied, conflicted, failed, first_error) = match outcome_result {
                             Ok(result) => result,
-                            Err(err) => (Vec::new(), 1, Some(err.to_string())),
+                            Err(err) => (Vec::new(), Vec::new(), 1, Some(err.to_string())),
                         };
-                        for chat_id in applied {
-                            this.applied_permissions.insert(chat_id, sandbox);
+                        for (chat_id, config) in applied {
+                            this.applied_permissions.insert(chat_id, config);
+                        }
+                        let conflicts = conflicted.len();
+                        for chat_id in conflicted {
+                            this.conflicted_permissions.insert(chat_id);
+                        }
+                        if failed > 0 && conflicts > 0 {
+                            let detail = first_error.unwrap_or_else(|| "request failed".into());
+                            this.permission_error = Some(PermissionError::Mixed {
+                                conflicts,
+                                failed,
+                                detail,
+                            });
+                            cx.notify();
+                            return;
                         }
                         if failed > 0 {
                             let detail = first_error.unwrap_or_else(|| "request failed".into());
-                            this.permission_error = Some(format!(
-                                "Couldn't apply permissions to {failed} imported chat(s): {detail}"
-                            ));
+                            this.permission_error = Some(PermissionError::Failed {
+                                count: failed,
+                                detail,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if conflicts > 0 {
+                            this.permission_error =
+                                Some(PermissionError::Conflict { count: conflicts });
                             cx.notify();
                             return;
                         }
@@ -641,9 +739,16 @@ impl Wizard {
             }
             Step::Launch => {
                 if self.permission_task.is_some() {
-                    ("Applying permissions…".to_string(), false)
-                } else if self.permission_error.is_some() {
-                    ("Retry".to_string(), true)
+                    (
+                        label(msg::onboarding::flow_launch_permissions_applying),
+                        false,
+                    )
+                } else if let Some(err) = &self.permission_error {
+                    if err.can_retry() {
+                        (label(msg::common::retry), true)
+                    } else {
+                        (label(msg::onboarding::flow_continue), true)
+                    }
                 } else if self.state.read(cx).spaces.is_empty() && self.imported.is_empty() {
                     (label(msg::onboarding::flow_launch_project), true)
                 } else {
@@ -1778,6 +1883,9 @@ impl Wizard {
             .child(points)
             .when_some(self.permission_error.clone(), |el, error| {
                 let retry = self.pending_finish.clone();
+                let show_retry = error.can_retry();
+                let message = error.message(cx);
+                let retry_label = tr(cx, msg::common::retry);
                 el.child(
                     div()
                         .id("onboarding-permission-error")
@@ -1796,21 +1904,29 @@ impl Wizard {
                                 .min_w_0()
                                 .text_size(crate::typography::text_sm())
                                 .text_color(theme.danger)
-                                .child(error),
+                                .child(message),
                         )
-                        .child(
-                            popover::btn_ghost(theme, "Retry", "onboarding-retry-permissions")
+                        .when(show_retry, |el| {
+                            el.child(
+                                popover::btn_ghost(
+                                    theme,
+                                    &retry_label,
+                                    "onboarding-retry-permissions",
+                                )
                                 .id("onboarding-retry-permissions")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some((add, open_chat)) = retry.clone() {
-                                        this.complete(add, open_chat, cx);
-                                    } else {
-                                        let add = this.state.read(cx).spaces.is_empty()
-                                            && this.imported.is_empty();
-                                        this.complete(add, None, cx);
-                                    }
-                                })),
-                        ),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some((add, open_chat)) = retry.clone() {
+                                            this.complete(add, open_chat, cx);
+                                        } else {
+                                            let add = this.state.read(cx).spaces.is_empty()
+                                                && this.imported.is_empty();
+                                            this.complete(add, None, cx);
+                                        }
+                                    },
+                                )),
+                            )
+                        }),
                 )
             })
             .when_some(open_chat.filter(|_| chats > 0), |el, id| {
@@ -2234,6 +2350,12 @@ mod tests {
                     && params.get("op").and_then(|v| v.as_str()) == Some("setChatConfig")
                 {
                     let chat_id = params["chatId"].as_str().unwrap_or_default().to_string();
+                    assert_eq!(params["targetDeviceId"].as_str(), Some("local"));
+                    assert_eq!(params["expectedConfig"]["deviceId"].as_str(), Some("local"));
+                    assert_eq!(
+                        params["expectedConfig"]["config"]["sandbox"].as_str(),
+                        Some("workspace-write")
+                    );
                     self.calls.lock().unwrap().push(chat_id.clone());
                     if chat_id == "chat-2" && self.fail_second.load(Ordering::SeqCst) {
                         return Err(RpcError::Failed("transient host failure".into()));
@@ -2259,6 +2381,7 @@ mod tests {
         let (state, desktop) = cx.update(|cx| {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
             settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::localization::init(LanguagePreference::Explicit(Locale::Fr), cx);
             settings::update(settings::SavePolicy::Immediate, cx, |s| {
                 s.default_permission_mode = PermissionMode::FullAccess;
             });
@@ -2337,11 +2460,13 @@ mod tests {
             assert!(!settings::current(cx).onboarding_completed);
             assert!(w.permission_error.is_some());
             assert_eq!(
-                w.applied_permissions.get("chat-1").copied(),
+                w.applied_permissions.get("chat-1").map(|c| c.sandbox),
                 Some(SandboxLevel::DangerFullAccess)
             );
             assert!(!w.applied_permissions.contains_key("chat-2"));
-            assert_eq!(w.primary(cx).0, "Retry");
+            assert_eq!(w.primary(cx).0, tr(cx, msg::common::retry));
+            let localized_message = w.permission_error.as_ref().unwrap().message(cx);
+            assert!(localized_message.contains("Impossible d'appliquer"));
         });
         assert_eq!(calls.lock().unwrap().clone(), vec!["chat-1", "chat-2"]);
 
@@ -2354,7 +2479,7 @@ mod tests {
             assert!(settings::current(cx).onboarding_completed);
             assert!(w.permission_error.is_none());
             assert_eq!(
-                w.applied_permissions.get("chat-2").copied(),
+                w.applied_permissions.get("chat-2").map(|c| c.sandbox),
                 Some(SandboxLevel::DangerFullAccess)
             );
         });
@@ -2362,5 +2487,152 @@ mod tests {
             calls.lock().unwrap().clone(),
             vec!["chat-1", "chat-2", "chat-2"]
         );
+    }
+
+    #[gpui::test]
+    fn imported_permission_conflicts_report_without_retrying_stale_snapshot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::{Arc, Mutex};
+        use zuse_protocol::{Chat, ChatConfig, HarnessId, SandboxLevel, Space};
+        use zuse_rpc::{RpcError, RpcReply, RpcService, memory_client};
+
+        struct ConflictRpc {
+            calls: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl RpcService for ConflictRpc {
+            async fn handle(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<RpcReply, RpcError> {
+                if method == methods::MUTATE
+                    && params.get("op").and_then(|v| v.as_str()) == Some("setChatConfig")
+                {
+                    let chat_id = params["chatId"].as_str().unwrap_or_default().to_string();
+                    self.calls.lock().unwrap().push(chat_id.clone());
+                    if chat_id == "chat-2" {
+                        return Err(RpcError::Failed(
+                            "Chat configuration or host changed. Refresh before choosing again."
+                                .into(),
+                        ));
+                    }
+                    return RpcReply::value(&json!({ "ok": true }));
+                }
+                RpcReply::value(&json!({}))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = EngineHandle::from_test_client(memory_client(Arc::new(ConflictRpc {
+            calls: calls.clone(),
+        })));
+        let (state, desktop) = cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::localization::init(LanguagePreference::Explicit(Locale::En), cx);
+            settings::update(settings::SavePolicy::Immediate, cx, |s| {
+                s.default_permission_mode = PermissionMode::FullAccess;
+            });
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |s, _| s.set_test_engine(engine));
+            let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
+            (state, desktop)
+        });
+        let sample = |id: &str| {
+            let now = chrono::Utc::now();
+            external::Imported {
+                chat: Chat {
+                    id: id.into(),
+                    device_id: "local".into(),
+                    title: None,
+                    archived: false,
+                    cwd: Some("/tmp".into()),
+                    branch: None,
+                    checkout_id: None,
+                    source_context: None,
+                    config: Some(ChatConfig {
+                        plan: false,
+                        harness: HarnessId::Opencode,
+                        model: Some("stale-model".into()),
+                        reasoning: None,
+                        model_options: Default::default(),
+                        sandbox: SandboxLevel::WorkspaceWrite,
+                    }),
+                    last_message_preview: None,
+                    last_message_at: None,
+                    created_at: now,
+                    harness_session_id: None,
+                    harness_session_cwd: None,
+                    parent_chat_id: None,
+                    thread_id: None,
+                    space_id: None,
+                    last_seen_at: None,
+                    room_gen: None,
+                },
+                project: Space {
+                    id: format!("space-{id}"),
+                    device_id: "local".into(),
+                    path: "/tmp".into(),
+                    name: Some("proj".into()),
+                    git_detected: false,
+                    git_checked_at: None,
+                    checkout_id: None,
+                    repository_id: None,
+                    remote_repository: None,
+                    created_at: now,
+                },
+            }
+        };
+        let wizard = cx.new(|cx| {
+            let mut wizard = Wizard::new(state, desktop, cx);
+            wizard.decided = true;
+            wizard.visible = true;
+            wizard.step = Step::Launch;
+            wizard.imported = vec![sample("chat-1"), sample("chat-2")];
+            wizard
+        });
+
+        let settle = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..16 {
+                cx.run_until_parked();
+                runtime.block_on(async { tokio::task::yield_now().await });
+            }
+            cx.run_until_parked();
+        };
+
+        wizard.update(cx, |w, cx| w.complete(false, None, cx));
+        settle(cx);
+
+        wizard.read_with(cx, |w, cx| {
+            assert!(w.visible());
+            assert!(!settings::current(cx).onboarding_completed);
+            assert_eq!(
+                w.permission_error,
+                Some(PermissionError::Conflict { count: 1 })
+            );
+            assert!(!w.permission_error.as_ref().unwrap().can_retry());
+            assert!(w.conflicted_permissions.contains("chat-2"));
+            assert_eq!(w.primary(cx).0, tr(cx, msg::onboarding::flow_continue));
+        });
+        assert_eq!(calls.lock().unwrap().clone(), vec!["chat-1", "chat-2"]);
+
+        wizard.update(cx, |w, cx| w.run_primary(cx));
+        settle(cx);
+
+        wizard.read_with(cx, |w, cx| {
+            assert!(!w.visible());
+            assert!(settings::current(cx).onboarding_completed);
+            assert!(w.permission_error.is_none());
+        });
+        assert_eq!(calls.lock().unwrap().clone(), vec!["chat-1", "chat-2"]);
     }
 }
