@@ -317,7 +317,7 @@ impl WorkspaceHost {
             attention: doc.attention_preferences(),
             zapper_bindings: doc.zapper_bindings(),
             revision: 0,
-            synced: false,
+            synced: config.local_only,
             initialized: preferences.is_some(),
             sections: preferences
                 .as_ref()
@@ -1899,7 +1899,8 @@ impl WorkspaceHostInner {
         self.sidebar_preferences_tx.send_if_modified(|current| {
             // Readiness is sticky for this host. A caller that sampled stats
             // before another publisher acquired the lock must not regress it.
-            let synced = synced || current.synced;
+            // Local-only profiles have no remote sync to wait for.
+            let synced = synced || self.config.local_only || current.synced;
             if current.synced == synced
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
@@ -2749,5 +2750,50 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         std::fs::write(odd.join(".git"), "gitdir: /somewhere/else\n").unwrap();
         assert_eq!(linked_worktree_root(&odd), None);
+    }
+
+    #[tokio::test]
+    async fn edgeless_development_host_allows_pins_and_sections_without_sign_in() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
+        let host = WorkspaceHost::open(
+            store,
+            WorkspaceHostConfig {
+                device_id: "local-dev".into(),
+                device_name: "Local machine".into(),
+                platform: "macos".into(),
+                org_id: "local-org".into(),
+                user_id: "local-user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        let preferences = host.sidebar_preferences_snapshot();
+        assert!(preferences.synced);
+        assert!(preferences.can_edit());
+
+        host.create_chat("chat-1", None, Some("local-dev"), None, None)
+            .unwrap();
+        host.change_sidebar_pin(&zuse_protocol::SidebarPinChange::Section {
+            change: zuse_protocol::SidebarSectionChange::Create {
+                id: "sec-1".into(),
+                name: "Work".into(),
+            },
+        })
+        .unwrap();
+        host.change_sidebar_pin(&zuse_protocol::SidebarPinChange::Pin {
+            session_id: "chat-1".into(),
+            before: None,
+            after: None,
+        })
+        .unwrap();
+
+        let updated = host.sidebar_preferences_snapshot();
+        assert!(updated.can_edit());
+        assert_eq!(updated.sections.len(), 1);
+        assert_eq!(updated.sections[0].name, "Work");
+        assert_eq!(updated.pinned_session_ids, vec!["chat-1"]);
     }
 }

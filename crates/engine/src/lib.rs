@@ -387,7 +387,7 @@ impl EngineCore {
                 org_id: profile.org_id().to_string(),
                 user_id: profile.user_id().to_string(),
                 edge: edge.clone(),
-                local_only: matches!(profile.scope(), WorkspaceScope::Local),
+                local_only: matches!(profile.scope(), WorkspaceScope::Local) || edge.is_none(),
             },
         )?;
         workspace.set_zappers(zappers.clone());

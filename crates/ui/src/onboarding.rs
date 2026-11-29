@@ -315,6 +315,43 @@ impl Wizard {
                 state.desktop_onboarding(None, cx);
                 state.record_desktop_events(vec![Event::OnboardingFinished { outcome }], cx);
             });
+            if outcome == OnboardingOutcome::Completed && !self.imported.is_empty() {
+                let sandbox = settings::default_permission_mode(cx).sandbox();
+                if sandbox != zuse_protocol::SandboxLevel::WorkspaceWrite
+                    && let Some(engine) = self.engine(cx)
+                {
+                    let updates: Vec<_> = self
+                        .imported
+                        .iter()
+                        .filter_map(|item| {
+                            let mut config = item.chat.config.clone()?;
+                            if config.sandbox == sandbox {
+                                return None;
+                            }
+                            config.sandbox = sandbox;
+                            Some((item.chat.id.clone(), config))
+                        })
+                        .collect();
+                    if !updates.is_empty() {
+                        gpui_tokio::Tokio::spawn(cx, async move {
+                            for (chat_id, config) in updates {
+                                let _ = engine
+                                    .client()
+                                    .call_scoped(
+                                        methods::MUTATE,
+                                        json!({
+                                            "op": "setChatConfig",
+                                            "chatId": chat_id,
+                                            "config": config,
+                                        }),
+                                    )
+                                    .await;
+                            }
+                        })
+                        .detach();
+                    }
+                }
+            }
         }
         self.visible = false;
         self.finish_silently(cx);

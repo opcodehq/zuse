@@ -2858,7 +2858,14 @@ async fn access_choices_apply_session_rules_and_route_permission_replies() {
             let rules = create[field].as_array().expect("session-scoped rule array");
             assert!(rules.iter().any(|rule| rule[action] == "*"
                 && rule[resource] == "*"
-                && rule[effect] == if sandbox == "plan" { "deny" } else { "ask" }));
+                && rule[effect]
+                    == if sandbox == "plan" {
+                        "deny"
+                    } else if sandbox == "danger-full-access" && auto {
+                        "allow"
+                    } else {
+                        "ask"
+                    }));
             assert!(
                 rules
                     .iter()
@@ -2953,6 +2960,26 @@ fn access_readonly_planning_and_runtime_identity_keep_the_same_policy() {
     let before = request.clone();
     request.model_options.insert("agent".into(), json!("build"));
     assert!(!OpencodeHarness::new().reconfigures_in_place(&before, &request));
+}
+
+#[test]
+fn access_full_access_allows_tools_on_both_wire_protocols() {
+    let request: RunRequest = serde_json::from_value(
+        json!({"prompt":"","cwd":"/tmp","sandbox":"danger-full-access","autoApprove":true}),
+    )
+    .unwrap();
+    assert!(request.auto_approves_tools());
+    for (protocol, effect_key) in [(Protocol::V1, "action"), (Protocol::V2, "effect")] {
+        let rules = session_access_rules(&request, protocol);
+        let rules = rules.as_array().unwrap();
+        assert_eq!(rules[0][effect_key], "allow");
+        assert!(
+            !rules
+                .iter()
+                .any(|rule| rule[effect_key] == "ask" || rule[effect_key] == "deny"),
+            "full access must not leave ask/deny rules on {protocol:?}: {rules:?}"
+        );
+    }
 }
 
 #[test]
