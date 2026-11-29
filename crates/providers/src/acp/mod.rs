@@ -3869,9 +3869,18 @@ async fn new_session(
     params: Value,
     agent_name: &str,
     signs_in_from_settings: bool,
+    readonly: bool,
     auto_approve: bool,
 ) -> Result<Value, HarnessError> {
-    match request_draining_with_access(client, incoming, "session/new", params, auto_approve).await
+    match request_draining_with_access(
+        client,
+        incoming,
+        "session/new",
+        params,
+        readonly,
+        auto_approve,
+    )
+    .await
     {
         Err(error) if signs_in_from_settings && is_auth_required(&error) => {
             Err(HarnessError::Protocol(not_signed_in(agent_name)))
@@ -4047,7 +4056,7 @@ async fn request_draining(
     method: &'static str,
     params: Value,
 ) -> Result<Value, HarnessError> {
-    request_draining_with_access(client, incoming, method, params, false).await
+    request_draining_with_access(client, incoming, method, params, false, false).await
 }
 
 async fn request_draining_with_access(
@@ -4055,6 +4064,7 @@ async fn request_draining_with_access(
     incoming: &mut mpsc::Receiver<Incoming>,
     method: &'static str,
     params: Value,
+    readonly: bool,
     auto_approve: bool,
 ) -> Result<Value, HarnessError> {
     let loading_session = matches!(method, "session/new" | "session/load");
@@ -4071,8 +4081,8 @@ async fn request_draining_with_access(
             {
                 client.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
             } else if method == "session/request_permission"
-                && auto_approve
-                && try_auto_permission_reply(client, &id, &params, false, true)
+                && (readonly || auto_approve)
+                && try_auto_permission_reply(client, &id, &params, readonly, auto_approve)
             {
             } else {
                 handle_server_request(client, id, &method, &params);
@@ -4300,6 +4310,7 @@ async fn select_session_config(
                 "sessionId": session_id,
                 "modelId": model,
             }),
+            read_only_request(&request),
             request.auto_approves_tools(),
         )
         .await
@@ -4333,6 +4344,7 @@ async fn select_session_config(
                 incoming,
                 "session/set_mode",
                 json!({"sessionId":session_id,"modeId":mode}),
+                read_only_request(&request),
                 request.auto_approves_tools(),
             )
             .await?;
@@ -4380,6 +4392,7 @@ async fn select_session_config(
                 incoming,
                 "session/set_config_option",
                 Value::Object(params),
+                read_only_request(&request),
                 request.auto_approves_tools(),
             )
             .await
@@ -4526,6 +4539,7 @@ async fn run_session(session: Session) {
         let mid_turn = mid_turn_prompts(&init);
         let init_commands = scan_available_commands(&init);
 
+        let readonly = read_only_request(&request);
         let auto_approve = request.auto_approves_tools();
         let session_params = json!({
             "cwd": request.cwd,
@@ -4539,6 +4553,7 @@ async fn run_session(session: Session) {
                 &mut incoming,
                 "session/load",
                 load.clone(),
+                readonly,
                 auto_approve,
             )
             .await;
@@ -4561,6 +4576,7 @@ async fn run_session(session: Session) {
                     &mut incoming,
                     "session/load",
                     load.clone(),
+                    readonly,
                     auto_approve,
                 )
                 .await;
@@ -4585,6 +4601,7 @@ async fn run_session(session: Session) {
                         session_params.clone(),
                         agent_name,
                         auth_method.is_some(),
+                        readonly,
                         auto_approve,
                     )
                     .await?;
@@ -4604,6 +4621,7 @@ async fn run_session(session: Session) {
                 session_params,
                 agent_name,
                 auth_method.is_some(),
+                readonly,
                 auto_approve,
             )
             .await?;
@@ -7548,4 +7566,70 @@ async fn cold_resume_drops_replayed_native_history_before_and_queued_at_load_res
     );
     assert!(!result.to_string().contains("retired-credential"));
     child.kill().await.unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn setup_draining_respects_readonly_over_auto_approve() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let script = r#"
+import json, sys
+req = json.loads(sys.stdin.readline())
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "id": 99,
+    "method": "session/request_permission",
+    "params": {
+        "sessionId": "s1",
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+        ]
+    }
+}) + "\n")
+sys.stdout.flush()
+reply = json.loads(sys.stdin.readline())
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "id": req["id"],
+    "result": {"sessionId": "s1", "observedOutcome": reply}
+}) + "\n")
+sys.stdout.flush()
+"#;
+        for (readonly, auto_approve, expected_outcome) in [
+            (true, true, "cancelled"),
+            (false, true, "selected"),
+            (false, false, "cancelled"),
+        ] {
+            let mut child = Command::new("python3")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (client, mut incoming) =
+                RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                request_draining_with_access(
+                    &client,
+                    &mut incoming,
+                    "session/load",
+                    json!({"sessionId": "s1"}),
+                    readonly,
+                    auto_approve,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                result["observedOutcome"]["result"]["outcome"]["outcome"], expected_outcome,
+                "readonly={readonly}, auto_approve={auto_approve}"
+            );
+            let _ = child.kill().await;
+        }
+    });
 }

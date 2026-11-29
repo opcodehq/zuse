@@ -190,6 +190,10 @@ struct WorkspaceHostInner {
     /// Bumped on every registry change (local mutation or applied server
     /// frame) — drives republish + the snapshot debounce in `workspace_task`.
     changed_tx: watch::Sender<u64>,
+    /// True when the workspace cannot receive edge sync updates (`Development`
+    /// assembled without an edge token) even though `config.local_only` stays
+    /// false to preserve op logs.
+    sidebar_ready_without_edge: bool,
     /// Freshest presence heartbeat (ms) we have EVER observed per device. The
     /// room's presence map forgets entries after its 30s TTL and starts empty
     /// on a (re)join, so without this cache a receive-side hiccup snaps a
@@ -224,6 +228,18 @@ impl WorkspaceHost {
     /// Load (or migrate, or init) the registry, upsert this device's row, start
     /// the change-driven task, and join the edge registry room when configured.
     pub fn open(store: Arc<DocsStore>, config: WorkspaceHostConfig) -> Result<Self, EngineError> {
+        Self::open_with_sidebar_readiness(store, config, false)
+    }
+
+    /// Same as [`Self::open`], while optionally marking sidebar preferences as
+    /// locally editable when no edge is configured without enabling `local_only`
+    /// row folding.
+    pub fn open_with_sidebar_readiness(
+        store: Arc<DocsStore>,
+        config: WorkspaceHostConfig,
+        sidebar_ready_without_edge: bool,
+    ) -> Result<Self, EngineError> {
+        let sidebar_ready_without_edge = sidebar_ready_without_edge && config.edge.is_none();
         let stored = store.load_snapshot(REGISTRY_DOC_ID)?;
         let mut doc = match stored {
             Some(bytes) => RegistryDoc::from_bytes(&bytes, &config.device_id)
@@ -317,7 +333,7 @@ impl WorkspaceHost {
             attention: doc.attention_preferences(),
             zapper_bindings: doc.zapper_bindings(),
             revision: 0,
-            synced: config.local_only,
+            synced: config.local_only || sidebar_ready_without_edge,
             initialized: preferences.is_some(),
             sections: preferences
                 .as_ref()
@@ -343,6 +359,7 @@ impl WorkspaceHost {
                 sidebar_preferences_tx,
                 room: Mutex::new(None),
                 changed_tx,
+                sidebar_ready_without_edge,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 peer_alive: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
@@ -1899,8 +1916,11 @@ impl WorkspaceHostInner {
         self.sidebar_preferences_tx.send_if_modified(|current| {
             // Readiness is sticky for this host. A caller that sampled stats
             // before another publisher acquired the lock must not regress it.
-            // Local-only profiles have no remote sync to wait for.
-            let synced = synced || self.config.local_only || current.synced;
+            // Local-only and edgeless development hosts have no remote sync to wait for.
+            let synced = synced
+                || self.config.local_only
+                || self.sidebar_ready_without_edge
+                || current.synced;
             if current.synced == synced
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
@@ -2757,7 +2777,7 @@ mod tests {
         use super::*;
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
-        let host = WorkspaceHost::open(
+        let host = WorkspaceHost::open_with_sidebar_readiness(
             store,
             WorkspaceHostConfig {
                 device_id: "local-dev".into(),
@@ -2766,13 +2786,15 @@ mod tests {
                 org_id: "local-org".into(),
                 user_id: "local-user".into(),
                 edge: None,
-                local_only: true,
+                local_only: false,
             },
+            true,
         )
         .unwrap();
         let preferences = host.sidebar_preferences_snapshot();
         assert!(preferences.synced);
         assert!(preferences.can_edit());
+        assert!(!host.inner.config.local_only);
 
         host.create_chat("chat-1", None, Some("local-dev"), None, None)
             .unwrap();
