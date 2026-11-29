@@ -137,7 +137,7 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
   var apiURL: URL {
     URL(
       string: Bundle.main.object(forInfoDictionaryKey: "ZuseAPIURL") as? String
-        ?? "https://api.zuse.sh")!
+        ?? "https://api-rust.zuse.sh")!
   }
   override init() {
     super.init()
