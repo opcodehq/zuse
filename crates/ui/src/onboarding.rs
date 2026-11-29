@@ -2230,7 +2230,9 @@ mod tests {
                 method: &str,
                 params: serde_json::Value,
             ) -> Result<RpcReply, RpcError> {
-                if method == methods::MUTATE && params.get("op").and_then(|v| v.as_str()) == Some("setChatConfig") {
+                if method == methods::MUTATE
+                    && params.get("op").and_then(|v| v.as_str()) == Some("setChatConfig")
+                {
                     let chat_id = params["chatId"].as_str().unwrap_or_default().to_string();
                     self.calls.lock().unwrap().push(chat_id.clone());
                     if chat_id == "chat-2" && self.fail_second.load(Ordering::SeqCst) {
