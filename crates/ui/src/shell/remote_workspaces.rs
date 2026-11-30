@@ -1376,6 +1376,18 @@ mod tests {
         }
     }
 
+    fn finish_sidebar_view_menu_exit(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        root.update(cx, |root, cx| {
+            // Finish only the visual exit. The test executor does not advance
+            // the popup's reap timer between clicks, and closing rows retain
+            // debug bounds while intentionally rejecting input.
+            assert!(!root.sidebar_view_menu.is_open());
+            assert!(root.sidebar_view_menu.is_closing());
+            root.sidebar_view_menu = Default::default();
+            cx.notify();
+        });
+    }
+
     fn seed_computer(shell: &mut Shell, name: &str, cx: &mut Context<Shell>) {
         shell.settings.sidebar_organization = SidebarOrganization::ByProject;
         shell.reduced_motion = true;
@@ -1651,6 +1663,8 @@ mod tests {
         assert!(cx.debug_bounds("sidebar-view-projects").is_some());
         cx.simulate_click(options, gpui::Modifiers::default());
         redraw(cx);
+        finish_sidebar_view_menu_exit(&root, cx);
+        redraw(cx);
         for selector in [
             "shared-project:device:local:space:empty",
             "shared-project:device:macbook:space:empty",
@@ -1675,7 +1689,7 @@ mod tests {
             "The bottom switcher must be gone"
         );
         let remote = root.read_with(cx, |root, _| root.remote_workspaces[0].shell.clone());
-        // The active child's header changes the shared layout immediately, without
+        // The shared header changes the layout immediately, without
         // changing the saved Standard organization or any computer's state scope.
         let standard = root.read_with(cx, |root, _| {
             (
@@ -1701,6 +1715,9 @@ mod tests {
             .debug_bounds("sidebar-layout-activity")
             .expect("Activity choice")
             .center();
+        root.read_with(cx, |root, _| {
+            assert!(root.sidebar_view_menu.is_open());
+        });
         cx.simulate_click(point, gpui::Modifiers::default());
         redraw(cx);
         assert!(
@@ -1855,6 +1872,8 @@ mod tests {
                 vec!["local-chat", "server-chat"]
             )
         });
+        finish_sidebar_view_menu_exit(&root, cx);
+        redraw(cx);
         let point = cx
             .debug_bounds("sidebar-view-options")
             .expect("Activity layout chooser")
@@ -1865,6 +1884,9 @@ mod tests {
             .debug_bounds("sidebar-layout-standard")
             .expect("Standard choice")
             .center();
+        root.read_with(cx, |root, _| {
+            assert!(root.sidebar_view_menu.is_open());
+        });
         cx.simulate_click(point, gpui::Modifiers::default());
         redraw(cx);
         assert!(
