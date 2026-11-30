@@ -1729,6 +1729,7 @@ async fn run_session(session: Session) {
         .ok()
         .flatten()
         .is_some();
+    let mut capacity_retry = CapacityRetry::default();
     let mut done_after_interrupt = false;
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
     // The runtime's process tree when its teardown began (see
@@ -1995,6 +1996,13 @@ async fn run_session(session: Session) {
                                 == Some("failed"))
                             .then(|| "Codex turn failed".to_owned())
                         });
+                        if !interrupted && !stopping && !current_native
+                            && capacity_retry.schedule(error.as_deref())
+                        {
+                            if !send(&event_tx, capacity_retry.notice()).await { break 'main; }
+                            continue 'main;
+                        }
+                        capacity_retry = CapacityRetry::default();
                         if error.as_deref().is_some_and(|message| {
                             let text = message.to_lowercase();
                             ["usage limit", "rate limit", "limit reached", "hit your limit", "quota"].iter().any(|s| text.contains(s))
@@ -2076,6 +2084,13 @@ async fn run_session(session: Session) {
                         {
                             break 'main;
                         }
+                        if !interrupted && !stopping && !current_native
+                            && capacity_retry.schedule(turn_error_message(&params).as_deref())
+                        {
+                            if !send(&event_tx, capacity_retry.notice()).await { break 'main; }
+                            continue 'main;
+                        }
+                        capacity_retry = CapacityRetry::default();
                         done_current = true;
                         if std::mem::take(&mut stopping) && !interrupted {
                             // The stopped turn's end: the thread lives on.
@@ -2158,6 +2173,12 @@ async fn run_session(session: Session) {
                         // 2/5") is a transient notice, not an error; when
                         // retries run out, `turn/completed` carries the
                         // final failure and ends the turn.
+                        if !interrupted && !stopping && !current_native
+                            && capacity_retry.can_retry(normalize::error_notification_message(&params))
+                        {
+                            // The terminal lifecycle frame schedules exactly one retry.
+                            continue 'main;
+                        }
                         let event = normalize::error_notification_event(&params, "Codex error");
                         if !send(&event_tx, event).await {
                             break 'main;
@@ -2209,6 +2230,10 @@ async fn run_session(session: Session) {
             steer = crate::receive_steer(&mut steering, &turn), if steering_open && !interrupted => match steer {
                 Some(msg) => {
                     let text = msg.prompt;
+                    if capacity_retry.at.is_some() {
+                        queued_steers.push_back((text, msg.config));
+                        continue 'main;
+                    }
                     // Native operations run at a turn boundary, never as text
                     // injected into an already running model turn. So does a
                     // changed configuration: `turn/steer` carries no model,
@@ -2290,6 +2315,7 @@ async fn run_session(session: Session) {
             // turn's end go with it — a stopped turn never continues.
             _ = turn.stop_requested(), if !interrupted => {
                 queued_steers.clear();
+                capacity_retry = CapacityRetry::default();
                 match router.active.clone() {
                     Some(active) if !done_current => {
                         stopping = true;
@@ -2366,6 +2392,28 @@ async fn run_session(session: Session) {
                 turn.set_background_tasks(background_commands(&open_commands, router.active.as_deref()));
             },
 
+            _ = tokio::time::sleep_until(
+                capacity_retry.at.unwrap_or_else(tokio::time::Instant::now)
+            ), if capacity_retry.at.is_some() && !interrupted => {
+                capacity_retry.at = None;
+                // The failed turn's user input is already in the thread history.
+                // Ask to continue it without replaying completed work.
+                let params = turn_params(&live, "Continue the previous request from where it stopped.");
+                match start_turn(&client, params).await {
+                    Ok(id) => router.adopt_started(id),
+                    Err(error) => {
+                        done_current = true;
+                        let _ = send(&event_tx, AgentEvent::Done {
+                            status: DoneStatus::Errored,
+                            result: None,
+                            error: Some(error.to_string()),
+                            session_id: Some(thread_id.clone()),
+                        }).await;
+                        break 'main;
+                    }
+                }
+            },
+
             _ = event_tx.closed() => break 'main,
         }
     }
@@ -2405,6 +2453,42 @@ async fn run_session(session: Session) {
     crate::shutdown_agent(&mut child, torn_down, kill_grace).await;
     if let Some(handle) = escalation {
         handle.abort();
+    }
+}
+
+/// Three total attempts per logical turn, with a minute between attempts.
+#[derive(Default)]
+struct CapacityRetry {
+    retries: u8,
+    at: Option<tokio::time::Instant>,
+}
+
+impl CapacityRetry {
+    fn can_retry(&self, error: Option<&str>) -> bool {
+        self.retries < 2
+            && error.is_some_and(|message| {
+                message
+                    .to_ascii_lowercase()
+                    .contains("selected model is at capacity")
+            })
+    }
+
+    fn schedule(&mut self, error: Option<&str>) -> bool {
+        if !self.can_retry(error) {
+            return false;
+        }
+        self.retries += 1;
+        self.at = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+        true
+    }
+
+    fn notice(&self) -> AgentEvent {
+        AgentEvent::Notice {
+            message: Some(format!(
+                "Selected model is at capacity. Retrying in 1 minute (attempt {}/3).",
+                self.retries + 1,
+            )),
+        }
     }
 }
 
@@ -2808,6 +2892,29 @@ fn background_commands(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_retry_only_retries_capacity_and_enforces_attempt_limit() {
+        let mut retry = super::CapacityRetry::default();
+        for error in [
+            None,
+            Some("rate limit exceeded"),
+            Some("invalid model"),
+            Some("boom"),
+        ] {
+            assert!(!retry.schedule(error));
+            assert!(retry.at.is_none());
+        }
+        let error = Some("Selected model is at capacity. Please try a different model.");
+        for _ in 0..2 {
+            let now = tokio::time::Instant::now();
+            assert!(retry.schedule(error));
+            assert_eq!(retry.at.unwrap() - now, std::time::Duration::from_secs(60));
+        }
+        assert!(!retry.schedule(error));
+        assert!(!retry.can_retry(error));
+        assert!(super::CapacityRetry::default().can_retry(Some("SELECTED MODEL IS AT CAPACITY")));
+    }
     #[test]
     fn delivered_input_budget_counts_wire_escaping_and_skills() {
         let raw = "🦀\"\n".repeat(180_000);
