@@ -3911,8 +3911,10 @@ impl Shell {
         // syncs (manual selection wins).
         self.boot_select_chat(cx);
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
-        // fall back to "All" rather than filtering everything out.
-        if state.read(cx).spaces_synced
+        // fall back to "All" rather than filtering everything out. Only the
+        // owner can validate the saved filter against its own spaces.
+        if self.sidebar_owner.is_none()
+            && state.read(cx).spaces_synced
             && let Some(filter) = self.settings.space_filter.clone()
             && state.read(cx).space_row(&filter).is_none()
         {

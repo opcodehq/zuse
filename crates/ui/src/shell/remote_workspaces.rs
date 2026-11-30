@@ -1066,6 +1066,7 @@ impl Shell {
         for (index, label, collapsed, shell) in computers {
             let key = self.remote_workspaces[index].key.clone();
             let (label, status, items, moving) = shell.update(cx, |shell, cx| {
+                shell.pull_settings(cx);
                 let label = {
                     let state = shell.state.read(cx);
                     state
@@ -1191,6 +1192,7 @@ mod tests {
                 shell.settings.sidebar_organization = SidebarOrganization::InOneList;
                 shell.settings.sidebar_sort = SidebarSort::Created;
                 shell.settings.space_filter = Some("keep-project".into());
+                shell.schedule_save(cx);
                 shell.open_remote_workspace(target.clone(), cx);
                 assert_eq!(
                     shell.settings.sidebar_organization,
@@ -1216,6 +1218,36 @@ mod tests {
                 assert!(local_composer.read(cx).has_draft(cx));
                 assert!(remote.read(cx).composer.read(cx).has_draft(cx));
                 assert_eq!(cx.windows().len(), 1);
+
+                // Remote sync cannot validate a filter belonging to the owner.
+                remote.update(cx, |remote, cx| {
+                    remote.state.update(cx, |state, _| {
+                        state.spaces.clear();
+                        state.spaces_synced = true;
+                        state.no_project = false;
+                    });
+                    remote.on_state_changed(&remote.state.clone(), cx);
+                    assert_eq!(
+                        remote.settings.space_filter.as_deref(),
+                        Some("keep-project")
+                    );
+                });
+                assert_eq!(
+                    settings::current(cx).space_filter.as_deref(),
+                    Some("keep-project")
+                );
+                shell.pull_settings(cx);
+                assert_eq!(shell.settings.space_filter.as_deref(), Some("keep-project"));
+
+                // Deleting the owner's own filtered project still heals it.
+                shell.state.update(cx, |state, _| {
+                    state.spaces.clear();
+                    state.spaces_synced = true;
+                    state.no_project = false;
+                });
+                shell.on_state_changed(&shell.state.clone(), cx);
+                assert!(shell.settings.space_filter.is_none());
+                assert!(settings::current(cx).space_filter.is_none());
             })
             .unwrap();
     }
@@ -1766,6 +1798,14 @@ mod tests {
             assert!(cx.debug_bounds("sidebar-view-label").is_some());
             assert!(cx.debug_bounds("sidebar-view-options").is_some());
             assert!(cx.debug_bounds("sidebar-zappers-label").is_some());
+            root.read_with(cx, |root, cx| {
+                for workspace in &root.remote_workspaces {
+                    assert_eq!(
+                        workspace.shell.read(cx).settings.sidebar_organization,
+                        organization
+                    );
+                }
+            });
         }
         root.update(cx, |root, cx| {
             root.settings.sidebar_organization = SidebarOrganization::ByProject;
