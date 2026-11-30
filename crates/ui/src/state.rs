@@ -675,6 +675,12 @@ impl EngineHandle {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
+        self.engine_info.capabilities = capabilities.iter().map(|value| (*value).into()).collect();
+        self
+    }
+
     pub(crate) fn retry_connection(&self) -> bool {
         self.inner.retry_connection()
     }

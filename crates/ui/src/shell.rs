@@ -11669,6 +11669,40 @@ impl Shell {
         }
     }
 
+    /// Keep navigation, automations and view controls in every computer layout.
+    fn render_computer_sidebar_header(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (nav, zappers) = if let Some(index) = self.active_remote_workspace {
+            self.remote_workspaces[index]
+                .shell
+                .clone()
+                .update(cx, |shell, cx| {
+                    (
+                        shell.render_sidebar_nav(theme, cx),
+                        shell.render_zapper_sidebar(theme, cx),
+                    )
+                })
+        } else {
+            (
+                self.render_sidebar_nav(theme, cx),
+                self.render_zapper_sidebar(theme, cx),
+            )
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(nav)
+            .child(zappers)
+            .child(self.render_sidebar_modes(theme, cx))
+            .children(self.render_cloud_sidebar_status(theme, cx))
+            .child(self.render_spaces_filter(theme, cx))
+            .into_any_element()
+    }
+
     fn render_chat_sidebar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.remote_workspaces.is_empty() {
             return self.render_multi_computer_sidebar(theme, cx);
@@ -11677,7 +11711,6 @@ impl Shell {
             list: active_list,
             moving_row,
         } = self.render_sidebar_session_items(theme, cx);
-        let filter_row = self.render_spaces_filter(theme, cx);
         // Marks where the single list ends, so its preview grows or shrinks
         // until "Show more" sits just above the footer.
         let fit_probe = (self.settings.sidebar_organization == SidebarOrganization::InOneList
@@ -11780,11 +11813,7 @@ impl Shell {
             .flex_col()
             // (No titlebar strip: the unified window titlebar spans the whole
             // window above this column.)
-            .child(self.render_sidebar_nav(theme, cx))
-            .child(self.render_zapper_sidebar(theme, cx))
-            .child(self.render_sidebar_modes(theme, cx))
-            .children(self.render_cloud_sidebar_status(theme, cx))
-            .child(filter_row)
+            .child(self.render_computer_sidebar_header(theme, cx))
             .child(sidebar_lists)
             // Global connection pill (durable-by-design UI truth): appears
             // whenever the edge posture is degraded; hidden while healthy —

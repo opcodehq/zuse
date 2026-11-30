@@ -5002,6 +5002,7 @@ impl Shell {
         let view_focus = self.sidebar_view_trigger_focus.clone();
         let view_trigger = div()
             .id("sidebar-view-options")
+            .debug_selector(|| "sidebar-view-options".into())
             .role(gpui::Role::Button)
             .aria_label(tr(cx, msg::native::view_options))
             .aria_expanded(view_open)
@@ -5910,28 +5911,6 @@ impl Shell {
         }
         if self.settings.sidebar_organization == SidebarOrganization::ByProject {
             let state = self.state.read(cx);
-            // Connected computers expose their projects even before the first chat.
-            if self.sidebar_owner.is_some() || !self.remote_workspaces.is_empty() {
-                for space in state.spaces.iter().filter(|space| {
-                    self.sidebar_owns_device(state, &space.device_id)
-                        && filter.as_deref().is_none_or(|id| id == space.id)
-                        && !zuse_protocol::projectless::is_projectless_cwd(Some(&space.path))
-                }) {
-                    let key = zuse_protocol::view::project_key(space);
-                    if !regular_groups
-                        .iter()
-                        .any(|(group, _)| group.as_ref().is_some_and(|(id, _)| id == &key))
-                    {
-                        regular_groups.push((
-                            Some((
-                                key,
-                                state.representative_space(space).display_name().to_owned(),
-                            )),
-                            Vec::new(),
-                        ));
-                    }
-                }
-            }
             // A filtered project's heading remains visible even without chats.
             if let Some((key, name)) = filtered_project_group(state, filter.as_deref())
                 && !regular_groups
