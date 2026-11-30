@@ -1237,14 +1237,6 @@ mod tests {
         shell.settings.sidebar_organization = SidebarOrganization::ByProject;
         shell.reduced_motion = true;
         shell.state.update(cx, |state, cx| {
-            let (out, _) = tokio::sync::mpsc::channel(16);
-            let (_, inbound) = tokio::sync::mpsc::channel(16);
-            state.set_test_engine(
-                crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
-                    out, inbound,
-                ))
-                .with_test_capabilities(&[zuse_protocol::zappers::CAPABILITY]),
-            );
             state.connection = ConnectionStatus::Ready;
             state.workspace_scope = Some(WorkspaceScope::Local);
             state.local_device_id = Some(name.into());
@@ -1392,6 +1384,20 @@ mod tests {
             .unwrap();
     }
 
+    fn seed_zapper_computer(shell: &mut Shell, name: &str, cx: &mut Context<Shell>) {
+        seed_computer(shell, name, cx);
+        shell.state.update(cx, |state, _| {
+            let (out, _) = tokio::sync::mpsc::channel(16);
+            let (_, inbound) = tokio::sync::mpsc::channel(16);
+            state.set_test_engine(
+                crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
+                    out, inbound,
+                ))
+                .with_test_capabilities(&[zuse_protocol::zappers::CAPABILITY]),
+            );
+        });
+    }
+
     #[gpui::test]
     fn one_sidebar_shows_every_computer_and_routes_chat_selection_to_its_owner(
         cx: &mut TestAppContext,
@@ -1430,7 +1436,7 @@ mod tests {
             let root = cx.new(|cx| {
                 let state = cx.new(|_| AppState::new());
                 let mut shell = Shell::new(state, boot.clone(), cx);
-                seed_computer(&mut shell, "local", cx);
+                seed_zapper_computer(&mut shell, "local", cx);
                 shell
             });
             root.update(cx, |root, cx| {
@@ -1444,7 +1450,7 @@ mod tests {
                         shell.sidebar_owner = Some(owner);
                         shell.sidebar_pane = sidebar;
                         shell.sidebar_scroll = scroll;
-                        seed_computer(&mut shell, name, cx);
+                        seed_zapper_computer(&mut shell, name, cx);
                         shell
                     });
                     let observation = cx.observe(&shell, |_, _, cx| cx.notify());
@@ -1813,7 +1819,7 @@ mod tests {
                 let duplicate = cx.new(|cx| {
                     let state = cx.new(|_| AppState::new());
                     let mut shell = Shell::new(state, boot, cx);
-                    seed_computer(&mut shell, name, cx);
+                    seed_zapper_computer(&mut shell, name, cx);
                     shell
                 });
                 let observation = cx.observe(&duplicate, |_, _, cx| cx.notify());
