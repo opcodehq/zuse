@@ -786,6 +786,12 @@ impl Harness for CodexHarness {
         // the catalog entry doesn't change after the first resolve.
         "Codex"
     }
+    fn validate_prompt(&self, prompt: &str) -> Result<(), HarnessError> {
+        if command_request(prompt, "")?.is_none() {
+            validate_delivered_input(&json!({"input": prompt_input(prompt)}))?;
+        }
+        Ok(())
+    }
     fn supports_steering(&self) -> bool {
         true
     }
@@ -1309,6 +1315,26 @@ fn command_request(
     }
 }
 
+const MAX_DELIVERED_INPUT_BYTES: usize = 1_048_576;
+
+/// Called after invocation links and native skills have become wire input.
+fn validate_delivered_input(params: &Value) -> Result<(), HarnessError> {
+    let bytes = serde_json::to_vec(&params["input"])
+        .map_err(|e| HarnessError::Protocol(e.to_string()))?
+        .len();
+    if bytes > MAX_DELIVERED_INPUT_BYTES {
+        return Err(HarnessError::Protocol(format!(
+            "Codex input is too large: serialized input is {bytes} UTF-8 bytes; the local limit is {MAX_DELIVERED_INPUT_BYTES} bytes. Shorten the message or send large content in smaller messages/files. The message was not sent."
+        )));
+    }
+    Ok(())
+}
+
+async fn steer_turn(client: &RpcClient, params: Value) -> Result<Value, HarnessError> {
+    validate_delivered_input(&params)?;
+    client.request("turn/steer", params).await
+}
+
 async fn start_turn(client: &RpcClient, params: Value) -> Result<String, HarnessError> {
     let text = params
         .pointer("/input/0/text")
@@ -1325,6 +1351,9 @@ async fn start_turn(client: &RpcClient, params: Value) -> Result<String, Harness
         return Err(HarnessError::Protocol(
             "Codex commands cannot include skill selections; send them in a separate prompt".into(),
         ));
+    }
+    if native.is_none() {
+        validate_delivered_input(&params)?;
     }
     let (method, params) = native.unwrap_or(("turn/start", params));
     let clock = std::time::Instant::now();
@@ -2207,7 +2236,11 @@ async fn run_session(session: Session) {
                             "clientUserMessageId": client_id,
                             "input": prompt_input(&text),
                         });
-                        match client.request("turn/steer", steer_params).await {
+                        if let Err(error) = validate_delivered_input(&steer_params) {
+                            let _ = event_tx.send(Err(error)).await;
+                            break 'main;
+                        }
+                        match steer_turn(&client, steer_params).await {
                             Ok(_) => accepted_steers.push_back(client_id),
                             // A failed `turn/steer` does NOT mean the text is
                             // bad: most commonly the active turn finished
@@ -2775,6 +2808,104 @@ fn background_commands(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn delivered_input_budget_counts_wire_escaping_and_skills() {
+        let raw = "🦀\"\n".repeat(180_000);
+        let params = json!({"input":prompt_input(&raw)});
+        let error = validate_delivered_input(&params).unwrap_err().to_string();
+        assert!(error.contains("1048576"));
+        assert!(error.contains("not sent"));
+        assert_eq!(params["input"][0]["text"], raw);
+        let skill = zuse_protocol::invocation::Invocation::Skill {
+            name: "large".into(),
+            path: format!("/{}", "p".repeat(MAX_DELIVERED_INPUT_BYTES)),
+            command: None,
+        }
+        .link();
+        assert!(validate_delivered_input(&json!({"input":prompt_input(&skill)})).is_err());
+        assert!(validate_delivered_input(&json!({"input":prompt_input("ordinary")})).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_start_and_steer_never_reach_rpc_and_native_commands_stay_native() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("requests");
+        let mut child = Command::new("python3");
+        child
+            .args([
+                "-u",
+                "-c",
+                r#"
+import json,sys
+for line in sys.stdin:
+    r=json.loads(line)
+    with open(sys.argv[1], 'a') as f: f.write(r['method']+'\n')
+    print(json.dumps({'id':r['id'],'result':{'turn':{'id':'t'}}}), flush=True)
+"#,
+            ])
+            .arg(&log)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        let (client, _incoming) =
+            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let large = "x".repeat(MAX_DELIVERED_INPUT_BYTES);
+        let params = json!({"threadId":"thread","input":prompt_input(&large)});
+        assert!(
+            start_turn(&client, params.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not sent")
+        );
+        assert!(
+            steer_turn(&client, params)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not sent")
+        );
+        let (events, mut received) = mpsc::channel(4);
+        let mut router = TurnRouter::default();
+        let mut assistant_id = "assistant".to_owned();
+        let mut done = true;
+        assert!(
+            !steer_as_new_turn(
+                &client,
+                json!({"threadId":"thread","input":prompt_input(&large)}),
+                None,
+                &mut router,
+                &events,
+                &mut assistant_id,
+                &mut done
+            )
+            .await
+        );
+        assert!(
+            matches!(received.recv().await, Some(Ok(AgentEvent::Error { message })) if message.contains("not sent"))
+        );
+        assert!(!log.exists());
+        start_turn(
+            &client,
+            json!({"threadId":"thread","input":prompt_input("/compact")}),
+        )
+        .await
+        .unwrap();
+        steer_turn(
+            &client,
+            json!({"threadId":"thread","expectedTurnId":"t","input":prompt_input("small")}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            "thread/compact/start\nturn/steer\n"
+        );
+        child.kill().await.unwrap();
+        let _ = child.wait().await;
+    }
+
     #[test]
     fn only_commands_outliving_their_turn_are_background_work() {
         let open: HashMap<String, OpenCommand> =

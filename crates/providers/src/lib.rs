@@ -461,6 +461,10 @@ pub struct ModelContext {
 pub trait Harness: Send + Sync {
     fn id(&self) -> HarnessId;
     fn display_name(&self) -> &str;
+    /// Reject undeliverable prompts before accepting a live mailbox message.
+    fn validate_prompt(&self, _prompt: &str) -> Result<(), HarnessError> {
+        Ok(())
+    }
     fn supports_steering(&self) -> bool;
     fn steering_mode(&self) -> SteeringMode;
     fn reasoning_levels(&self) -> &[ReasoningLevel];

@@ -429,6 +429,9 @@ impl Harness for Filtered {
     fn display_name(&self) -> &str {
         self.inner.display_name()
     }
+    fn validate_prompt(&self, prompt: &str) -> Result<(), HarnessError> {
+        self.inner.validate_prompt(prompt)
+    }
     fn supports_steering(&self) -> bool {
         self.inner.supports_steering()
     }

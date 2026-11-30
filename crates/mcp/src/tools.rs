@@ -293,10 +293,15 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_chat",
-            description: "Read a chat's transcript as plain messages (newest window by default). Tool calls are summarized one per line.",
+            description: "Read a chat's transcript as plain messages (newest window by default). Tool calls are summarized. Use message_id for bounded pages of full saved visible parts as JSON text; use tool_part_id with message_id for full sidecar output. Follow nextOffset with content_offset. Hidden reasoning/state is never included in content pages.",
             input_schema: chat_key_schema(json!({
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40, "description": "How many messages, counted from the newest." },
                 "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Skip this many newest messages (paging backwards)." },
+                "message_ids_only": { "type": "boolean", "default": false, "description": "Browse exact saved message ids, including continuation entries; uses limit and offset." },
+                "message_id": { "type": "string", "description": "Exact saved message id for full-content paging." },
+                "tool_part_id": { "type": "string", "description": "With message_id: page the full output of this tool part (including outputRef sidecars)." },
+                "content_offset": { "type": "integer", "minimum": 0, "default": 0, "description": "UTF-8 byte cursor from nextOffset, independent of transcript offset." },
+                "content_limit": { "type": "integer", "minimum": 4, "maximum": 8000, "default": 8000, "description": "Maximum content bytes per page; serialized replies are capped at 64000 bytes." },
                 "include_reasoning": { "type": "boolean", "default": false },
                 "include_tools": { "type": "boolean", "default": true }
             })),
@@ -853,9 +858,150 @@ struct CreateChatArgs {
     timeout_secs: Option<u64>,
 }
 
+/// Borrow all visible fields, including arbitrarily large tool output.
+struct VisibleMessage<'a>(&'a zuse_doc::SessionMessageEntry);
+struct VisibleParts<'a>(&'a [zuse_doc::MessagePart]);
+impl Serialize for VisibleParts<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(None)?;
+        for part in self.0 {
+            if !matches!(
+                part,
+                zuse_doc::MessagePart::Reasoning { .. }
+                    | zuse_doc::MessagePart::AgentContext { .. }
+                    | zuse_doc::MessagePart::MessageSource { .. }
+            ) {
+                seq.serialize_element(part)?;
+            }
+        }
+        seq.end()
+    }
+}
+impl Serialize for VisibleMessage<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let entry = self.0;
+        let mut value = serializer.serialize_struct("VisibleMessage", 5)?;
+        // Keep a stable field order for byte cursors.
+        value.serialize_field("continuationOf", &entry.continuation_of)?;
+        value.serialize_field("id", &entry.id)?;
+        value.serialize_field("parts", &VisibleParts(&entry.parts))?;
+        value.serialize_field("role", &entry.role)?;
+        value.serialize_field("status", &entry.status)?;
+        value.end()
+    }
+}
+
+struct ContentRange {
+    position: usize,
+    offset: usize,
+    end: usize,
+    bytes: Vec<u8>,
+}
+impl std::io::Write for ContentRange {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let start = self.offset.saturating_sub(self.position).min(bytes.len());
+        let end = self.end.saturating_sub(self.position).min(bytes.len());
+        if start < end {
+            self.bytes.extend_from_slice(&bytes[start..end]);
+        }
+        self.position += bytes.len();
+        if self.position >= self.end {
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn visible_message_page(
+    entry: &zuse_doc::SessionMessageEntry,
+    offset: usize,
+    limit: usize,
+) -> anyhow::Result<Value> {
+    let visible = VisibleMessage(entry);
+    // Exact totalBytes is retained without building a full string. Only the
+    // range pass stores bytes, and it stops at the end of the requested page.
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut total = Count(0);
+    serde_json::to_writer(&mut total, &visible)?;
+    anyhow::ensure!(
+        offset <= total.0,
+        "invalid content_offset; use the previous page's nextOffset"
+    );
+    let mut range = ContentRange {
+        position: 0,
+        offset,
+        end: offset.saturating_add(limit.clamp(4, 8000)).min(total.0),
+        bytes: Vec::new(),
+    };
+    let result = serde_json::to_writer(&mut range, &visible);
+    if range.position < range.end {
+        result?;
+    }
+    // Reject a cursor inside a scalar and trim only an incomplete trailing one.
+    let content = match std::str::from_utf8(&range.bytes) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&range.bytes[..error.valid_up_to()])?
+        }
+        Err(_) => anyhow::bail!("invalid content_offset; use the previous page's nextOffset"),
+    };
+    let end = offset + content.len();
+    bounded_content_reply(json!({"content":content,"offset":offset,"nextOffset":end,
+        "totalBytes":total.0,"done":end == total.0}))
+}
+
+/// Content cursors address UTF-8 bytes of saved visible JSON (or tool output).
+/// Returning JSON text lets a single arbitrarily large part be read intact
+/// across pages without exposing private reasoning fields.
+fn content_page(content: &str, offset: usize, limit: usize) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        offset <= content.len() && content.is_char_boundary(offset),
+        "invalid content_offset; use the previous page's nextOffset"
+    );
+    let mut end = offset
+        .saturating_add(limit.clamp(4, 8000))
+        .min(content.len());
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    bounded_content_reply(json!({
+        "content": &content[offset..end], "offset":offset, "nextOffset":end,
+        "totalBytes":content.len(), "done":end == content.len()
+    }))
+}
+
+fn bounded_content_reply(reply: Value) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        serde_json::to_vec(&reply)?.len() <= 64_000,
+        "content page exceeded the serialized reply limit; reduce content_limit"
+    );
+    Ok(reply)
+}
+
 #[derive(Deserialize)]
 struct ReadChatArgs {
     chat: String,
+    message_id: Option<String>,
+    #[serde(default)]
+    message_ids_only: bool,
+    tool_part_id: Option<String>,
+    #[serde(default)]
+    content_offset: usize,
+    content_limit: Option<usize>,
     limit: Option<usize>,
     #[serde(default)]
     offset: usize,
@@ -1702,6 +1848,59 @@ impl Tools {
             .zuse
             .transcript_on(&chat.id, Some(&chat.device_id))
             .await?;
+        if let Some(message_id) = &args.message_id {
+            let entry = entries
+                .iter()
+                .find(|entry| &entry.id == message_id)
+                .context("message_id not found in this chat; browse read_chat for saved ids")?;
+            let limit = args.content_limit.unwrap_or(8000).clamp(4, 8000);
+            if let Some(part_id) = &args.tool_part_id {
+                let (output, reference) = entry
+                    .parts
+                    .iter()
+                    .find_map(|part| match part {
+                        zuse_doc::MessagePart::Tool {
+                            id,
+                            output,
+                            output_ref,
+                            ..
+                        } if id == part_id => Some((output.as_deref(), output_ref.as_deref())),
+                        _ => None,
+                    })
+                    .context("tool_part_id not found in this message")?;
+                if let Some(reference) = reference {
+                    // Only accept a reference read from this resolved chat's
+                    // saved tool part, never a caller-supplied blob path.
+                    let page = self
+                        .zuse
+                        .call(
+                            zuse_rpc::methods::FETCH_TOOL_BLOB,
+                            json!({
+                                "blobRef": reference, "targetDeviceId": chat.device_id,
+                                "offset": args.content_offset, "limit": limit
+                            }),
+                        )
+                        .await?;
+                    let reply = json!({"messageId":message_id,"toolPartId":part_id,
+                        "content":page["text"],"offset":args.content_offset,
+                        "nextOffset":page["nextOffset"],"totalBytes":page["totalBytes"],"done":page["done"]});
+                    return bounded_content_reply(reply);
+                }
+                return content_page(output.unwrap_or_default(), args.content_offset, limit);
+            }
+            return visible_message_page(entry, args.content_offset, limit);
+        }
+        anyhow::ensure!(
+            args.tool_part_id.is_none(),
+            "tool_part_id requires message_id"
+        );
+        if args.message_ids_only {
+            let end = entries.len().saturating_sub(args.offset);
+            let start = end.saturating_sub(args.limit.unwrap_or(40).clamp(1, 500));
+            let ids: Vec<_> = entries[start..end].iter().map(|entry| &entry.id).collect();
+            return bounded_content_reply(json!({"messageIds":ids,
+                "olderRemaining":start,"newerSkipped":entries.len()-end,"total":entries.len()}));
+        }
         let rendered = render_entries(
             &entries,
             RenderOptions {
@@ -2514,6 +2713,8 @@ mod tests {
         extra_chats: Vec<Value>,
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
+        content_entries: Option<Value>,
+        tool_blob: Option<String>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -2590,6 +2791,26 @@ mod tests {
                 methods::LIST_MODELS => RpcReply::Value(json!([
                     { "id": "opus", "label": "Opus" }, { "id": "sonnet", "label": "Sonnet" }
                 ])),
+                methods::FETCH_TOOL_BLOB => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    let text = self.tool_blob.as_deref().unwrap();
+                    let page = content_page(
+                        text,
+                        params["offset"].as_u64().unwrap() as usize,
+                        params["limit"].as_u64().unwrap() as usize,
+                    )
+                    .unwrap();
+                    RpcReply::Value(
+                        json!({"text":page["content"],"nextOffset":page["nextOffset"],
+                        "done":page["done"],"totalBytes":page["totalBytes"]}),
+                    )
+                }
+                methods::WATCH_DOC_MESSAGES if self.content_entries.is_some() => {
+                    stream(json!({"reset":self.content_entries}))
+                }
                 methods::WATCH_DOC_MESSAGES => stream(json!({ "reset": [
                     { "id": "u1", "role": "user", "createdAt": 1, "deviceId": "dev-local",
                       "parts": [{ "kind": "text", "id": "t", "text": "hi" }] },
@@ -3010,6 +3231,141 @@ mod tests {
         assert_eq!(method, methods::PUBLISH_VISUAL);
         assert_eq!(params["chatId"], "chat-alpha-1");
         assert_eq!(params["script"], "return ui.text 'chart'");
+    }
+
+    #[tokio::test]
+    async fn full_content_pages_recover_large_tool_data_without_reasoning() {
+        let output = "🦀\"\n\\".repeat(180_000);
+        let entry: zuse_doc::SessionMessageEntry = serde_json::from_value(json!({
+            "id":"huge", "role":"assistant", "status":"aborted",
+            "createdAt":0,"deviceId":"device","parts":[
+                {"kind":"text","id":"text","text":"visible"},
+                {"kind":"reasoning","id":"private","text":"private reasoning sentinel"},
+                {"kind":"tool","id":"tool","call":{"kind":"exec","command":"echo test"},
+                    "output":output,"resolved":true,"isError":true}
+            ]
+        }))
+        .unwrap();
+        let before = entry.clone();
+        let content = serde_json::to_string(&VisibleMessage(&entry)).unwrap();
+        assert!(content.len() > 1_048_576);
+        assert!(!content.contains("private reasoning sentinel"));
+        let world = Arc::new(World {
+            content_entries: Some(json!([entry])),
+            ..Default::default()
+        });
+        let tools = tools(world, Origin::default());
+        let mut recovered = String::new();
+        let mut offset = 0;
+        loop {
+            let page = tools
+                .call(
+                    "read_chat",
+                    json!({"chat":"alpha", "message_id":"huge",
+                "content_offset":offset, "content_limit":8000}),
+                )
+                .await
+                .unwrap();
+            assert!(serde_json::to_vec(&page).unwrap().len() <= 64_000);
+            recovered.push_str(page["content"].as_str().unwrap());
+            let next = page["nextOffset"].as_u64().unwrap() as usize;
+            assert!(next > offset);
+            offset = next;
+            if page["done"] == true {
+                break;
+            }
+        }
+        assert_eq!(recovered, content);
+        let parsed: Value = serde_json::from_str(&recovered).unwrap();
+        assert_eq!(parsed["parts"][1]["output"], output);
+        assert_eq!(parsed["status"], "aborted");
+        assert_eq!(entry, before);
+        let crab = recovered.find('🦀').unwrap();
+        assert!(
+            tools
+                .call(
+                    "read_chat",
+                    json!({"chat":"alpha","message_id":"huge",
+            "content_offset":crab + 1})
+                )
+                .await
+                .is_err()
+        );
+        assert!(content_page("🦀", 1, 4).is_err());
+        assert!(content_page("abc", 4, 4).is_err());
+        let escaped = content_page(&"\u{0000}".repeat(8000), 0, 8000).unwrap();
+        assert!(serde_json::to_vec(&escaped).unwrap().len() <= 64_000);
+    }
+
+    #[tokio::test]
+    async fn read_chat_pages_exact_ids_and_saved_sidecar_references() {
+        let world = Arc::new(World {
+            beta_remote: true,
+            content_entries: Some(json!([
+                {"id":"a1","role":"assistant","createdAt":0,"deviceId":"dev-local",
+                 "parts":[{"kind":"text","id":"t","text":"visible"}]},
+                {"id":"continued","role":"assistant","continuationOf":"a1",
+                 "createdAt":1,"deviceId":"dev-local","parts":[
+                    {"kind":"tool","id":"tool","call":{"kind":"exec","command":"echo test"},
+                     "output":"summary only","outputRef":"chat-beta-2/tool","resolved":true}
+                 ]}
+            ])),
+            tool_blob: Some("🦀 full output\n".repeat(10_000)),
+            ..Default::default()
+        });
+        let tools = tools(world.clone(), Origin::default());
+        let ids = tools
+            .call(
+                "read_chat",
+                json!({"chat":"beta","message_ids_only":true,"limit":1}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids["messageIds"], json!(["continued"]));
+        assert_eq!(ids["olderRemaining"], 1);
+        let content = tools
+            .call("read_chat", json!({"chat":"beta","message_id":"continued"}))
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(content["content"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["parts"][0]["outputRef"], "chat-beta-2/tool");
+        let mut recovered = String::new();
+        let mut offset = 0;
+        loop {
+            let page = tools
+                .call(
+                    "read_chat",
+                    json!({"chat":"beta","message_id":"continued",
+                "tool_part_id":"tool","content_offset":offset,"content_limit":8000}),
+                )
+                .await
+                .unwrap();
+            assert!(serde_json::to_vec(&page).unwrap().len() <= 64_000);
+            recovered.push_str(page["content"].as_str().unwrap());
+            offset = page["nextOffset"].as_u64().unwrap();
+            if page["done"] == true {
+                break;
+            }
+        }
+        assert_eq!(&recovered, world.tool_blob.as_ref().unwrap());
+        assert!(
+            world
+                .reads
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, params)| params["blobRef"] == "chat-beta-2/tool"
+                    && params["targetDeviceId"] == "dev-remote")
+        );
+        assert!(
+            tools
+                .call(
+                    "read_chat",
+                    json!({"chat":"beta","message_id":"continued","tool_part_id":"other"})
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
