@@ -114,11 +114,10 @@ pub fn shelf(attention: AttentionState, pinned: bool, working: bool) -> Activity
 /// What a client observed about one entry right now.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Signal {
-    /// Its own turn or work it waits on (child threads, workers, running
+    /// Its own turn or work it waits on (child threads, running
     /// subagents or background tasks on a live session row) is running.
     pub running: bool,
-    /// It waits on the user (question, approval, plan, a captain's owner
-    /// request) or failed.
+    /// It waits on the user (question, approval or plan request) or failed.
     pub urgent: bool,
 }
 
@@ -204,25 +203,16 @@ impl ActivityTracker {
     }
 }
 
-/// What an Activity entry (a thread root or a captain's current coordinator
-/// conversation) is doing. Shared by every client so they agree:
-///
-/// - running: a tab, a child conversation hanging off it, or (for a captain)
-///   a worker is Working, or holds live background work (subagents, shells,
-///   monitors). Session rows are staleness-checked, so a dead engine never
-///   keeps anything in Working.
-/// - urgent: a tab waits on the user or failed unseen; for a captain also an
-///   open decision, an issue that needs the owner, or a worker's permission
-///   prompt (only the owner can answer it). This is the Activity list's own
-///   roll-up: Zapper views, moods and alerts are unaffected.
+/// What a regular thread root is doing. Live tabs and child conversations
+/// contribute running work; questions and unseen failures are urgent only
+/// for their own thread. Offline or stale rows cannot hold Working.
 pub fn activity_signal(
     root: &str,
     chats: &[crate::Chat],
     sessions: &[crate::Session],
-    zappers: &[crate::zappers::Zapper],
     now: DateTime<Utc>,
 ) -> Signal {
-    activity_signal_on_hosts(root, chats, sessions, zappers, now, |_| true)
+    activity_signal_on_hosts(root, chats, sessions, now, |_| true)
 }
 
 /// Activity signal with host presence supplied by the client. Offline hosts cannot hold Working.
@@ -230,22 +220,20 @@ pub fn activity_signal_on_hosts(
     root: &str,
     chats: &[crate::Chat],
     sessions: &[crate::Session],
-    zappers: &[crate::zappers::Zapper],
     now: DateTime<Utc>,
     online: impl Fn(&str) -> bool,
 ) -> Signal {
-    activity_signals_on_hosts(chats, sessions, zappers, now, online)
+    activity_signals_on_hosts(chats, sessions, now, online)
         .get(root)
         .copied()
         .unwrap_or_default()
 }
 
-/// Classify a snapshot using indexed roots, sessions, ancestors and worker ownership.
+/// Classify a snapshot using indexed roots, sessions and ancestors.
 /// Ancestry is bounded and cycle-safe even for incomplete replicated catalogs.
 pub fn activity_signals_on_hosts(
     chats: &[crate::Chat],
     sessions: &[crate::Session],
-    zappers: &[crate::zappers::Zapper],
     now: DateTime<Utc>,
     online: impl Fn(&str) -> bool,
 ) -> std::collections::HashMap<String, Signal> {
@@ -271,36 +259,10 @@ pub fn activity_signals_on_hosts(
             (chat.id.as_str(), chat.id.as_str())
         })
         .collect();
-    let mut owners: HashMap<&str, HashSet<&str>> = HashMap::new();
     let mut signals: HashMap<String, Signal> = HashMap::new();
-    let captains: HashSet<&str> = zappers
-        .iter()
-        .map(|z| z.coordinator_chat_id.as_str())
-        .collect();
-    for z in zappers {
-        for member in std::iter::once(z.coordinator_chat_id.as_str())
-            .chain(z.workers.iter().map(|w| w.chat_id.as_str()))
-        {
-            owners
-                .entry(member)
-                .or_default()
-                .insert(&z.coordinator_chat_id);
-        }
-        if z.decisions.iter().any(|d| d.answer.is_none())
-            || z.issues
-                .iter()
-                .any(|i| i.details.status == crate::zappers::ZapperIssueStatus::NeedsYou)
-        {
-            signals
-                .entry(z.coordinator_chat_id.clone())
-                .or_default()
-                .urgent = true;
-        }
-    }
     for chat in chats.iter().filter(|c| !c.archived) {
         let own = roots[chat.id.as_str()];
         let mut targets = HashSet::from([own]);
-        targets.extend(owners.get(own).into_iter().flatten().copied());
         let mut parent = chat.parent_chat_id.as_deref();
         let mut seen = HashSet::new();
         for _ in 0..16 {
@@ -312,7 +274,6 @@ pub fn activity_signals_on_hosts(
             }
             let root = roots.get(id).copied().unwrap_or(id);
             targets.insert(root);
-            targets.extend(owners.get(root).into_iter().flatten().copied());
             parent = by_id.get(id).and_then(|c| c.parent_chat_id.as_deref());
         }
         let row = sessions.get(chat.id.as_str()).copied();
@@ -322,12 +283,7 @@ pub fn activity_signals_on_hosts(
         for target in targets {
             let signal = signals.entry(target.to_owned()).or_default();
             signal.running |= running;
-            signal.urgent |= (indicator == Indicator::AwaitingInput
-                && (target == own
-                    || (captains.contains(target)
-                        && chat.parent_chat_id.is_none()
-                        && row.and_then(|s| s.awaiting_input)
-                            == Some(crate::AwaitingInputKind::Permission))))
+            signal.urgent |= (indicator == Indicator::AwaitingInput && target == own)
                 || (indicator == Indicator::Errored && target == own && chat.unseen());
         }
     }
@@ -473,8 +429,8 @@ mod tests {
             now,
             serde_json::json!({"runningSubagents": 1}),
         )];
-        assert!(activity_signal("root", &chats, &sessions, &[], now).running);
-        assert!(!activity_signal_on_hosts("root", &chats, &sessions, &[], now, |_| false).running);
+        assert!(activity_signal("root", &chats, &sessions, now).running);
+        assert!(!activity_signal_on_hosts("root", &chats, &sessions, now, |_| false).running);
     }
 
     fn row(
@@ -494,19 +450,16 @@ mod tests {
     }
 
     #[test]
-    fn signals_aggregate_tabs_children_and_workers_and_ignore_stale_rows() {
-        use crate::attention::tests::{chat, zapper};
+    fn signals_aggregate_tabs_and_children_and_ignore_stale_rows() {
+        use crate::attention::tests::chat;
         let now = ts(100_000);
         let chats = vec![
             chat("root", None, None),
             chat("tab", Some("root"), None),
             chat("side", None, Some("tab")),
-            chat("zapper-z-1", None, None),
-            chat("zapper-worker-a", None, None),
         ];
-        let zappers = vec![zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])];
         let signal = |sessions: &[crate::Session], id: &str| {
-            activity_signals_on_hosts(&chats, sessions, &zappers, now, |_| true)[id]
+            activity_signals_on_hosts(&chats, sessions, now, |_| true)[id]
         };
         let live = now - TimeDelta::seconds(1);
         let stale = now - TimeDelta::seconds(60);
@@ -551,54 +504,17 @@ mod tests {
         let held = serde_json::json!({"runningSubagents": 1});
         assert!(signal(&[row("root", "idle", live, held.clone())], "root").running);
         assert!(!signal(&[row("root", "idle", stale, held)], "root").running);
-        // Captains: a working worker keeps them running; an ordinary worker
-        // question doesn't reach the owner, a permission prompt does.
-        assert!(
-            signal(
-                &[row(
-                    "zapper-worker-a",
-                    "working",
-                    live,
-                    serde_json::json!({})
-                )],
-                "zapper-z-1"
-            )
-            .running
-        );
-        let asks = |kind: &str| {
-            signal(
-                &[row(
-                    "zapper-worker-a",
-                    "awaitingInput",
-                    live,
-                    serde_json::json!({"awaitingInput": kind}),
-                )],
-                "zapper-z-1",
-            )
-            .urgent
-        };
-        assert!(!asks("question"));
-        assert!(asks("permission"));
-        // An open decision or an issue that needs the owner is urgent.
-        let mut deciding = zappers.clone();
-        deciding[0].decisions = serde_json::from_value(serde_json::json!([
-            {"id": "q", "workerChatId": null, "question": "Ship?", "answer": null}
-        ]))
-        .unwrap();
-        assert!(activity_signal("zapper-z-1", &chats, &[], &deciding, now).urgent);
     }
 
     #[test]
     fn batch_isolates_roots_and_bounds_cyclic_ancestry() {
-        use crate::attention::tests::{chat, zapper};
+        use crate::attention::tests::chat;
         let now = ts(100_000);
         let chats = vec![
             chat("root", None, None),
             chat("tab", Some("root"), None),
             chat("child", None, Some("tab")),
             chat("other", None, None),
-            chat("captain", None, None),
-            chat("worker", None, None),
             chat("cycle-a", Some("cycle-b"), Some("cycle-b")),
             chat("cycle-b", Some("cycle-a"), Some("cycle-a")),
         ];
@@ -611,12 +527,6 @@ mod tests {
                 serde_json::json!({"runningSubagents": 1}),
             ),
             row(
-                "worker",
-                "awaitingInput",
-                now,
-                serde_json::json!({"awaitingInput":"permission"}),
-            ),
-            row(
                 "other",
                 "working",
                 now,
@@ -624,9 +534,7 @@ mod tests {
             ),
             row("cycle-a", "working", now, serde_json::json!({})),
         ];
-        let zappers = vec![zapper("c", "captain", &[], &["worker"])];
-        let signals =
-            activity_signals_on_hosts(&chats, &sessions, &zappers, now, |id| id != "offline");
+        let signals = activity_signals_on_hosts(&chats, &sessions, now, |id| id != "offline");
         assert_eq!(
             signals["root"],
             Signal {
@@ -634,23 +542,8 @@ mod tests {
                 urgent: true
             }
         );
-        assert_eq!(signals["captain"], ASK);
         assert_eq!(signals["other"], DONE);
         assert!(signals["cycle-b"].running);
-        let ordinary = activity_signals_on_hosts(
-            &chats,
-            &[row(
-                "worker",
-                "awaitingInput",
-                now,
-                serde_json::json!({"awaitingInput":"question"}),
-            )],
-            &zappers,
-            now,
-            |_| true,
-        );
-        assert_eq!(ordinary["captain"], DONE);
-        assert!(ordinary["worker"].urgent);
     }
 
     #[test]

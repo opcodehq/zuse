@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ActivityTracker, EXIT_GRACE_MS, activeRank, activitySignal, activitySignals, quietShelf, shelfFor, type Signal, type SignalZapper } from "./activity-model";
+import { ActivityTracker, EXIT_GRACE_MS, activeRank, activitySignal, activitySignals, quietShelf, shelfFor, type Signal } from "./activity-model";
 
 const RUN: Signal = { running: true, urgent: false };
 const DONE: Signal = { running: false, urgent: false };
@@ -64,15 +64,14 @@ describe("activity model (mirrors crates/protocol/src/activity.rs)", () => {
     assert.equal(t.nextWake(10), null);
   });
 
-  test("signals aggregate tabs, children and workers; stale rows count nothing (mirrors activity_signal)", () => {
+  test("signals aggregate tabs and children; stale rows count nothing (mirrors activity_signal)", () => {
     const now = 100_000;
     const chats = Object.fromEntries([
-      { id: "root" }, { id: "tab", threadId: "root" }, { id: "side", parentChatId: "tab" }, { id: "zapper-z-1" }, { id: "zapper-worker-a" },
+      { id: "root" }, { id: "tab", threadId: "root" }, { id: "side", parentChatId: "tab" },
     ].map((c) => [c.id, c]));
-    const captain: SignalZapper = { coordinatorChatId: "zapper-z-1", workers: [{ chatId: "zapper-worker-a" }], decisions: [], issues: [] };
     const live = new Date(now - 1_000).toISOString();
     const stale = new Date(now - 60_000).toISOString();
-    const sig = (sessions: Record<string, object>, id = "root", zappers = [captain]) => activitySignals(chats, sessions, zappers, now).get(id)!;
+    const sig = (sessions: Record<string, object>, id = "root") => activitySignals(chats, sessions, now).get(id)!;
     assert.equal(sig({ tab: { status: "working", updatedAt: live } }).running, true, "a sibling tab");
     assert.equal(sig({ tab: { status: "working", updatedAt: stale } }).running, false, "stale rows");
     assert.equal(sig({ side: { status: "awaitingInput", updatedAt: live } }).urgent, false, "a child's question is its own");
@@ -81,11 +80,6 @@ describe("activity model (mirrors crates/protocol/src/activity.rs)", () => {
     assert.equal(sig({ root: { status: "idle", updatedAt: live, runningSubagents: 1 } }).running, true);
     assert.equal(sig({ root: { status: "idle", updatedAt: stale, runningSubagents: 1 } }).running, false, "stale background work");
     assert.equal(sig({ root: { status: "idle", updatedAt: stale, backgroundTasks: [{ endedAt: null }] } }).running, false);
-    assert.equal(sig({ "zapper-worker-a": { status: "working", updatedAt: live } }, "zapper-z-1").running, true);
-    assert.equal(sig({ "zapper-worker-a": { status: "awaitingInput", updatedAt: live, awaitingInput: "question" } }, "zapper-z-1").urgent, false);
-    assert.equal(sig({ "zapper-worker-a": { status: "awaitingInput", updatedAt: live, awaitingInput: "permission" } }, "zapper-z-1").urgent, true);
-    assert.equal(sig({}, "zapper-z-1", [{ ...captain, decisions: [{ answer: null }] }]).urgent, true, "open decision");
-    assert.equal(sig({}, "zapper-z-1", [{ ...captain, issues: [{ details: { status: "needsYou" } }] }]).urgent, true, "issue needs the owner");
   });
 });
 
@@ -93,8 +87,8 @@ test("offline hosts cannot hold Working with fresh turn or background rows", () 
   const now = Date.now();
   const chats = { root: { id: "root" } };
   const sessions = { root: { deviceId: "remote", status: "working", updatedAt: new Date(now).toISOString(), runningSubagents: 1 } };
-  assert.equal(activitySignal("root", chats, sessions, [], now).running, true);
-  assert.equal(activitySignal("root", chats, sessions, [], now, () => false).running, false);
+  assert.equal(activitySignal("root", chats, sessions, now).running, true);
+  assert.equal(activitySignal("root", chats, sessions, now, () => false).running, false);
 });
 
 
@@ -103,34 +97,27 @@ test("batch isolates roots, rolls up ancestors and bounds broken ancestry", () =
   const live = new Date(now).toISOString();
   const chats = Object.fromEntries([
     { id: "root" }, { id: "tab", threadId: "root" }, { id: "child", parentChatId: "tab" },
-    { id: "other" }, { id: "captain" }, { id: "worker" },
+    { id: "other" },
     { id: "cycle-a", threadId: "cycle-b", parentChatId: "cycle-b" },
     { id: "cycle-b", threadId: "cycle-a", parentChatId: "cycle-a" },
   ].map(c => [c.id, c]));
-  const captain = { coordinatorChatId: "captain", workers: [{ chatId: "worker" }], decisions: [], issues: [] };
   const signals = activitySignals(chats, {
     tab: { status: "awaitingInput", updatedAt: live },
     child: { status: "idle", updatedAt: live, runningSubagents: 1 },
-    worker: { status: "awaitingInput", updatedAt: live, awaitingInput: "permission" },
     other: { status: "working", updatedAt: live, deviceId: "offline" },
     "cycle-a": { status: "working", updatedAt: live },
-  }, [captain], now, id => id !== "offline");
+  }, now, id => id !== "offline");
   assert.deepEqual(signals.get("root"), { running: true, urgent: true });
-  assert.deepEqual(signals.get("captain"), { running: false, urgent: true });
   assert.deepEqual(signals.get("other"), DONE);
   assert.equal(signals.get("cycle-b")?.running, true);
-  const ordinary = activitySignals(chats, { worker: { status: "awaitingInput", updatedAt: live, awaitingInput: "question" } }, [captain], now);
-  assert.deepEqual(ordinary.get("captain"), DONE);
-  assert.equal(ordinary.get("worker")?.urgent, true);
 });
 
-test("batch keeps unseen tab errors local and captain issues urgent", () => {
+test("batch keeps unseen tab errors local", () => {
   const now = 100_000;
-  const chats = { root: { id: "root" }, tab: { id: "tab", threadId: "root", lastMessageAt: new Date(now).toISOString() }, child: { id: "child", parentChatId: "root", lastMessageAt: new Date(now).toISOString() }, captain: { id: "captain" } };
+  const chats = { root: { id: "root" }, tab: { id: "tab", threadId: "root", lastMessageAt: new Date(now).toISOString() }, child: { id: "child", parentChatId: "root", lastMessageAt: new Date(now).toISOString() } };
   const sessions = { tab: { status: "errored" }, child: { status: "errored" } };
-  const signals = activitySignals(chats, sessions, [{ coordinatorChatId: "captain", workers: [], decisions: [], issues: [{ details: { status: "needsYou" } }] }], now);
+  const signals = activitySignals(chats, sessions, now);
   assert.equal(signals.get("root")?.urgent, true);
-  const seen = activitySignals({ ...chats, tab: { ...chats.tab, lastSeenAt: new Date(now).toISOString() } }, sessions, [], now);
+  const seen = activitySignals({ ...chats, tab: { ...chats.tab, lastSeenAt: new Date(now).toISOString() } }, sessions, now);
   assert.equal(seen.get("root")?.urgent, false, "child failures do not become own-tab urgency");
-  assert.equal(signals.get("captain")?.urgent, true);
 });

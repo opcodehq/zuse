@@ -48,12 +48,12 @@ counts running regular thread roots; it can differ from Working when running
 work is pinned or explicitly parked. Zapper status stays in its original section.
 
 Signals are classified once per snapshot using chat-root, session, ancestry
-and worker-owner indexes. Browser rows and footer share a reactive batch;
+and parent indexes. Browser rows and footer share a reactive batch;
 native classification and footer counts each consume a batch map, never a
 whole-catalog scan per root. Root walks are capped at 128 hops and parent walks
-at 16, with cycle detection. Own-tab urgency, delegated owner permissions,
-captain decisions/issues, fresh background work and offline filtering retain
-their separate rules. Single-entry helpers wrap the batch for compatibility.
+at 16, with cycle detection. Own-tab urgency, fresh background work and offline
+filtering retain their separate rules. Single-entry helpers wrap the batch for
+compatibility.
 
 Native number shortcuts follow the same shelf order, collapse rules, selected
 row exception and return sorting as the rendered list. Rename expands the
@@ -207,63 +207,21 @@ completion provenance and event cutoffs, and evaluate attention in batch order.
 The client coalescer preserves attention writes as ordering barriers. No
 backend rollout or push verification is part of this change.
 
-## Validation evidence
+## Validation
 
-Prior integration validation recorded in `.context/activity-core-tests.log`:
-protocol lib 319 passed, document lib 134 passed, engine lib 1055 passed and
-4 ignored. The continuation stream additionally records 34 focused engine
-session tests passing after urgency assertions. These are recorded earlier
-runs, not a rerun of the full engine suite after this review.
+Run the browser tests, typecheck and lint from `apps/web-solid`, SDK tests
+from `packages/sdk`, and verify generated control types with
+`cargo run -p zuse-protocol --example control_types -- --check`.
 
-Earlier native focused validation recorded 44 passing tests. A broader native
-settings subset recorded 278 passed and one failure:
-`settings::shortcuts::tests::conversation_controls_work_after_moving_out_of_shortcuts`
-(missing menu debug bounds). An earlier broad UI run also reported an
-intermittent remote-workspace AppState handle leak. Neither has baseline-main
-proof and neither is claimed fixed here. Direct native test binaries require
-`RUST_MIN_STACK=16777216`; Rust socket tests use `TMPDIR=/private/tmp/zt`.
+Rust coverage lives in protocol attention/activity/notification tests,
+document registry tests, engine session and attention RPC tests, native
+attention/Activity/connected-computer tests, and viewport notification tests.
+Run native tests with `RUST_MIN_STACK=16777216` and a single test thread;
+use a canonical temporary directory for socket tests.
 
-Correction validation before rebasing is recorded in `.context/activity-fixes-*.log`:
-321 protocol tests, 33 native Activity tests, 91 browser tests and the targeted
-engine urgency-restart and completion-provenance regressions passed. Browser
-typecheck passed; lint reported no errors and 28 warnings. Earlier focused SDK
-validation passed 18 tests, and the live-session notification-cutoff regression
-passed in the viewport crate.
-
-The rebuilt CLI passed the disposable browser end-to-end flow recorded in
-`.context/activity-correction-e2e.log`: automatic Working/return transitions,
-manual Snooze/Settle and recovery, expiry, urgent wake without a preference
-write, drag intent, persisted layout/collapse state and restoration of Standard
-settings. Actual browser captures in `.context/activity-preview-final` show
-the restored Standard view, Activity shelves and layout chooser. Native
-live-desktop proof remains separate from compilation and test results.
-
-After rebasing onto main, focused validation passed 331 protocol tests,
-134 document tests, 35 engine session tests, 8 engine attention tests,
-104 browser tests, 18 SDK tests, SDK generation checks, browser typecheck and
-the disposable browser end-to-end flow. Lint reported no errors and 28 warnings.
-The final multi-computer fix passes `cargo check -p zuse-ui --lib --tests`,
-full Rust formatting and whitespace checks. Its native regression assertions
-have not executed locally: the native build ran out of disk space and left an
-unusable test executable. Hosted native checks are needed for that proof.
-
-Final scaling correction: the plain Bun no-session snapshot benchmark in
-`.context/activity-signals-benchmark.ts` measured the following single ascending
-500/1,000/2,000-root pass (milliseconds; cold/JIT effects included):
-
-| Roots | Previous per-root scan | Indexed batch |
-| --- | ---: | ---: |
-| 500 | 12 | 1.183 |
-| 1,000 | 33 | 0.497 |
-| 2,000 | 173 | 0.805 |
-
-The previous measurements are the review baseline; the new run is recorded in
-`.context/activity-fixes-benchmark.log`. These are pure signal timings, before
-reactive/rendering overhead, and are not asserted as timing tests.
-
-The Zapper presentation scope correction passed 105 browser tests, typecheck,
-lint (0 errors, 28 warnings), native library/test type checking, formatting and
-the disposable browser end-to-end flow. The flow verifies the original Zappers
-section, worker rows and sole + creation entry in both layouts, and confirms
-that Activity shelves exclude captains and workers. The Zapper creation form
-and presentation component files match main.
+`apps/web-solid/e2e/attention.mjs` runs the disposable browser flow: explicit
+Snooze/Settle and recovery, expiry and urgent wake, automatic Working/return,
+drag intent, layout persistence, and the original Zappers section in both
+layouts. Browser fixtures do not establish installed-desktop, live-provider,
+mobile or server-side push behavior. Current results and remaining validation
+gaps belong in the PR description rather than this implementation guide.

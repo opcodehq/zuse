@@ -12327,7 +12327,6 @@ impl Shell {
             let signals = zuse_protocol::activity::activity_signals_on_hosts(
                 &state.chats,
                 &state.sessions,
-                &state.zappers,
                 now,
                 |id| state.device_online(id, now),
             );

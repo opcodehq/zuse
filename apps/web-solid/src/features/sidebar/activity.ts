@@ -30,7 +30,7 @@ export function activityCandidates(): Chat[] {
 export const activitySignalsSnapshot = createMemo(() => {
   if (sidebarLayout() !== "activity") return new Map<string, Signal>();
   const at = now();
-  return activitySignals(state.chats as Record<string, SignalChat>, state.sessions as Record<string, SignalSession>, state.zappers, at, id => deviceOnline(id, at));
+  return activitySignals(state.chats as Record<string, SignalChat>, state.sessions as Record<string, SignalSession>, at, id => deviceOnline(id, at));
 });
 
 /** Record the already-classified signal, without scanning the catalog. */

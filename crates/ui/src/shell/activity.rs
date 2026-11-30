@@ -109,10 +109,9 @@ impl Shell {
             .collect();
         let keep: HashSet<String> = rows.iter().map(|(_, chat)| chat.id.clone()).collect();
         tracker.retain(|id| keep.contains(id));
-        let signals =
-            activity_signals_on_hosts(&state.chats, &state.sessions, &state.zappers, now, |id| {
-                state.device_online(id, now)
-            });
+        let signals = activity_signals_on_hosts(&state.chats, &state.sessions, now, |id| {
+            state.device_online(id, now)
+        });
         let mut entries: Vec<ActivityEntry> = rows
             .into_iter()
             .map(|(status, chat)| {

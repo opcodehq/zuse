@@ -32,9 +32,9 @@ export function shelfFor(attention: AttentionState, pinned: boolean, working: bo
 }
 
 export interface Signal {
-  /** Its own turn, or work it waits on (child threads, workers, subagents, monitors), runs. */
+  /** Its own turn, or work it waits on (child threads, subagents, monitors), runs. */
   running: boolean;
-  /** It waits on the user (question, approval, plan, a captain's owner request) or failed. */
+  /** It waits on the user (question, approval, plan) or failed. */
   urgent: boolean;
 }
 export interface Observation { working: boolean; returnedAt: number | null }
@@ -99,12 +99,6 @@ export interface SignalSession {
   backgroundTasks?: { endedAt?: string | null }[];
 }
 export interface SignalChat { id: string; threadId?: string | null; parentChatId?: string | null; archived?: boolean; lastMessageAt?: string | null; lastSeenAt?: string | null }
-export interface SignalZapper {
-  coordinatorChatId: string;
-  workers: { chatId: string }[];
-  decisions: { answer: string | null }[];
-  issues: { details: { status: string } }[];
-}
 
 const fresh = (row: SignalSession | undefined, now: number) => {
   const updated = row?.updatedAt ? Date.parse(row.updatedAt) : NaN;
@@ -133,59 +127,42 @@ function rootOf(id: string, chats: Record<string, SignalChat | undefined>) {
   return id;
 }
 
-/**
- * What an Activity entry (thread root or current captain conversation) is doing; see the Rust
- * docs. Stale rows count nothing; a captain also rolls up open decisions, issues that need the owner
- * and workers' permission prompts. Zapper views and alerts are unaffected.
- */
+/** Live tabs and children contribute running work to regular thread roots. */
 export function activitySignal(
   root: string,
   chats: Record<string, SignalChat | undefined>,
   sessions: Record<string, SignalSession | undefined>,
-  zappers: SignalZapper[],
   now: number,
   online: (deviceId: string | undefined) => boolean = () => true,
 ): Signal {
-  return activitySignals(chats, sessions, zappers, now, online).get(root) ?? { running: false, urgent: false };
+  return activitySignals(chats, sessions, now, online).get(root) ?? { running: false, urgent: false };
 }
 
-/** Index membership once, then scatter each live row to its bounded ancestors and captains. */
+/** Index membership once, then scatter each live row to its bounded ancestors. */
 export function activitySignals(
   chats: Record<string, SignalChat | undefined>,
   sessions: Record<string, SignalSession | undefined>,
-  zappers: SignalZapper[],
   now: number,
   online: (deviceId: string | undefined) => boolean = () => true,
 ): Map<string, Signal> {
   const roots = new Map<string, string>();
   for (const id of Object.keys(chats)) roots.set(id, rootOf(id, chats));
-  const owners = new Map<string, Set<string>>();
   const signals = new Map<string, Signal>();
   const get = (id: string) => {
     let signal = signals.get(id);
     if (!signal) signals.set(id, signal = { running: false, urgent: false });
     return signal;
   };
-  const captains = new Set(zappers.map(z => z.coordinatorChatId));
-  for (const z of zappers) {
-    for (const member of [z.coordinatorChatId, ...z.workers.map(w => w.chatId)]) {
-      let set = owners.get(member);
-      if (!set) owners.set(member, set = new Set());
-      set.add(z.coordinatorChatId);
-    }
-    if (z.decisions.some(d => d.answer === null) || z.issues.some(i => i.details.status === "needsYou")) get(z.coordinatorChatId).urgent = true;
-  }
   for (const chat of Object.values(chats)) {
     if (!chat || chat.archived) continue;
     const own = roots.get(chat.id) ?? chat.id;
-    const targets = new Set<string>([own, ...(owners.get(own) ?? [])]);
+    const targets = new Set<string>([own]);
     const visited = new Set<string>();
     let parent = chat.parentChatId;
     for (let hops = 0; parent && hops < 16 && !visited.has(parent); hops++) {
       visited.add(parent);
       const root = roots.get(parent) ?? parent;
       targets.add(root);
-      for (const owner of owners.get(root) ?? []) targets.add(owner);
       parent = chats[parent]?.parentChatId;
     }
     const row = sessions[chat.id];
@@ -194,7 +171,7 @@ export function activitySignals(
     for (const target of targets) {
       const signal = get(target);
       signal.running ||= running;
-      signal.urgent ||= (state === "awaitingInput" && (target === own || (captains.has(target) && !chat.parentChatId && row?.awaitingInput === "permission"))) || (state === "errored" && target === own && unseen(chat));
+      signal.urgent ||= (state === "awaitingInput" && target === own) || (state === "errored" && target === own && unseen(chat));
     }
   }
   return signals;
