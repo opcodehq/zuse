@@ -251,10 +251,6 @@ impl WorkspaceView {
         );
         for z in &self.zappers.items {
             let id = z.coordinator_chat_id.clone();
-            // Snoozed/settled captains leave the sidebar and keep running.
-            if !self.attention_sidebar_row(&id) {
-                continue;
-            }
             let active = selected.as_deref() == Some(id.as_str())
                 || z.previous_coordinator_chats
                     .iter()
@@ -325,10 +321,7 @@ impl WorkspaceView {
             let threads: Vec<_> = z
                 .workers
                 .iter()
-                .filter(|w| {
-                    !self.zapper_thread_archived(&w.chat_id)
-                        && self.attention_sidebar_row(&w.chat_id)
-                })
+                .filter(|w| !self.zapper_thread_archived(&w.chat_id))
                 .collect();
             let total = threads.len();
             for (index, worker) in threads.into_iter().enumerate() {
@@ -1467,18 +1460,9 @@ impl WorkspaceView {
             .iter()
             .filter(|w| self.zapper_thread_status(&w.chat_id) == "working")
             .count();
-        let mut asks = zuse_protocol::presentation::zapper_panel::needs_you_items(
+        let asks = zuse_protocol::presentation::zapper_panel::needs_you_items(
             &zapper.issues,
             &zapper.decisions,
-        );
-        asks.extend(
-            zuse_protocol::presentation::zapper_panel::owner_permission_items(zapper, |chat| {
-                self.zapper_thread_status(chat) == "awaitingInput"
-                    && self
-                        .sessions
-                        .iter()
-                        .any(|s| s["chatId"] == chat && s["awaitingInput"] == "permission")
-            }),
         );
         let (color, status) = match zapper.status {
             ZapperStatus::Active => (GREEN, "Active"),
@@ -1582,9 +1566,6 @@ impl WorkspaceView {
             let (id, glyph) = match &item {
                 NeedsYouItem::Decision { id, .. } => (format!("decision-{id}"), "info-circle"),
                 NeedsYouItem::Issue { id, .. } => (format!("asked-{id}"), "info-circle"),
-                NeedsYouItem::Permission { chat_id, .. } => {
-                    (format!("permission-{chat_id}"), "info-circle")
-                }
             };
             let z = zapper.clone();
             let decisions = zapper.decisions.clone();
@@ -1608,7 +1589,6 @@ impl WorkspaceView {
                             )
                         }
                     }
-                    NeedsYouTarget::Thread(chat) => this.open_zapper_chat(chat, cx),
                     NeedsYouTarget::IssueTab(id) => {
                         this.zappers.tabs.select(ZapperTab::Issues);
                         this.zappers.pull_request = None;

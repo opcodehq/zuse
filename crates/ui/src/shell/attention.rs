@@ -113,7 +113,7 @@ impl Shell {
             return;
         };
         let now = Utc::now();
-        let policy = request.into_policy(uuid::Uuid::new_v4().simple().to_string());
+        let policy = request.into_policy(uuid::Uuid::new_v4().simple().to_string(), Utc::now());
         if let Err(reason) = zuse_protocol::attention::validate_policy(&policy, now) {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
@@ -351,10 +351,10 @@ impl Shell {
         if self.state.read(cx).runtime_generation != generation {
             return;
         }
-        let policy = previous.into_policy(uuid::Uuid::new_v4().simple().to_string());
+        let policy = previous.into_policy(uuid::Uuid::new_v4().simple().to_string(), Utc::now());
         if zuse_protocol::attention::validate_policy(&policy, Utc::now()).is_err() {
             // The snooze Undo would restore has expired meanwhile.
-            let policy = AttentionRequest::Active.into_policy(policy.change_id().to_owned());
+            let policy = AttentionRequest::Active.into_policy(policy.change_id().to_owned(), Utc::now());
             return self.send_undo(target, policy, written, generation, cx);
         }
         self.send_undo(target, policy, written, generation, cx);
@@ -685,49 +685,6 @@ impl Shell {
         });
     }
 
-    pub(super) fn set_worker_sidebar_mode(
-        &mut self,
-        mode: zuse_protocol::WorkerSidebarMode,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(generation) = self.attention_writable(cx) else {
-            return;
-        };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(
-                    methods::MUTATE,
-                    serde_json::json!({"op": "setWorkerSidebarMode", "mode": mode}),
-                )
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(sidebar_pins::preferences_reply);
-            this.update(cx, |shell, cx| {
-                // Never applied to (or reported in) another account's scope.
-                if shell.state.read(cx).runtime_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(value) => shell.state.update(cx, |state, cx| {
-                        if state.apply_sidebar_preferences(value) {
-                            cx.notify();
-                        }
-                    }),
-                    Err(error) => shell.show_notice(
-                        crate::toast::ToastKind::Error,
-                        format!("Couldn't change how threads show: {error}"),
-                        cx,
-                    ),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
 
     /// A scope switch voids the open custom-snooze dialog.
     pub(super) fn close_stale_snooze_dialog(&mut self, cx: &mut Context<Self>) {

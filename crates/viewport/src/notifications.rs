@@ -54,7 +54,7 @@ impl WorkspaceView {
                 .chain(self.uncertain_drafts.iter())
                 .any(|draft| draft.chat_id.as_deref() == Some(session.chat_id.as_str()));
             // The baseline always advances; only the cue is gated.
-            let gate = self.attention_gate(&chats, &session.chat_id, now);
+            let gate = self.attention_gate(&chats, sessions, &session.chat_id, now);
             completed |= self.notification_baselines.observe(
                 &session.chat_id,
                 SessionNotificationState::new(session, now),
@@ -69,17 +69,18 @@ impl WorkspaceView {
         }
     }
 
-    /// The shared attention gate (quiet targets, captain-only workers, side
-    /// chats). Silent until an attention-capable engine's state arrives.
+    /// The shared attention gate (quiet targets, side chats). Silent until an attention-capable engine's state arrives.
     pub(super) fn attention_gate(
         &self,
         chats: &[zuse_protocol::Chat],
+        sessions: &[Session],
         chat_id: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> AlertGate {
         match &self.sidebar_preferences {
             Some(preferences) => {
                 zuse_protocol::AttentionView::new(chats, &self.zappers.items, preferences)
+                    .with_sessions(sessions)
                     .alert_gate(chat_id, now)
             }
             None if self.attention_supported => AlertGate::plain(false),
@@ -89,20 +90,6 @@ impl WorkspaceView {
                     .any(|chat| chat.id == chat_id && !chat.archived && chat.is_top_level()),
             ),
         }
-    }
-
-    /// Sidebar rows (captains, their threads) the attention state allows.
-    pub(super) fn attention_sidebar_row(&self, chat_id: &str) -> bool {
-        let Some(preferences) = &self.sidebar_preferences else {
-            return true;
-        };
-        let chats: Vec<zuse_protocol::Chat> = self
-            .chats
-            .iter()
-            .filter_map(|chat| serde_json::from_value(chat.clone()).ok())
-            .collect();
-        zuse_protocol::AttentionView::new(&chats, &self.zappers.items, preferences)
-            .sidebar_row(chat_id, chrono::Utc::now())
     }
 
     fn on_completion_preset_key(

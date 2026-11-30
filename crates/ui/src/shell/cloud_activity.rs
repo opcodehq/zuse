@@ -385,6 +385,7 @@ mod tests {
                 state.apply_sessions(vec![zuse_protocol::Session {
                     last_completed_turn_automatic: false,
                     last_completed_turn_at: None,
+                    last_urgent_at: None,
                     last_completed_turn: None,
                     chat_id: chat,
                     device_id: "computer".into(),

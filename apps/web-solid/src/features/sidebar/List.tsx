@@ -6,16 +6,17 @@ import { Icon } from "@/ui/Icon";
 import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { newChat } from "./actions";
 import { dropHandlers } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
-import { type Item, layout, projectRemotes, representative, spaceName } from "./model";
+import { type Item, layout, projectRemotes, representative, shelfLabel, spaceName } from "./model";
+import { nextActivityWake } from "./activity";
 import { dragging, query } from "./overlay";
 import { changeSection } from "./pins";
-import { option, setOption, toggleCollapsed } from "./prefs";
+import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
 import { ProjectAvatar, Row } from "./Row";
-import { now } from "./util";
+import { now, refreshClock } from "./util";
 
 type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
 
@@ -49,6 +50,42 @@ function PinnedHeader(props: { item: ItemOf<"pinned"> }) {
         <span style={{ flex: 1 }} />
         <Chevron open={props.item.open} />
       </button>
+    </div>
+  );
+}
+
+/** An Activity shelf heading: lower shelves (and Pinned) collapse; Active always lists. */
+function ShelfHeader(props: { item: ItemOf<"shelf"> }) {
+  const label = () => shelfLabel(props.item.shelf);
+  const toggle = () => (props.item.shelf === "pinned" ? setOption("pinnedOpen", !props.item.open) : toggleShelf(props.item.shelf));
+  return (
+    <div
+      class="sb-head"
+      data-shelf={props.item.shelf}
+      {...dropHandlers(() => (props.item.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: props.item.shelf }))}
+    >
+      <Show
+        when={props.item.collapsible}
+        fallback={
+          <span class="sb-head-toggle sb-focus" tabindex={0} role="heading" aria-level={3}>
+            <span class="sb-head-label">{label()}</span>
+            <span class="sb-count" aria-label={`${props.item.count} threads`}>{props.item.count}</span>
+          </span>
+        }
+      >
+        <button
+          type="button"
+          class="sb-head-toggle sb-focus"
+          aria-expanded={props.item.open ? "true" : "false"}
+          aria-label={`${label()}, ${props.item.count} ${props.item.count === 1 ? "thread" : "threads"}`}
+          onClick={toggle}
+        >
+          <span class="sb-head-label">{label()}</span>
+          <span class="sb-count">{props.item.count}</span>
+          <span style={{ flex: 1 }} />
+          <Chevron open={props.item.open} />
+        </button>
+      </Show>
     </div>
   );
 }
@@ -171,7 +208,9 @@ function Note(props: { item: ItemOf<"note"> }) {
           data-drop={dragging() ? "true" : undefined}
           {...dropHandlers(() => {
             const current = z();
-            return current.kind === "section" ? { kind: "section", id: current.id } : current.kind === "pinned" ? { kind: "pinned" } : { kind: "regular" };
+            return current.kind === "section" ? { kind: "section", id: current.id }
+              : current.kind === "pinned" ? { kind: "pinned" }
+                : current.kind === "shelf" ? { kind: "shelf", shelf: current.shelf } : { kind: "regular" };
           })}
         >
           {props.item.text}
@@ -188,6 +227,7 @@ function ItemView(props: { item: Item; search: boolean }) {
         <Match when={props.item.kind === "row" && props.item}>{(item) => <Row item={item()} search={props.search} />}</Match>
         <Match when={props.item.kind === "group" && props.item}>{(item) => <GroupHeader item={item()} />}</Match>
         <Match when={props.item.kind === "section" && props.item}>{(item) => <SectionHeader item={item()} />}</Match>
+        <Match when={props.item.kind === "shelf" && props.item}>{(item) => <ShelfHeader item={item()} />}</Match>
         <Match when={props.item.kind === "pinned" && props.item}>{(item) => <PinnedHeader item={item()} />}</Match>
         <Match when={props.item.kind === "note" && props.item}>{(item) => <Note item={item()} />}</Match>
       </Switch>
@@ -195,11 +235,24 @@ function ItemView(props: { item: Item; search: boolean }) {
   );
 }
 
+const PADDING_START = 4;
+const PADDING_END = 16;
+const LIST_PADDING = PADDING_START + PADDING_END;
+
 export function List() {
   let scroller!: HTMLDivElement;
   const [atTop, setAtTop] = createSignal(true);
   const model = createMemo(() => layout({ at: now(), query: query(), dragging: !!dragging() }));
-  const items = () => model().items;
+  // The Activity spacer takes whatever height the list leaves, so the lower shelves rest at the
+  // bottom when there is room and everything scrolls naturally when there isn't.
+  const [viewport, setViewport] = createSignal(0);
+  const items = createMemo(() => {
+    const list = model().items;
+    if (!list.some((item) => item.kind === "spacer")) return list;
+    const used = list.reduce((sum, item) => sum + item.size, 0) + LIST_PADDING;
+    const fill = Math.max(0, viewport() - used);
+    return list.map((item) => (item.kind === "spacer" ? { ...item, size: fill } : item));
+  });
   const byKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
   const virtualizer = createVirtualizer({
     get count() {
@@ -224,8 +277,8 @@ export function List() {
     },
     // Vertical padding lives here, not in CSS, so scrolled-to rows land exactly; the scroll
     // padding keeps them clear of the edge fades. The top matches desktop's SIDEBAR_LIST_PAD_TOP.
-    paddingStart: 4,
-    paddingEnd: 16,
+    paddingStart: PADDING_START,
+    paddingEnd: PADDING_END,
     scrollPaddingStart: 12,
     scrollPaddingEnd: 24,
   });
@@ -254,6 +307,20 @@ export function List() {
   });
   createEffect(query, () => { void (scroller && (scroller.scrollTop = 0)); }, { defer: true });
 
+  // Activity: look again when the nearest exit grace ends, so a finished thread leaves Working
+  // even when no new data arrives.
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(() => (model().mode === "activity" ? nextActivityWake(Date.now()) : null), (next) => {
+    clearTimeout(wakeTimer);
+    if (next !== null) wakeTimer = setTimeout(refreshClock, Math.max(0, next - Date.now()) + 30);
+  });
+  onCleanup(() => clearTimeout(wakeTimer));
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(() => setViewport(scroller?.clientHeight ?? 0));
+    queueMicrotask(() => scroller && (observer.observe(scroller), setViewport(scroller.clientHeight)));
+    onCleanup(() => observer.disconnect());
+  }
+
   /** Up/Down move between rows and headings; virtualized targets are scrolled in first. */
   const onKeyDown = (event: KeyboardEvent) => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -263,7 +330,7 @@ export function List() {
     if (!host) return;
     event.preventDefault();
     const list = items();
-    const focusable = (i: number) => list[i] && list[i]!.kind !== "note";
+    const focusable = (i: number) => list[i] && list[i]!.kind !== "note" && list[i]!.kind !== "spacer";
     let index = Number(host.dataset.index);
     const step = event.key === "ArrowDown" || event.key === "Home" ? 1 : -1;
     if (event.key === "Home") index = -1;
@@ -281,7 +348,7 @@ export function List() {
       class="sb-scroll"
       data-top={atTop() ? "true" : undefined}
       role="navigation"
-      aria-label={model().mode === "search" ? "Search results" : "Threads"}
+      aria-label={model().mode === "search" ? "Search results" : model().mode === "activity" ? "Activity" : "Threads"}
       onScroll={() => setAtTop(scroller.scrollTop <= 0)}
       onKeyDown={onKeyDown}
     >

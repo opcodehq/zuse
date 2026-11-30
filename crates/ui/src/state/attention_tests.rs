@@ -2,9 +2,7 @@
 //! optimistic overlay, all against the shared protocol resolver.
 use super::*;
 use chrono::TimeDelta;
-use zuse_protocol::{
-    AttentionEntry, AttentionPolicy, AttentionTarget, SessionStatus, WorkerSidebarMode,
-};
+use zuse_protocol::{AttentionEntry, AttentionPolicy, AttentionTarget, SessionStatus};
 
 fn chat(id: &str, thread: Option<&str>, parent: Option<&str>) -> Chat {
     serde_json::from_value(serde_json::json!({
@@ -28,18 +26,13 @@ fn zapper() -> zuse_protocol::zappers::Zapper {
     .unwrap()
 }
 
-fn prefs(
-    revision: u64,
-    attention: Vec<AttentionEntry>,
-    mode: WorkerSidebarMode,
-) -> SidebarPreferencesState {
+fn prefs(revision: u64, attention: Vec<AttentionEntry>) -> SidebarPreferencesState {
     SidebarPreferencesState {
         revision,
         synced: true,
         initialized: true,
         pinned_session_ids: vec!["root".into(), "other".into()],
         attention,
-        worker_sidebar_mode: mode,
         ..Default::default()
     }
 }
@@ -70,11 +63,11 @@ fn quiet_threads_leave_the_sidebar_until_their_deadline_and_keep_pins() {
     let snoozed = AttentionPolicy::Snoozed {
         change_id: "s".into(),
         until: now + TimeDelta::hours(1),
+        since: None,
     };
     state.apply_sidebar_preferences(prefs(
         1,
         vec![entry(AttentionTarget::thread("root"), snoozed)],
-        WorkerSidebarMode::CaptainOnly,
     ));
     assert_eq!(rows(&state, now), ["other"]);
     // Pins keep their membership and order while hidden.
@@ -115,7 +108,7 @@ fn optimistic_changes_show_at_once_and_stale_replies_never_undo_newer_intent() {
     let now = Utc::now();
     let mut state = AppState::new();
     state.apply_chats(vec![chat("root", None, None), chat("other", None, None)]);
-    state.apply_sidebar_preferences(prefs(1, vec![], WorkerSidebarMode::CaptainOnly));
+    state.apply_sidebar_preferences(prefs(1, vec![]));
     let target = AttentionTarget::thread("root");
     let sent = state
         .begin_attention_change(&target, settled("first"), meta())
@@ -126,6 +119,7 @@ fn optimistic_changes_show_at_once_and_stale_replies_never_undo_newer_intent() {
     let snooze = AttentionPolicy::Snoozed {
         change_id: "second".into(),
         until: now + TimeDelta::hours(2),
+        since: None,
     };
     assert_eq!(
         state.begin_attention_change(&target, snooze.clone(), meta()),
@@ -136,7 +130,6 @@ fn optimistic_changes_show_at_once_and_stale_replies_never_undo_newer_intent() {
     let reply = prefs(
         2,
         vec![entry(target.clone(), settled("first"))],
-        WorkerSidebarMode::CaptainOnly,
     );
     let Next::Resolved { send, .. } =
         state.resolve_attention_change("first", Outcome::Applied, Some(reply))
@@ -167,7 +160,7 @@ fn accepted_but_unacknowledged_change_then_newer_choice_reconciles_from_the_watc
     let now = Utc::now();
     let mut state = AppState::new();
     state.apply_chats(vec![chat("root", None, None)]);
-    state.apply_sidebar_preferences(prefs(1, vec![], WorkerSidebarMode::CaptainOnly));
+    state.apply_sidebar_preferences(prefs(1, vec![]));
     let target = AttentionTarget::thread("root");
     state.begin_attention_change(&target, settled("a"), meta());
     // The connection dropped after sending: unknown, still shown, not retried.
@@ -189,7 +182,6 @@ fn accepted_but_unacknowledged_change_then_newer_choice_reconciles_from_the_watc
     state.apply_sidebar_preferences(prefs(
         2,
         vec![entry(target.clone(), settled("a"))],
-        WorkerSidebarMode::CaptainOnly,
     ));
     let decided = state.take_attention_decisions();
     let [Next::Resolved { outcome, send, .. }] = decided.as_slice() else {
@@ -206,7 +198,7 @@ fn accepted_but_unacknowledged_change_then_newer_choice_reconciles_from_the_watc
 }
 
 #[test]
-fn captain_only_silences_workers_and_quiet_captains_silence_members() {
+fn workers_alert_and_quiet_captains_silence_members() {
     let now = Utc::now();
     let mut state = AppState::new();
     state.apply_chats(vec![
@@ -217,20 +209,15 @@ fn captain_only_silences_workers_and_quiet_captains_silence_members() {
         chat("side", None, Some("plain")),
     ]);
     state.apply_zappers(vec![zapper()]);
-    state.apply_sidebar_preferences(prefs(1, vec![], WorkerSidebarMode::CaptainOnly));
+    state.apply_sidebar_preferences(prefs(1, vec![]));
     assert!(state.attention_alerts("zapper-z-2", now));
-    assert!(
-        !state.attention_alerts("zapper-worker-a", now),
-        "no independent worker alerts"
-    );
+    // Workers alert as before; only explicit quiet policies silence them.
+    assert!(state.attention_alerts("zapper-worker-a", now));
     assert!(
         !state.attention_alerts("side", now),
         "side chats never alert (native and browser alike)"
     );
     assert!(state.attention_alerts("plain", now));
-    state.apply_sidebar_preferences(prefs(2, vec![], WorkerSidebarMode::Expanded));
-    assert!(state.attention_alerts("zapper-worker-a", now));
-    assert!(!state.attention_alerts("side", now));
     let captain = AttentionTarget::Zapper {
         home_device_id: "dev".into(),
         zapper_id: "z".into(),
@@ -244,7 +231,6 @@ fn captain_only_silences_workers_and_quiet_captains_silence_members() {
                 change_id: "c".into(),
             },
         )],
-        WorkerSidebarMode::Expanded,
     ));
     for id in ["zapper-z-1", "zapper-z-2", "zapper-worker-a"] {
         assert!(!state.attention_alerts(id, now), "{id}");
@@ -253,30 +239,6 @@ fn captain_only_silences_workers_and_quiet_captains_silence_members() {
         state.attention_label("zapper-worker-a", now).as_deref(),
         Some("Settled")
     );
-}
-
-#[test]
-fn owner_permission_prompts_are_distinguished_from_ordinary_questions() {
-    let now = Utc::now();
-    let mut state = AppState::new();
-    let waiting = |kind| Session {
-        last_completed_turn_automatic: false,
-        last_completed_turn_at: None,
-        last_completed_turn: None,
-        running_subagents: 0,
-        awaiting_input: Some(kind),
-        background_tasks: Vec::new(),
-        notice: None,
-        chat_id: "zapper-worker-a".into(),
-        device_id: "dev".into(),
-        status: SessionStatus::AwaitingInput,
-        started_at: None,
-        updated_at: now,
-    };
-    state.apply_sessions(vec![waiting(zuse_protocol::AwaitingInputKind::Question)]);
-    assert!(!state.worker_awaits_owner_permission("zapper-worker-a", now));
-    state.apply_sessions(vec![waiting(zuse_protocol::AwaitingInputKind::Permission)]);
-    assert!(state.worker_awaits_owner_permission("zapper-worker-a", now));
 }
 
 #[test]
@@ -293,7 +255,6 @@ fn scope_switch_clears_attention() {
                 change_id: "s".into(),
             },
         )],
-        WorkerSidebarMode::Expanded,
     ));
     state.begin_attention_change(&AttentionTarget::thread("x"), settled("p"), meta());
     assert!(state.attention_ready);
@@ -309,7 +270,6 @@ fn scope_switch_clears_attention() {
         ),
         zuse_protocol::attention::changes::Next::Idle
     );
-    assert_eq!(state.worker_sidebar_mode(), WorkerSidebarMode::CaptainOnly);
 }
 
 #[test]
@@ -322,6 +282,7 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
     let session = |status, turn: Option<&str>, completed: Option<DateTime<Utc>>, updated| Session {
         last_completed_turn_automatic: false,
         last_completed_turn_at: completed,
+        last_urgent_at: None,
         last_completed_turn: turn.map(str::to_owned),
         running_subagents: 0,
         awaiting_input: None,
@@ -351,9 +312,9 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
             AttentionPolicy::Snoozed {
                 change_id: "s".into(),
                 until: snooze_until,
+                since: None,
             },
         )],
-        WorkerSidebarMode::CaptainOnly,
     ));
     let working = session(SessionStatus::Working, None, None, t0);
     assert_eq!(observe(&state, &working, t0), None);
@@ -388,7 +349,6 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
     state.apply_sidebar_preferences(prefs(
         2,
         vec![entry(target.clone(), settled("q"))],
-        WorkerSidebarMode::CaptainOnly,
     ));
     assert_eq!(observe(&state, &done, settle_at), None);
     let reopen_at = settle_at + TimeDelta::minutes(5);
@@ -400,7 +360,6 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
                 change_id: "r".into(),
             },
         )],
-        WorkerSidebarMode::CaptainOnly,
     ));
     assert_eq!(observe(&state, &done, reopen_at), None);
     let quiet_turn = session(
@@ -419,4 +378,65 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
         observe(&state, &genuine, later),
         Some(NotificationSound::Done)
     );
+}
+
+/// Activity lists thread roots and the current captain, never workers, tabs
+/// or child conversations; quiet entries stay listed (they go to their
+/// shelves) and a woken snooze reads Active.
+#[test]
+fn activity_entries_list_roots_and_captains_not_workers() {
+    let now = Utc::now();
+    let mut state = AppState::new();
+    state.apply_chats(vec![
+        chat("root", None, None),
+        chat("tab", Some("root"), None),
+        chat("side", None, Some("root")),
+        chat("other", None, None),
+        chat("zapper-z-1", None, None),
+        chat("zapper-z-2", None, None),
+        chat("zapper-worker-a", None, None),
+    ]);
+    state.apply_zappers(vec![zapper()]);
+    let snoozed = AttentionPolicy::Snoozed {
+        change_id: "s".into(),
+        until: now + TimeDelta::hours(1),
+        since: Some(now - TimeDelta::minutes(5)),
+    };
+    state.apply_sidebar_preferences(prefs(
+        1,
+        vec![entry(AttentionTarget::thread("other"), snoozed)],
+    ));
+    let mut ids: Vec<_> = state
+        .activity_entries(now, None)
+        .into_iter()
+        .map(|(_, c)| c.id.clone())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["other", "root", "zapper-z-2"]);
+    let view = state.attention_view();
+    assert!(matches!(
+        view.own_state("other", now),
+        zuse_protocol::AttentionState::Snoozed { .. }
+    ));
+    // A failure after the snooze wakes it, derived from the session row.
+    state.apply_sessions(vec![Session {
+        last_completed_turn_automatic: false,
+        last_completed_turn_at: None,
+        last_urgent_at: Some(now - TimeDelta::minutes(1)),
+        last_completed_turn: None,
+        running_subagents: 0,
+        awaiting_input: None,
+        background_tasks: Vec::new(),
+        notice: None,
+        chat_id: "other".into(),
+        device_id: "dev".into(),
+        status: SessionStatus::Errored,
+        started_at: None,
+        updated_at: now,
+    }]);
+    assert_eq!(
+        state.attention_view().own_state("other", now),
+        zuse_protocol::AttentionState::Active
+    );
+    assert!(state.attention_alerts("other", now));
 }

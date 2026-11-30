@@ -8,10 +8,10 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { RpcError } from "@/core/rpc";
 import {
-  ATTENTION_CAPABILITY, ATTENTION_CONFLICT, ChangeQueue, alertGate, alerts, label, nextDeadline, policyIn, quietSource, sidebarRow,
-  snoozeError, stateOf, targetFor, timerDelay, tomorrowMorning,
+  ATTENTION_CAPABILITY, ATTENTION_CONFLICT, ChangeQueue, alertGate, alerts, label, nextDeadline, policyIn, policyState, quietSource, sidebarRow,
+  snoozeError, stateOf, targetFor, timerDelay, toPolicy, tomorrowMorning,
   type AlertGate, type AttentionChange, type AttentionEntry, type AttentionPolicy, type AttentionRequest, type AttentionTarget,
-  type AttentionView, type Next, type Outcome, type WorkerSidebarMode,
+  type AttentionView, type Next, type Outcome,
 } from "@/core/attention-model";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { toast } from "@/ui/primitives";
@@ -26,8 +26,8 @@ const queue = new ChangeQueue<Meta>();
 // Bumped whenever the queue changes, so readers of the overlay re-run.
 const [version, setVersion] = createSignal(0);
 const bump = () => setVersion(n => n + 1);
-// Bumped on every connection and scope switch: Undo offers, the custom-snooze dialog and worker
-// mode replies belong to the attachment and scope they came from.
+// Bumped on every connection and scope switch: Undo offers and the custom-snooze dialog belong to
+// the attachment and scope they came from.
 let epoch = 0;
 
 onConnected(() => {
@@ -51,7 +51,6 @@ onScopeSwitch(() => {
   bump();
 });
 
-export const workerSidebarMode = (): WorkerSidebarMode => attentionPreferences()?.workerSidebarMode ?? "captainOnly";
 /** Capability of the engine this page writes through; older engines can't store attention. */
 export const attentionSupported = () =>
   !!state.devices[state.localDeviceId ?? ""]?.capabilities?.includes(ATTENTION_CAPABILITY);
@@ -74,11 +73,11 @@ export const attentionView = (): AttentionView => ({
   zappers: state.zappers,
   entries: attentionEntries(),
   bindings: attentionPreferences()?.zapperBindings ?? [],
-  workerMode: workerSidebarMode(),
+  sessions: state.sessions as AttentionView["sessions"],
 });
 export const chatTarget = (id: string) => targetFor(attentionView(), id);
 export const chatQuiet = (id: string, at = now()) => quietSource(attentionView(), id, at) !== null;
-/** Whether a chat may take a row in sidebar routes (captain-only hides worker threads). */
+/** Whether a chat may take a row in sidebar routes (explicitly quiet chats don't). */
 export const chatSidebarRow = (id: string, at = now()) => sidebarRow(attentionView(), id, at);
 export const cloudQuiet = (workspaceId: string, at = now()) => stateOf(policyFor({ kind: "cloudWorkspace", workspaceId }), at).mode !== "active";
 
@@ -86,14 +85,16 @@ export const cloudQuiet = (workspaceId: string, at = now()) => stateOf(policyFor
 export function quietLabel(id: string, at = now()): string | null {
   const view = attentionView();
   const source = quietSource(view, id, at);
-  return source ? label(stateOf(policyIn(view.entries, source), at), at) : null;
+  const policy = source && policyIn(view.entries, source);
+  return source && policy ? label(policyState(view, source, policy, at), at) : null;
 }
 export const quietTarget = (id: string, at = now()) => quietSource(attentionView(), id, at);
 /** The effective (own, captain's or parent's) state, for search filters. */
 export function chatAttentionState(id: string, at = now()) {
   const view = attentionView();
   const source = quietSource(view, id, at);
-  return source ? stateOf(policyIn(view.entries, source), at) : { mode: "active" as const };
+  const policy = source && policyIn(view.entries, source);
+  return source && policy ? policyState(view, source, policy, at) : { mode: "active" as const };
 }
 
 /**
@@ -133,7 +134,7 @@ export function changeAttention(target: AttentionTarget, request: AttentionReque
   const previous: AttentionRequest = !current || stateOf(current, Date.now()).mode === "active"
     ? { mode: "active" }
     : current.mode === "snoozed" ? { mode: "snoozed", until: current.until } : { mode: "settled" };
-  const change = queue.begin(target, { ...request, changeId: newId() } as AttentionPolicy, { previous, undo: false }, storedEntries());
+  const change = queue.begin(target, toPolicy(request, newId(), Date.now()), { previous, undo: false }, storedEntries());
   bump();
   if (change) send(change);
 }
@@ -206,7 +207,7 @@ export function undoAttention(target: AttentionTarget, previous: AttentionReques
   if (reason) { toast(reason, "danger"); return; }
   // A snooze that expired meanwhile restores as Active.
   const request = previous.mode === "snoozed" && Date.parse(previous.until) <= Date.now() ? { mode: "active" as const } : previous;
-  const result = queue.beginUndo(target, { ...request, changeId: newId() } as AttentionPolicy, { previous: request, undo: true }, written, storedEntries());
+  const result = queue.beginUndo(target, toPolicy(request, newId(), Date.now()), { previous: request, undo: true }, written, storedEntries());
   if (result === "pending") { toast("A newer change to this thread is still being saved, so Undo was skipped."); return; }
   if (result === "superseded") { toast("This thread changed since, so Undo was skipped."); return; }
   bump();
@@ -221,18 +222,6 @@ export const reopenChat = (id: string) => {
   const target = quietTarget(id);
   if (target) changeAttention(target, { mode: "active" });
 };
-
-export async function setWorkerSidebarMode(mode: WorkerSidebarMode) {
-  const reason = blocked();
-  if (reason) { toast(reason, "danger"); return; }
-  const token = preferencesToken();
-  try {
-    const reply = await rpc.call<{ sidebarPreferences: unknown }>(M.MUTATE, { op: "setWorkerSidebarMode", mode });
-    acceptPreferences(reply.sidebarPreferences, token);
-  } catch (error) {
-    if (token === preferencesToken()) toast(`Couldn't change how threads show: ${error instanceof Error ? error.message : String(error)}`, "danger");
-  }
-}
 
 // Custom "Snooze until…": one dialog, opened from any menu, bound to the connection it opened on.
 const [snoozeTarget, setSnoozeTarget] = createSignal<{ target: AttentionTarget; epoch: number } | null>(null);

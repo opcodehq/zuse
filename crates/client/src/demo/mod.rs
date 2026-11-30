@@ -459,6 +459,7 @@ impl DemoHost {
             doc.upsert_session(&Session {
                 last_completed_turn_automatic: false,
                 last_completed_turn_at: completed_at,
+                last_urgent_at: None,
                 last_completed_turn: completed.map(str::to_owned),
                 running_subagents: 0,
                 awaiting_input: None,

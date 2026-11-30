@@ -300,6 +300,7 @@ fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
     Session {
         last_completed_turn_automatic: false,
         last_completed_turn_at: None,
+        last_urgent_at: None,
         last_completed_turn: None,
         running_subagents: 0,
         awaiting_input: None,
@@ -2298,7 +2299,7 @@ fn config_compare_set_distinguishes_unconfigured_and_deleted_chats() {
 
 mod attention {
     use super::*;
-    use zuse_protocol::{AttentionChange, AttentionPolicy, AttentionTarget, WorkerSidebarMode};
+    use zuse_protocol::{AttentionChange, AttentionPolicy, AttentionTarget};
 
     fn root(id: &str) -> Chat {
         Chat {
@@ -2315,6 +2316,7 @@ mod attention {
         AttentionPolicy::Snoozed {
             change_id: id.into(),
             until: ts(until),
+            since: None,
         }
     }
     fn active(id: &str) -> AttentionPolicy {
@@ -2442,14 +2444,12 @@ mod attention {
             .unwrap();
         b.change_attention(&change(&captain, snooze("b", 50_000), None), ts(1_000))
             .unwrap();
-        a.set_worker_sidebar_mode(WorkerSidebarMode::Expanded);
         server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
         let merged = a.attention_preferences();
         assert_eq!(merged, b.attention_preferences());
         assert_eq!(merged.len(), 1);
         // One field: never a settled mode paired with the other's deadline.
         assert!(merged[0].policy == settle("a") || merged[0].policy == snooze("b", 50_000));
-        assert_eq!(b.worker_sidebar_mode(), WorkerSidebarMode::Expanded);
         // A later observed change orders after the merged value on either device.
         let seen = merged[0].policy.change_id().to_owned();
         b.change_attention(&change(&captain, active("c"), Some(&seen)), ts(2_000))
@@ -2458,16 +2458,11 @@ mod attention {
         assert_eq!(a.attention_policy(&captain), Some(active("c")));
         let restored = RegistryDoc::from_bytes(&a.to_bytes().unwrap(), "a").unwrap();
         assert_eq!(restored.attention_preferences(), a.attention_preferences());
-        assert_eq!(restored.worker_sidebar_mode(), WorkerSidebarMode::Expanded);
     }
 
     #[test]
-    fn default_mode_needs_no_write_and_pins_initialization_is_independent() {
+    fn attention_needs_no_pins_initialization() {
         let mut doc = RegistryDoc::new("desktop");
-        assert_eq!(doc.worker_sidebar_mode(), WorkerSidebarMode::CaptainOnly);
-        let before = doc.pending_ops_len();
-        doc.set_worker_sidebar_mode(WorkerSidebarMode::CaptainOnly);
-        assert_eq!(doc.pending_ops_len(), before);
         let t = AttentionTarget::thread("root");
         doc.change_attention(&change(&t, settle("s"), None), ts(0))
             .unwrap();

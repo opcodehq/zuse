@@ -82,10 +82,8 @@ async fn thread_changes_are_conditional_and_only_human_sends_reopen() {
         reply["sidebarPreferences"]["attention"][0]["policy"]["mode"],
         "settled"
     );
-    assert_eq!(
-        reply["sidebarPreferences"]["workerSidebarMode"],
-        "captainOnly"
-    );
+    // The retired worker sidebar mode is not part of the state.
+    assert!(reply["sidebarPreferences"].get("workerSidebarMode").is_none());
     // Retried with an unknown outcome: accepted as already applied.
     call(
         &service,
@@ -214,24 +212,12 @@ async fn thread_changes_are_conditional_and_only_human_sends_reopen() {
     .await;
     assert!(policy(&core, &target).unwrap().quiet(chrono::Utc::now()));
 
-    call(
-        &service,
-        "Mutate",
-        json!({"op":"setWorkerSidebarMode","mode":"expanded"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        core.workspace
-            .sidebar_preferences_snapshot()
-            .worker_sidebar_mode,
-        zuse_protocol::WorkerSidebarMode::Expanded
-    );
+    // The retired worker sidebar mode mutation no longer exists.
     assert!(
         call(
             &service,
             "Mutate",
-            json!({"op":"setWorkerSidebarMode","mode":"hidden"})
+            json!({"op":"setWorkerSidebarMode","mode":"expanded"})
         )
         .await
         .is_err()
@@ -395,10 +381,7 @@ async fn agent_session_credentials_cannot_change_attention() {
         json!({"mode":"settled","changeId":"g"}),
         None,
     );
-    for op in [
-        mutation.clone(),
-        json!({"op":"setWorkerSidebarMode","mode":"expanded"}),
-    ] {
+    for op in [mutation.clone()] {
         let grant = core.zappers.grant("root");
         let denied = call(
             &service,

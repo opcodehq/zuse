@@ -1158,6 +1158,13 @@ pub struct UiSettings {
     pub sidebar_show_project_filter: bool,
     /// The Archived accordion below the active session list.
     pub sidebar_show_archived: bool,
+    /// Standard (projects, devices or one list) or the unified Activity
+    /// list. Device-local; switching leaves every Standard option alone.
+    pub sidebar_layout: zuse_protocol::activity::SidebarLayout,
+    /// Activity shelves the user collapsed, by
+    /// [`zuse_protocol::activity::ActivityShelf::key`]. Every lower shelf
+    /// starts collapsed.
+    pub sidebar_collapsed_shelves: Vec<String>,
     /// The sidebar's "Star on GitHub" banner was dismissed (its close button
     /// or following the link). Device-local; never shown again once set.
     pub github_star_banner_dismissed: bool,
@@ -1388,6 +1395,8 @@ impl Default for UiSettings {
             sidebar_show_pull_request: true,
             sidebar_show_project_filter: true,
             sidebar_show_archived: true,
+            sidebar_layout: zuse_protocol::activity::SidebarLayout::Standard,
+            sidebar_collapsed_shelves: vec!["working".into(), "snoozed".into(), "settled".into()],
             github_star_banner_dismissed: false,
             whats_new_seen_version: None,
             last_space_id: None,
@@ -2309,6 +2318,8 @@ impl UiSettings {
             sidebar_show_pull_request,
             sidebar_show_project_filter,
             sidebar_show_archived,
+            sidebar_layout,
+            sidebar_collapsed_shelves,
             github_star_banner_dismissed,
             whats_new_seen_version,
             last_space_id,
@@ -3328,6 +3339,8 @@ mod tests {
             sidebar_show_pull_request: false,
             sidebar_show_project_filter: false,
             sidebar_show_archived: false,
+            sidebar_layout: zuse_protocol::activity::SidebarLayout::Activity,
+            sidebar_collapsed_shelves: vec!["working".into()],
             github_star_banner_dismissed: true,
             whats_new_seen_version: Some("0.26.1".into()),
             last_space_id: Some("space-1".into()),

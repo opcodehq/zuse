@@ -16,11 +16,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use crate::Chat;
 use crate::zappers::Zapper;
+use crate::{Chat, Session};
 
-/// Engine/device capability for attention preferences and the captain-only
-/// worker sidebar mode.
+/// Engine/device capability for attention preferences.
 pub const CAPABILITY: &str = "thread-attention.v1";
 
 /// Ancestry walks never exceed this many hops.
@@ -116,6 +115,15 @@ pub enum AttentionPolicy {
         #[ts(type = "string")]
         #[schemars(with = "String")]
         until: DateTime<Utc>,
+        /// When the snooze was chosen (the choosing client's clock). A
+        /// question, approval or failure that began after it wakes the
+        /// target early (see [`AttentionView::woken`]); one already pending
+        /// when snoozed stays parked. Absent from older clients: those
+        /// snoozes only end at `until`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "string | null", optional)]
+        #[schemars(with = "Option<String>")]
+        since: Option<DateTime<Utc>>,
     },
 }
 
@@ -142,11 +150,17 @@ pub enum AttentionRequest {
 }
 
 impl AttentionRequest {
-    pub fn into_policy(self, change_id: String) -> AttentionPolicy {
+    /// The stored policy for this request, chosen at `now` (a snooze
+    /// records it so only later urgent events wake it).
+    pub fn into_policy(self, change_id: String, now: DateTime<Utc>) -> AttentionPolicy {
         match self {
             Self::Active => AttentionPolicy::Active { change_id },
             Self::Settled => AttentionPolicy::Settled { change_id },
-            Self::Snoozed(until) => AttentionPolicy::Snoozed { change_id, until },
+            Self::Snoozed(until) => AttentionPolicy::Snoozed {
+                change_id,
+                until,
+                since: Some(now),
+            },
         }
     }
 }
@@ -205,9 +219,12 @@ pub fn validate_policy(policy: &AttentionPolicy, now: DateTime<Utc>) -> Result<(
     if !valid_change_id(policy.change_id()) {
         return Err("Invalid attention change ID");
     }
-    if let AttentionPolicy::Snoozed { until, .. } = policy {
+    if let AttentionPolicy::Snoozed { until, since, .. } = policy {
         if *until <= now {
             return Err("Snooze deadline must be in the future");
+        }
+        if since.is_some_and(|since| since > *until) {
+            return Err("Snooze start must precede its deadline");
         }
     }
     Ok(())
@@ -247,20 +264,6 @@ pub fn change_schema() -> serde_json::Value {
 
 /// Rejection reason when a change's precondition does not hold.
 pub const CONFLICT_MESSAGE: &str = "Attention changed on another device; refresh and try again";
-
-/// Personal, synced choice for how Zapper worker conversations appear in the
-/// sidebar.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum WorkerSidebarMode {
-    /// Only the captain takes a sidebar row; workers live in its Threads tab.
-    #[default]
-    CaptainOnly,
-    /// Worker rows also list under their captain.
-    Expanded,
-}
 
 /// What a conversation is to a Zapper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -431,7 +434,9 @@ pub struct AttentionView<'a> {
     pub zappers: &'a [Zapper],
     pub entries: &'a [AttentionEntry],
     pub bindings: &'a [ZapperBinding],
-    pub worker_mode: WorkerSidebarMode,
+    /// Session rows, for waking a snooze on a new question, approval or
+    /// failure ([`Self::woken`]). Empty means snoozes end only at `until`.
+    pub sessions: &'a [Session],
 }
 
 impl<'a> AttentionView<'a> {
@@ -445,12 +450,68 @@ impl<'a> AttentionView<'a> {
             zappers,
             entries: &preferences.attention,
             bindings: &preferences.zapper_bindings,
-            worker_mode: preferences.worker_sidebar_mode,
+            sessions: &[],
         }
     }
 
+    pub fn with_sessions(self, sessions: &'a [Session]) -> Self {
+        Self { sessions, ..self }
+    }
+
     fn quiet_target(&self, target: &AttentionTarget, now: DateTime<Utc>) -> bool {
-        policy_for(self.entries, target).is_some_and(|p| p.quiet(now))
+        policy_for(self.entries, target).is_some_and(|p| self.policy_state(target, p, now).quiet())
+    }
+
+    /// Whether a conversation counts toward `target`: a tab of its thread,
+    /// or (for a captain) a coordinator conversation or member thread.
+    fn member_of(&self, chat_id: &str, target: &AttentionTarget) -> bool {
+        let root = thread_root(chat_id, self.chats).unwrap_or(chat_id);
+        match target {
+            AttentionTarget::Thread { thread_id } => {
+                root == thread_id && self.captain_target(root).is_none()
+            }
+            AttentionTarget::Zapper { .. } => {
+                self.captain_target(root).as_ref() == Some(target)
+                    || self.worker_captain(root).as_ref() == Some(target)
+            }
+            AttentionTarget::CloudWorkspace { .. } => false,
+        }
+    }
+
+    /// When a question, approval or failure that began after `since` first
+    /// reached one of `target`'s conversations, if one did. A question that
+    /// was already pending when the snooze was chosen never counts; routine
+    /// completions never do.
+    pub fn woken(&self, target: &AttentionTarget, since: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.sessions
+            .iter()
+            .filter_map(|s| s.last_urgent_at.filter(|at| *at > since).map(|at| (s, at)))
+            .filter(|(s, _)| self.member_of(&s.chat_id, target))
+            .map(|(_, at)| at)
+            .min()
+    }
+
+    /// What `policy` (stored for `target`) shows now: its clock-derived state,
+    /// except that a snooze woken by a newer urgent event is Active. Derived
+    /// only; nothing is written when a snooze wakes.
+    pub fn policy_state(
+        &self,
+        target: &AttentionTarget,
+        policy: &AttentionPolicy,
+        now: DateTime<Utc>,
+    ) -> AttentionState {
+        let state = policy.state(now);
+        if let (
+            AttentionState::Snoozed { .. },
+            AttentionPolicy::Snoozed {
+                since: Some(since), ..
+            },
+        ) = (state, policy)
+            && self.woken(target, *since).is_some()
+        {
+            return AttentionState::Active;
+        }
+        state
     }
 
     /// The captain whose coordinator conversation `root` is: the live catalog,
@@ -572,15 +633,14 @@ impl<'a> AttentionView<'a> {
     }
 
     /// The alert gate plus fingerprints of the attention inputs behind it.
-    /// `policies` covers every consulted target's policy identity, the
-    /// membership that decides which targets are consulted, and the worker
-    /// mode; `generation` adds each policy's time-derived quiet state.
-    /// `since` is the latest passed snooze deadline among them; baselines use
-    /// it as a boundary only when `policies` is unchanged (a pure expiry).
+    /// `policies` covers every consulted target's policy identity and the
+    /// membership that decides which targets are consulted; `generation` adds each policy's time-derived quiet state.
+    /// `since` is the latest passed snooze deadline (or, for a snooze woken
+    /// early, just before the waking event) among them; baselines use it as a
+    /// boundary only when `policies` is unchanged (a pure expiry or wake).
     pub fn alert_gate(&self, chat_id: &str, now: DateTime<Utc>) -> crate::notifications::AlertGate {
         use std::hash::{Hash, Hasher};
         let mut policies = std::hash::DefaultHasher::new();
-        self.worker_mode.hash(&mut policies);
         let allowed = self.alerts(chat_id, now);
         let mut quiet_flags = Vec::new();
         let mut since: Option<DateTime<Utc>> = None;
@@ -589,11 +649,22 @@ impl<'a> AttentionView<'a> {
             match policy_for(self.entries, &target) {
                 Some(policy) => {
                     policy.change_id().hash(&mut policies);
-                    quiet_flags.push(policy.quiet(now));
-                    if let AttentionPolicy::Snoozed { until, .. } = policy
-                        && *until <= now
+                    let state = self.policy_state(&target, policy, now);
+                    quiet_flags.push(state.quiet());
+                    if let AttentionPolicy::Snoozed {
+                        until,
+                        since: start,
+                        ..
+                    } = policy
                     {
-                        since = since.max(Some(*until));
+                        if *until <= now {
+                            since = since.max(Some(*until));
+                        } else if !state.quiet()
+                            && let Some(woke) = start.and_then(|start| self.woken(&target, start))
+                        {
+                            // Woken early: the waking event itself may cue.
+                            since = since.max(Some(woke - chrono::TimeDelta::milliseconds(1)));
+                        }
                     }
                 }
                 None => 0u8.hash(&mut policies),
@@ -613,17 +684,14 @@ impl<'a> AttentionView<'a> {
     /// The chat's own displayed state (its target's policy, not inherited).
     pub fn own_state(&self, chat_id: &str, now: DateTime<Utc>) -> AttentionState {
         self.target(chat_id)
-            .and_then(|t| policy_for(self.entries, &t))
-            .map_or(AttentionState::Active, |p| p.state(now))
+            .and_then(|t| policy_for(self.entries, &t).map(|p| self.policy_state(&t, p, now)))
+            .unwrap_or(AttentionState::Active)
     }
 
     /// Whether a chat may take a row in sidebar routes (regular lists, pins,
-    /// sections, projects, and worker rows under a captain). Detail views,
-    /// search and the captain's Threads tab ignore this.
+    /// sections and projects). Detail views, search and Zapper views ignore
+    /// this.
     pub fn sidebar_row(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
-        if self.worker_mode == WorkerSidebarMode::CaptainOnly && self.is_worker(chat_id) {
-            return false;
-        }
         !self.quiet(chat_id, now)
     }
 
@@ -643,9 +711,6 @@ impl<'a> AttentionView<'a> {
             .and_then(|root| self.chats.iter().find(|c| c.id == root))
             .is_some_and(|root| root.archived)
         {
-            return false;
-        }
-        if self.worker_mode == WorkerSidebarMode::CaptainOnly && self.is_worker(chat_id) {
             return false;
         }
         !self.quiet(chat_id, now)
@@ -705,4 +770,4 @@ pub fn cloud_workspace_quiet(
 pub mod changes;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

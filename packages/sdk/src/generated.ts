@@ -122,10 +122,17 @@ export type AttentionPolicy = { "mode": "active", changeId: string, } | { "mode"
 /**
  * UTC deadline after which the target returns to Active.
  */
-until: string, };
+until: string,
+/**
+ * When the snooze was chosen (the choosing client's clock). A
+ * question, approval or failure that began after it wakes the
+ * target early (see [`AttentionView::woken`]); one already pending
+ * when snoozed stays parked. Absent from older clients: those
+ * snoozes only end at `until`.
+ */
+since?: string | null, };
 export type AttentionEntry = { target: AttentionTarget, policy: AttentionPolicy, };
 export type AttentionChange = { target: AttentionTarget, policy: AttentionPolicy, expectedChangeId: string | null, };
-export type WorkerSidebarMode = "captainOnly" | "expanded";
 export type ZapperRole = "captain" | "worker";
 export type ZapperBinding = { chatId: string, homeDeviceId: string, zapperId: string, role: ZapperRole, };
 export type ControlInfo = { apiVersion: number, appVersion: string, capabilities: Array<string>, methods: Array<string>, schemas: Record<string, unknown>, };

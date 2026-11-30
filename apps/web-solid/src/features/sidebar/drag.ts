@@ -1,10 +1,14 @@
 // Dragging rows between Pinned, custom sections and the regular list (crates/ui shell/spaces.rs
 // finish_sidebar_session_transfer). Only pin and section membership change; regular rows keep
-// their activity order.
+// their activity order. In the Activity layout a drop says what the user wants: Pinned pins (and
+// wakes a quiet thread), Active unpins and wakes, Settled settles. Working is automatic and Snoozed
+// needs a time, so neither takes drops (the row menu snoozes).
 import { createSignal } from "solid-js";
 import type { Zone } from "./model";
 import { dragging, setDragging } from "./overlay";
 import { changePins, changeSection, pinnedIds, placePin, sections } from "./pins";
+import type { Shelf } from "@/core/activity-model";
+import { chatAttentionState, reopenChat, setChatAttention } from "./attention";
 
 const MIME = "application/x-zuse-chat";
 
@@ -12,12 +16,17 @@ export type DropTarget =
   | { kind: "row"; chatId: string; zone: Zone }
   | { kind: "pinned" }
   | { kind: "section"; id: string }
-  | { kind: "regular" };
+  | { kind: "regular" }
+  | { kind: "shelf"; shelf: Shelf };
+
+/** Shelves a row can be dropped on. */
+export const shelfTakesDrops = (shelf: Shelf) => shelf === "pinned" || shelf === "active" || shelf === "settled";
 
 type Position = "before" | "after" | "into";
 const [indicator, setIndicator] = createSignal<{ key: string; position: Position } | null>(null);
 
-const keyOf = (target: DropTarget) => (target.kind === "row" ? `row:${target.chatId}` : target.kind === "section" ? `section:${target.id}` : target.kind);
+const keyOf = (target: DropTarget) =>
+  target.kind === "row" ? `row:${target.chatId}` : target.kind === "section" ? `section:${target.id}` : target.kind === "shelf" ? `shelf:${target.shelf}` : target.kind;
 
 export function startDrag(event: DragEvent, chatId: string) {
   if (!event.dataTransfer) return;
@@ -41,14 +50,17 @@ export function endDrag() {
 }
 
 function position(event: DragEvent, target: DropTarget): Position {
-  if (target.kind !== "row" || target.zone.kind === "regular") return "into";
+  if (target.kind !== "row" || target.zone.kind === "regular" || target.zone.kind === "shelf") return "into";
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 function accepts(target: DropTarget) {
   const id = dragging();
-  return !!id && !(target.kind === "row" && target.chatId === id && target.zone.kind !== "regular");
+  if (!id) return false;
+  const shelf = target.kind === "shelf" ? target.shelf : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf : null;
+  if (shelf && !shelfTakesDrops(shelf)) return false;
+  return !(target.kind === "row" && target.chatId === id && target.zone.kind !== "regular" && target.zone.kind !== "shelf");
 }
 
 /** Spread onto any element that takes drops. The indicator class follows the pointer. */
@@ -85,8 +97,21 @@ export function dropHandlers(target: () => DropTarget) {
   };
 }
 
+/** Activity drops: intent, not placement. Section membership is left alone for Standard. */
+function dropOnShelf(chatId: string, shelf: Shelf) {
+  const quiet = chatAttentionState(chatId).mode !== "active";
+  if (shelf === "settled") return setChatAttention(chatId, { mode: "settled" });
+  if (shelf === "active" && pinnedIds().includes(chatId)) changePins({ action: "unpin", sessionId: chatId });
+  if (quiet) reopenChat(chatId);
+}
+
 function drop(chatId: string, target: DropTarget, where: Position) {
   const pins = pinnedIds();
+  const shelf = target.kind === "shelf" ? target.shelf : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf : null;
+  if (shelf) return dropOnShelf(chatId, shelf);
+  // Pinning from a quiet Activity shelf also wakes the thread.
+  if ((target.kind === "pinned" || (target.kind === "row" && target.zone.kind === "pinned")) && chatAttentionState(chatId).mode !== "active")
+    reopenChat(chatId);
   const section = sections().find((s) => s.sessionIds.includes(chatId));
   if (target.kind === "pinned") return placePin(chatId, null, pins.find((id) => id !== chatId) ?? null);
   if (target.kind === "section") {

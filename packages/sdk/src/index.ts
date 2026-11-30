@@ -1,4 +1,4 @@
-import { API_VERSION, type AttentionChange, type AttentionEntry, type ControlInfo, type ControlMethod, type Zapper, type ZapperCommand, type ZapperEvent, type ZapperFile, type WorkerSidebarMode, type ZapperBinding, type ZapperIssue } from './generated.js';
+import { API_VERSION, type AttentionChange, type AttentionEntry, type ControlInfo, type ControlMethod, type Zapper, type ZapperCommand, type ZapperEvent, type ZapperFile, type ZapperBinding, type ZapperIssue } from './generated.js';
 export * from './generated.js';
 
 // Legacy, removed after one release: type names from before Zots were renamed Zappers.
@@ -177,12 +177,11 @@ export function createZuseClient(options: ClientOptions) {
 
   /** Personal attention (requires the `ATTENTION_CAPABILITY` in `info().capabilities`). */
   const attention = {
-    /** Pins, sections, attention policies and the worker sidebar mode, as they change. */
+    /** Pins, sections and attention policies, as they change. */
     watch: (settings?: RequestOptions) =>
-      watch<{ revision: number; synced: boolean; attention: AttentionEntry[]; workerSidebarMode: WorkerSidebarMode; zapperBindings: ZapperBinding[] }>('WatchSidebarPreferences', {}, settings),
+      watch<{ revision: number; synced: boolean; attention: AttentionEntry[]; zapperBindings: ZapperBinding[] }>('WatchSidebarPreferences', {}, settings),
     /** Conditional change: rejected when `expectedChangeId` no longer names the stored policy. */
     change: (change: AttentionChange, settings?: RequestOptions) => call('Mutate', { op: 'changeAttention', change }, settings),
-    setWorkerSidebarMode: (mode: WorkerSidebarMode, settings?: RequestOptions) => call('Mutate', { op: 'setWorkerSidebarMode', mode }, settings),
   };
 
   return {

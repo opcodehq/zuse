@@ -3,7 +3,7 @@
 import { state } from "@/core/store";
 import { isQuiet, type AttentionTarget } from "@/core/attention-model";
 import {
-  attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, setWorkerSidebarMode, tomorrowMorning, workerSidebarMode,
+  attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, tomorrowMorning,
 } from "./attention";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -14,7 +14,7 @@ import { forkChat, openProjectArchive, setArchived } from "./actions";
 import { projectKey } from "./model";
 import { isArchived, setDialog, setRenaming } from "./overlay";
 import { changeSection, pinnedIds, sections, setPinned } from "./pins";
-import { option, organization, setOption, setOrganization } from "./prefs";
+import { option, organization, setOption, setOrganization, setSidebarLayout, sidebarLayout } from "./prefs";
 import { copyText, now } from "./util";
 
 export type Entry =
@@ -249,7 +249,15 @@ export function viewEntries(): Entry[] {
     keepOpen: true,
     onSelect: () => setOption(key, !option(key)),
   });
-  return [
+  const layout: Entry[] = [
+    // Device-local; switching keeps the Standard view's organization, pins and sections.
+    { kind: "heading", label: "Sidebar" },
+    { kind: "item", label: "Standard", icon: "folder-tree", get checked() { return sidebarLayout() === "standard"; }, onSelect: () => setSidebarLayout("standard") },
+    { kind: "item", label: "Activity", icon: "checklist", get checked() { return sidebarLayout() === "activity"; }, onSelect: () => setSidebarLayout("activity") },
+  ];
+  if (sidebarLayout() === "activity") return layout;
+  return [...layout,
+    { kind: "separator" },
     { kind: "heading", label: "View" },
     { kind: "item", label: "Projects", icon: "folder", get checked() { return organization() === "projects"; }, onSelect: () => setOrganization("projects") },
     { kind: "item", label: "Threads", icon: "list", get checked() { return organization() === "threads"; }, onSelect: () => setOrganization("threads") },
@@ -285,15 +293,6 @@ export function viewEntries(): Entry[] {
       onSelect: () => (organization() === "devices" ? setOption("byDevice", false) : setOrganization("devices")),
     },
     { kind: "item", label: "Compact", icon: "fold-vertical", get checked() { return option("compact"); }, keepOpen: true, onSelect: () => setOption("compact", !option("compact")) },
-    // Personal and synced: captain-only keeps Zapper threads in each captain's Threads tab.
-    ...(attentionSupported()
-      ? [{
-        kind: "item", label: "Zapper threads in sidebar", icon: "list",
-        get checked() { return workerSidebarMode() === "expanded"; },
-        keepOpen: true,
-        onSelect: () => void setWorkerSidebarMode(workerSidebarMode() === "expanded" ? "captainOnly" : "expanded"),
-      } as Entry]
-      : []),
     { kind: "separator" },
     { kind: "item", label: "Create section", icon: "plus", onSelect: () => setDialog({ kind: "section", sectionId: null }) },
   ];

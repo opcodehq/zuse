@@ -315,7 +315,6 @@ impl WorkspaceHost {
         let preferences = doc.sidebar_preferences();
         let (sidebar_preferences_tx, _) = watch::channel(SidebarPreferencesState {
             attention: doc.attention_preferences(),
-            worker_sidebar_mode: doc.worker_sidebar_mode(),
             zapper_bindings: doc.zapper_bindings(),
             revision: 0,
             synced: false,
@@ -790,11 +789,6 @@ impl WorkspaceHost {
             }
         }
         Ok(outcome)
-    }
-
-    pub fn set_worker_sidebar_mode(&self, mode: zuse_protocol::WorkerSidebarMode) {
-        self.mutate(|doc| doc.set_worker_sidebar_mode(mode));
-        self.publish_sidebar_preferences_now();
     }
 
     /// Accepted human input or explicit restore for one stable target.
@@ -1863,7 +1857,6 @@ impl WorkspaceHostInner {
     /// Called under the registry lock so publications cannot overtake one another.
     fn publish_sidebar_preferences(&self, doc: &RegistryDoc, synced: bool) {
         let attention = doc.attention_preferences();
-        let worker_sidebar_mode = doc.worker_sidebar_mode();
         let zapper_bindings = doc.zapper_bindings();
         let preferences = doc.sidebar_preferences();
         let initialized = preferences.is_some();
@@ -1883,14 +1876,12 @@ impl WorkspaceHostInner {
                 && current.pinned_session_ids == pins
                 && current.sections == sections
                 && current.attention == attention
-                && current.worker_sidebar_mode == worker_sidebar_mode
                 && current.zapper_bindings == zapper_bindings
             {
                 return false;
             }
             *current = SidebarPreferencesState {
                 attention,
-                worker_sidebar_mode,
                 zapper_bindings,
                 revision: current.revision + 1,
                 synced,
@@ -2528,6 +2519,7 @@ mod tests {
             status: zuse_protocol::SessionStatus::Working,
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             started_at: None,
             updated_at: at,

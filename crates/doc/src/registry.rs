@@ -48,7 +48,7 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 mod attention;
 mod sidebar_pins;
 mod sidebar_sections;
-pub use attention::{AttentionError, AttentionOutcome, WORKER_SIDEBAR_MODE_ID};
+pub use attention::{AttentionError, AttentionOutcome};
 
 /// Snapshot row id in the local `DocsStore` for the persisted registry state.
 pub const REGISTRY_DOC_ID: &str = "registry1";
@@ -1606,6 +1606,7 @@ impl RegistryDoc {
                 "lastCompletedTurnAt",
                 opt_ms(session.last_completed_turn_at),
             ),
+            ("lastUrgentAt", opt_ms(session.last_urgent_at)),
             ("startedAt", opt_ms(session.started_at)),
             ("updatedAt", json!(session.updated_at.timestamp_millis())),
             ("runningSubagents", json!(session.running_subagents)),
@@ -1798,6 +1799,7 @@ impl RegistryDoc {
                         "lastCompletedTurnAt",
                         opt_ms(session.last_completed_turn_at),
                     ),
+                    ("lastUrgentAt", opt_ms(session.last_urgent_at)),
                     ("startedAt", opt_ms(session.started_at)),
                     ("updatedAt", json!(session.updated_at.timestamp_millis())),
                     ("runningSubagents", json!(session.running_subagents)),

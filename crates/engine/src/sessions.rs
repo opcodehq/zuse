@@ -2598,9 +2598,12 @@ impl Inner {
     }
 
     /// Record why `chat_id` is about to wait, for the status publish that follows.
+    /// Every request is a new urgent event, even one asked while another
+    /// question is pending (a snoozed thread wakes for it).
     fn note_awaiting_input(&self, chat_id: &str, kind: zuse_protocol::AwaitingInputKind) {
         if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
             entry.awaiting_input = Some(kind);
+            entry.last_urgent_at = Some(Utc::now());
         }
     }
 
@@ -2706,14 +2709,30 @@ impl Inner {
         if starting_turn && let Ok(seq) = self.journal.next_seq(chat_id) {
             lock(&self.turn_starts).insert(chat_id.to_owned(), seq);
         }
+        // Only initialization reads durable metadata. Never hold the status lock while
+        // reading the workspace (session publication takes those locks in that order).
+        // The workspace is this runtime's scope; remote-host rows cannot seed local runs.
+        let persisted_urgent_at = if !lock(&self.statuses).contains_key(chat_id) {
+            self.workspace()
+                .and_then(|ws| ws.read_sessions().ok())
+                .and_then(|rows| {
+                    rows.into_iter()
+                        .find(|s| s.chat_id == chat_id && s.device_id == self.device_id)
+                        .and_then(|s| s.last_urgent_at)
+                })
+        } else {
+            None
+        };
         let now = Utc::now();
         let session = {
             let mut statuses = lock(&self.statuses);
+            let is_new = !statuses.contains_key(chat_id);
             let entry = statuses
                 .entry(chat_id.to_string())
                 .or_insert_with(|| Session {
                     last_completed_turn_automatic: false,
                     last_completed_turn_at: None,
+                    last_urgent_at: persisted_urgent_at,
                     last_completed_turn: None,
                     chat_id: chat_id.to_string(),
                     device_id: self.device_id.clone(),
@@ -2749,6 +2768,15 @@ impl Inner {
                 entry.last_completed_turn = Some(turn.marker);
                 entry.last_completed_turn_automatic = turn.automatic;
                 entry.last_completed_turn_at = Some(now);
+            }
+            // Entering a question or a failure is an urgent event (it can wake
+            // a snooze chosen before it); staying in one is not.
+            if matches!(
+                status,
+                SessionStatus::AwaitingInput | SessionStatus::Errored
+            ) && (is_new || entry.status != status)
+            {
+                entry.last_urgent_at = Some(now);
             }
             entry.status = status;
             entry.updated_at = now;
@@ -6154,6 +6182,114 @@ mod tests {
         assert_eq!(ledger[0].message_id, "second");
     }
 
+    #[tokio::test]
+    async fn urgent_metadata_survives_restart_and_ordinary_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let assemble = || {
+            crate::EngineCore::assemble_with_profile(
+                crate::EngineProfile::local(dir.path()).unwrap(),
+                Arc::new(HarnessRegistry::new()),
+                HarnessId::Mock,
+                None,
+            )
+            .unwrap()
+        };
+        let core = assemble();
+        core.workspace
+            .create_chat("root", None, Some(&core.device_id), None, None)
+            .unwrap();
+        // A first-ever already-failed row must stamp, even without a Working edge.
+        core.sessions
+            .inner
+            .set_status("root", SessionStatus::Errored, false);
+        let urgent = core
+            .sessions
+            .session_status("root")
+            .unwrap()
+            .last_urgent_at
+            .unwrap();
+        // Registry timestamps use canonical milliseconds.
+        let urgent = chrono::DateTime::from_timestamp_millis(urgent.timestamp_millis()).unwrap();
+        assert_eq!(
+            core.workspace.read_sessions().unwrap()[0].last_urgent_at,
+            Some(urgent)
+        );
+        core.shutdown().await;
+        drop(core);
+        let restarted = assemble();
+        assert!(restarted.sessions.session_status("root").is_none());
+        restarted
+            .sessions
+            .inner
+            .set_status("root", SessionStatus::Working, true);
+        restarted
+            .sessions
+            .inner
+            .set_status("root", SessionStatus::Idle, false);
+        assert_eq!(
+            restarted
+                .sessions
+                .session_status("root")
+                .unwrap()
+                .last_urgent_at,
+            Some(urgent)
+        );
+        assert_eq!(
+            restarted.workspace.read_sessions().unwrap()[0].last_urgent_at,
+            Some(urgent)
+        );
+        assert!(
+            restarted
+                .sessions
+                .session_status("root")
+                .unwrap()
+                .last_completed_turn
+                .is_none()
+        );
+        // A remote owner and a different workspace cannot seed this runtime.
+        let mut remote = restarted.sessions.session_status("root").unwrap();
+        remote.chat_id = "remote".into();
+        remote.device_id = "remote-host".into();
+        restarted.workspace.record_session(&remote);
+        restarted
+            .sessions
+            .inner
+            .set_status("remote", SessionStatus::Working, true);
+        assert!(
+            restarted
+                .sessions
+                .session_status("remote")
+                .unwrap()
+                .last_urgent_at
+                .is_none()
+        );
+        let isolated = tempfile::tempdir().unwrap();
+        let other = SessionsEngine::new(
+            restarted.device_id.clone(),
+            Arc::new(RunJournal::open(isolated.path()).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        other.inner.set_status("root", SessionStatus::Working, true);
+        assert!(
+            other
+                .session_status("root")
+                .unwrap()
+                .last_urgent_at
+                .is_none()
+        );
+        other
+            .inner
+            .set_status("question", SessionStatus::AwaitingInput, false);
+        assert!(
+            other
+                .session_status("question")
+                .unwrap()
+                .last_urgent_at
+                .is_some()
+        );
+        restarted.shutdown().await;
+    }
+
     /// The completion flag describes the turn that produced the marker, never
     /// the next admission: a coalesced snapshot taken after the next turn
     /// started must keep the completed turn's provenance in both directions.
@@ -6228,6 +6364,23 @@ mod tests {
         assert_eq!(failed.last_completed_turn.as_deref(), Some("turn-typed"));
         assert!(!failed.last_completed_turn_automatic);
         assert_eq!(failed.last_completed_turn_at, Some(completed_at));
+        // Entering a failure is an urgent event (it can wake a snooze chosen
+        // before it); staying failed, completions and Working never move it.
+        let urgent = failed
+            .last_urgent_at
+            .expect("failure stamps the urgent time");
+        assert!(urgent <= failed.updated_at);
+        inner.set_status(&chat, SessionStatus::Errored, false);
+        assert_eq!(row().last_urgent_at, Some(urgent));
+        inner.set_status(&chat, SessionStatus::Working, true);
+        assert_eq!(row().last_urgent_at, Some(urgent));
+        // Every question is a new request, even one asked while waiting.
+        inner.note_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
+        inner.set_status(&chat, SessionStatus::AwaitingInput, false);
+        let asked = row()
+            .last_urgent_at
+            .expect("question stamps the urgent time");
+        assert!(asked >= urgent);
 
         // The pair survives the registry round trip a restart restores from.
         let restored: Session =

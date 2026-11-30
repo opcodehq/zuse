@@ -65,8 +65,6 @@ pub struct SidebarPreferencesState {
     pub sections: Vec<SidebarSection>,
     #[serde(default)]
     pub attention: Vec<crate::attention::AttentionEntry>,
-    #[serde(default)]
-    pub worker_sidebar_mode: crate::attention::WorkerSidebarMode,
     /// Trusted conversation→Zapper links (see [`crate::attention::ZapperBinding`]).
     #[serde(default)]
     pub zapper_bindings: Vec<crate::attention::ZapperBinding>,
@@ -379,6 +377,12 @@ pub struct Session {
     /// Interrupts, failures and liveness expiry never advance this marker.
     #[serde(default)]
     pub last_completed_turn: Option<String>,
+    /// When the session last entered AwaitingInput or Errored (host clock).
+    /// Kept until the next such entry, so a snooze chosen before it can be
+    /// woken by it (and one chosen after it can't). Heartbeats and other
+    /// transitions never move it. Absent from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_urgent_at: Option<chrono::DateTime<chrono::Utc>>,
     pub chat_id: String,
     pub device_id: String,
     pub status: SessionStatus,

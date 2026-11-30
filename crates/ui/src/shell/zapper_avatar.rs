@@ -93,27 +93,11 @@ impl Shell {
             .iter()
             .filter_map(|w| status(&w.chat_id))
             .collect();
-        // Expanded lists threads as their own rows and keeps the old rollup.
-        // Captain-only raises the captain only for what the owner alone can
-        // do: a thread's permission prompt. Ordinary questions go to the
-        // captain first through supervision.
-        let owner_request = match state.worker_sidebar_mode() {
-            zuse_protocol::WorkerSidebarMode::Expanded => {
-                workers.contains(&zuse_protocol::ChatIndicator::AwaitingInput)
-            }
-            zuse_protocol::WorkerSidebarMode::CaptainOnly => {
-                !zuse_protocol::presentation::zapper_panel::owner_permission_items(zapper, |chat| {
-                    state.worker_awaits_owner_permission(chat, now)
-                })
-                .is_empty()
-            }
-        };
         ZapperFace::of(zapper).with_mood(mood_of(
             zapper,
             state.device_online(&zapper.config.home_device_id, now),
             status(&zapper.coordinator_chat_id),
             &workers,
-            owner_request,
         ))
     }
 }
@@ -124,9 +108,8 @@ impl Shell {
 ///
 /// 1. Not active (paused, stopped, archived): resting.
 /// 2. Its home device offline: offline, whatever its chats last said.
-/// 3. An open decision, an issue waiting on you, its own chat waiting for
-///    input, or a thread waiting on something only you can give
-///    (`owner_request`): needs you.
+/// 3. An open decision, an issue waiting on you, or any of its chats
+///    waiting for input: needs you.
 /// 4. Its own last turn failed and nobody has looked: blocked.
 /// 5. Its own turn running: working. Thinking and tool use look the same,
 ///    because the session status doesn't tell them apart.
@@ -144,7 +127,6 @@ pub(super) fn mood_of(
     home_online: bool,
     coordinator: Option<zuse_protocol::ChatIndicator>,
     workers: &[zuse_protocol::ChatIndicator],
-    owner_request: bool,
 ) -> Mood {
     use zuse_protocol::ChatIndicator as C;
     use zuse_protocol::zappers::{ZapperIssueStatus, ZapperStatus};
@@ -160,7 +142,7 @@ pub(super) fn mood_of(
             .iter()
             .any(|i| i.details.status == ZapperIssueStatus::NeedsYou)
         || coordinator == Some(C::AwaitingInput)
-        || owner_request;
+        || workers.contains(&C::AwaitingInput);
     if asks {
         Mood::NeedsYou
     } else if coordinator == Some(C::Errored) {
@@ -197,7 +179,7 @@ mod tests {
     #[test]
     fn mascot_mood_follows_what_the_zapper_is_doing() {
         let active = zapper("active", "[]");
-        let mood = |coordinator, workers: &[C]| mood_of(&active, true, coordinator, workers, false);
+        let mood = |coordinator, workers: &[C]| mood_of(&active, true, coordinator, workers);
         // Nothing running, or nothing known yet: awake, never busy.
         assert_eq!(mood(None, &[]), Mood::Awake);
         assert_eq!(mood(Some(C::Idle), &[C::Idle, C::Completed]), Mood::Awake);
@@ -213,43 +195,32 @@ mod tests {
         assert_eq!(mood(Some(C::Completed), &[C::Working]), Mood::Delegating);
         // A failed turn shows over threads still working.
         assert_eq!(mood(Some(C::Errored), &[C::Working]), Mood::Blocked);
-        // A thread's ordinary question goes to the captain, not to you.
-        assert_eq!(mood(Some(C::Working), &[C::AwaitingInput]), Mood::Working);
         // Needing you shows over everything else.
-        assert_eq!(
-            mood_of(&active, true, Some(C::Working), &[C::AwaitingInput], true),
-            Mood::NeedsYou
-        );
+        assert_eq!(mood(Some(C::Working), &[C::AwaitingInput]), Mood::NeedsYou);
         assert_eq!(mood(Some(C::AwaitingInput), &[]), Mood::NeedsYou);
-        assert_eq!(
-            mood_of(&active, true, Some(C::Errored), &[], true),
-            Mood::NeedsYou
-        );
+        assert_eq!(mood(Some(C::Errored), &[C::AwaitingInput]), Mood::NeedsYou);
         let asking = zapper(
             "active",
             r#"[{"id": "q", "workerChatId": null, "question": "Ship it?", "answer": null}]"#,
         );
-        assert_eq!(
-            mood_of(&asking, true, Some(C::Idle), &[], false),
-            Mood::NeedsYou
-        );
+        assert_eq!(mood_of(&asking, true, Some(C::Idle), &[]), Mood::NeedsYou);
         // A paused Zapper rests, whatever its chats last said.
         assert_eq!(
-            mood_of(&zapper("paused", "[]"), true, Some(C::Working), &[], false),
+            mood_of(&zapper("paused", "[]"), true, Some(C::Working), &[]),
             Mood::Resting
         );
         // An offline home device beats every cached status: nothing it last
         // reported is live.
         assert_eq!(
-            mood_of(&active, false, Some(C::Working), &[C::Working], false),
+            mood_of(&active, false, Some(C::Working), &[C::Working]),
             Mood::Offline
         );
         assert_eq!(
-            mood_of(&asking, false, Some(C::AwaitingInput), &[], false),
+            mood_of(&asking, false, Some(C::AwaitingInput), &[]),
             Mood::Offline
         );
         assert_eq!(
-            mood_of(&zapper("paused", "[]"), false, None, &[], false),
+            mood_of(&zapper("paused", "[]"), false, None, &[]),
             Mood::Resting
         );
     }

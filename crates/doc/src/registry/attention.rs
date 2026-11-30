@@ -1,5 +1,5 @@
 //! Durable attention preferences: one atomic `policy` field per stable target
-//! in the user's `preferences` rows, plus the worker sidebar mode. Separate
+//! in the user's `preferences` rows. Separate
 //! from chat/session rows, so chat upserts, execution and archive writes can
 //! never clobber a choice (and vice versa).
 use super::*;
@@ -7,16 +7,13 @@ use zuse_protocol::attention::{CONFLICT_MESSAGE, validate_policy};
 use zuse_protocol::zappers::Zapper;
 use zuse_protocol::{
     AttentionChange, AttentionEntry, AttentionPolicy, AttentionTarget, AttentionView,
-    WorkerSidebarMode, ZapperBinding,
+    ZapperBinding,
 };
-
-pub const WORKER_SIDEBAR_MODE_ID: &str = "workerSidebarMode";
 
 /// Preference rows that a push decision for a session depends on.
 pub(super) fn gates_notifications(op: &RowOp) -> bool {
     op.kind == KIND_PREFERENCES
-        && (op.id == WORKER_SIDEBAR_MODE_ID
-            || op.id.starts_with("attention:")
+        && (op.id.starts_with("attention:")
             || op.id.starts_with(ZapperBinding::REGISTRY_PREFIX))
 }
 
@@ -56,25 +53,6 @@ impl RegistryDoc {
     pub fn attention_policy(&self, target: &AttentionTarget) -> Option<AttentionPolicy> {
         let row = self.overlay_row(KIND_PREFERENCES, &target.registry_id())?;
         serde_json::from_value(row.fields.get("policy")?.clone()).ok()
-    }
-
-    pub fn worker_sidebar_mode(&self) -> WorkerSidebarMode {
-        self.overlay_row(KIND_PREFERENCES, WORKER_SIDEBAR_MODE_ID)
-            .and_then(|row| serde_json::from_value(row.fields.get("mode")?.clone()).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn set_worker_sidebar_mode(&mut self, mode: WorkerSidebarMode) {
-        if self.worker_sidebar_mode() == mode {
-            return;
-        }
-        self.observe_sidebar_row(KIND_PREFERENCES, WORKER_SIDEBAR_MODE_ID);
-        self.write(
-            KIND_PREFERENCES,
-            WORKER_SIDEBAR_MODE_ID,
-            OpKind::Upsert,
-            fields([("mode", json!(mode))]),
-        );
     }
 
     /// Apply one conditional change. The caller validates that the target
@@ -242,7 +220,7 @@ impl RegistryDoc {
             zappers,
             entries: &entries,
             bindings: &bindings,
-            worker_mode: WorkerSidebarMode::default(),
+            sessions: &[],
         }
         .target(chat_id)
     }

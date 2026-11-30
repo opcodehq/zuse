@@ -1,10 +1,6 @@
 import { workerRank, workerStatus } from "./threads-model";
 import { createMemo, For, Show } from "solid-js";
 import { state } from "@/core/store";
-import { isQuiet, zapperTarget } from "@/core/attention-model";
-import {
-  attentionSupported, changeAttention, chatQuiet, chatSidebarRow, openSnoozeDialog, policyFor, setWorkerSidebarMode, tomorrowMorning, workerSidebarMode,
-} from "@/features/sidebar/attention";
 import { navigate, openChat, setView, view } from "@/core/view";
 import { zapperForChat } from "@/core/zappers";
 import { Icon } from "@/ui/Icon";
@@ -24,8 +20,7 @@ import "./zappers.css";
 
 export function ZapperSidebar() {
   const zappers = createMemo(() =>
-    // Snoozed and settled captains leave the sidebar and keep running.
-    state.zappers.filter((z) => z.status !== "archived" && !chatQuiet(z.coordinatorChatId)),
+    state.zappers.filter((z) => z.status !== "archived"),
   );
   const owner = () => zapperForChat(view.selectedChatId);
   return (
@@ -63,8 +58,7 @@ export function ZapperSidebar() {
             const mood = createMemo(() => moodOf(zapper, now()));
             const workers = createMemo(() =>
               zapper.workers.filter(
-                // Captain-only keeps threads in the captain's Threads tab.
-                (w) => chatSidebarRow(w.chatId) && workerVisible(w.chatId) && (w.queuePosition !== undefined || threadActive(w.chatId)),
+                (w) => workerVisible(w.chatId) && (w.queuePosition !== undefined || threadActive(w.chatId)),
               ).sort((a,b)=>workerRank(a)-workerRank(b)||(a.queuePosition ?? 0)-(b.queuePosition ?? 0)||a.chatId.localeCompare(b.chatId)),
             );
             return (
@@ -108,22 +102,6 @@ export function ZapperSidebar() {
                       </button>
                     )}
                     items={[
-                      ...(attentionSupported()
-                        ? [
-                          ...(isQuiet(policyFor(zapperTarget(zapper)), Date.now())
-                            ? [{ label: "Reopen", icon: "arrow-up-right", onSelect: () => changeAttention(zapperTarget(zapper), { mode: "active" }) }]
-                            : []),
-                          { label: "Snooze 1 hour", icon: "clock-circle", onSelect: () => void changeAttention(zapperTarget(zapper), { mode: "snoozed", until: new Date(Date.now() + 3_600_000).toISOString() }) },
-                          { label: "Snooze until tomorrow", icon: "clock-circle", onSelect: () => void changeAttention(zapperTarget(zapper), { mode: "snoozed", until: tomorrowMorning() }) },
-                          { label: "Snooze until…", icon: "clock-circle", onSelect: () => openSnoozeDialog(zapperTarget(zapper)) },
-                          { label: "Settle", icon: "check-circle", onSelect: () => void changeAttention(zapperTarget(zapper), { mode: "settled" }) },
-                          {
-                            label: workerSidebarMode() === "expanded" ? "Show only captains in sidebar" : "Show threads in sidebar",
-                            icon: "list",
-                            onSelect: () => void setWorkerSidebarMode(workerSidebarMode() === "expanded" ? "captainOnly" : "expanded"),
-                          },
-                        ]
-                        : []),
                       {
                         label: "Zapper settings",
                         icon: "settings",
@@ -188,8 +166,7 @@ export function ZapperSidebar() {
             );
           }}
         </For>
-        {/* Quiet captains still exist: only an empty catalog invites creating the first one. */}
-        <Show when={state.zappersReady && !state.zappers.some((z) => z.status !== "archived")}>
+        <Show when={state.zappersReady && !zappers().length}>
           <button
             type="button"
             class="zp-sidebar-empty"

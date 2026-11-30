@@ -1697,7 +1697,7 @@ impl AppState {
         changed
     }
 
-    // ---- attention (Snooze/Settle, worker sidebar mode) ----
+    // ---- attention (Snooze/Settle) ----
 
     /// Forget pins and attention when the runtime (account/organization
     /// scope) is replaced: nothing carries across, and alerts stay silent
@@ -1817,17 +1817,13 @@ impl AppState {
         })
     }
 
-    pub fn worker_sidebar_mode(&self) -> zuse_protocol::WorkerSidebarMode {
-        self.sidebar_preferences.worker_sidebar_mode
-    }
-
     pub fn attention_view(&self) -> zuse_protocol::AttentionView<'_> {
         zuse_protocol::AttentionView {
             chats: &self.chats,
             zappers: &self.zappers,
             entries: &self.attention_entries,
             bindings: &self.sidebar_preferences.zapper_bindings,
-            worker_mode: self.sidebar_preferences.worker_sidebar_mode,
+            sessions: &self.sessions,
         }
     }
 
@@ -1858,15 +1854,6 @@ impl AppState {
 
     pub fn attention_alerts(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.attention_alert_gate(chat_id, now).allowed
-    }
-
-    /// A thread waiting on a permission prompt only the owner can answer.
-    pub fn worker_awaits_owner_permission(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
-        self.session_for(chat_id).is_some_and(|session| {
-            session.awaiting_input == Some(zuse_protocol::AwaitingInputKind::Permission)
-                && zuse_protocol::view::effective_indicator(Some(session), now)
-                    == zuse_protocol::view::Indicator::AwaitingInput
-        })
     }
 
     /// The quiet label a chat shows in its header and in search, if any.
@@ -3532,6 +3519,61 @@ impl AppState {
                         .get(chat.id.as_str())
                         .copied()
                         .unwrap_or(status),
+                    chat,
+                )
+            })
+            .collect()
+    }
+
+    /// The Activity layout's entries: thread roots and current Zapper
+    /// captains, quiet ones included (they go to their shelves), never
+    /// workers or child conversations (their work counts toward the captain
+    /// or parent). Each carries its thread's rolled-up row status. Captains
+    /// ignore the project filter.
+    pub fn activity_entries(
+        &self,
+        now: DateTime<Utc>,
+        space_filter: Option<&str>,
+    ) -> Vec<(ChatIndicator, &Chat)> {
+        let in_filter = self.project_filter(space_filter);
+        let attention = self.attention_view();
+        let captains: HashSet<&str> = self
+            .zappers
+            .iter()
+            .filter(|z| z.status != zuse_protocol::zappers::ZapperStatus::Archived)
+            .map(|z| z.coordinator_chat_id.as_str())
+            .collect();
+        let mut thread_status: HashMap<&str, ChatIndicator> = HashMap::new();
+        for chat in self.visible_chats() {
+            let status = self.display_status_for(chat, now);
+            let status = if chat.thread_id.is_some() && status == ChatIndicator::Completed {
+                ChatIndicator::Idle
+            } else {
+                status
+            };
+            thread_status
+                .entry(chat.thread_id())
+                .and_modify(|rolled| *rolled = louder_indicator(*rolled, status))
+                .or_insert(status);
+        }
+        self.visible_chats()
+            .filter(|chat| chat.thread_id.is_none())
+            .filter(|chat| {
+                if captains.contains(chat.id.as_str()) {
+                    return true;
+                }
+                let live_space = chat.space_id.as_deref().is_none_or(|id| self.space_row(id).is_some());
+                live_space
+                    && in_filter(chat)
+                    && !zuse_protocol::attention::coordinator_shaped(&chat.id)
+                    && !attention.is_worker(&chat.id)
+            })
+            .map(|chat| {
+                (
+                    thread_status
+                        .get(chat.id.as_str())
+                        .copied()
+                        .unwrap_or_else(|| self.display_status_for(chat, now)),
                     chat,
                 )
             })
@@ -6325,6 +6367,7 @@ mod tests {
         Session {
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -6738,6 +6781,7 @@ mod tests {
         let mut row = Session {
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -6775,6 +6819,7 @@ mod tests {
         state.sessions = vec![Session {
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,

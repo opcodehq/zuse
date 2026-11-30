@@ -6,7 +6,7 @@ import { RpcError, type Subscription } from "@/core/rpc";
 import { state } from "@/core/store";
 import { PreferencesScope } from "./preferences-scope";
 import { toast } from "@/ui/primitives";
-import type { AttentionEntry, WorkerSidebarMode, ZapperBinding } from "@/core/attention-model";
+import type { AttentionEntry, ZapperBinding } from "@/core/attention-model";
 import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
 
 export interface SidebarSection {
@@ -19,7 +19,6 @@ export interface SidebarSection {
 export interface PreferencesState {
   /** Personal Snooze/Settle policies; absent targets are active. */
   attention: AttentionEntry[];
-  workerSidebarMode: WorkerSidebarMode;
   /** Trusted conversation→Zapper links, so captain inheritance works with the captain's home offline. */
   zapperBindings: ZapperBinding[];
   revision: number;
@@ -56,7 +55,6 @@ function normalize(value: unknown): PreferencesState | null {
     attention: Array.isArray(raw.attention)
       ? raw.attention.filter((entry): entry is AttentionEntry => !!entry?.target && typeof entry.policy?.changeId === "string")
       : [],
-    workerSidebarMode: raw.workerSidebarMode === "expanded" ? "expanded" : "captainOnly",
     zapperBindings: Array.isArray(raw.zapperBindings)
       ? raw.zapperBindings.filter((b): b is ZapperBinding =>
         typeof b?.chatId === "string" && typeof b.homeDeviceId === "string" && typeof b.zapperId === "string" && (b.role === "captain" || b.role === "worker"))
@@ -278,6 +276,6 @@ export function changeSection(change: SectionChange) {
 }
 
 
-/** Attention entries and worker mode from the engine's confirmed preferences. */
+/** Attention entries and bindings from the engine's confirmed preferences. */
 export const attentionPreferences = () => store.confirmed;
 export const attentionReady = received;

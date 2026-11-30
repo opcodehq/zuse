@@ -83,3 +83,51 @@ fn attachment_results_require_current_composer_and_connection(cx: &mut TestAppCo
         assert_eq!(view.uploading,1); assert_eq!(view.error.as_deref(),Some("Not admitted"));
     }).unwrap();
 }
+
+#[gpui::test]
+fn attention_gate_uses_live_urgency_and_retains_wake_cutoff(cx: &mut TestAppContext) {
+    use zuse_protocol::{
+        AttentionEntry, AttentionPolicy, AttentionTarget, SidebarPreferencesState,
+    };
+    let (window, _requests, _events) = fixture(cx);
+    window
+        .update(cx, |view, _, _| {
+            let now = chrono::Utc::now();
+            let since = now - chrono::TimeDelta::minutes(5);
+            let woke = now - chrono::TimeDelta::seconds(10);
+            let chats = vec![
+                serde_json::from_value(
+                    json!({"id":"root","deviceId":"local","archived":false,"createdAt":since}),
+                )
+                .unwrap(),
+            ];
+            let mut sessions: Vec<zuse_protocol::Session> = vec![
+                serde_json::from_value(
+                    json!({"chatId":"root","deviceId":"local","status":"idle","updatedAt":now}),
+                )
+                .unwrap(),
+            ];
+            view.sidebar_preferences = Some(SidebarPreferencesState {
+                initialized: true,
+                attention: vec![AttentionEntry {
+                    target: AttentionTarget::thread("root"),
+                    policy: AttentionPolicy::Snoozed {
+                        change_id: "s".into(),
+                        until: now + chrono::TimeDelta::hours(1),
+                        since: Some(since),
+                    },
+                }],
+                ..Default::default()
+            });
+            assert!(!view.attention_gate(&chats, &sessions, "root", now).allowed);
+            sessions[0].last_urgent_at = Some(woke);
+            sessions[0].status = zuse_protocol::SessionStatus::Errored;
+            let gate = view.attention_gate(&chats, &sessions, "root", now);
+            assert!(gate.allowed);
+            assert_eq!(gate.since, Some(woke - chrono::TimeDelta::milliseconds(1)));
+            // Completion/reconnect retains the canonical urgent stamp; it cannot re-hide the row.
+            sessions[0].status = zuse_protocol::SessionStatus::Idle;
+            assert_eq!(view.attention_gate(&chats, &sessions, "root", now), gate);
+        })
+        .unwrap();
+}

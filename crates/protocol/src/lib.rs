@@ -112,8 +112,9 @@ pub mod slack;
 
 pub mod computer_tasks;
 
+pub mod activity;
 pub mod attention;
 pub use attention::{
     AttentionChange, AttentionEntry, AttentionPolicy, AttentionRequest, AttentionState,
-    AttentionTarget, AttentionView, WorkerSidebarMode, ZapperBinding, ZapperRole,
+    AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
 };

@@ -82,6 +82,7 @@ async fn two_rust_clients_converge_through_a_real_registry_do() {
         doc.upsert_session(&Session {
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -205,6 +206,7 @@ async fn cursor_delta_and_churn_stay_bounded_on_a_real_do() {
             d.upsert_session(&Session {
                 last_completed_turn_automatic: false,
                 last_completed_turn_at: None,
+                last_urgent_at: None,
                 last_completed_turn: None,
                 running_subagents: 0,
                 awaiting_input: None,

@@ -119,6 +119,7 @@ async fn two_clients_converge_and_stream_live_updates() {
         doc.upsert_session(&Session {
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -434,6 +435,7 @@ async fn churn_stays_bounded_no_history_growth() {
             d.upsert_session(&Session {
                 last_completed_turn_automatic: false,
                 last_completed_turn_at: None,
+                last_urgent_at: None,
                 last_completed_turn: None,
                 running_subagents: 0,
                 awaiting_input: None,

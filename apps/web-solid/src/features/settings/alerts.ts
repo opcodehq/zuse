@@ -100,7 +100,7 @@ createRoot(() => {
     const seen = new Set(value.sessions.map(session => session.id));
     baselines.retain(id => seen.has(id));
     for (const session of value.sessions) {
-      // Baselines advance even while suppressed (quiet, captain-only worker, side chat), and gate
+      // Baselines advance even while suppressed (quiet, side chat), and gate
       // changes reseed, so nothing from a quiet period cues when attention returns.
       const cue = baselines.observe(session.id, session.next, session.gate, value.at);
       if (!cue) continue;

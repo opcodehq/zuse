@@ -54,7 +54,6 @@ fn main() {
         AttentionPolicy,
         AttentionEntry,
         AttentionChange,
-        WorkerSidebarMode,
         ZapperRole,
         ZapperBinding,
         ControlInfo,

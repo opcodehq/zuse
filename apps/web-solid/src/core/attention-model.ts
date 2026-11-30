@@ -16,9 +16,13 @@ export type AttentionTarget =
   | { kind: "zapper"; homeDeviceId: string; zapperId: string }
   | { kind: "cloudWorkspace"; workspaceId: string };
 export type AttentionRequest = { mode: "active" } | { mode: "settled" } | { mode: "snoozed"; until: string };
-export type AttentionPolicy = AttentionRequest & { changeId: string };
+/** `since` (snoozes only): when it was chosen; a newer question, approval or failure wakes it. */
+export type AttentionPolicy = AttentionRequest & { changeId: string; since?: string | null };
+
+/** The stored policy for a request chosen at `now` (crates/protocol AttentionRequest::into_policy). */
+export const toPolicy = (request: AttentionRequest, changeId: string, now: number): AttentionPolicy =>
+  request.mode === "snoozed" ? { ...request, since: new Date(now).toISOString(), changeId } : { ...request, changeId };
 export interface AttentionEntry { target: AttentionTarget; policy: AttentionPolicy }
-export type WorkerSidebarMode = "captainOnly" | "expanded";
 export type AttentionState = { mode: "active" } | { mode: "settled" } | { mode: "snoozed"; until: number };
 /** Trusted conversation→Zapper link synced by the engines holding the authoritative records. */
 export interface ZapperBinding { chatId: string; homeDeviceId: string; zapperId: string; role: "captain" | "worker" }
@@ -109,20 +113,27 @@ export function storedCaptainTarget(root: Chat, entries: AttentionEntry[]): Atte
   return null;
 }
 
+/** The session fields wake decisions read (crates/protocol Session.last_urgent_at). */
+export interface UrgentSession { lastUrgentAt?: string | null }
+
 export interface AttentionView {
   chats: Record<string, Chat>;
   zappers: Zapper[];
   /** Stored policies with pending choices applied. */
   entries: AttentionEntry[];
   bindings: ZapperBinding[];
-  workerMode: WorkerSidebarMode;
+  /** Session rows by chat id; absent means snoozes end only at their deadline. */
+  sessions?: Record<string, UrgentSession | undefined>;
 }
 
 export const policyIn = (entries: AttentionEntry[], target: AttentionTarget) => {
   const key = targetKey(target);
   return entries.find(e => targetKey(e.target) === key)?.policy;
 };
-const quietTarget = (view: AttentionView, t: AttentionTarget, now: number) => isQuiet(policyIn(view.entries, t), now);
+const quietTarget = (view: AttentionView, t: AttentionTarget, now: number) => {
+  const policy = policyIn(view.entries, t);
+  return !!policy && policyState(view, t, policy, now).mode !== "active";
+};
 
 /** Live catalog, else trusted binding, else the stored captain policy (home offline). */
 export function captainTarget(view: AttentionView, root: string): AttentionTarget | null {
@@ -154,6 +165,35 @@ export function isZapperWorker(view: AttentionView, id: string): boolean {
   return !!workerCaptain(view, root) || isZapperThreadId(root);
 }
 
+function memberOf(view: AttentionView, id: string, target: AttentionTarget): boolean {
+  const root = threadRoot(id, view.chats) ?? id;
+  if (target.kind === "thread") return root === target.threadId && !captainTarget(view, root);
+  if (target.kind !== "zapper") return false;
+  const key = targetKey(target);
+  const own = captainTarget(view, root);
+  const worker = workerCaptain(view, root);
+  return (!!own && targetKey(own) === key) || (!!worker && targetKey(worker) === key);
+}
+
+/** When a question, approval or failure newer than `since` first reached `target`, if one did. */
+export function woken(view: AttentionView, target: AttentionTarget, since: number): number | null {
+  let first: number | null = null;
+  for (const [id, session] of Object.entries(view.sessions ?? {})) {
+    const at = session?.lastUrgentAt ? Date.parse(session.lastUrgentAt) : NaN;
+    if (!(at > since) || !memberOf(view, id, target)) continue;
+    if (first === null || at < first) first = at;
+  }
+  return first;
+}
+
+/** A policy's displayed state: the clock's, except a snooze woken by a newer urgent event is Active. */
+export function policyState(view: AttentionView, target: AttentionTarget, policy: AttentionPolicy, now: number): AttentionState {
+  const state = stateOf(policy, now);
+  if (state.mode === "snoozed" && policy.mode === "snoozed" && policy.since && woken(view, target, Date.parse(policy.since)) !== null)
+    return { mode: "active" };
+  return state;
+}
+
 /** Every target whose policy can silence `id`, in resolver order (own, worker captain, parents). */
 function consultedTargets(view: AttentionView, id: string): AttentionTarget[] {
   const out: AttentionTarget[] = [];
@@ -182,9 +222,8 @@ export function quietSource(view: AttentionView, id: string, now: number): Atten
 
 export const quiet = (view: AttentionView, id: string, now: number) => quietSource(view, id, now) !== null;
 
-/** Sidebar routes only; search, details and the captain's Threads tab ignore this. */
+/** Sidebar routes only; search, details and Zapper views ignore this. */
 export function sidebarRow(view: AttentionView, id: string, now: number): boolean {
-  if (view.workerMode === "captainOnly" && isZapperWorker(view, id)) return false;
   return !quiet(view, id, now);
 }
 
@@ -194,29 +233,32 @@ export function alerts(view: AttentionView, id: string, now: number): boolean {
   if (!chat || chat.archived || chat.parentChatId || isOrchestrator(id)) return false;
   const root = threadRoot(id, view.chats);
   if (root && view.chats[root]?.archived) return false;
-  if (view.workerMode === "captainOnly" && isZapperWorker(view, id)) return false;
   return !quiet(view, id, now);
 }
 
 /**
- * `policies`: consulted targets' policy identities, membership and worker mode (no clock).
+ * `policies`: consulted targets' policy identities and membership (no clock).
  * `generation`: the same plus each policy's time-derived quiet state. `since`: the latest passed
  * snooze deadline, a boundary only for a pure expiry (unchanged `policies`).
  */
 export interface AlertGate { allowed: boolean; generation: string; policies: string; since: number | null }
 
 export function alertGate(view: AttentionView, id: string, now: number): AlertGate {
-  const policies: string[] = [view.workerMode];
+  const policies: string[] = [];
   const flags: boolean[] = [];
   let since: number | null = null;
   for (const target of consultedTargets(view, id)) {
     const policy = policyIn(view.entries, target);
     policies.push(targetKey(target), policy?.changeId ?? "-");
     if (!policy) continue;
-    flags.push(isQuiet(policy, now));
+    const state = policyState(view, target, policy, now);
+    flags.push(state.mode !== "active");
     if (policy.mode === "snoozed") {
       const until = Date.parse(policy.until);
-      if (until <= now && (since === null || until > since)) since = until;
+      // A passed deadline, or (woken early) just before the waking event, may bound the cutoff.
+      const woke = until > now && state.mode === "active" && policy.since ? woken(view, target, Date.parse(policy.since)) : null;
+      const bound = until <= now ? until : woke !== null ? woke - 1 : null;
+      if (bound !== null && (since === null || bound > since)) since = bound;
     }
   }
   const allowed = alerts(view, id, now);
@@ -381,9 +423,13 @@ export function label(state: AttentionState, now: number): string | null {
   return `Snoozed until ${until.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
 }
 
-/** Owner permission prompts are the only worker waits that reach the captain's own urgency. */
-export const awaitsOwnerPermission = (session: Record<string, unknown> | undefined) =>
-  session?.status === "awaitingInput" && session.awaitingInput === "permission";
+/** Concise wake time for a compact parked row; full labels remain available to accessibility. */
+export function compactDeadline(until: number, now: number): string {
+  const date = new Date(until);
+  const clock = date.toLocaleTimeString(undefined, { hour: "numeric", ...(date.getMinutes() ? { minute: "2-digit" as const } : {}) });
+  if (date.toDateString() === new Date(now).toDateString()) return clock;
+  return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${clock}`;
+}
 
 /** Thread-management filters typed into search; the last one wins. */
 export type SearchFilter = "settled" | "snoozed" | "quiet" | "active" | "archived";

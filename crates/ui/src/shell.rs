@@ -70,6 +70,7 @@ use crate::theme::Theme;
 use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
+mod activity;
 mod attention;
 mod chat_dropzone;
 #[cfg(test)]
@@ -2490,6 +2491,13 @@ pub struct Shell {
     snooze_dialog: Option<attention::SnoozeDialog>,
     /// The single wake-up for the nearest snooze deadline.
     attention_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
+    /// Activity layout: local Working/return state for this account scope
+    /// ([`zuse_protocol::activity::ActivityTracker`]) and the runtime
+    /// generation it belongs to; reset whenever the scope is replaced.
+    activity_tracker: zuse_protocol::activity::ActivityTracker,
+    activity_generation: u64,
+    /// The single wake-up for the nearest Working exit deadline.
+    activity_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
@@ -3258,6 +3266,9 @@ impl Shell {
             cloud_thread_rename: None,
             snooze_dialog: None,
             attention_wake: None,
+            activity_tracker: Default::default(),
+            activity_generation: 0,
+            activity_wake: None,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
             chat_rename: None,
@@ -3754,7 +3765,7 @@ impl Shell {
                 .retain(|chat| sessions.iter().any(|(id, ..)| id == chat));
             for (chat_id, status, send_pending, title, gate) in sessions {
                 // Baselines advance for every row; suppressed rows (quiet,
-                // captain-only workers, side chats) and gate changes reseed
+                // side chats) and gate changes reseed
                 // silently, so nothing replays when attention returns.
                 if let Some(sound) =
                     self.sound_prev
@@ -9825,6 +9836,9 @@ impl Shell {
         // A one-line row under a project heading: branch glyph, title, size.
         nested: bool,
         search_query: Option<&str>,
+        // Activity shelves set the shape themselves: `Some(true)` for a
+        // compact parked row, `Some(false)` for a card.
+        compact_override: Option<bool>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -9848,12 +9862,14 @@ impl Shell {
         // The sidebar's own row layout; the palette keeps its three-line card.
         let sidebar = search_query.is_none();
         // Rows under a Projects heading follow Density; Compact shapes the rest.
-        let compact = sidebar && self.sidebar_row_compact(nested);
+        let compact =
+            sidebar && compact_override.unwrap_or_else(|| self.sidebar_row_compact(nested));
         // Under a machine heading the heading already says where a row runs.
         let device_row = sidebar
             && nested
             && self.settings.sidebar_organization == crate::settings::SidebarOrganization::ByDevice;
-        let show_label = search_query.is_some() || self.sidebar_project_labels();
+        let show_label =
+            search_query.is_some() || compact_override.is_some() || self.sidebar_project_labels();
         let two_line = sidebar && !compact && (nested || show_label);
         let avatar_size = if two_line {
             14.0
@@ -11859,7 +11875,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Compact New chat, New project and Plugins actions.
+    /// Compact global navigation and creation actions.
     fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         // Workspace routes expose account controls in Remote access.
         let workspace =
@@ -11868,6 +11884,10 @@ impl Shell {
             crate::settings::badge_combo(self.settings.keymap.get(ShortcutId::NewSession)).into();
         let plugins_open = matches!(self.route, Route::Plugins);
         let pull_requests_open = matches!(self.route, Route::PullRequests);
+        let show_new_zapper = self.sidebar_activity()
+            && self.state.read(cx).engine().is_some_and(|engine| {
+                engine.engine_info().supports(zuse_protocol::zappers::CAPABILITY)
+            });
         let row = |id: &'static str, glyph: &'static str, label: &'static str, active: bool| {
             let fade = format!("{id}-hover");
             div()
@@ -11955,6 +11975,24 @@ impl Shell {
                 .aria_label(tr(cx, msg::projects::projects_sidebar_new_project))
                 .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
             )
+            .when(show_new_zapper, |view| {
+                view.child(
+                    row(
+                        "sidebar-new-zapper-row",
+                        icons::PLUS,
+                        "New Zapper",
+                        self.creating_zapper(),
+                    )
+                    .aria_label("New Zapper")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_new_zapper(cx)))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.open_new_zapper(cx);
+                        }
+                    })),
+                )
+            })
             // Plugins need the Zuse account, which local-only builds hide.
             .when(zuse_viewport::cloud_gate::enabled(), |view| {
                 view.child(
@@ -12305,6 +12343,26 @@ impl Shell {
 
     /// Chats with a turn in flight — the same count the footer shows.
     fn working_agent_count(&self, cx: &App) -> usize {
+        if self.sidebar_activity() {
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            let signals = zuse_protocol::activity::activity_signals_on_hosts(
+                &state.chats,
+                &state.sessions,
+                &state.zappers,
+                now,
+                |id| state.device_online(id, now),
+            );
+            return state
+                .activity_entries(now, None)
+                .into_iter()
+                .filter(|(_, chat)| {
+                    signals
+                        .get(&chat.id)
+                        .is_some_and(|s| s.running && !s.urgent)
+                })
+                .count();
+        }
         self.state
             .read(cx)
             .sidebar_chats(Utc::now(), None)
@@ -17846,6 +17904,7 @@ mod tests {
         zuse_protocol::Session {
             last_completed_turn_automatic: false,
             last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: "remote".into(),
@@ -21988,6 +22047,7 @@ impl Shell {
                     state.apply_sessions(vec![zuse_protocol::Session {
                         last_completed_turn_automatic: false,
                         last_completed_turn_at: None,
+                        last_urgent_at: None,
                         last_completed_turn: None,
                         running_subagents: 1,
                         awaiting_input: None,
@@ -22028,6 +22088,7 @@ impl Shell {
                     state.apply_sessions(vec![zuse_protocol::Session {
                         last_completed_turn_automatic: false,
                         last_completed_turn_at: None,
+                        last_urgent_at: None,
                         last_completed_turn: None,
                         running_subagents: 0,
                         notice: None,

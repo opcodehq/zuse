@@ -90,7 +90,7 @@ pub struct AlertGate {
     pub allowed: bool,
     /// Policies plus their time-derived quiet state.
     pub generation: u64,
-    /// Policy identities, membership and worker mode only (no clock).
+    /// Policy identities and membership only (no clock).
     pub policies: u64,
     /// The latest snooze deadline that has passed among the consulted
     /// policies. Used as a boundary only for a pure expiry (see
@@ -114,7 +114,7 @@ impl AlertGate {
 ///
 /// The baseline always advances, whether or not a cue may play. A first
 /// sighting, any suppressed observation, and any change of the gate (Reopen,
-/// a snooze expiring, a captain settling, the worker mode flipping, attention
+/// a snooze expiring, a captain settling, attention
 /// state first arriving) seed silently *before* comparing, so nothing that
 /// happened while quiet replays when attention returns. A change observed
 /// after that seed is new and cues normally.

@@ -432,6 +432,7 @@ impl Shell {
             self.settings.sidebar_show_project_icon && !project_group,
             project_group,
             None,
+            None,
             theme,
             cx,
         );

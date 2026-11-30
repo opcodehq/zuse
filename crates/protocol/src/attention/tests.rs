@@ -49,6 +49,7 @@ fn expiry_is_derived_from_time_and_never_rewrites_policy() {
     let snoozed = AttentionPolicy::Snoozed {
         change_id: "c".into(),
         until: now,
+        since: None,
     };
     assert_eq!(
         snoozed.state(now - chrono::Duration::seconds(1)),
@@ -62,6 +63,7 @@ fn expiry_is_derived_from_time_and_never_rewrites_policy() {
     let far = AttentionPolicy::Snoozed {
         change_id: "c".into(),
         until: now + chrono::Duration::days(5 * 366),
+        since: None,
     };
     assert!(validate_policy(&far, now).is_ok());
     assert!(far.quiet(now + chrono::Duration::days(4 * 366)));
@@ -73,6 +75,7 @@ fn wire_is_one_strict_atomic_value() {
     let policy = AttentionPolicy::Snoozed {
         change_id: "c1".into(),
         until: ts(5_000),
+        since: None,
     };
     let wire = serde_json::to_value(&policy).unwrap();
     assert_eq!(
@@ -158,7 +161,7 @@ fn tabs_resolve_to_the_root_and_cycles_are_bounded() {
         zappers: &[],
         entries: &entries,
         bindings: &[],
-        worker_mode: WorkerSidebarMode::Expanded,
+        sessions: &[],
     };
     assert!(view.quiet("tab", ts(0)));
     assert!(
@@ -196,7 +199,7 @@ fn captain_target_is_stable_across_fresh_conversations_and_covers_members() {
         zappers: &zappers,
         entries: &entries,
         bindings: &[],
-        worker_mode: WorkerSidebarMode::Expanded,
+        sessions: &[],
     };
     for id in ["zapper-z-2", "zapper-z-1", "captain-tab"] {
         assert_eq!(view.target(id), Some(captain.clone()), "{id}");
@@ -223,7 +226,7 @@ fn captain_target_is_stable_across_fresh_conversations_and_covers_members() {
 }
 
 #[test]
-fn captain_only_hides_workers_and_alerts_match_existing_child_silence() {
+fn workers_keep_rows_and_alerts_and_children_stay_silent() {
     let chats = vec![
         chat("zapper-z-1", None, None),
         chat("zapper-worker-a", None, None),
@@ -236,23 +239,18 @@ fn captain_only_hides_workers_and_alerts_match_existing_child_silence() {
         ),
     ];
     let zappers = [zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])];
-    let captain_only = AttentionView {
+    let view = AttentionView {
         chats: &chats,
         zappers: &zappers,
         entries: &[],
         bindings: &[],
-        worker_mode: WorkerSidebarMode::CaptainOnly,
-    };
-    let expanded = AttentionView {
-        worker_mode: WorkerSidebarMode::Expanded,
-        ..captain_only
+        sessions: &[],
     };
     let now = ts(0);
-    assert!(!captain_only.sidebar_row("zapper-worker-a", now));
-    assert!(!captain_only.alerts("zapper-worker-a", now));
-    assert!(expanded.sidebar_row("zapper-worker-a", now));
-    assert!(expanded.alerts("zapper-worker-a", now));
-    for view in [captain_only, expanded] {
+    // Workers keep their rows and alerts; only explicit quiet policies hide them.
+    assert!(view.sidebar_row("zapper-worker-a", now));
+    assert!(view.alerts("zapper-worker-a", now));
+    {
         assert!(view.alerts("zapper-z-1", now));
         assert!(view.alerts("plain", now));
         assert!(
@@ -277,6 +275,7 @@ fn next_deadline_ignores_settled_and_expired_entries() {
             AttentionPolicy::Snoozed {
                 change_id: "b".into(),
                 until: ts(50),
+                since: None,
             },
         ),
         entry(
@@ -284,6 +283,7 @@ fn next_deadline_ignores_settled_and_expired_entries() {
             AttentionPolicy::Snoozed {
                 change_id: "c".into(),
                 until: ts(500),
+                since: None,
             },
         ),
         entry(
@@ -293,6 +293,7 @@ fn next_deadline_ignores_settled_and_expired_entries() {
             AttentionPolicy::Snoozed {
                 change_id: "w".into(),
                 until: ts(300),
+                since: None,
             },
         ),
     ];
@@ -343,13 +344,13 @@ fn archived_conversations_never_alert_in_either_mode() {
         chat("archived-tab", Some("archived-root"), None),
         chat("live", None, None),
     ];
-    for worker_mode in [WorkerSidebarMode::CaptainOnly, WorkerSidebarMode::Expanded] {
+    {
         let view = AttentionView {
             chats: &chats,
             zappers: &[],
             entries: &[],
             bindings: &[],
-            worker_mode,
+            sessions: &[],
         };
         assert!(!view.alerts("old", ts(0)));
         assert!(!view.alerts("archived-tab", ts(0)));
@@ -380,7 +381,7 @@ fn remote_captain_and_workers_resolve_without_the_home_catalog() {
         zappers: &[],
         entries: &entries,
         bindings: &[],
-        worker_mode: WorkerSidebarMode::Expanded,
+        sessions: &[],
     };
     // Coordinator conversations (current and legacy ids) match the stored
     // policy by id and home device.
@@ -437,13 +438,13 @@ fn remote_captain_and_workers_resolve_without_the_home_catalog() {
             zapper_id: "q".into()
         })
     );
-    let captain_only = AttentionView {
+    // Without a quiet captain, bound workers keep their rows and alerts.
+    let active = AttentionView {
         entries: &[],
-        worker_mode: WorkerSidebarMode::CaptainOnly,
         ..bound
     };
-    assert!(!captain_only.sidebar_row("adopted-tab", ts(0)));
-    assert!(!captain_only.alerts("adopted", ts(0)));
+    assert!(active.sidebar_row("adopted-tab", ts(0)));
+    assert!(active.alerts("adopted", ts(0)));
 }
 
 #[test]
@@ -522,7 +523,7 @@ fn alert_gate_generation_tracks_every_policy_that_can_silence_a_chat() {
         zappers: Box::leak(zappers.clone().to_vec().into_boxed_slice()),
         entries,
         bindings: &[],
-        worker_mode: WorkerSidebarMode::Expanded,
+        sessions: &[],
     };
     let leak =
         |e: Vec<AttentionEntry>| -> &'static [AttentionEntry] { Box::leak(e.into_boxed_slice()) };
@@ -533,6 +534,7 @@ fn alert_gate_generation_tracks_every_policy_that_can_silence_a_chat() {
         AttentionPolicy::Snoozed {
             change_id: "s".into(),
             until: ts(200),
+            since: None,
         },
     )]));
     let reopened = view(leak(vec![entry(
@@ -572,6 +574,7 @@ fn an_old_expired_worker_snooze_never_backdates_the_cutoff_when_its_captain_reop
         AttentionPolicy::Snoozed {
             change_id: "w".into(),
             until: ts(100),
+            since: None,
         },
     );
     let settled_entries = vec![old_snooze.clone(), entry(captain.clone(), settled("c"))];
@@ -589,7 +592,7 @@ fn an_old_expired_worker_snooze_never_backdates_the_cutoff_when_its_captain_reop
         zappers: &zappers,
         entries,
         bindings: &[],
-        worker_mode: WorkerSidebarMode::Expanded,
+        sessions: &[],
     };
     let session = |turn: Option<&str>, completed: Option<i64>, updated: i64| {
         let mut s: crate::Session = serde_json::from_value(json!({
@@ -656,4 +659,86 @@ fn an_old_expired_worker_snooze_never_backdates_the_cutoff_when_its_captain_reop
         ),
         None
     );
+}
+
+fn session(chat_id: &str, urgent_at: Option<DateTime<Utc>>) -> Session {
+    serde_json::from_value(json!({
+        "chatId": chat_id, "deviceId": "d", "status": "awaitingInput",
+        "startedAt": null, "updatedAt": "2026-01-01T00:00:00Z",
+    }))
+    .map(|s: Session| Session {
+        last_urgent_at: urgent_at,
+        ..s
+    })
+    .expect("session fixture")
+}
+
+/// A question, approval or failure that began after the snooze wakes it
+/// early (derived, nothing written); one already pending when snoozed, a
+/// routine completion, or another thread's question does not.
+#[test]
+fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
+    let chats = vec![
+        chat("root", None, None),
+        chat("tab", Some("root"), None),
+        chat("other", None, None),
+        chat("zapper-z-1", None, None),
+        chat("zapper-worker-a", None, None),
+    ];
+    let zappers = [zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])];
+    let snooze = |since| AttentionPolicy::Snoozed {
+        change_id: "s".into(),
+        until: ts(10_000),
+        since,
+    };
+    let captain = AttentionTarget::Zapper {
+        home_device_id: "home".into(),
+        zapper_id: "z".into(),
+    };
+    let entries = vec![
+        entry(AttentionTarget::thread("root"), snooze(Some(ts(100)))),
+        entry(captain.clone(), snooze(Some(ts(100)))),
+    ];
+    let now = ts(500);
+    let view = |sessions: &'static [Session]| AttentionView {
+        chats: Box::leak(chats.clone().into_boxed_slice()),
+        zappers: Box::leak(zappers.clone().to_vec().into_boxed_slice()),
+        entries: Box::leak(entries.clone().into_boxed_slice()),
+        bindings: &[],
+        sessions,
+    };
+    let leak = |list: Vec<Session>| -> &'static [Session] { Box::leak(list.into_boxed_slice()) };
+    // Pending before the snooze: still parked.
+    let parked = view(leak(vec![session("tab", Some(ts(50)))]));
+    assert!(parked.quiet("root", now));
+    assert!(!parked.sidebar_row("tab", now));
+    // Another thread's question doesn't wake this one.
+    assert!(view(leak(vec![session("other", Some(ts(200)))])).quiet("root", now));
+    // A new question on any tab wakes the thread (and alerts).
+    let woke = view(leak(vec![session("tab", Some(ts(200)))]));
+    assert!(!woke.quiet("root", now));
+    assert_eq!(woke.own_state("tab", now), AttentionState::Active);
+    assert!(woke.alerts("root", now));
+    let gate = woke.alert_gate("root", now);
+    assert_eq!(gate.since, Some(ts(200) - chrono::TimeDelta::milliseconds(1)));
+    // The waking event, not the snooze choice, decides; policies are unchanged.
+    assert_eq!(gate.policies, parked.alert_gate("root", now).policies);
+    assert_ne!(gate.generation, parked.alert_gate("root", now).generation);
+    // A worker's new question wakes its snoozed captain.
+    let worker = view(leak(vec![session("zapper-worker-a", Some(ts(300)))]));
+    assert!(!worker.quiet("zapper-z-1", now));
+    // A snooze from an older client (no start time) only ends at its deadline.
+    let legacy = AttentionView {
+        entries: Box::leak(
+            vec![entry(AttentionTarget::thread("root"), snooze(None))].into_boxed_slice(),
+        ),
+        ..woke
+    };
+    assert!(legacy.quiet("root", now));
+    // A start after the deadline is refused; serde keeps old policies readable.
+    assert!(validate_policy(&AttentionPolicy::Snoozed { change_id: "x".into(), until: ts(1), since: Some(ts(2)) }, ts(0)).is_err());
+    let old: AttentionPolicy =
+        serde_json::from_value(json!({"mode":"snoozed","changeId":"o","until":"2026-01-01T00:00:00Z"}))
+            .unwrap();
+    assert!(matches!(old, AttentionPolicy::Snoozed { since: None, .. }));
 }

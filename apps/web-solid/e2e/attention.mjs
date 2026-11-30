@@ -1,13 +1,14 @@
-// Snooze, Settle, Reopen and captain-only threads end to end, against a disposable engine, profile
-// and fixture agent (no providers, no paid calls). Covers: Settle hides the row but keeps the open
-// conversation and its draft, with a quiet label and Reopen; saved pins and sections survive;
-// search recovery (`is:settled`) and Reopen; Undo; custom snooze; time-derived expiry with no
-// write; captain-only workers and a settled captain.
+// Snooze, Settle, Reopen and the optional Activity sidebar end to end, against a disposable engine,
+// profile and fixture agent (no providers, no paid calls). Covers: Settle hides the row but keeps
+// the open conversation and its draft, with a quiet label and Reopen; saved pins and sections
+// survive; search recovery (`is:settled`) and Reopen; Undo; custom snooze; time-derived expiry with
+// no write; Standard keeps worker rows and the Zappers section; Activity shelves, captains as
+// entries, automatic Working with its exit grace, drop intent, wake on a new failure, persistence.
 // Usage: ZUSE_SERVER=<fresh zuse-cli> ZUSE_CHROME=<chrome> [ZUSE_SHOTS=dir] node e2e/attention.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, openBrowser, startEngine } from "./harness.mjs";
@@ -59,6 +60,7 @@ const prefs = () => engine.rpc("WatchSidebarPreferences", {});
 const quietLabelVisible = (id, text) => page.eval(`(() => { const e = document.querySelector(${q(row(id))})?.querySelector(".sb-row-quiet"); if (!e || !e.textContent.startsWith(${q(text)})) return false; const r = e.getBoundingClientRect(); return r.width > 0 && e.scrollWidth <= e.clientWidth + 1; })()`);
 const policy = async (threadId) => (await prefs()).attention.find((e) => e.target.kind === "thread" && e.target.threadId === threadId)?.policy;
 
+let captain;
 try {
   await page.waitFor("window.__zuse?.state.zappersReady && window.__zuse.state.localDeviceId");
   const deviceId = await page.eval("window.__zuse.state.localDeviceId");
@@ -151,36 +153,194 @@ try {
     assert.equal((await policy("att-plain"))?.mode, "snoozed");
   });
 
-  await step("Captain-only keeps workers out of the sidebar; a settled captain leaves and search finds it", async () => {
-    assert.equal((await prefs()).workerSidebarMode, "captainOnly");
+  const heading = () => page.eval(`document.querySelector("#sb-heading-label")?.textContent`);
+  const count = (shelf) => page.eval(`Number(document.querySelector('.sb-head[data-shelf="${shelf}"] .sb-count')?.textContent ?? -1)`);
+  const shelfOf = (id) => page.eval(`document.querySelector(${q(row(id))})?.dataset.shelf ?? null`);
+  const toggleShelf = (shelf) => page.click(`.sb-head[data-shelf="${shelf}"] button`);
+  const dropOn = async (id, shelf) => {
+    await page.eval(`(() => { const r = document.querySelector(${q(row(id))}); window.__dt = new DataTransfer(); r.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: window.__dt })); return true })()`);
+    await sleep(120);
+    await page.eval(`(() => { const h = document.querySelector('.sb-head[data-shelf="${shelf}"]'); const b = h.getBoundingClientRect(); for (const type of ["dragenter", "dragover", "drop"]) h.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: window.__dt, clientX: b.left + 20, clientY: b.top + 8 })); return true })()`);
+    await sleep(120);
+  };
+  const setAgent = (body) => {
+    const line = (event) => `printf '%s\\n' '${JSON.stringify(event).replace(/'/g, "'\\''")}'`;
+    const init = line({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] });
+    writeFileSync(join(engine.root, "bin", "claude"), `#!/bin/sh\ncase "$*" in *--version*) echo '2.1.0'; exit 0;; esac\nwhile IFS= read -r line; do case "$line" in *'"type":"user"'*) break;; esac; done\n${init}\n${body}\n`);
+    chmodSync(join(engine.root, "bin", "claude"), 0o700);
+  };
+  const reply = (text, error = false) => {
+    const line = (event) => `printf '%s\\n' '${JSON.stringify(event).replace(/'/g, "'\\''")}'`;
+    return [line({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } }), line({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } }), line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } }), line({ type: "result", subtype: error ? "error_during_execution" : "success", session_id: "fixture", is_error: error, result: text })].join("\n");
+  };
+
+  const run = async (chatId, prompt, automated = false) => {
+    const admitted = await engine.rpc("QueueCommand", { chatId, targetDeviceId: deviceId, automated,
+      command: { kind: "run", messageId: randomUUID(), request: { prompt, harness: "claude-code", cwd: project, sandbox: "workspace-write", plan: false, autoApprove: false, resume: null, attachments: [] } } });
+    assert.ok(admitted.commandId, "run durably admitted");
+    return admitted;
+  };
+  await step("Standard keeps worker rows and the Zappers section; no worker visibility preference", async () => {
+    assert.equal(await page.eval(`[...document.querySelectorAll(".sb-nav-row")].some((e) => e.textContent.trim() === "New Zapper")`), false, "no duplicate creation action in Standard navigation");
+    assert.equal((await prefs()).workerSidebarMode, undefined, "the retired preference is gone");
     await page.click('[aria-label="New Zapper"]');
     await page.waitFor('!!document.querySelector(".zp-config input")');
     await page.eval(`(() => { const set = (s, v) => { const e = document.querySelector(s); e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }; set(".zp-config input[required]", "Release captain"); set(".zp-config textarea", "Ship the release"); return true })()`);
     await page.click(".zp-config .zp-check input");
     await page.click(".zp-config button[type=submit]");
     await page.waitFor('window.__zuse.state.zappers.length === 1 && !!document.querySelector(".zp-inspector")');
-    const zapper = await page.eval("JSON.parse(JSON.stringify(window.__zuse.state.zappers[0]))");
-    // An ordinary thread adopted as a worker leaves the regular sidebar in captain-only mode.
-    assert.equal(await hasRow("att-plain"), true);
-    await engine.rpc("ZapperCommand", { commandId: randomUUID(), zapperId: zapper.id, expectedRevision: null, action: { type: "adoptWorker", worker: { chatId: "att-plain", deviceId, spaceId: "att-space", objective: "Prepare notes", followups: 0 } }, targetDeviceId: deviceId });
+    captain = await page.eval("JSON.parse(JSON.stringify(window.__zuse.state.zappers[0]))");
+    await engine.rpc("ZapperCommand", { commandId: randomUUID(), zapperId: captain.id, expectedRevision: null, action: { type: "adoptWorker", worker: { chatId: "att-plain", deviceId, spaceId: "att-space", objective: "Prepare notes", followups: 0 } }, targetDeviceId: deviceId });
     await page.waitFor(`window.__zuse.state.zappers[0].workers.some((w) => w.chatId === "att-plain")`);
-    await page.waitFor(`!document.querySelector(${q(row("att-plain"))})`);
-    assert.equal(await page.eval(`!!document.querySelector('.zp-sidebar-worker [data-chat-id="att-plain"], .zp-sidebar-worker')`), false, "no worker row under the captain");
-    const captainRow = `!!document.querySelector(${q(`.zp-sidebar-group[data-zapper-id="${zapper.id}"]`)})`;
-    await page.waitFor(captainRow);
-    await shot("captain-only");
-    await engine.rpc("Mutate", { op: "changeAttention", change: { target: { kind: "zapper", homeDeviceId: zapper.config.homeDeviceId, zapperId: zapper.id }, policy: { mode: "settled", changeId: randomUUID().replaceAll("-", "") }, expectedChangeId: null } });
-    await page.waitFor(`!(${captainRow})`);
-    assert.equal(await page.eval(`!!document.querySelector(".zp-sidebar-empty")`), false, "a quiet captain still exists: no first-Zapper prompt");
-    // The worker inherits its captain's quiet state; searching `is:settled` finds both.
-    await page.click(`button[aria-label="Search threads"]`);
-    await page.waitFor(`document.activeElement?.getAttribute("aria-label") === "Search threads"`);
-    await page.type("is:settled");
-    await page.waitFor(`[...document.querySelectorAll(".sb-row")].some((r) => r.dataset.chatId === ${q(zapper.coordinatorChatId)})`);
-    assert.ok(await quietLabelVisible(zapper.coordinatorChatId, "Settled"), "captain's quiet label fully visible");
-    assert.ok(await quietLabelVisible("att-plain", "Settled"), "its worker shows the inherited state");
-    await shot("captain-search");
-    await page.click(`button[aria-label="Close search"]`);
+    await page.waitFor(`!!document.querySelector(${q(`.zp-sidebar-group[data-zapper-id="${captain.id}"]`)})`);
+    // Unchanged Standard behavior: Zappers list their own threads, so a running worker shows its row
+    // under the captain (projects don't repeat it), with no global setting hiding it.
+    setAgent(`sleep 4\n${reply("Worker reply.")}`);
+    await run("att-plain", "Work", true);
+    await page.waitFor(`!!document.querySelector(${q(`.zp-sidebar-group[data-zapper-id="${captain.id}"] .zp-sidebar-worker`)})`, 20000);
+    await shot("standard-workers");
+  });
+
+  await step("Activity is a separate unified list: captains listed, workers not, lower shelves collapsed with counts", async () => {
+    await engine.rpc("Mutate", { op: "createChat", chatId: "att-run", spaceId: "att-space", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
+    await engine.rpc("Mutate", { op: "renameChat", chatId: "att-run", title: "Runner work" });
+    await page.press(`button[title="View options"]`);
+    await menuItem("Activity");
+    await page.waitFor(`document.querySelector("#sb-heading-label")?.textContent === "Activity"`);
+    assert.equal(await page.eval(`!!document.querySelector(".zp-sidebar-group, .zp-sidebar-empty")`), false, "no separate Zappers section");
+    // The captain is an entry: Working while its worker runs (selected, so visible under the
+    // collapsed shelf), then back in Active.
+    await page.waitFor(`document.querySelector(${q(row(captain.coordinatorChatId))})?.dataset.shelf === "working"`);
+    assert.equal(await page.eval(`document.querySelector(".sb-agents")?.getAttribute("aria-label")`), "1 agents working", "Activity footer includes delegated captain work");
+    assert.ok(await page.eval(`!!document.querySelector(${q(row(captain.coordinatorChatId))} + ' [aria-label="Working"]')`), "captain card shows Working");
+    await shot("captain-working");
+    await page.waitFor(`document.querySelector(${q(row(captain.coordinatorChatId))})?.dataset.shelf === "active"`, 20000);
+    assert.equal(await hasRow("att-plain"), false, "workers stay in the captain's views");
+    for (const shelf of ["working", "snoozed", "settled"])
+      assert.equal(await page.eval(`document.querySelector('.sb-head[data-shelf="${shelf}"] button')?.getAttribute("aria-expanded")`), "false", `${shelf} starts collapsed`);
+    assert.equal(await count("snoozed"), 1, "the snoozed section thread");
+    assert.equal(await shelfOf("att-pinned"), "pinned");
+    await toggleShelf("snoozed");
+    await page.waitFor(`document.querySelector(${q(row("att-section"))})?.dataset.shelf === "snoozed"`);
+    assert.equal(await page.eval(`document.querySelector(${q(row("att-section"))}).dataset.twoLine`), undefined, "parked rows are compact");
+    assert.ok(await page.eval(`document.querySelector(${q(row("att-section"))} + " .sb-row-quiet")?.getAttribute("title").includes("Snoozed until")`));
+    assert.ok(await page.eval(`(() => { const badge = document.querySelector(${q(row("att-section"))} + " .sb-row-quiet"); return badge.scrollWidth <= badge.clientWidth && badge.title.includes("2099"); })()`), "compact deadline fits with its full date accessible");
+    // The lower shelves rest at the bottom of a short list.
+    const gap = await page.eval(`(() => { const s = document.querySelector(".sb-scroll").getBoundingClientRect(); const h = document.querySelector('.sb-head[data-shelf="settled"]').getBoundingClientRect(); return s.bottom - h.bottom; })()`);
+    assert.ok(gap < 60, `settled shelf near the bottom (${gap}px)`);
+    await shot("activity");
+  });
+
+  await step("Activity global navigation opens the existing New Zapper form", async () => {
+    const priorChat = await page.eval("window.__zuse.view.selectedChatId");
+    const action = `.sb-nav-row:has(span)`;
+    await page.waitFor(`[...document.querySelectorAll(${q(action)})].filter((e) => e.textContent.trim() === "New Zapper").length === 1`);
+    await pressFound(`[...document.querySelectorAll(${q(action)})].find((e) => e.textContent.trim() === "New Zapper")`);
+    await page.waitFor(`window.__zuse.view.route.kind === "newZapper" && !!document.querySelector(".zp-config input[required]") && !!document.querySelector(".zp-config textarea")`);
+    assert.equal(await page.eval(`document.querySelector('.sb-nav-row[aria-current="page"]')?.textContent.trim()`), "New Zapper");
+    await page.press(`${row(priorChat)} .sb-row-open`);
+    await page.waitFor(`window.__zuse.view.route.kind !== "newZapper" && window.__zuse.view.selectedChatId === ${q(priorChat)} && !document.querySelector(".zp-config")`);
+  });
+
+  await step("Running work goes to Working, then returns to the top of Active after a short grace", async () => {
+    setAgent(`sleep 5\n${reply("Slow reply.")}`);
+    await run("att-run", "Take your time");
+    await page.waitFor(`Number(document.querySelector('.sb-head[data-shelf="working"] .sb-count')?.textContent) === 1`, 20000);
+    assert.equal(await hasRow("att-run"), false, "collapsed Working hides it");
+    await toggleShelf("working");
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "working"`);
+    assert.equal(await page.eval(`document.querySelector(${q(row("att-run"))}).dataset.twoLine`), "true", "Working rows are cards");
+    await shot("working");
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`, 20000);
+    const first = await page.eval(`document.querySelector('.sb-row[data-shelf="active"]')?.dataset.chatId`);
+    assert.equal(first, "att-run", "returns at the top of Active");
+    // Selecting it (read state) keeps it on top.
+    await page.click(`${row("att-run")} .sb-row-open`);
+    await sleep(400);
+    assert.equal(await page.eval(`document.querySelector('.sb-row[data-shelf="active"]')?.dataset.chatId`), "att-run");
+  });
+
+  await step("Drops carry intent: Settled settles, Active wakes; Working takes no drops", async () => {
+    await dropOn("att-run", "working");
+    assert.equal((await policy("att-run"))?.mode ?? "active", "active", "Working is automatic");
+    await dropOn("att-run", "settled");
+    await page.waitFor(`Number(document.querySelector('.sb-head[data-shelf="settled"] .sb-count')?.textContent) === 1`);
+    assert.equal((await policy("att-run"))?.mode, "settled");
+    // The open thread stays reachable under its collapsed shelf.
+    assert.equal(await shelfOf("att-run"), "settled");
+    await dropOn("att-run", "active");
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`);
+    assert.equal((await policy("att-run"))?.mode, "active");
+  });
+
+  await step("A routine completion keeps a snooze; a new failure wakes it", async () => {
+    const snooze = async () => {
+      const current = await policy("att-run");
+      const now = Date.now();
+      await engine.rpc("Mutate", { op: "changeAttention", change: { target: { kind: "thread", threadId: "att-run" }, policy: { mode: "snoozed", changeId: randomUUID().replaceAll("-", ""), until: new Date(now + 3_600_000).toISOString(), since: new Date(now).toISOString() }, expectedChangeId: current?.changeId ?? null } });
+      await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "snoozed"`);
+    };
+    await snooze();
+    const completedBefore = await page.eval(`window.__zuse.state.sessions["att-run"]?.lastCompletedTurn ?? null`);
+    setAgent(`sleep 1\n${reply("Done quietly.")}`);
+    await run("att-run", "Routine", true);
+    await page.waitFor(`window.__zuse.state.sessions["att-run"]?.status === "working"`, 20000);
+    await page.waitFor(`(() => { const s = window.__zuse.state.sessions["att-run"]; return s?.lastCompletedTurn && s.lastCompletedTurn !== ${q(completedBefore)} && s.status !== "working"; })()`, 20000);
+    assert.equal((await policy("att-run"))?.mode, "snoozed");
+    assert.equal(await shelfOf("att-run"), "snoozed", "real completion does not wake");
+    const urgentBefore = await page.eval(`window.__zuse.state.sessions["att-run"]?.lastUrgentAt ?? null`);
+    setAgent(`sleep 1\n${reply("Broke.", true)}`);
+    await run("att-run", "Fail", true);
+    await page.waitFor(`window.__zuse.state.sessions["att-run"]?.status === "working"`, 20000);
+    await page.waitFor(`(() => { const s = window.__zuse.state.sessions["att-run"]; return s?.status === "errored" && s.lastUrgentAt && s.lastUrgentAt !== ${q(urgentBefore)}; })()`, 20000);
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`, 20000);
+    assert.equal((await policy("att-run"))?.mode, "snoozed", "woken by derivation, nothing written");
+    await shot("woken");
+  });
+
+  await step("A new question wakes a snooze with its original request", async () => {
+    const current = await policy("att-run");
+    const since = new Date().toISOString();
+    await engine.rpc("Mutate", { op: "changeAttention", change: { target: { kind: "thread", threadId: "att-run" }, policy: { mode: "snoozed", changeId: randomUUID().replaceAll("-", ""), until: new Date(Date.now() + 3_600_000).toISOString(), since }, expectedChangeId: current.changeId } });
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "snoozed"`);
+    const ask = { questions: [{ header: "Next step", question: "Which task should run next?", multiSelect: false, options: [{ label: "Tests" }, { label: "Docs" }] }] };
+    const emit = (event) => `printf '%s\\n' '${JSON.stringify(event).replace(/'/g, "'\\''")}'`;
+    setAgent([
+      "sleep 1",
+      emit({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "question-tool", name: "AskUserQuestion", input: ask }] } }),
+      emit({ type: "control_request", request_id: "question-wake", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: ask } }),
+      "while IFS= read -r response; do case \"$response\" in *'question-wake'*) break;; esac; done",
+      reply("Question answered."),
+    ].join("\n"));
+    await run("att-run", "Ask for the next task", true);
+    await page.waitFor(`(() => { const s = window.__zuse.state.sessions["att-run"]; return s?.status === "awaitingInput" && s.awaitingInput === "question" && Date.parse(s.lastUrgentAt) > Date.parse(${q(since)}); })()`, 20000);
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`, 20000);
+    assert.equal((await policy("att-run")).mode, "snoozed", "question wake derives without a policy write");
+    await page.waitFor(`document.querySelector(".t-question")?.textContent.includes("Which task should run next?")`, 20000);
+  });
+
+  await step("The layout and shelves persist; Standard returns unchanged", async () => {
+    await page.eval("location.reload(), true");
+    await page.waitFor(`window.__zuse?.state.zappersReady && document.querySelector("#sb-heading-label")?.textContent === "Activity"`, 20000);
+    assert.equal(await page.eval(`document.querySelector('.sb-head[data-shelf="working"] button')?.getAttribute("aria-expanded")`), "true", "expanded Working persisted");
+    await page.press(`button[title="View options"]`);
+    await page.waitFor(`document.querySelectorAll('[role^="menuitem"]').length === 2`);
+    const visibleLabels = () => page.eval(`[...document.querySelectorAll('[role^="menuitem"]')].map(e => e.textContent.trim())`);
+    assert.deepEqual(await visibleLabels(), ["Standard", "Activity"], "Activity exposes only applicable layout choices");
+    const saved = await prefs();
+    await menuItem("Standard");
+    await page.waitFor(`document.querySelector("#sb-heading-label")?.textContent === "Projects"`);
+    await page.waitFor(`!document.querySelector('[role="menu"]')`);
+    await page.press(`button[title="View options"]`);
+    await page.waitFor(`[...document.querySelectorAll('[role^="menuitem"]')].some(e => e.textContent.trim() === "Projects")`);
+    const labels = await visibleLabels();
+    for (const label of ["Projects", "Threads", "Sort", "Show", "Compact", "Create section"]) assert.ok(labels.some(value => value.startsWith(label)), `Standard restores ${label}`);
+    await page.key("Escape", "Escape", 27);
+    assert.deepEqual(await prefs(), saved, "layout choices do not mutate saved organization, sort or sections");
+    await page.waitFor(`!!document.querySelector(${q(`.zp-sidebar-group[data-zapper-id="${captain.id}"]`)})`);
+    assert.ok((await prefs()).pinnedSessionIds.includes("att-pinned"), "pins untouched");
+    assert.equal(await page.eval(`!!document.querySelector(".sb-head[data-shelf]")`), false, "no shelves in Standard");
+    await shot("standard-again");
   });
 
   assert.deepEqual(page.errors.filter((e) => !/favicon|ResizeObserver/.test(e)), [], "no page errors");
@@ -189,4 +349,5 @@ try {
   await page.close();
   await engine.close();
   rmSync(project, { recursive: true, force: true });
+  if (!process.env.ZUSE_ASSETS) rmSync(assets, { recursive: true, force: true });
 }

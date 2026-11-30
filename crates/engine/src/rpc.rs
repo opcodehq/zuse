@@ -806,11 +806,6 @@ enum MutateParams {
     ChangeAttention {
         change: zuse_protocol::AttentionChange,
     },
-    /// Personal worker sidebar mode (`captainOnly` | `expanded`).
-    #[serde(rename_all = "camelCase")]
-    SetWorkerSidebarMode {
-        mode: zuse_protocol::WorkerSidebarMode,
-    },
     /// Full-config replace on the chat row (zuse `SetChatConfig`): the
     /// composer's mid-session model / reasoning / options changes, LWW-synced
     /// so they survive restarts and reach every device.
@@ -1777,10 +1772,6 @@ impl EngineRpc {
                 ))
             }
             MutateParams::ChangeAttention { change } => self.change_attention(&change),
-            MutateParams::SetWorkerSidebarMode { mode } => {
-                self.workspace.set_worker_sidebar_mode(mode);
-                Ok(())
-            }
             MutateParams::ChangeSidebarPin { change } => {
                 self.workspace.change_sidebar_pin(&change).map_err(failed)
             }
@@ -5573,9 +5564,7 @@ impl EngineRpc {
                 }
                 let sidebar_pins = matches!(
                     &p,
-                    MutateParams::ChangeSidebarPin { .. }
-                        | MutateParams::ChangeAttention { .. }
-                        | MutateParams::SetWorkerSidebarMode { .. }
+                    MutateParams::ChangeSidebarPin { .. } | MutateParams::ChangeAttention { .. }
                 );
                 self.mutate(p)?;
                 if sidebar_pins {
