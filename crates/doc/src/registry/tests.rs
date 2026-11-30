@@ -298,6 +298,8 @@ fn space(id: &str, device_id: &str, path: &str) -> Space {
 
 fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
     Session {
+        last_completed_turn_automatic: false,
+        last_completed_turn_at: None,
         last_completed_turn: None,
         running_subagents: 0,
         awaiting_input: None,
@@ -2290,4 +2292,375 @@ fn config_compare_set_distinguishes_unconfigured_and_deleted_chats() {
         !doc.compare_set_chat_config("chat-1", "dev-a", &Some(config.clone()), &config)
             .unwrap()
     );
+}
+
+// ── attention ───────────────────────────────────────────────────────────────
+
+mod attention {
+    use super::*;
+    use zuse_protocol::{AttentionChange, AttentionPolicy, AttentionTarget, WorkerSidebarMode};
+
+    fn root(id: &str) -> Chat {
+        Chat {
+            parent_chat_id: None,
+            ..chat(id, "desktop")
+        }
+    }
+    fn settle(id: &str) -> AttentionPolicy {
+        AttentionPolicy::Settled {
+            change_id: id.into(),
+        }
+    }
+    fn snooze(id: &str, until: i64) -> AttentionPolicy {
+        AttentionPolicy::Snoozed {
+            change_id: id.into(),
+            until: ts(until),
+        }
+    }
+    fn active(id: &str) -> AttentionPolicy {
+        AttentionPolicy::Active {
+            change_id: id.into(),
+        }
+    }
+    fn change(
+        target: &AttentionTarget,
+        policy: AttentionPolicy,
+        expected: Option<&str>,
+    ) -> AttentionChange {
+        AttentionChange {
+            target: target.clone(),
+            policy,
+            expected_change_id: expected.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn conditional_changes_reject_stale_undo_and_replays_but_allow_retries() {
+        let mut doc = RegistryDoc::new("desktop");
+        let t = AttentionTarget::thread("root");
+        let first = change(&t, snooze("first", 20_000), None);
+        assert_eq!(
+            doc.change_attention(&first, ts(10_000)),
+            Ok(AttentionOutcome::Written)
+        );
+        // An identical retry (unknown outcome) is a no-op, even after expiry.
+        assert_eq!(
+            doc.change_attention(&first, ts(30_000)),
+            Ok(AttentionOutcome::AlreadyApplied)
+        );
+        // Replacement snooze, then Settle; the first snooze's expiry is irrelevant.
+        doc.change_attention(
+            &change(&t, snooze("second", 40_000), Some("first")),
+            ts(11_000),
+        )
+        .unwrap();
+        doc.change_attention(&change(&t, settle("third"), Some("second")), ts(12_000))
+            .unwrap();
+        // The original request replayed, and a stale Undo of it, both lose.
+        assert_eq!(
+            doc.change_attention(&first, ts(13_000)),
+            Err(AttentionError::Conflict)
+        );
+        assert_eq!(
+            doc.change_attention(&change(&t, active("undo-first"), Some("first")), ts(13_000)),
+            Err(AttentionError::Conflict)
+        );
+        // Reusing an id with different content is never accepted.
+        assert_eq!(
+            doc.change_attention(&change(&t, active("third"), Some("third")), ts(13_000)),
+            Err(AttentionError::Conflict)
+        );
+        let policy = doc.attention_policy(&t).unwrap();
+        assert_eq!(policy, settle("third"));
+        // Long past every snooze deadline the Settle still holds.
+        assert!(policy.quiet(ts(1_000_000_000)));
+        // Current-version Undo succeeds.
+        doc.change_attention(
+            &change(&t, snooze("second-again", 90_000), Some("third")),
+            ts(14_000),
+        )
+        .unwrap();
+        assert!(doc.attention_policy(&t).unwrap().quiet(ts(89_999)));
+        assert!(!doc.attention_policy(&t).unwrap().quiet(ts(90_000)));
+    }
+
+    #[test]
+    fn invalid_ids_and_deadlines_write_nothing() {
+        let mut doc = RegistryDoc::new("desktop");
+        let t = AttentionTarget::thread("root");
+        assert!(matches!(
+            doc.change_attention(&change(&t, snooze("past", 5_000), None), ts(5_000)),
+            Err(AttentionError::Invalid(_))
+        ));
+        assert!(matches!(
+            doc.change_attention(&change(&t, settle("has space"), None), ts(0)),
+            Err(AttentionError::Invalid(_))
+        ));
+        let bad = AttentionTarget::thread("");
+        assert!(matches!(
+            doc.change_attention(&change(&bad, settle("c"), None), ts(0)),
+            Err(AttentionError::Invalid(_))
+        ));
+        assert!(doc.attention_preferences().is_empty());
+    }
+
+    #[test]
+    fn unknown_ack_then_newer_choice_never_lets_the_retry_win() {
+        let mut a = RegistryDoc::new("a");
+        let mut server = HashMap::new();
+        let mut seq = 0;
+        let t = AttentionTarget::thread("root");
+        let first = change(&t, settle("first"), None);
+        a.change_attention(&first, ts(1_000)).unwrap();
+        // Pushed; the ack is lost, the client reconnects and sees the row.
+        server_round(&mut server, &mut seq, &mut [&mut a]);
+        a.change_attention(
+            &change(&t, snooze("newer", 50_000), Some("first")),
+            ts(2_000),
+        )
+        .unwrap();
+        server_round(&mut server, &mut seq, &mut [&mut a]);
+        // A blind retry of the first request is rejected by its precondition.
+        assert_eq!(
+            a.change_attention(&first, ts(3_000)),
+            Err(AttentionError::Conflict)
+        );
+        assert_eq!(a.attention_policy(&t), Some(snooze("newer", 50_000)));
+    }
+
+    #[test]
+    fn concurrent_offline_choices_converge_atomically_and_survive_restart() {
+        let mut a = RegistryDoc::new("a");
+        let mut b = RegistryDoc::new("b");
+        let mut server = HashMap::new();
+        let mut seq = 0;
+        let captain = AttentionTarget::Zapper {
+            home_device_id: "home".into(),
+            zapper_id: "captain".into(),
+        };
+        a.change_attention(&change(&captain, settle("a"), None), ts(1_000))
+            .unwrap();
+        b.change_attention(&change(&captain, snooze("b", 50_000), None), ts(1_000))
+            .unwrap();
+        a.set_worker_sidebar_mode(WorkerSidebarMode::Expanded);
+        server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+        let merged = a.attention_preferences();
+        assert_eq!(merged, b.attention_preferences());
+        assert_eq!(merged.len(), 1);
+        // One field: never a settled mode paired with the other's deadline.
+        assert!(merged[0].policy == settle("a") || merged[0].policy == snooze("b", 50_000));
+        assert_eq!(b.worker_sidebar_mode(), WorkerSidebarMode::Expanded);
+        // A later observed change orders after the merged value on either device.
+        let seen = merged[0].policy.change_id().to_owned();
+        b.change_attention(&change(&captain, active("c"), Some(&seen)), ts(2_000))
+            .unwrap();
+        server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+        assert_eq!(a.attention_policy(&captain), Some(active("c")));
+        let restored = RegistryDoc::from_bytes(&a.to_bytes().unwrap(), "a").unwrap();
+        assert_eq!(restored.attention_preferences(), a.attention_preferences());
+        assert_eq!(restored.worker_sidebar_mode(), WorkerSidebarMode::Expanded);
+    }
+
+    #[test]
+    fn default_mode_needs_no_write_and_pins_initialization_is_independent() {
+        let mut doc = RegistryDoc::new("desktop");
+        assert_eq!(doc.worker_sidebar_mode(), WorkerSidebarMode::CaptainOnly);
+        let before = doc.pending_ops_len();
+        doc.set_worker_sidebar_mode(WorkerSidebarMode::CaptainOnly);
+        assert_eq!(doc.pending_ops_len(), before);
+        let t = AttentionTarget::thread("root");
+        doc.change_attention(&change(&t, settle("s"), None), ts(0))
+            .unwrap();
+        // Attention rows are not pins readiness and never invent pin state.
+        assert!(doc.sidebar_preferences().is_none());
+        assert_eq!(doc.attention_preferences().len(), 1);
+    }
+
+    #[test]
+    fn chat_upserts_archive_restore_and_delete() {
+        let mut doc = RegistryDoc::new("desktop");
+        doc.set_local_only(true);
+        doc.upsert_chat(&root("root")).unwrap();
+        doc.upsert_chat(&Chat {
+            thread_id: Some("root".into()),
+            ..root("tab")
+        })
+        .unwrap();
+        pin_sessions(&mut doc, &["root"]);
+        section_change(
+            &mut doc,
+            zuse_protocol::SidebarSectionChange::Create {
+                id: "sec".into(),
+                name: "Work".into(),
+            },
+        );
+        let placement = doc.sidebar_preferences();
+        let t = AttentionTarget::thread("root");
+        doc.change_attention(&change(&t, settle("s"), None), ts(0))
+            .unwrap();
+        // A later chat upsert (old client, execution writes) leaves the policy alone.
+        doc.upsert_chat(&root("root")).unwrap();
+        doc.upsert_session(&session("root", "desktop", SessionStatus::Working))
+            .unwrap();
+        assert_eq!(doc.attention_policy(&t), Some(settle("s")));
+        assert_eq!(
+            doc.sidebar_preferences(),
+            placement,
+            "pins/sections are untouched"
+        );
+        // Archive overrides and keeps the stored choice. The registry write
+        // itself never reopens: the host resolves the stable target (thread
+        // or captain) and reopens only on a real archived→active transition.
+        doc.set_chat_archived("tab", true).unwrap();
+        assert_eq!(doc.attention_policy(&t), Some(settle("s")));
+        doc.set_chat_archived("tab", false).unwrap();
+        assert_eq!(doc.attention_policy(&t), Some(settle("s")));
+        assert!(doc.reopen_chat_attention("tab", &[], ts(0)));
+        assert!(!doc.attention_policy(&t).unwrap().quiet(ts(0)));
+        // Deleting the root removes its policy; unrelated deletes write nothing extra.
+        assert!(!doc.delete_attention(&AttentionTarget::thread("never")));
+        doc.delete_chat("root").unwrap();
+        assert!(doc.attention_policy(&t).is_none());
+    }
+
+    #[test]
+    fn reopen_only_writes_for_quiet_targets() {
+        let mut doc = RegistryDoc::new("desktop");
+        let t = AttentionTarget::thread("root");
+        assert!(!doc.reopen_attention(&t, ts(0)));
+        doc.change_attention(&change(&t, snooze("s", 10_000), None), ts(0))
+            .unwrap();
+        assert!(
+            !doc.reopen_attention(&t, ts(10_000)),
+            "an expired snooze is already active"
+        );
+        assert!(doc.reopen_attention(&t, ts(9_000)));
+        let reopened = doc.attention_policy(&t).unwrap();
+        assert!(matches!(reopened, AttentionPolicy::Active { .. }));
+        assert!(zuse_protocol::attention::valid_change_id(
+            reopened.change_id()
+        ));
+        // A Settle observed before the reopen is now stale.
+        assert_eq!(
+            doc.change_attention(&change(&t, settle("late"), Some("s")), ts(9_500)),
+            Err(AttentionError::Conflict)
+        );
+    }
+
+    #[test]
+    fn session_ops_never_coalesce_across_attention_writes() {
+        let mut doc = RegistryDoc::new("dev-a");
+        let t = AttentionTarget::thread("chat-1");
+        let mut at = 10_000;
+        let mut touch = |doc: &mut RegistryDoc| {
+            at += 10_000;
+            let mut row = session("chat-1", "dev-a", SessionStatus::Working);
+            row.updated_at = ts(at);
+            doc.upsert_session(&row).unwrap();
+        };
+        touch(&mut doc);
+        touch(&mut doc);
+        doc.change_attention(&change(&t, settle("s"), None), ts(0))
+            .unwrap();
+        touch(&mut doc);
+        touch(&mut doc);
+        doc.change_attention(&change(&t, active("a"), Some("s")), ts(0))
+            .unwrap();
+        let kinds: Vec<_> = doc.pending_ops().map(|op| op.kind.as_str()).collect();
+        // Keepalives fold only within each side of a policy write, and both
+        // policy writes stay.
+        assert_eq!(
+            kinds,
+            [
+                KIND_SESSIONS,
+                KIND_SESSIONS,
+                KIND_PREFERENCES,
+                KIND_SESSIONS,
+                KIND_SESSIONS,
+                KIND_PREFERENCES
+            ]
+        );
+        // Unrelated keepalives after the last policy write still coalesce.
+        touch(&mut doc);
+        touch(&mut doc);
+        touch(&mut doc);
+        assert_eq!(
+            doc.pending_ops()
+                .filter(|op| op.kind == KIND_SESSIONS)
+                .count(),
+            6
+        );
+    }
+
+    #[test]
+    fn zapper_bindings_resolve_captains_and_are_removed_with_their_conversation() {
+        use zuse_protocol::{ZapperBinding, ZapperRole};
+        let mut doc = RegistryDoc::new("worker-host");
+        doc.upsert_chat(&root("zapper-worker-1")).unwrap();
+        doc.upsert_chat(&root("zapper-z-1")).unwrap();
+        let captain = AttentionTarget::Zapper {
+            home_device_id: "home".into(),
+            zapper_id: "z".into(),
+        };
+        let bind = |chat: &str, role| ZapperBinding {
+            chat_id: chat.into(),
+            home_device_id: "home".into(),
+            zapper_id: "z".into(),
+            role,
+        };
+        let links = [
+            bind("zapper-worker-1", ZapperRole::Worker),
+            bind("zapper-z-1", ZapperRole::Captain),
+            bind("missing", ZapperRole::Worker),
+        ];
+        assert!(doc.sync_zapper_bindings(&links));
+        assert_eq!(
+            doc.zapper_bindings().len(),
+            2,
+            "only existing conversations"
+        );
+        assert!(
+            !doc.sync_zapper_bindings(&links),
+            "steady state writes nothing"
+        );
+        // Bindings are separate rows: chat upserts never clobber them.
+        doc.upsert_chat(&root("zapper-worker-1")).unwrap();
+        assert_eq!(doc.zapper_bindings().len(), 2);
+        // With no captain catalog the coordinator conversation still resolves
+        // to its captain, and unarchive/human reopen act on it.
+        assert_eq!(
+            doc.chat_attention_target("zapper-z-1", &[]),
+            Some(captain.clone())
+        );
+        doc.change_attention(&change(&captain, settle("c"), None), ts(0))
+            .unwrap();
+        assert!(doc.reopen_chat_attention("zapper-z-1", &[], ts(0)));
+        assert!(!doc.attention_policy(&captain).unwrap().quiet(ts(0)));
+        // Binding writes are notification barriers like attention writes.
+        assert!(doc.pending_ops().any(|op| op.kind == KIND_PREFERENCES
+            && op.id.starts_with(ZapperBinding::REGISTRY_PREFIX)
+            && super::super::attention::gates_notifications(op)));
+        doc.delete_chat("zapper-worker-1").unwrap();
+        assert_eq!(doc.zapper_bindings().len(), 1);
+        doc.delete_attention(&captain);
+        assert!(doc.zapper_bindings().is_empty());
+        assert!(doc.attention_policy(&captain).is_none());
+    }
+
+    #[test]
+    fn completed_turn_provenance_round_trips_with_its_marker() {
+        let mut doc = RegistryDoc::new("desktop");
+        let mut row = session("chat-1", "desktop", SessionStatus::Working);
+        row.last_completed_turn = Some("turn-1".into());
+        row.last_completed_turn_automatic = true;
+        let completed = chrono::DateTime::from_timestamp_millis(1_700_000_000_123).unwrap();
+        row.last_completed_turn_at = Some(completed);
+        doc.upsert_session(&row).unwrap();
+        let restored = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "desktop").unwrap();
+        let read = restored.read_sessions().unwrap();
+        assert_eq!(read[0].last_completed_turn.as_deref(), Some("turn-1"));
+        assert!(read[0].last_completed_turn_automatic);
+        // The completion time travels with the marker (clients' late-frame cutoff).
+        assert_eq!(read[0].last_completed_turn_at, Some(completed));
+    }
 }

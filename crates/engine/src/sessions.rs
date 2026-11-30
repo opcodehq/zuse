@@ -271,6 +271,14 @@ fn take_confirmed_steer(
     }
 }
 
+/// A turn that just completed: its durable marker and whether the message it
+/// executed was queued by the engine itself. Published as one unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CompletedTurn {
+    marker: String,
+    automatic: bool,
+}
+
 struct Inner {
     analytics: OnceLock<zuse_analytics::Analytics>,
     secret_namespace: String,
@@ -2570,6 +2578,25 @@ impl Inner {
         self.set_status_with_completion(chat_id, status, fresh_start, None);
     }
 
+    /// The completion marker for a turn that just finished, with the
+    /// provenance of the message that turn actually executed
+    /// (`source_message_id`, which follows confirmed steers) — never the
+    /// pending next admission.
+    fn completed_turn(
+        &self,
+        chat_id: &str,
+        marker: &str,
+        source_message_id: &str,
+    ) -> CompletedTurn {
+        CompletedTurn {
+            marker: marker.to_owned(),
+            automatic: self
+                .zappers
+                .get()
+                .is_some_and(|z| z.engine_queued_turn(chat_id, source_message_id)),
+        }
+    }
+
     /// Record why `chat_id` is about to wait, for the status publish that follows.
     fn note_awaiting_input(&self, chat_id: &str, kind: zuse_protocol::AwaitingInputKind) {
         if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
@@ -2669,7 +2696,7 @@ impl Inner {
         chat_id: &str,
         status: SessionStatus,
         fresh_start: bool,
-        completed_turn: Option<String>,
+        completed_turn: Option<CompletedTurn>,
     ) {
         let starting_turn = status == SessionStatus::Working
             && (fresh_start
@@ -2685,6 +2712,8 @@ impl Inner {
             let entry = statuses
                 .entry(chat_id.to_string())
                 .or_insert_with(|| Session {
+                    last_completed_turn_automatic: false,
+                    last_completed_turn_at: None,
                     last_completed_turn: None,
                     chat_id: chat_id.to_string(),
                     device_id: self.device_id.clone(),
@@ -2714,8 +2743,12 @@ impl Inner {
                 entry.status,
                 SessionStatus::Working | SessionStatus::AwaitingInput
             );
+            // The marker and its provenance advance together, only when a
+            // turn actually completed; Working/heartbeat rows keep both.
             if let Some(turn) = completed_turn {
-                entry.last_completed_turn = Some(turn);
+                entry.last_completed_turn = Some(turn.marker);
+                entry.last_completed_turn_automatic = turn.automatic;
+                entry.last_completed_turn_at = Some(now);
             }
             entry.status = status;
             entry.updated_at = now;
@@ -4527,7 +4560,7 @@ async fn drive_run(
                     let completed_turn = ((!folded.is_empty() || writer.is_some())
                         && !inner.has_pending_steers(&chat_id, &run_id)
                         && !inner.continues_with_sent_message(&chat_id))
-                        .then(|| entry_id.clone());
+                        .then(|| inner.completed_turn(&chat_id, &entry_id, &source_message_id));
                     // The Slack receipt only needs this message's output. It must
                     // not wait on the notification rules above: a follow-up steer
                     // in flight would otherwise leave the Slack thread waiting.
@@ -5527,7 +5560,7 @@ async fn drive_run(
                 && turn_was_active
                 && !pending_steer
                 && !inner.continues_with_sent_message(&chat_id))
-            .then(|| entry_id.clone());
+            .then(|| inner.completed_turn(&chat_id, &entry_id, &source_message_id));
             // PERSISTENT SESSION: a cleanly completed turn on a steerable
             // harness PARKS instead of ending — child + mailbox stay warm for
             // the next routed dispatch; per-turn state resets for it.
@@ -6119,6 +6152,87 @@ mod tests {
         assert_eq!(confirmed.message_id, "first");
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger[0].message_id, "second");
+    }
+
+    /// The completion flag describes the turn that produced the marker, never
+    /// the next admission: a coalesced snapshot taken after the next turn
+    /// started must keep the completed turn's provenance in both directions.
+    #[test]
+    fn completion_provenance_follows_the_completed_turn_across_queue_handoffs() {
+        use zuse_protocol::notifications::{NotificationSound, SessionNotificationState};
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "local".into(),
+            Arc::new(RunJournal::open(dir.path()).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let zappers = crate::zappers::Zappers::open(dir.path(), "local").unwrap();
+        crate::zappers::tests::create(&zappers, "release");
+        let chat = zappers.get("release").unwrap().coordinator_chat_id;
+        zappers
+            .record_turn_summary("wake-1", "2 thread reports")
+            .unwrap();
+        sessions.set_zappers(zappers);
+        let inner = &sessions.inner;
+        let row = || {
+            sessions
+                .watch_sessions()
+                .borrow()
+                .iter()
+                .find(|s| s.chat_id == chat)
+                .cloned()
+                .unwrap()
+        };
+        let now = Utc::now;
+
+        // Provenance comes from the executed message id only.
+        assert!(inner.completed_turn(&chat, "t", "wake-1").automatic);
+        assert!(!inner.completed_turn(&chat, "t", "typed-1").automatic);
+
+        // Human turn running, then an automatic wake completes and a human
+        // turn starts before any watcher looked.
+        inner.set_status(&chat, SessionStatus::Working, true);
+        let before = SessionNotificationState::new(&row(), now());
+        let done = inner.completed_turn(&chat, "turn-wake", "wake-1");
+        inner.set_status_with_completion(&chat, SessionStatus::Idle, false, Some(done));
+        inner.set_status(&chat, SessionStatus::Working, true);
+        let coalesced = row();
+        assert_eq!(coalesced.last_completed_turn.as_deref(), Some("turn-wake"));
+        assert!(coalesced.last_completed_turn_automatic);
+        assert_eq!(
+            SessionNotificationState::new(&coalesced, now()).sound_since(&before, false),
+            None,
+            "an automatic completion never chimes when the next human turn starts"
+        );
+
+        // A human turn completes, then an automatic wake starts: the
+        // completion still chimes from the coalesced Working row.
+        let before = SessionNotificationState::new(&coalesced, now());
+        let done = inner.completed_turn(&chat, "turn-typed", "typed-1");
+        inner.set_status_with_completion(&chat, SessionStatus::Idle, false, Some(done));
+        inner.set_status(&chat, SessionStatus::Working, true);
+        let coalesced = row();
+        assert_eq!(coalesced.last_completed_turn.as_deref(), Some("turn-typed"));
+        assert!(!coalesced.last_completed_turn_automatic);
+        // The completion time is the completion's, not the newer Working row's.
+        let completed_at = coalesced.last_completed_turn_at.expect("completion time");
+        assert!(completed_at <= coalesced.updated_at);
+        assert_eq!(
+            SessionNotificationState::new(&coalesced, now()).sound_since(&before, false),
+            Some(NotificationSound::Done)
+        );
+
+        // Heartbeats, failures and interruptions never relabel the marker.
+        inner.set_status(&chat, SessionStatus::Errored, false);
+        let failed = row();
+        assert_eq!(failed.last_completed_turn.as_deref(), Some("turn-typed"));
+        assert!(!failed.last_completed_turn_automatic);
+        assert_eq!(failed.last_completed_turn_at, Some(completed_at));
+
+        // The pair survives the registry round trip a restart restores from.
+        let restored: Session =
+            serde_json::from_value(serde_json::to_value(&coalesced).unwrap()).unwrap();
+        assert_eq!(restored, coalesced);
     }
 
     #[tokio::test]

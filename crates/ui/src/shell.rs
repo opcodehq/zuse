@@ -70,6 +70,7 @@ use crate::theme::Theme;
 use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
+mod attention;
 mod chat_dropzone;
 #[cfg(test)]
 mod chat_dropzone_tests;
@@ -1220,6 +1221,8 @@ impl Shell {
 
 /// Sidebar row ids for cloud tasks: `cloud:<workspace id>`.
 pub(crate) const CLOUD_ROW_PREFIX: &str = "cloud:";
+/// The engine's stable code for a rejected attention precondition.
+pub(crate) const ATTENTION_CONFLICT_CODE: &str = "attention.conflict";
 
 /// Cards (Threads, and rows under a Projects heading) take two lines. Rows
 /// take one when Compact (or, under a heading, Density) says so, or when
@@ -2483,6 +2486,10 @@ pub struct Shell {
     /// Session-row context menu, including the Copy submenu.
     sidebar_thread_tabs: Vec<String>,
     cloud_thread_rename: Option<thread_actions::CloudThreadRename>,
+    /// Custom "Snooze until…" date entry.
+    snooze_dialog: Option<attention::SnoozeDialog>,
+    /// The single wake-up for the nearest snooze deadline.
+    attention_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
@@ -2565,7 +2572,7 @@ pub struct Shell {
     space_boot_applied: bool,
     /// Last seen session status per chat — the chime trigger compares against
     /// it (a row's FIRST appearance never chimes, so boot stays silent).
-    sound_prev: std::collections::HashMap<String, crate::sound::SessionNotificationState>,
+    sound_prev: zuse_protocol::notifications::NotificationBaselines,
     /// Startup-aware durable connectivity notification baseline.
     connectivity_notifications: crate::sound::ConnectivityNotificationState,
     /// Persistent across AppState observer callbacks so simultaneous session
@@ -3249,6 +3256,8 @@ impl Shell {
             chat_menu: popover::Popup::default(),
             sidebar_thread_tabs: Vec::new(),
             cloud_thread_rename: None,
+            snooze_dialog: None,
+            attention_wake: None,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
             chat_rename: None,
@@ -3296,7 +3305,7 @@ impl Shell {
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
             space_boot_applied: false,
-            sound_prev: std::collections::HashMap::new(),
+            sound_prev: Default::default(),
             connectivity_notifications: Default::default(),
             attention_sound_gate: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
@@ -3573,6 +3582,9 @@ impl Shell {
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.schedule_attention_wake(cx);
+        self.drain_attention_decisions(cx);
+        self.close_stale_snooze_dialog(cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
@@ -3711,7 +3723,7 @@ impl Shell {
                 crate::sound::SessionNotificationState,
                 bool,
                 Option<String>,
-                bool,
+                zuse_protocol::notifications::AlertGate,
             );
             let (sessions, connectivity, connectivity_observed) = {
                 let state = state.read(cx);
@@ -3723,8 +3735,8 @@ impl Shell {
                         let send_pending = state.send_pending(&s.chat_id, now);
                         let chat = state.chats.iter().find(|c| c.id == s.chat_id);
                         let title = chat.and_then(|c| c.title.clone());
-                        let notify = chat.is_some_and(|c| c.is_top_level());
-                        (s.chat_id.clone(), status, send_pending, title, notify)
+                        let gate = state.attention_alert_gate(&s.chat_id, now);
+                        (s.chat_id.clone(), status, send_pending, title, gate)
                     })
                     .collect();
                 (
@@ -3738,13 +3750,15 @@ impl Shell {
             // focused app still stays a chime — you're already looking at
             // Zuse; the sidebar dot carries the rest.
             let app_focused = cx.active_window().is_some();
-            for (chat_id, status, send_pending, title, notify) in sessions {
-                let prev = self.sound_prev.insert(chat_id.clone(), status.clone());
-                // Keep side-chat baselines current, but never emit their
-                // completion, input-request, or failure sounds/banners.
-                if notify
-                    && let Some(prev) = prev
-                    && let Some(sound) = status.sound_since(&prev, send_pending)
+            self.sound_prev
+                .retain(|chat| sessions.iter().any(|(id, ..)| id == chat));
+            for (chat_id, status, send_pending, title, gate) in sessions {
+                // Baselines advance for every row; suppressed rows (quiet,
+                // captain-only workers, side chats) and gate changes reseed
+                // silently, so nothing replays when attention returns.
+                if let Some(sound) =
+                    self.sound_prev
+                        .observe(&chat_id, status, gate, send_pending, now)
                 {
                     if self.settings.session_sound_enabled(sound) {
                         let should_play = sound != crate::sound::Sound::Attention
@@ -13740,6 +13754,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_cloud_thread_rename(viewport, cx));
+        overlays.extend(self.render_snooze_dialog(viewport, cx));
 
         if let Some(chat_id) = self.delete_confirm.clone() {
             let workspace = chat_id.strip_prefix(CLOUD_ROW_PREFIX);
@@ -17829,6 +17844,8 @@ mod tests {
         updated_at: DateTime<Utc>,
     ) -> zuse_protocol::Session {
         zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: "remote".into(),
@@ -21969,6 +21986,8 @@ impl Shell {
             if variant == "transcript-working" {
                 self.state.update(cx, |state, cx| {
                     state.apply_sessions(vec![zuse_protocol::Session {
+                        last_completed_turn_automatic: false,
+                        last_completed_turn_at: None,
                         last_completed_turn: None,
                         running_subagents: 1,
                         awaiting_input: None,
@@ -22007,6 +22026,8 @@ impl Shell {
                 };
                 self.state.update(cx, |state, cx| {
                     state.apply_sessions(vec![zuse_protocol::Session {
+                        last_completed_turn_automatic: false,
+                        last_completed_turn_at: None,
                         last_completed_turn: None,
                         running_subagents: 0,
                         notice: None,

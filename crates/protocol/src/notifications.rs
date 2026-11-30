@@ -22,11 +22,19 @@ pub struct SessionNotificationState {
     indicator: Indicator,
     last_completed_turn: Option<String>,
     fresh: bool,
+    last_completed_turn_automatic: bool,
+    /// When the marker's turn completed (host clock), if the engine says.
+    completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Upper bound for when every field of this row was last set.
+    updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl SessionNotificationState {
     pub fn new(session: &Session, now: chrono::DateTime<chrono::Utc>) -> Self {
         Self {
+            last_completed_turn_automatic: session.last_completed_turn_automatic,
+            completed_at: session.last_completed_turn_at,
+            updated_at: session.updated_at,
             indicator: effective_indicator(Some(session), now),
             last_completed_turn: session.last_completed_turn.clone(),
             fresh: now
@@ -46,7 +54,8 @@ impl SessionNotificationState {
         {
             return Some(NotificationSound::Request);
         }
-        if !send_pending
+        if !self.last_completed_turn_automatic
+            && !send_pending
             && self.fresh
             && self.last_completed_turn.is_some()
             && self.last_completed_turn != prev.last_completed_turn
@@ -54,6 +63,135 @@ impl SessionNotificationState {
             return Some(NotificationSound::Done);
         }
         None
+    }
+
+    /// Whether the event behind `sound` provably happened before `barrier`:
+    /// a completion by its own timestamp, otherwise by the row's `updated_at`
+    /// (an upper bound for every transition it carries; a heartbeat can only
+    /// move it later, which errs toward cueing a genuinely new event).
+    fn happened_before(
+        &self,
+        sound: NotificationSound,
+        barrier: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let at = match sound {
+            NotificationSound::Done => self.completed_at.unwrap_or(self.updated_at),
+            NotificationSound::Request | NotificationSound::Attention => self.updated_at,
+        };
+        at < barrier
+    }
+}
+
+/// What the human-alert gate said about a conversation when it was observed:
+/// whether it may alert, and a fingerprint of every attention input consulted
+/// (see [`crate::AttentionView::alert_gate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AlertGate {
+    pub allowed: bool,
+    /// Policies plus their time-derived quiet state.
+    pub generation: u64,
+    /// Policy identities, membership and worker mode only (no clock).
+    pub policies: u64,
+    /// The latest snooze deadline that has passed among the consulted
+    /// policies. Used as a boundary only for a pure expiry (see
+    /// [`NotificationBaselines`]).
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl AlertGate {
+    /// A gate with no attention inputs (older engines, side surfaces).
+    pub fn plain(allowed: bool) -> Self {
+        Self {
+            allowed,
+            generation: 0,
+            policies: 0,
+            since: None,
+        }
+    }
+}
+
+/// Per-conversation notification baselines shared by every client surface.
+///
+/// The baseline always advances, whether or not a cue may play. A first
+/// sighting, any suppressed observation, and any change of the gate (Reopen,
+/// a snooze expiring, a captain settling, the worker mode flipping, attention
+/// state first arriving) seed silently *before* comparing, so nothing that
+/// happened while quiet replays when attention returns. A change observed
+/// after that seed is new and cues normally.
+///
+/// Each seed also sets the conversation's barrier to the observation time.
+/// Frames can arrive late (a completion that happened while quiet, delivered
+/// after the Reopen or expiry frame), so a later change still cues only if
+/// its event happened after the barrier. Clients and hosts on different
+/// machines compare across clocks; skew only matters within that margin of
+/// a barrier.
+#[derive(Debug, Clone, Default)]
+pub struct NotificationBaselines {
+    entries: std::collections::HashMap<String, Baseline>,
+}
+
+#[derive(Debug, Clone)]
+struct Baseline {
+    state: SessionNotificationState,
+    gate: AlertGate,
+    barrier: chrono::DateTime<chrono::Utc>,
+}
+
+impl NotificationBaselines {
+    pub fn observe(
+        &mut self,
+        chat_id: &str,
+        next: SessionNotificationState,
+        gate: AlertGate,
+        send_pending: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<NotificationSound> {
+        let barrier_floor = self.entries.get(chat_id).map(|e| e.barrier);
+        let seeded = Baseline {
+            state: next.clone(),
+            gate,
+            barrier: barrier_floor.map_or(now, |floor| now.max(floor)),
+        };
+        let prev = self.entries.insert(chat_id.to_owned(), seeded)?;
+        if !gate.allowed {
+            return None;
+        }
+        let barrier = match gate.since {
+            _ if prev.gate == gate => prev.barrier,
+            // A pure expiry nobody observed at the moment: the same policies
+            // were quiet at the last observation, so the deadline that passed
+            // since then is exactly when this became audible, and only what
+            // happened after it counts. Any policy, membership or mode change
+            // instead reseeds silently; the cutoff never moves backwards.
+            Some(since)
+                if !prev.gate.allowed
+                    && prev.gate.policies == gate.policies
+                    && since >= prev.barrier
+                    && since <= now =>
+            {
+                since
+            }
+            _ => {
+                if let Some(entry) = self.entries.get_mut(chat_id) {
+                    entry.barrier = now.max(prev.barrier);
+                }
+                return None;
+            }
+        };
+        if let Some(entry) = self.entries.get_mut(chat_id) {
+            entry.barrier = barrier;
+        }
+        let sound = next.sound_since(&prev.state, send_pending)?;
+        (!next.happened_before(sound, barrier)).then_some(sound)
+    }
+
+    /// Forget conversations that no longer have a session row.
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.entries.retain(|chat, _| keep(chat));
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 }
 
@@ -66,7 +204,36 @@ mod tests {
             indicator,
             last_completed_turn: turn.map(str::to_owned),
             fresh: true,
+            last_completed_turn_automatic: false,
+            completed_at: None,
+            updated_at: chrono::DateTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn automatic_coordinator_turns_never_chime_on_completion_but_failures_and_questions_do() {
+        let automatic = |indicator, turn: Option<&str>| SessionNotificationState {
+            last_completed_turn_automatic: true,
+            ..baseline(indicator, turn)
+        };
+        let working = automatic(Indicator::Working, Some("human"));
+        assert_eq!(
+            automatic(Indicator::None, Some("wake")).sound_since(&working, false),
+            None
+        );
+        assert_eq!(
+            automatic(Indicator::AwaitingInput, Some("human")).sound_since(&working, false),
+            Some(Sound::Request)
+        );
+        assert_eq!(
+            automatic(Indicator::Errored, Some("human")).sound_since(&working, false),
+            Some(Sound::Attention)
+        );
+        // The owner's next typed turn completes audibly again.
+        assert_eq!(
+            baseline(Indicator::None, Some("typed")).sound_since(&working, false),
+            Some(Sound::Done)
+        );
     }
 
     #[test]
@@ -119,5 +286,263 @@ mod tests {
         assert_eq!(stale.sound_since(&before, false), None);
         let refreshed = baseline(Indicator::Working, Some("old"));
         assert_eq!(refreshed.sound_since(&stale, false), None);
+    }
+
+    fn at(secs: i64) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(secs, 0).unwrap()
+    }
+
+    /// A row as the engine writes it: `updated` is the frame's time,
+    /// `completed` the marker's completion time.
+    fn row(
+        indicator: Indicator,
+        turn: Option<&str>,
+        completed: Option<i64>,
+        updated: i64,
+    ) -> SessionNotificationState {
+        SessionNotificationState {
+            completed_at: completed.map(at),
+            updated_at: at(updated),
+            ..baseline(indicator, turn)
+        }
+    }
+
+    #[test]
+    fn suppressed_and_gate_changes_seed_silently_and_later_events_cue() {
+        use Indicator::{AwaitingInput, Errored, Working};
+        let allowed = AlertGate::plain(true);
+        let quiet = AlertGate {
+            allowed: false,
+            generation: 7,
+            policies: 7,
+            since: None,
+        };
+        let reopened = AlertGate {
+            allowed: true,
+            generation: 8,
+            policies: 8,
+            since: None,
+        };
+        let mut b = NotificationBaselines::default();
+        // First sighting seeds.
+        let see = |b: &mut NotificationBaselines, r, g, now| b.observe("c", r, g, false, at(now));
+        assert_eq!(see(&mut b, row(Working, None, None, 0), allowed, 0), None);
+        // Settled: a completion and a question while quiet never cue...
+        assert_eq!(
+            see(
+                &mut b,
+                row(Indicator::None, Some("t1"), Some(10), 10),
+                quiet,
+                10
+            ),
+            None
+        );
+        assert_eq!(
+            see(
+                &mut b,
+                row(AwaitingInput, Some("t1"), Some(10), 20),
+                quiet,
+                20
+            ),
+            None
+        );
+        // ...and Reopen coinciding with a completion frame seeds instead of
+        // replaying the backlog.
+        assert_eq!(
+            see(
+                &mut b,
+                row(Indicator::None, Some("t2"), Some(25), 25),
+                reopened,
+                30
+            ),
+            None
+        );
+        // A turn that completes after the reopen is new and cues.
+        assert_eq!(
+            see(&mut b, row(Working, Some("t2"), Some(25), 40), reopened, 40),
+            None
+        );
+        assert_eq!(
+            see(
+                &mut b,
+                row(Indicator::None, Some("t3"), Some(50), 50),
+                reopened,
+                50
+            ),
+            Some(Sound::Done)
+        );
+        // Settle and Reopen landing between two observations still reseed: the
+        // generation moved even though both observations were allowed.
+        let again = AlertGate {
+            allowed: true,
+            generation: 9,
+            policies: 9,
+            since: None,
+        };
+        assert_eq!(
+            see(&mut b, row(Errored, Some("t3"), Some(50), 60), again, 60),
+            None
+        );
+        b.retain(|chat| chat != "c");
+        assert_eq!(
+            see(
+                &mut b,
+                row(Indicator::None, Some("t4"), Some(70), 70),
+                again,
+                70
+            ),
+            None,
+            "a forgotten row seeds again"
+        );
+    }
+
+    #[test]
+    fn a_quiet_completion_delivered_after_the_reopen_frame_stays_silent() {
+        use Indicator::{AwaitingInput, Working};
+        let quiet = AlertGate {
+            allowed: false,
+            generation: 1,
+            policies: 1,
+            since: None,
+        };
+        let reopened = AlertGate {
+            allowed: true,
+            generation: 2,
+            policies: 2,
+            since: None,
+        };
+        let mut b = NotificationBaselines::default();
+        let see =
+            |b: &mut NotificationBaselines, chat, r, g, now| b.observe(chat, r, g, false, at(now));
+        see(&mut b, "c", row(Working, Some("t0"), Some(0), 0), quiet, 0);
+        // Reopen (or expiry) is observed first, with the cached Working row.
+        assert_eq!(
+            see(
+                &mut b,
+                "c",
+                row(Working, Some("t0"), Some(0), 90),
+                reopened,
+                100
+            ),
+            None
+        );
+        // The completion that happened at 95, while quiet, arrives late in a
+        // frame whose `updatedAt` a newer heartbeat already moved past the
+        // reopen. Its completion time decides: silent.
+        assert_eq!(
+            see(
+                &mut b,
+                "c",
+                row(Working, Some("t1"), Some(95), 105),
+                reopened,
+                106
+            ),
+            None
+        );
+        // A question raised before the reopen and delivered late is provably
+        // old by its row time.
+        assert_eq!(
+            see(
+                &mut b,
+                "c",
+                row(AwaitingInput, Some("t1"), Some(95), 99),
+                reopened,
+                107
+            ),
+            None
+        );
+        // A genuine human completion after the reopen still cues.
+        assert_eq!(
+            see(
+                &mut b,
+                "c",
+                row(Indicator::None, Some("t2"), Some(110), 110),
+                reopened,
+                111
+            ),
+            Some(Sound::Done)
+        );
+        // Older hosts without completion times fall back to the row time,
+        // which can only prove events old.
+        see(&mut b, "d", row(Working, None, None, 0), quiet, 0);
+        assert_eq!(
+            see(&mut b, "d", row(Working, None, None, 100), reopened, 100),
+            None
+        );
+        assert_eq!(
+            see(
+                &mut b,
+                "d",
+                row(Indicator::None, Some("x"), None, 98),
+                reopened,
+                101
+            ),
+            None
+        );
+        assert_eq!(
+            see(
+                &mut b,
+                "d",
+                row(Indicator::None, Some("y"), None, 102),
+                reopened,
+                103
+            ),
+            Some(Sound::Done)
+        );
+    }
+
+    #[test]
+    fn an_unobserved_expiry_keeps_quiet_events_silent_and_later_ones_audible() {
+        let quiet = AlertGate {
+            allowed: false,
+            generation: 1,
+            policies: 1,
+            since: None,
+        };
+        let expired = AlertGate {
+            allowed: true,
+            generation: 2,
+            policies: 1,
+            since: Some(at(100)),
+        };
+        let mut b = NotificationBaselines::default();
+        b.observe(
+            "c",
+            row(Indicator::Working, None, None, 50),
+            quiet,
+            false,
+            at(50),
+        );
+        // The first frame after the deadline carries a completion from after
+        // it: it cues, though nothing was observed at 100.
+        assert_eq!(
+            b.observe(
+                "c",
+                row(Indicator::None, Some("t"), Some(104), 104),
+                expired,
+                false,
+                at(105)
+            ),
+            Some(Sound::Done)
+        );
+        let mut b = NotificationBaselines::default();
+        b.observe(
+            "c",
+            row(Indicator::Working, None, None, 50),
+            quiet,
+            false,
+            at(50),
+        );
+        // A completion from before the deadline, delivered after it, does not.
+        assert_eq!(
+            b.observe(
+                "c",
+                row(Indicator::None, Some("t"), Some(99), 103),
+                expired,
+                false,
+                at(105)
+            ),
+            None
+        );
     }
 }

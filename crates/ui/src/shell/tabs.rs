@@ -1466,6 +1466,9 @@ impl Shell {
                 // the tab strip); a wheel over the tabs must scroll the
                 // strip, never the surface behind it.
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+            // The open conversation stays open when snoozed or settled; a
+            // quiet label says why it left the sidebar, with Reopen.
+            controls = controls.children(self.render_attention_pill(&theme, cx));
             if right_pane_visible {
                 // The right pane's SURFACE TABS — the diff
                 // options that used to live here moved into the pane's own

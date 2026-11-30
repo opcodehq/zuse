@@ -347,16 +347,21 @@ pub enum NeedsYouItem {
         /// The latest question the Zapper asked on the issue, if any.
         question: Option<String>,
     },
+    /// A thread waiting on the owner's permission. Only the owner can grant
+    /// it, so it reaches the captain's card as the thread's own request:
+    /// Open shows the original prompt, never a restatement of it.
+    Permission { chat_id: String, objective: String },
 }
 
-/// What Open on a "Needs you" item shows. Never a chat: the items have no
-/// chat of their own.
+/// What Open on a "Needs you" item shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeedsYouTarget {
     /// The issue's tab.
     IssueTab(String),
     /// The answer form of the decision.
     DecisionForm(String),
+    /// The waiting thread itself, where its exact permission request lives.
+    Thread(String),
 }
 
 impl NeedsYouItem {
@@ -364,6 +369,7 @@ impl NeedsYouItem {
         match self {
             Self::Decision { id, .. } => NeedsYouTarget::DecisionForm(id.clone()),
             Self::Issue { id, .. } => NeedsYouTarget::IssueTab(id.clone()),
+            Self::Permission { chat_id, .. } => NeedsYouTarget::Thread(chat_id.clone()),
         }
     }
     /// The row's title.
@@ -376,8 +382,30 @@ impl NeedsYouItem {
                 question,
                 ..
             } => format!("{code} · {}", question.as_deref().unwrap_or(title)),
+            Self::Permission { objective, .. } => {
+                format!("Permission needed · {}", objective.trim())
+            }
         }
     }
+}
+
+/// Threads of this Zapper waiting on the owner's permission, in worker
+/// order. `waiting(chat)` reports whether that thread's session is waiting
+/// on a permission prompt. Ordinary questions go to the captain first and
+/// are not listed.
+pub fn owner_permission_items(
+    zapper: &crate::zappers::Zapper,
+    waiting: impl Fn(&str) -> bool,
+) -> Vec<NeedsYouItem> {
+    zapper
+        .workers
+        .iter()
+        .filter(|w| waiting(&w.chat_id))
+        .map(|w| NeedsYouItem::Permission {
+            chat_id: w.chat_id.clone(),
+            objective: w.objective.clone(),
+        })
+        .collect()
 }
 
 /// What waits on the user in a Zapper's `issues` and `decisions`: open issues owned by the user (with the
@@ -420,6 +448,21 @@ pub fn needs_you_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_permission_requests_open_the_waiting_thread() {
+        let zapper = sample_zapper(&["a", "b"], &[]);
+        let items = owner_permission_items(&zapper, |chat| chat == "b");
+        assert_eq!(
+            items,
+            [NeedsYouItem::Permission {
+                chat_id: "b".into(),
+                objective: "Objective b".into()
+            }]
+        );
+        assert_eq!(items[0].target(), NeedsYouTarget::Thread("b".into()));
+        assert_eq!(items[0].title(), "Permission needed · Objective b");
+    }
 
     #[test]
     fn selecting_animates_both_tabs() {

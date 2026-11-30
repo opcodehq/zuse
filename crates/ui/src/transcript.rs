@@ -18398,6 +18398,8 @@ mod tests {
                     this.rail_enabled = false;
                     this.state.update(cx, |state, _| {
                         state.sessions.push(zuse_protocol::Session {
+                            last_completed_turn_automatic: false,
+                            last_completed_turn_at: None,
                             last_completed_turn: None,
                             running_subagents: 0,
                             awaiting_input: None,

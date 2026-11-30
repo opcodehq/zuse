@@ -441,16 +441,24 @@ impl DemoHost {
     ) {
         let host = self.host_of(client, chat_id);
         let now = Utc::now();
-        let started = client
+        let previous = client
             .workspace
             .state()
             .0
             .sessions
             .iter()
             .find(|s| s.chat_id == chat_id)
-            .and_then(|s| s.started_at);
+            .cloned();
+        let started = previous.as_ref().and_then(|s| s.started_at);
+        // The completion time advances only with the marker (demo turns are typed).
+        let completed_at = match &previous {
+            Some(p) if p.last_completed_turn.as_deref() == completed => p.last_completed_turn_at,
+            _ => completed.map(|_| now),
+        };
         let _ = client.registry_write(|doc| {
             doc.upsert_session(&Session {
+                last_completed_turn_automatic: false,
+                last_completed_turn_at: completed_at,
                 last_completed_turn: completed.map(str::to_owned),
                 running_subagents: 0,
                 awaiting_input: None,

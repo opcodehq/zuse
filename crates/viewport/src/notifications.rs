@@ -10,7 +10,7 @@ use zuse_i18n::messages as msg;
 use zuse_protocol::{
     Session,
     completion_sound::CompletionSoundPreset,
-    notifications::{NotificationSound, SessionNotificationState},
+    notifications::{AlertGate, NotificationSound, SessionNotificationState},
 };
 impl WorkspaceView {
     pub(super) fn play_completion_sound(&self) {
@@ -22,33 +22,89 @@ impl WorkspaceView {
         let Ok(sessions) = serde_json::from_value::<Vec<Session>>(value.clone()) else {
             return;
         };
+        self.observe_session_notifications(&sessions);
+    }
+
+    /// Attention inputs changed (preferences, chats, captains): observe the
+    /// cached sessions now, so a Reopen reseeds at the moment it arrives and
+    /// later frames compare against that.
+    pub(super) fn reobserve_session_notifications(&mut self) {
+        let sessions: Vec<Session> = self
+            .sessions
+            .iter()
+            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .collect();
+        self.observe_session_notifications(&sessions);
+    }
+
+    fn observe_session_notifications(&mut self, sessions: &[Session]) {
         let now = chrono::Utc::now();
         self.notification_baselines
-            .retain(|chat, _| sessions.iter().any(|session| &session.chat_id == chat));
+            .retain(|chat| sessions.iter().any(|session| session.chat_id == chat));
+        let chats: Vec<zuse_protocol::Chat> = self
+            .chats
+            .iter()
+            .filter_map(|chat| serde_json::from_value(chat.clone()).ok())
+            .collect();
         let mut completed = false;
         for session in sessions {
-            let next = SessionNotificationState::new(&session, now);
-            let previous = self
-                .notification_baselines
-                .insert(session.chat_id.clone(), next.clone());
             let pending = self
                 .send_draft
                 .values()
                 .chain(self.uncertain_drafts.iter())
                 .any(|draft| draft.chat_id.as_deref() == Some(session.chat_id.as_str()));
-            let top_level = self
-                .chats
-                .iter()
-                .any(|chat| chat["id"] == session.chat_id && chat["parentChatId"].is_null());
-            if top_level && let Some(previous) = previous {
-                completed |= next.sound_since(&previous, pending) == Some(NotificationSound::Done);
-            }
+            // The baseline always advances; only the cue is gated.
+            let gate = self.attention_gate(&chats, &session.chat_id, now);
+            completed |= self.notification_baselines.observe(
+                &session.chat_id,
+                SessionNotificationState::new(session, now),
+                gate,
+                pending,
+                now,
+            ) == Some(NotificationSound::Done);
         }
         // Coalesce a watch snapshot's simultaneous completions into one cue.
         if completed && self.preferences.completion_sound.enabled {
             self.play_completion_sound();
         }
     }
+
+    /// The shared attention gate (quiet targets, captain-only workers, side
+    /// chats). Silent until an attention-capable engine's state arrives.
+    pub(super) fn attention_gate(
+        &self,
+        chats: &[zuse_protocol::Chat],
+        chat_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> AlertGate {
+        match &self.sidebar_preferences {
+            Some(preferences) => {
+                zuse_protocol::AttentionView::new(chats, &self.zappers.items, preferences)
+                    .alert_gate(chat_id, now)
+            }
+            None if self.attention_supported => AlertGate::plain(false),
+            None => AlertGate::plain(
+                chats
+                    .iter()
+                    .any(|chat| chat.id == chat_id && !chat.archived && chat.is_top_level()),
+            ),
+        }
+    }
+
+    /// Sidebar rows (captains, their threads) the attention state allows.
+    pub(super) fn attention_sidebar_row(&self, chat_id: &str) -> bool {
+        let Some(preferences) = &self.sidebar_preferences else {
+            return true;
+        };
+        let chats: Vec<zuse_protocol::Chat> = self
+            .chats
+            .iter()
+            .filter_map(|chat| serde_json::from_value(chat.clone()).ok())
+            .collect();
+        zuse_protocol::AttentionView::new(&chats, &self.zappers.items, preferences)
+            .sidebar_row(chat_id, chrono::Utc::now())
+    }
+
     fn on_completion_preset_key(
         &mut self,
         event: &KeyDownEvent,

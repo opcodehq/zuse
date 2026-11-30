@@ -7,6 +7,14 @@ import { attach } from "./mascot-clock";
 import { gridFor, hash, type Mood } from "./mascot-motion";
 import { mascots, colors, EYE } from "./mascots";
 import { moodFor } from "./mood";
+import { awaitsOwnerPermission } from "@/core/attention-model";
+import { workerSidebarMode } from "@/features/sidebar/attention";
+
+// A waiting status nobody refreshed belongs to a dead engine.
+const indicatorIsLive = (chatId: string, at: number) => {
+  const chat = state.chats[chatId];
+  return !!chat && indicatorFor(chat, at) === "awaitingInput";
+};
 
 export function defaultAvatar(seed: string): ZapperAvatar {
   const value = hash(seed);
@@ -24,12 +32,12 @@ export function moodOf(zapper: Zapper, at: number): Mood {
     const chat = state.chats[id];
     return chat ? indicatorFor(chat, at) : undefined;
   };
-  return moodFor(
-    zapper,
-    deviceOnline(zapper.config.homeDeviceId, at),
-    status(zapper.coordinatorChatId),
-    zapper.workers.flatMap(worker => status(worker.chatId) ?? []),
-  );
+  const workers = zapper.workers.flatMap(worker => status(worker.chatId) ?? []);
+  // Expanded lists threads as their own rows and keeps the old rollup.
+  const ownerRequest = workerSidebarMode() === "expanded"
+    ? workers.includes("awaitingInput")
+    : zapper.workers.some(worker => indicatorIsLive(worker.chatId, at) && awaitsOwnerPermission(state.sessions[worker.chatId]));
+  return moodFor(zapper, deviceOnline(zapper.config.homeDeviceId, at), status(zapper.coordinatorChatId), workers, ownerRequest);
 }
 
 /** A Zapper's picture: its own image when it has a readable one, otherwise its mascot showing `mood`. */

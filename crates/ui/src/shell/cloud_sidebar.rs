@@ -133,6 +133,14 @@ impl Shell {
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
         let mut workspaces = state.cloud_sidebar_workspaces();
+        // Snoozed and settled cloud workspaces leave the sidebar; they keep
+        // running and stay reachable from search and links.
+        let now = Utc::now();
+        workspaces.retain(|row| {
+            row["workspaceId"].as_str().is_none_or(|id| {
+                !zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
+            })
+        });
         // New chats still being created show at once, like a local chat
         // does, until the account's list has them.
         let now = Utc::now().timestamp_millis();

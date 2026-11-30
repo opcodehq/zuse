@@ -383,6 +383,8 @@ mod tests {
             view.state.update(cx, |state, cx| {
                 let now = chrono::Utc::now();
                 state.apply_sessions(vec![zuse_protocol::Session {
+                    last_completed_turn_automatic: false,
+                    last_completed_turn_at: None,
                     last_completed_turn: None,
                     chat_id: chat,
                     device_id: "computer".into(),

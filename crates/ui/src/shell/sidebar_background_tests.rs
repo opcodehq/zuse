@@ -88,6 +88,8 @@ fn redraw(cx: &mut VisualTestContext) {
 fn session(chat_id: &str, status: SessionStatus, background: bool) -> zuse_protocol::Session {
     let now = Utc::now();
     zuse_protocol::Session {
+        last_completed_turn_automatic: false,
+        last_completed_turn_at: None,
         last_completed_turn: None,
         chat_id: chat_id.into(),
         device_id: "local".into(),

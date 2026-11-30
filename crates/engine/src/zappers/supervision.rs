@@ -29,6 +29,10 @@ impl ZapperSupervisor {
             loop {
                 tokio::select! { _ = tick.tick() => {}, value = changed.changed() => { if value.is_err() { break; } }, value = statuses.changed() => { if value.is_err() { break; } } }
                 let bindings=match zappers.sync_worker_bindings().await {Ok(bindings)=>bindings,Err(error)=>{tracing::warn!(%error,"worker binding reconciliation failed");continue;}};
+                match zappers.attention_bindings() {
+                    Ok(links) => workspace.sync_zapper_bindings(&links),
+                    Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
+                }
                 if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &bindings) {
                     tracing::warn!(%error, "Zapper supervision needs reconciliation");
                 }

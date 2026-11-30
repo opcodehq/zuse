@@ -163,6 +163,8 @@ interface Toast {
   id: number;
   message: string;
   tone: "default" | "danger";
+  /** One follow-up (Undo). Running it dismisses the toast. */
+  action?: { label: string; run: () => void };
 }
 const [toasts, setToasts] = createSignal<Toast[]>([]);
 let toastId = 0;
@@ -201,11 +203,11 @@ if (typeof window !== "undefined") {
   document.addEventListener("visibilitychange", runCountdowns);
 }
 
-export function toast(message: string, tone: Toast["tone"] = "default") {
+export function toast(message: string, tone: Toast["tone"] = "default", action?: Toast["action"]) {
   const id = ++toastId;
   for (const old of toasts().slice(0, -3)) dismissToast(old.id);
-  setToasts((list) => [...list.slice(-3), { id, message, tone }]);
-  countdowns.set(id, { left: tone === "danger" ? 8000 : 4000, started: Date.now() });
+  setToasts((list) => [...list.slice(-3), { id, message, tone, action }]);
+  countdowns.set(id, { left: action ? 10000 : tone === "danger" ? 8000 : 4000, started: Date.now() });
   runCountdowns();
 }
 
@@ -230,6 +232,9 @@ export function ToastRegion() {
           <div class="toast" data-tone={t.tone} role={t.tone === "danger" ? "alert" : "status"}>
             <Icon name={t.tone === "danger" ? "danger-triangle" : "info-circle"} size={14} />
             <span style={{ flex: 1 }}>{t.message}</span>
+            <Show when={t.action}>
+              {(action) => <button type="button" class="toast-action" onClick={() => { dismissToast(t.id); action().run(); }}>{action().label}</button>}
+            </Show>
             <button type="button" class="toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={() => dismissToast(t.id)}>
               <Icon name="close" size={12} />
             </button>

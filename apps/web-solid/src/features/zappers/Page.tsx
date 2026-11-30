@@ -33,7 +33,7 @@ import {
 } from "./state";
 import { CommandAlert } from "./Alert";
 import "./zappers.css";
-const Agents=lazy(()=>import("@/features/workspace/Agents").then(module=>({default:module.Agents})));
+const Agents=lazy(()=>import("@/features/workspace/AgentsPanel").then(module=>({default:module.Agents})));
 const Changes=lazy(()=>import("@/features/workspace/Changes").then(module=>({default:module.Changes})));
 const PullRequest=lazy(()=>import("@/features/workspace/PullRequest").then(module=>({default:module.PullRequest})));
 

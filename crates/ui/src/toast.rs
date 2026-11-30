@@ -246,6 +246,28 @@ pub fn error_with_action(
     );
 }
 
+/// A confirmation with one follow-up action (Undo). The key must identify
+/// the action target; matching messages and keys are merged.
+pub fn with_action(
+    cx: &mut App,
+    kind: ToastKind,
+    message: impl Into<SharedString>,
+    key: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    push_with_action(
+        cx,
+        kind,
+        message.into(),
+        Some(ToastAction {
+            key: key.into(),
+            label: label.into(),
+            run: Rc::new(run),
+        }),
+    );
+}
+
 /// Close live toasts whose action key is `key`, for when the failure they
 /// report has since resolved itself (a retried update that succeeded).
 pub fn dismiss_by_key(cx: &mut App, key: &str) {

@@ -29,6 +29,14 @@ impl Zappers {
         Ok(())
     }
 
+    /// Trusted provenance: the engine itself queued this coordinator turn
+    /// (an activity wake recorded under its message id), as opposed to the
+    /// owner typing. Never inferred from prompt wording.
+    pub(crate) fn engine_queued_turn(&self, chat: &str, message_id: &str) -> bool {
+        self.coordinator(chat).ok().flatten().is_some()
+            && self.turn_summary_for(message_id).ok().flatten().is_some()
+    }
+
     fn turn_summary_for(&self, message_id: &str) -> Result<Option<String>> {
         Ok(self
             .inner
@@ -259,6 +267,11 @@ mod tests {
         store
             .record_turn_summary("wake-1", "2 thread reports")
             .unwrap();
+        // Provenance is the engine's own record, never the prompt's wording:
+        // an owner message that happens to look like an update still alerts.
+        assert!(store.engine_queued_turn(&chat, "wake-1"));
+        assert!(!store.engine_queued_turn(&chat, "m1"));
+        assert!(!store.engine_queued_turn("some-other-chat", "wake-1"));
         assert_eq!(
             store
                 .turn_source(&chat, &notice, Some("wake-1"))

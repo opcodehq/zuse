@@ -63,6 +63,13 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub attention: Vec<crate::attention::AttentionEntry>,
+    #[serde(default)]
+    pub worker_sidebar_mode: crate::attention::WorkerSidebarMode,
+    /// Trusted conversation→Zapper links (see [`crate::attention::ZapperBinding`]).
+    #[serde(default)]
+    pub zapper_bindings: Vec<crate::attention::ZapperBinding>,
 }
 
 impl SidebarPreferencesState {
@@ -358,6 +365,15 @@ impl AwaitingInputKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    /// Engine-recorded provenance; automatic coordinator completions do not alert.
+    #[serde(default)]
+    pub last_completed_turn_automatic: bool,
+    /// When `last_completed_turn` completed (host clock), advanced with it.
+    /// Clients compare it with their attention barriers so a completion that
+    /// happened while quiet never cues, however late its frame arrives;
+    /// `updated_at` can't serve, heartbeats refresh it.
+    #[serde(default)]
+    pub last_completed_turn_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Last successfully completed assistant turn. Retained while the next turn
     /// runs so coalesced status watches do not lose normal queue completions.
     /// Interrupts, failures and liveness expiry never advance this marker.

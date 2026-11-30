@@ -1,7 +1,9 @@
 // Confirmations and name prompts opened from sidebar menus.
 import { state } from "@/core/store";
 import { Button, Dialog, TextField } from "@/ui/primitives";
-import { createSignal, Match, Switch } from "solid-js";
+import { createSignal, Match, Show, Switch } from "solid-js";
+import { snoozeError, tomorrowMorning } from "@/core/attention-model";
+import { closeSnoozeDialog, snoozeDialog, submitSnoozeDialog } from "./attention";
 import { deleteChat, removeProject, renameProject } from "./actions";
 import { deviceName, spaceName } from "./model";
 import { dialog, setDialog, type SidebarDialog, titleOf } from "./overlay";
@@ -69,6 +71,8 @@ function Confirm(props: { title: string; body: string; action: string; onConfirm
 
 export function Dialogs() {
   return (
+    <>
+    <SnoozeDialog />
     <Switch>
       <Match when={opened("deleteChat")}>
         {(d) => {
@@ -128,5 +132,48 @@ export function Dialogs() {
         }}
       </Match>
     </Switch>
+    </>
+  );
+}
+
+/** Local `YYYY-MM-DDTHH:mm` for a datetime-local input. */
+function localInput(date: Date) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Custom "Snooze until…": a local date and time, stored as a UTC deadline. */
+function SnoozeDialog() {
+  return <Show when={snoozeDialog() !== null}><SnoozeForm /></Show>;
+}
+
+function SnoozeForm() {
+  const [value, setValue] = createSignal(localInput(new Date(tomorrowMorning())));
+  const until = () => new Date(value()).getTime();
+  const error = () => (value() ? snoozeError(until(), Date.now()) : "Choose a date and time.");
+  const submit = (event: Event) => {
+    event.preventDefault();
+    if (error()) return;
+    // A dialog opened before a reconnect or account switch never writes.
+    submitSnoozeDialog(until());
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && closeSnoozeDialog()}
+      title="Snooze until"
+      description="It leaves the sidebar and stays quiet until then. Work keeps running."
+      footer={
+        <>
+          <Button variant="ghost" onClick={closeSnoozeDialog}>Cancel</Button>
+          <Button variant="primary" type="submit" form="sb-snooze-form" disabled={!!error()}>Snooze</Button>
+        </>
+      }
+    >
+      <form id="sb-snooze-form" class="sb-dialog-field" onSubmit={submit}>
+        <TextField type="datetime-local" aria-label="Snooze until" value={value()} min={localInput(new Date())} onInput={(e) => setValue(e.currentTarget.value)} autofocus />
+        <Show when={value() && error()}>{(message) => <p class="sb-dialog-error" role="alert">{message()}</p>}</Show>
+      </form>
+    </Dialog>
   );
 }

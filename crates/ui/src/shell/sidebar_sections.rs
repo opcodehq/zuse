@@ -1110,6 +1110,7 @@ mod tests {
                         synced: true,
                         initialized: true,
                         pinned_session_ids: vec!["regular".into()],
+                        ..Default::default()
                     }),
                     cx,
                 );
@@ -1126,6 +1127,7 @@ mod tests {
                         synced: true,
                         initialized: true,
                         pinned_session_ids: vec![],
+                        ..Default::default()
                     }),
                     cx,
                 );
@@ -1144,6 +1146,7 @@ mod tests {
                         synced: true,
                         initialized: true,
                         pinned_session_ids: vec!["regular".into()],
+                        ..Default::default()
                     }),
                     cx,
                 );
@@ -1214,6 +1217,7 @@ mod tests {
                         initialized: true,
                         pinned_session_ids: vec![],
                         sections: sections.clone(),
+                        ..Default::default()
                     }),
                     cx,
                 );

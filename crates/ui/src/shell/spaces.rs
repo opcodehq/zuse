@@ -290,6 +290,7 @@ mod pinned_session_tests {
             synced: true,
             initialized: true,
             pinned_session_ids: ids(pins),
+            ..Default::default()
         }
     }
 
@@ -6576,6 +6577,11 @@ impl Shell {
             };
             if let Some(id) = key.strip_prefix("section:") {
                 if let Some(section) = custom_sections.iter().find(|section| section.id == id) {
+                    // A section emptied only by snoozed/settled members hides
+                    // its heading; membership and order stay for their return.
+                    if rendered_rows.is_empty() && self.section_hidden_by_attention(section, cx) {
+                        continue;
+                    }
                     rendered.push(self.render_custom_sidebar_section(
                         section.clone(),
                         rendered_rows,

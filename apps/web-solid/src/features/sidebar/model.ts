@@ -8,6 +8,9 @@ import { isCollapsed, option, organization } from "./prefs";
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
 import { isZapperChat } from "@/core/zappers";
+import { matchesFilter, takeSearchFilter } from "@/core/attention-model";
+import { chatAttentionState, chatSidebarRow } from "./attention";
+import { threadRoot } from "@/core/attention-model";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
 
@@ -197,6 +200,21 @@ export interface LayoutInput {
   dragging: boolean;
 }
 
+/**
+ * Search and its `is:` recovery filters see every thread, including quiet and captain-only ones that
+ * sidebar routes omit (Zapper captains and workers too): one row per thread root, side chats and
+ * voice orchestrators aside.
+ */
+export function searchCandidates(chats: Record<string, Chat> = state.chats): Chat[] {
+  const roots = new Map<string, Chat>();
+  for (const chat of Object.values(chats)) {
+    if (chat.parentChatId || chat.id.startsWith("voice-orchestrator-")) continue;
+    const root = chats[threadRoot(chat.id, chats) ?? chat.id];
+    if (root && !root.parentChatId && !roots.has(root.id)) roots.set(root.id, root);
+  }
+  return [...roots.values()];
+}
+
 export function layout(input: LayoutInput): Layout {
   const at = input.at;
   const org = organization();
@@ -211,7 +229,8 @@ export function layout(input: LayoutInput): Layout {
     const root = chat.threadId ?? chat.id;
     status.set(root, louder(status.get(root), indicatorFor(chat, at)));
   }
-  const roots = live.filter((chat) => !chat.threadId);
+  // Snoozed and settled threads leave every sidebar route; pins and sections keep their placement.
+  const roots = live.filter((chat) => !chat.threadId && chatSidebarRow(chat.id, at));
   let working = 0;
   for (const chat of roots) if (status.get(chat.id) === "working") working++;
 
@@ -231,10 +250,12 @@ export function layout(input: LayoutInput): Layout {
 
   const query = input.query.trim();
   if (query) {
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-    const scored = topLevel
-      .filter((chat) => !chat.threadId)
-      .map((chat) => ({ chat, score: scoreChat(chat, terms) }))
+    // Search covers quiet threads too; `is:settled`, `is:snoozed`, `is:quiet`, `is:active` and
+    // `is:archived` narrow it.
+    const { filter: kind, terms } = takeSearchFilter(query.toLowerCase().split(/\s+/).filter(Boolean));
+    const scored = searchCandidates()
+      .filter((chat) => !kind || matchesFilter(kind, chatAttentionState(chat.id, at), isArchived(chat)))
+      .map((chat) => ({ chat, score: terms.length ? scoreChat(chat, terms) : 1 }))
       .filter((entry): entry is { chat: Chat; score: number } => entry.score !== null)
       .sort((a, b) => b.score - a.score || activityAt(b.chat) - activityAt(a.chat))
       .slice(0, 100);
@@ -264,6 +285,8 @@ export function layout(input: LayoutInput): Layout {
 
   for (const section of custom) {
     const members = section.sessionIds.filter((id) => byId.has(id) && !pinned.has(id));
+    // Emptied only by snoozed/settled members: hide the heading, keep membership and order.
+    if (!members.length && !input.dragging && section.sessionIds.some((id) => state.chats[id] && !chatSidebarRow(id, at))) continue;
     items.push({ kind: "section", key: `s:${section.id}`, top: SECTION_GAP, size: SECTION_GAP + HEADER, section, count: members.length });
     if (section.collapsed) continue;
     const zone: Zone = { kind: "section", id: section.id };

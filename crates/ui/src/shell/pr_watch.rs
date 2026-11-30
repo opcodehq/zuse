@@ -81,8 +81,17 @@ impl Shell {
         let Some(watch) = self.pr_watch_devices.get_mut(device) else {
             return;
         };
+        // Consumed either way, so a quiet thread's failures never replay
+        // when it returns.
         let failures = watch.notifications.consume(statuses);
         for status in failures {
+            if !self
+                .state
+                .read(cx)
+                .attention_alerts(&status.chat_id, Utc::now())
+            {
+                continue;
+            }
             let sound = crate::sound::Sound::Attention;
             if self.settings.session_sound_enabled(sound)
                 && self

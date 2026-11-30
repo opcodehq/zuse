@@ -489,6 +489,11 @@ impl WorkspaceDoc {
         row.insert("chatId", session.chat_id.as_str())?;
         row.insert("deviceId", session.device_id.as_str())?;
         row.insert("status", status_str(session.status))?;
+        row.insert(
+            "lastCompletedTurnAutomatic",
+            session.last_completed_turn_automatic,
+        )?;
+        set_opt_ms(&row, "lastCompletedTurnAt", session.last_completed_turn_at)?;
         set_opt_str(
             &row,
             "lastCompletedTurn",
@@ -803,6 +808,10 @@ impl From<RawChat> for Chat {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawSession {
     #[serde(default)]
+    last_completed_turn_automatic: bool,
+    #[serde(default)]
+    last_completed_turn_at: Option<i64>,
+    #[serde(default)]
     last_completed_turn: Option<String>,
     chat_id: String,
     device_id: String,
@@ -826,6 +835,8 @@ pub(crate) struct RawSession {
 impl From<RawSession> for Session {
     fn from(raw: RawSession) -> Self {
         Session {
+            last_completed_turn_automatic: raw.last_completed_turn_automatic,
+            last_completed_turn_at: raw.last_completed_turn_at.map(dt),
             last_completed_turn: raw.last_completed_turn,
             chat_id: raw.chat_id,
             device_id: raw.device_id,
@@ -943,6 +954,8 @@ mod tests {
 
     fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
         Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: device_id.into(),

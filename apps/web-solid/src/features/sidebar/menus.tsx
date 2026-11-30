@@ -1,6 +1,10 @@
 // Menu contents for rows, project headings, sections and view options. Kobalte's menu parts are
 // shared by dropdown and context menus, so one renderer serves both.
 import { state } from "@/core/store";
+import { isQuiet, type AttentionTarget } from "@/core/attention-model";
+import {
+  attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, setWorkerSidebarMode, tomorrowMorning, workerSidebarMode,
+} from "./attention";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -11,7 +15,7 @@ import { projectKey } from "./model";
 import { isArchived, setDialog, setRenaming } from "./overlay";
 import { changeSection, pinnedIds, sections, setPinned } from "./pins";
 import { option, organization, setOption, setOrganization } from "./prefs";
-import { copyText } from "./util";
+import { copyText, now } from "./util";
 
 export type Entry =
   | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; keepOpen?: boolean; onSelect: () => void }
@@ -120,6 +124,28 @@ export function EntriesMenu(props: {
   );
 }
 
+// ---- attention (crates/ui shell/attention.rs render_attention_menu_rows) ----
+
+/** Reopen (when quiet), Snooze presets and Settle for a thread, captain or cloud workspace. */
+export function attentionEntries(target: AttentionTarget): Entry[] {
+  if (!attentionSupported()) return [];
+  const quiet = isQuiet(policyFor(target), now());
+  return [
+    ...(quiet ? [{ kind: "item", label: "Reopen", icon: "arrow-up-right", onSelect: () => void changeAttention(target, { mode: "active" }) } as Entry] : []),
+    {
+      kind: "sub",
+      label: "Snooze",
+      icon: "clock-circle",
+      entries: () => [
+        { kind: "item", label: "1 hour", onSelect: () => void changeAttention(target, { mode: "snoozed", until: new Date(Date.now() + 3_600_000).toISOString() }) },
+        { kind: "item", label: "Tomorrow at 9 AM", onSelect: () => void changeAttention(target, { mode: "snoozed", until: tomorrowMorning() }) },
+        { kind: "item", label: "Custom date and time…", onSelect: () => openSnoozeDialog(target) },
+      ],
+    },
+    { kind: "item", label: "Settle", icon: "check-circle", onSelect: () => void changeAttention(target, { mode: "settled" }) },
+  ];
+}
+
 // ---- chat rows (crates/ui shell.rs render_overlays, chat menu) ----
 
 export function chatEntries(chatId: string): Entry[] {
@@ -130,6 +156,10 @@ export function chatEntries(chatId: string): Entry[] {
   const all = sections();
   const current = all.find((s) => s.sessionIds.includes(chatId));
   const entries: Entry[] = [{ kind: "item", label: "Rename", icon: "pen", onSelect: () => setRenaming(chatId) }];
+  if (!archived) {
+    const target = chatTarget(chatId);
+    if (target) entries.push(...attentionEntries(target));
+  }
   if (!archived) {
     entries.push({ kind: "item", label: pinned ? "Unpin" : "Pin", icon: "pin", onSelect: () => setPinned(chatId, !pinned) });
     entries.push({
@@ -255,6 +285,15 @@ export function viewEntries(): Entry[] {
       onSelect: () => (organization() === "devices" ? setOption("byDevice", false) : setOrganization("devices")),
     },
     { kind: "item", label: "Compact", icon: "fold-vertical", get checked() { return option("compact"); }, keepOpen: true, onSelect: () => setOption("compact", !option("compact")) },
+    // Personal and synced: captain-only keeps Zapper threads in each captain's Threads tab.
+    ...(attentionSupported()
+      ? [{
+        kind: "item", label: "Zapper threads in sidebar", icon: "list",
+        get checked() { return workerSidebarMode() === "expanded"; },
+        keepOpen: true,
+        onSelect: () => void setWorkerSidebarMode(workerSidebarMode() === "expanded" ? "captainOnly" : "expanded"),
+      } as Entry]
+      : []),
     { kind: "separator" },
     { kind: "item", label: "Create section", icon: "plus", onSelect: () => setDialog({ kind: "section", sectionId: null }) },
   ];

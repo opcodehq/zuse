@@ -16,8 +16,10 @@ describe("Zapper mood", () => {
     assert.equal(moodFor(active, true, "completed", []), "done");
     assert.equal(moodFor(active, true, "completed", ["working"]), "delegating");
     assert.equal(moodFor(active, true, "errored", ["working"]), "blocked");
-    assert.equal(moodFor(active, true, "working", ["awaitingInput"]), "needsYou");
-    assert.equal(moodFor(active, true, "errored", ["awaitingInput"]), "needsYou");
+    // A thread's ordinary question goes to the captain, not to you.
+    assert.equal(moodFor(active, true, "working", ["awaitingInput"]), "working");
+    assert.equal(moodFor(active, true, "working", ["awaitingInput"], true), "needsYou");
+    assert.equal(moodFor(active, true, "errored", ["awaitingInput"], true), "needsYou");
     const asking = zapper({ decisions: [{ id: "q", workerChatId: null, question: "Ship it?", answer: null }] as Zapper["decisions"] });
     assert.equal(moodFor(asking, true, "idle", []), "needsYou");
   });

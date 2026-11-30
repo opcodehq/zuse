@@ -15,7 +15,7 @@ const Browser = lazy(() => import("./Browser").then((m) => ({ default: m.Browser
 const Files = lazy(() => import("./files/Files").then((m) => ({ default: m.Files })));
 const Terminal = lazy(() => import("./Terminal").then((m) => ({ default: m.Terminal })));
 
-const Agents = lazy(() => import("./Agents").then(m => ({ default: m.Agents })));
+const Agents = lazy(() => import("./AgentsPanel").then(m => ({ default: m.Agents })));
 
 type Surface = Exclude<Panel, null>;
 

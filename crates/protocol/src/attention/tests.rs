@@ -1,0 +1,659 @@
+use super::*;
+use serde_json::json;
+
+fn ts(secs: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(secs, 0).unwrap()
+}
+
+pub(crate) fn chat(id: &str, thread: Option<&str>, parent: Option<&str>) -> Chat {
+    serde_json::from_value(json!({
+        "id": id, "deviceId": "d", "title": null, "archived": false, "cwd": null,
+        "branch": null, "config": null, "lastMessagePreview": null,
+        "lastMessageAt": null, "createdAt": "2026-01-01T00:00:00Z",
+        "threadId": thread, "parentChatId": parent,
+    }))
+    .expect("chat fixture")
+}
+
+pub(crate) fn zapper(id: &str, coordinator: &str, previous: &[&str], workers: &[&str]) -> Zapper {
+    serde_json::from_value(json!({
+        "id": id, "revision": 1,
+        "config": {
+            "name": "Captain", "purpose": "", "homeDeviceId": "home", "repositories": [],
+            "coordinatorModel": {"harness": "mock", "model": null},
+            "workerDeviceId": "home", "maxConcurrentWorkers": 1, "maxFollowups": 1,
+        },
+        "status": "active", "coordinatorChatId": coordinator,
+        "previousCoordinatorChats": previous,
+        "workers": workers.iter().map(|w| json!({
+            "chatId": w, "deviceId": "home", "spaceId": "s", "objective": "o", "followups": 0,
+        })).collect::<Vec<_>>(),
+        "decisions": [], "issues": [], "folders": [],
+    }))
+    .expect("zapper fixture")
+}
+
+fn entry(target: AttentionTarget, policy: AttentionPolicy) -> AttentionEntry {
+    AttentionEntry { target, policy }
+}
+
+fn settled(id: &str) -> AttentionPolicy {
+    AttentionPolicy::Settled {
+        change_id: id.into(),
+    }
+}
+
+#[test]
+fn expiry_is_derived_from_time_and_never_rewrites_policy() {
+    let now = ts(1_000);
+    let snoozed = AttentionPolicy::Snoozed {
+        change_id: "c".into(),
+        until: now,
+    };
+    assert_eq!(
+        snoozed.state(now - chrono::Duration::seconds(1)),
+        AttentionState::Snoozed { until: now }
+    );
+    assert_eq!(snoozed.state(now), AttentionState::Active);
+    assert!(settled("s").quiet(ts(i32::MAX as i64)));
+    assert!(validate_policy(&snoozed, now).is_err());
+    assert!(validate_policy(&snoozed, now - chrono::Duration::hours(1)).is_ok());
+    // No arbitrary maximum: a deadline years away is a valid snooze.
+    let far = AttentionPolicy::Snoozed {
+        change_id: "c".into(),
+        until: now + chrono::Duration::days(5 * 366),
+    };
+    assert!(validate_policy(&far, now).is_ok());
+    assert!(far.quiet(now + chrono::Duration::days(4 * 366)));
+    assert!(validate_policy(&settled("bad id!"), now).is_err());
+}
+
+#[test]
+fn wire_is_one_strict_atomic_value() {
+    let policy = AttentionPolicy::Snoozed {
+        change_id: "c1".into(),
+        until: ts(5_000),
+    };
+    let wire = serde_json::to_value(&policy).unwrap();
+    assert_eq!(
+        wire,
+        json!({"mode":"snoozed","changeId":"c1","until":"1970-01-01T01:23:20Z"})
+    );
+    assert_eq!(
+        serde_json::from_value::<AttentionPolicy>(wire).unwrap(),
+        policy
+    );
+    for bad in [
+        json!({"mode":"active","changeId":"c","until":"2027-01-01T00:00:00Z"}),
+        json!({"mode":"settled","changeId":"c","until":"2027-01-01T00:00:00Z"}),
+        json!({"mode":"snoozed","changeId":"c"}),
+        json!({"mode":"settled"}),
+        json!({"mode":"paused","changeId":"c"}),
+    ] {
+        assert!(
+            serde_json::from_value::<AttentionPolicy>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+    let target = json!({"kind":"thread","threadId":"t"});
+    assert!(
+        serde_json::from_value::<AttentionTarget>(json!({"kind":"thread","threadId":"t","x":1}))
+            .is_err()
+    );
+    // The precondition must be stated, even when it is null.
+    let change = json!({"target": target, "policy": {"mode":"settled","changeId":"c"}});
+    assert!(serde_json::from_value::<AttentionChange>(change.clone()).is_err());
+    let mut with_null = change.clone();
+    with_null["expectedChangeId"] = json!(null);
+    assert_eq!(
+        serde_json::from_value::<AttentionChange>(with_null)
+            .unwrap()
+            .expected_change_id,
+        None
+    );
+    let mut extra = change;
+    extra["expectedChangeId"] = json!("a");
+    extra["force"] = json!(true);
+    assert!(serde_json::from_value::<AttentionChange>(extra).is_err());
+}
+
+#[test]
+fn registry_ids_round_trip_and_reject_noncanonical_forms() {
+    let target = AttentionTarget::Zapper {
+        home_device_id: "home".into(),
+        zapper_id: "z1".into(),
+    };
+    let id = target.registry_id();
+    assert_eq!(AttentionTarget::from_registry_id(&id), Some(target));
+    assert_eq!(
+        AttentionTarget::from_registry_id(r#"attention:{"threadId":"t","kind":"thread"}"#),
+        None
+    );
+    assert_eq!(
+        AttentionTarget::from_registry_id(r#"attention:{"kind":"thread","threadId":""}"#),
+        None
+    );
+    assert_eq!(AttentionTarget::from_registry_id("sidebarPins"), None);
+}
+
+#[test]
+fn tabs_resolve_to_the_root_and_cycles_are_bounded() {
+    let chats = vec![
+        chat("root", None, None),
+        chat("self", Some("self"), None),
+        chat("tab", Some("root"), None),
+        chat("worker", None, Some("tab")),
+        chat("a", Some("b"), None),
+        chat("b", Some("a"), None),
+    ];
+    assert_eq!(thread_root("tab", &chats), Some("root"));
+    assert_eq!(thread_root("self", &chats), Some("self"));
+    // Parent ancestry is a different relation from tabs.
+    assert_eq!(thread_root("worker", &chats), Some("worker"));
+    assert_eq!(thread_root("a", &chats), None);
+    assert_eq!(thread_root("missing", &chats), None);
+    let entries = [entry(AttentionTarget::thread("root"), settled("s"))];
+    let view = AttentionView {
+        chats: &chats,
+        zappers: &[],
+        entries: &entries,
+        bindings: &[],
+        worker_mode: WorkerSidebarMode::Expanded,
+    };
+    assert!(view.quiet("tab", ts(0)));
+    assert!(
+        view.quiet("worker", ts(0)),
+        "children inherit the parent's quiet state"
+    );
+    assert!(!view.quiet("a", ts(0)), "a broken graph terminates");
+    assert_eq!(view.target("tab"), Some(AttentionTarget::thread("root")));
+    assert_eq!(view.target("a"), None);
+}
+
+#[test]
+fn captain_target_is_stable_across_fresh_conversations_and_covers_members() {
+    let chats = vec![
+        chat("zapper-z-2", None, None),
+        chat("zapper-z-1", None, None),
+        chat("captain-tab", Some("zapper-z-1"), None),
+        chat("zapper-worker-a", None, None),
+        chat("worker-tab", Some("zapper-worker-a"), None),
+        chat("plain", None, None),
+    ];
+    let zappers = [zapper(
+        "z",
+        "zapper-z-2",
+        &["zapper-z-1"],
+        &["zapper-worker-a"],
+    )];
+    let captain = AttentionTarget::Zapper {
+        home_device_id: "home".into(),
+        zapper_id: "z".into(),
+    };
+    let entries = [entry(captain.clone(), settled("s"))];
+    let view = AttentionView {
+        chats: &chats,
+        zappers: &zappers,
+        entries: &entries,
+        bindings: &[],
+        worker_mode: WorkerSidebarMode::Expanded,
+    };
+    for id in ["zapper-z-2", "zapper-z-1", "captain-tab"] {
+        assert_eq!(view.target(id), Some(captain.clone()), "{id}");
+    }
+    assert_eq!(
+        view.target("worker-tab"),
+        Some(AttentionTarget::thread("zapper-worker-a"))
+    );
+    for id in ["zapper-z-2", "captain-tab", "zapper-worker-a", "worker-tab"] {
+        assert_eq!(view.quiet_source(id, ts(0)), Some(captain.clone()), "{id}");
+    }
+    assert!(!view.quiet("plain", ts(0)));
+    // A per-worker choice in Expanded stays distinct from its captain.
+    let entries = [entry(
+        AttentionTarget::thread("zapper-worker-a"),
+        settled("w"),
+    )];
+    let view = AttentionView {
+        entries: &entries,
+        ..view
+    };
+    assert!(view.quiet("worker-tab", ts(0)));
+    assert!(!view.quiet("zapper-z-2", ts(0)));
+}
+
+#[test]
+fn captain_only_hides_workers_and_alerts_match_existing_child_silence() {
+    let chats = vec![
+        chat("zapper-z-1", None, None),
+        chat("zapper-worker-a", None, None),
+        chat("plain", None, None),
+        chat("side", None, Some("plain")),
+        chat(
+            &format!("{}x", crate::voice::ORCHESTRATOR_CHAT_PREFIX),
+            None,
+            None,
+        ),
+    ];
+    let zappers = [zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])];
+    let captain_only = AttentionView {
+        chats: &chats,
+        zappers: &zappers,
+        entries: &[],
+        bindings: &[],
+        worker_mode: WorkerSidebarMode::CaptainOnly,
+    };
+    let expanded = AttentionView {
+        worker_mode: WorkerSidebarMode::Expanded,
+        ..captain_only
+    };
+    let now = ts(0);
+    assert!(!captain_only.sidebar_row("zapper-worker-a", now));
+    assert!(!captain_only.alerts("zapper-worker-a", now));
+    assert!(expanded.sidebar_row("zapper-worker-a", now));
+    assert!(expanded.alerts("zapper-worker-a", now));
+    for view in [captain_only, expanded] {
+        assert!(view.alerts("zapper-z-1", now));
+        assert!(view.alerts("plain", now));
+        assert!(
+            !view.alerts("side", now),
+            "children never alert in either mode"
+        );
+        assert!(
+            !view.alerts(&chats[4].id, now),
+            "voice orchestrators never alert"
+        );
+        assert!(!view.alerts("missing", now));
+    }
+}
+
+#[test]
+fn next_deadline_ignores_settled_and_expired_entries() {
+    let now = ts(100);
+    let entries = [
+        entry(AttentionTarget::thread("a"), settled("s")),
+        entry(
+            AttentionTarget::thread("b"),
+            AttentionPolicy::Snoozed {
+                change_id: "b".into(),
+                until: ts(50),
+            },
+        ),
+        entry(
+            AttentionTarget::thread("c"),
+            AttentionPolicy::Snoozed {
+                change_id: "c".into(),
+                until: ts(500),
+            },
+        ),
+        entry(
+            AttentionTarget::CloudWorkspace {
+                workspace_id: "w".into(),
+            },
+            AttentionPolicy::Snoozed {
+                change_id: "w".into(),
+                until: ts(300),
+            },
+        ),
+    ];
+    assert_eq!(next_deadline(&entries, now), Some(ts(300)));
+    assert!(cloud_workspace_quiet(&entries, "w", now));
+    assert!(!cloud_workspace_quiet(&entries, "w", ts(300)));
+    assert!(!cloud_workspace_quiet(&entries, "other", now));
+}
+
+#[test]
+fn stored_captain_target_matches_only_its_own_coordinator_ids() {
+    let target = AttentionTarget::Zapper {
+        home_device_id: "d".into(),
+        zapper_id: "z-1".into(),
+    };
+    let entries = [entry(target.clone(), settled("s"))];
+    assert_eq!(
+        stored_captain_target(&chat("zapper-z-1-3", None, None), &entries),
+        Some(&target)
+    );
+    for id in [
+        "zapper-z-1",
+        "zapper-z-1-3x",
+        "zapper-z-13",
+        "zapper-worker-z-1-3",
+        "plain",
+    ] {
+        assert_eq!(
+            stored_captain_target(&chat(id, None, None), &entries),
+            None,
+            "{id}"
+        );
+    }
+    let mut elsewhere = chat("zapper-z-1-3", None, None);
+    elsewhere.device_id = "other".into();
+    assert_eq!(stored_captain_target(&elsewhere, &entries), None);
+}
+
+#[test]
+fn archived_conversations_never_alert_in_either_mode() {
+    let mut archived = chat("old", None, None);
+    archived.archived = true;
+    let mut archived_root = chat("archived-root", None, None);
+    archived_root.archived = true;
+    let chats = vec![
+        archived,
+        archived_root,
+        chat("archived-tab", Some("archived-root"), None),
+        chat("live", None, None),
+    ];
+    for worker_mode in [WorkerSidebarMode::CaptainOnly, WorkerSidebarMode::Expanded] {
+        let view = AttentionView {
+            chats: &chats,
+            zappers: &[],
+            entries: &[],
+            bindings: &[],
+            worker_mode,
+        };
+        assert!(!view.alerts("old", ts(0)));
+        assert!(!view.alerts("archived-tab", ts(0)));
+        assert!(view.alerts("live", ts(0)));
+    }
+}
+
+/// The captain's home is offline (no catalog): its coordinator conversation
+/// and remote workers still resolve to the stored/bound captain, stay quiet
+/// and silent, and are never repurposed as thread targets.
+#[test]
+fn remote_captain_and_workers_resolve_without_the_home_catalog() {
+    let captain = AttentionTarget::Zapper {
+        home_device_id: "d".into(),
+        zapper_id: "z".into(),
+    };
+    let chats = vec![
+        chat("zapper-z-4", None, None),
+        chat("zot-z-1", None, None),
+        chat("zapper-worker-c1", None, None),
+        chat("adopted", None, None),
+        chat("adopted-tab", Some("adopted"), None),
+        chat("zapper-q-1", None, None),
+    ];
+    let entries = [entry(captain.clone(), settled("s"))];
+    let view = AttentionView {
+        chats: &chats,
+        zappers: &[],
+        entries: &entries,
+        bindings: &[],
+        worker_mode: WorkerSidebarMode::Expanded,
+    };
+    // Coordinator conversations (current and legacy ids) match the stored
+    // policy by id and home device.
+    for id in ["zapper-z-4", "zot-z-1"] {
+        assert_eq!(view.target(id), Some(captain.clone()), "{id}");
+        assert_eq!(view.quiet_source(id, ts(0)), Some(captain.clone()), "{id}");
+        assert!(!view.alerts(id, ts(0)), "{id}");
+        assert!(!view.sidebar_row(id, ts(0)), "{id}");
+        assert_eq!(view.own_state(id, ts(0)), AttentionState::Settled);
+    }
+    // Without a binding a worker is not guessed into the captain.
+    assert!(!view.quiet("adopted", ts(0)));
+    // A coordinator of an unknown captain is never a thread target.
+    assert_eq!(view.target("zapper-q-1"), None);
+
+    let bindings = [
+        ZapperBinding {
+            chat_id: "zapper-worker-c1".into(),
+            home_device_id: "d".into(),
+            zapper_id: "z".into(),
+            role: ZapperRole::Worker,
+        },
+        ZapperBinding {
+            chat_id: "adopted".into(),
+            home_device_id: "d".into(),
+            zapper_id: "z".into(),
+            role: ZapperRole::Worker,
+        },
+        ZapperBinding {
+            chat_id: "zapper-q-1".into(),
+            home_device_id: "d".into(),
+            zapper_id: "q".into(),
+            role: ZapperRole::Captain,
+        },
+    ];
+    let bound = AttentionView {
+        bindings: &bindings,
+        ..view
+    };
+    for id in ["zapper-worker-c1", "adopted", "adopted-tab"] {
+        assert_eq!(bound.quiet_source(id, ts(0)), Some(captain.clone()), "{id}");
+        assert!(!bound.alerts(id, ts(0)), "{id}");
+        assert!(bound.is_worker(id), "{id}");
+    }
+    // An adopted worker's own Snooze/Settle still targets its thread.
+    assert_eq!(
+        bound.target("adopted-tab"),
+        Some(AttentionTarget::thread("adopted"))
+    );
+    assert_eq!(
+        bound.target("zapper-q-1"),
+        Some(AttentionTarget::Zapper {
+            home_device_id: "d".into(),
+            zapper_id: "q".into()
+        })
+    );
+    let captain_only = AttentionView {
+        entries: &[],
+        worker_mode: WorkerSidebarMode::CaptainOnly,
+        ..bound
+    };
+    assert!(!captain_only.sidebar_row("adopted-tab", ts(0)));
+    assert!(!captain_only.alerts("adopted", ts(0)));
+}
+
+#[test]
+fn home_bindings_cover_coordinators_workers_and_issue_threads() {
+    let mut z = zapper("z", "zapper-z-2", &["zapper-z-1"], &["zapper-worker-a"]);
+    z.issues = serde_json::from_value(json!([{
+        "id": "i1", "number": 1,
+        "details": {"title": "t", "description": "", "dueDate": null},
+        "createdAt": 0, "updatedAt": 0,
+        "threads": ["zapper-worker-old", "zapper-worker-a"],
+        "pullRequests": [], "activity": [],
+    }]))
+    .expect("issue fixture");
+    let elsewhere = zapper("y", "zapper-y-1", &[], &[]);
+    let mut elsewhere = elsewhere;
+    elsewhere.config.home_device_id = "other".into();
+    let bindings = home_bindings(&[z, elsewhere], "home");
+    let roles: Vec<_> = bindings
+        .iter()
+        .map(|b| (b.chat_id.as_str(), b.role))
+        .collect();
+    assert!(roles.contains(&("zapper-z-2", ZapperRole::Captain)));
+    assert!(roles.contains(&("zapper-z-1", ZapperRole::Captain)));
+    assert!(roles.contains(&("zapper-worker-a", ZapperRole::Worker)));
+    assert!(roles.contains(&("zapper-worker-old", ZapperRole::Worker)));
+    assert!(!roles.iter().any(|(id, _)| id.starts_with("zapper-y")));
+    assert_eq!(
+        bindings
+            .iter()
+            .filter(|b| b.chat_id == "zapper-worker-a")
+            .count(),
+        1
+    );
+    assert!(
+        bindings
+            .iter()
+            .all(|b| b.zapper_id == "z" && b.home_device_id == "home")
+    );
+}
+
+#[test]
+fn timer_delay_is_clamped_and_never_negative() {
+    let now = ts(1_000);
+    assert_eq!(
+        timer_delay(now - chrono::Duration::hours(1), now),
+        std::time::Duration::ZERO
+    );
+    assert_eq!(
+        timer_delay(now + chrono::Duration::seconds(5), now),
+        std::time::Duration::from_secs(5)
+    );
+    // 30 days and years ahead: one bounded re-arm, no overflow.
+    assert_eq!(
+        timer_delay(now + chrono::Duration::days(30), now),
+        MAX_TIMER_DELAY
+    );
+    assert_eq!(timer_delay(DateTime::<Utc>::MAX_UTC, now), MAX_TIMER_DELAY);
+    assert!(
+        std::time::Instant::now()
+            .checked_add(MAX_TIMER_DELAY)
+            .is_some()
+    );
+}
+
+#[test]
+fn alert_gate_generation_tracks_every_policy_that_can_silence_a_chat() {
+    let chats = vec![
+        chat("zapper-z-1", None, None),
+        chat("zapper-worker-a", None, None),
+        chat("plain", None, None),
+    ];
+    let zappers = [zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])];
+    let captain = AttentionTarget::zapper(&zappers[0]);
+    let view = |entries: &'static [AttentionEntry]| AttentionView {
+        chats: Box::leak(chats.clone().into_boxed_slice()),
+        zappers: Box::leak(zappers.clone().to_vec().into_boxed_slice()),
+        entries,
+        bindings: &[],
+        worker_mode: WorkerSidebarMode::Expanded,
+    };
+    let leak =
+        |e: Vec<AttentionEntry>| -> &'static [AttentionEntry] { Box::leak(e.into_boxed_slice()) };
+    let now = ts(100);
+    let none = view(&[]);
+    let snoozed = view(leak(vec![entry(
+        captain.clone(),
+        AttentionPolicy::Snoozed {
+            change_id: "s".into(),
+            until: ts(200),
+        },
+    )]));
+    let reopened = view(leak(vec![entry(
+        captain.clone(),
+        AttentionPolicy::Active {
+            change_id: "r".into(),
+        },
+    )]));
+    // A worker's gate follows its captain's policy.
+    let quiet = snoozed.alert_gate("zapper-worker-a", now);
+    assert!(!quiet.allowed);
+    let open = reopened.alert_gate("zapper-worker-a", now);
+    assert!(open.allowed && open.generation != none.alert_gate("zapper-worker-a", now).generation);
+    // Expiry changes the generation without any write.
+    let expired = snoozed.alert_gate("zapper-worker-a", ts(300));
+    assert!(expired.allowed && expired.generation != quiet.generation);
+    // Unrelated policies leave other chats' gates alone.
+    assert_eq!(
+        snoozed.alert_gate("plain", now),
+        none.alert_gate("plain", now)
+    );
+}
+
+#[test]
+fn an_old_expired_worker_snooze_never_backdates_the_cutoff_when_its_captain_reopens() {
+    use crate::notifications::{NotificationBaselines, NotificationSound};
+    let chats = vec![
+        chat("zapper-z-1", None, None),
+        chat("zapper-worker-a", None, None),
+    ];
+    let zappers = [zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])];
+    let captain = AttentionTarget::zapper(&zappers[0]);
+    let worker = AttentionTarget::thread("zapper-worker-a");
+    // The worker's own snooze ended at 100; its captain is settled.
+    let old_snooze = entry(
+        worker,
+        AttentionPolicy::Snoozed {
+            change_id: "w".into(),
+            until: ts(100),
+        },
+    );
+    let settled_entries = vec![old_snooze.clone(), entry(captain.clone(), settled("c"))];
+    let reopened_entries = vec![
+        old_snooze,
+        entry(
+            captain,
+            AttentionPolicy::Active {
+                change_id: "r".into(),
+            },
+        ),
+    ];
+    let view = |entries| AttentionView {
+        chats: &chats,
+        zappers: &zappers,
+        entries,
+        bindings: &[],
+        worker_mode: WorkerSidebarMode::Expanded,
+    };
+    let session = |turn: Option<&str>, completed: Option<i64>, updated: i64| {
+        let mut s: crate::Session = serde_json::from_value(json!({
+            "chatId": "zapper-worker-a", "deviceId": "home", "status": "idle",
+            "startedAt": null, "updatedAt": ts(updated),
+        }))
+        .unwrap();
+        s.last_completed_turn = turn.map(str::to_owned);
+        s.last_completed_turn_at = completed.map(ts);
+        s
+    };
+    let observe = |b: &mut NotificationBaselines, entries, row: &crate::Session, now: i64| {
+        b.observe(
+            "zapper-worker-a",
+            crate::notifications::SessionNotificationState::new(row, ts(now)),
+            view(entries).alert_gate("zapper-worker-a", ts(now)),
+            false,
+            ts(now),
+        )
+    };
+    let mut b = NotificationBaselines::default();
+    assert_eq!(
+        observe(&mut b, &settled_entries, &session(None, None, 50), 50),
+        None
+    );
+    // The captain reopens at 300; the gate carries the worker's old deadline.
+    let gate = view(&reopened_entries).alert_gate("zapper-worker-a", ts(300));
+    assert!(gate.allowed && gate.since == Some(ts(100)));
+    assert_eq!(
+        observe(&mut b, &reopened_entries, &session(None, None, 290), 300),
+        None
+    );
+    // A completion from 200 (captain still settled, after the old deadline)
+    // arrives late: silent.
+    assert_eq!(
+        observe(
+            &mut b,
+            &reopened_entries,
+            &session(Some("quiet"), Some(200), 305),
+            306
+        ),
+        None
+    );
+    // A genuine completion after the reopen cues.
+    assert_eq!(
+        observe(
+            &mut b,
+            &reopened_entries,
+            &session(Some("new"), Some(320), 320),
+            321
+        ),
+        Some(NotificationSound::Done)
+    );
+    // The same delayed frame with no observation at the reopen: still silent
+    // (policies changed, so the cutoff is the observation, not 100).
+    let mut b = NotificationBaselines::default();
+    observe(&mut b, &settled_entries, &session(None, None, 50), 50);
+    assert_eq!(
+        observe(
+            &mut b,
+            &reopened_entries,
+            &session(Some("quiet"), Some(200), 305),
+            306
+        ),
+        None
+    );
+}

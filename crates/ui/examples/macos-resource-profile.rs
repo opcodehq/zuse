@@ -149,6 +149,8 @@ fn main() -> anyhow::Result<()> {
                             .iter()
                             .any(|entry| entry.status == Some(zuse_doc::MessageStatus::Streaming));
                         state.apply_sessions(vec![zuse_protocol::Session {
+                            last_completed_turn_automatic: false,
+                            last_completed_turn_at: None,
                             last_completed_turn: None,
                             running_subagents: 0,
                             awaiting_input: None,

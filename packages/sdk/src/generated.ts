@@ -117,8 +117,20 @@ expectedRevision: number | null,
  */
 action: ZapperAction, };
 export type ZapperEvent = { id: string, zapperId: string, workerChatId: string, kind: string, summary: string, acknowledged: boolean, };
+export type AttentionTarget = { "kind": "thread", threadId: string, } | { "kind": "zapper", homeDeviceId: string, zapperId: string, } | { "kind": "cloudWorkspace", workspaceId: string, };
+export type AttentionPolicy = { "mode": "active", changeId: string, } | { "mode": "settled", changeId: string, } | { "mode": "snoozed", changeId: string,
+/**
+ * UTC deadline after which the target returns to Active.
+ */
+until: string, };
+export type AttentionEntry = { target: AttentionTarget, policy: AttentionPolicy, };
+export type AttentionChange = { target: AttentionTarget, policy: AttentionPolicy, expectedChangeId: string | null, };
+export type WorkerSidebarMode = "captainOnly" | "expanded";
+export type ZapperRole = "captain" | "worker";
+export type ZapperBinding = { chatId: string, homeDeviceId: string, zapperId: string, role: ZapperRole, };
 export type ControlInfo = { apiVersion: number, appVersion: string, capabilities: Array<string>, methods: Array<string>, schemas: Record<string, unknown>, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export const API_VERSION = 1 as const;
-export const METHODS = ["ControlInfo","ZapperCommand","WatchZappers","ZapperFiles","ZapperEvents","ZapperIssue","AckZapperEvents","ControlUpdateStatus","RetryControlUpdate","EngineInfo","WatchDevices","WatchSpaces","WatchChats","WatchSessions","Mutate","ListHarnesses","ListModels","ListSkills","ListCommands","QueueCommand","WatchDocMessages","WatchQueue","QueueMessage","UpdateQueuedMessage","RemoveQueuedMessage","SendQueuedMessageNow","SteerQueuedMessageNow","ListRepos","AddRepo","CloneRepo","CreateRepo","ListBranches","ListRefs","ListGitHistory","SearchGitHistory","FetchAll","SwitchRef","CreateWorktree","DeleteWorktree","GetWorktreeSettings","SetWorktreeSettings","ListWorkspaceDirectory","SearchWorkspaceFiles","SearchWorkspaceContent","ReadWorkspaceFile","ReadWorkspaceFileChunk","WriteWorkspaceFile","MoveWorkspaceEntry","DeleteWorkspaceEntry","WatchWorkspaceFiles","OpenTerminal","SubscribeTerminal","WriteTerminal","ResizeTerminal","CloseTerminal","WatchCheckoutDiffs","WatchWorkspaceGitStatus","GetCheckoutDiff","GetCheckoutFileDiffText","WatchCheckoutChangeRequest","ListChangeRequestPage","GetChangeRequest","GetChangeRequestDiff","PostChangeRequestComment","ListProjectActions","UpsertProjectAction","DeleteProjectAction","RunProjectAction","GetUsageResume","SetUsageResume","ResumeUsageLimit","GetTitleSettings","SetTitleSettings","InspectRecovery","ResolveRecovery","UpdateStatus","ApplyUpdate"] as const;
+export const METHODS = ["ControlInfo","ZapperCommand","WatchZappers","ZapperFiles","ZapperEvents","ZapperIssue","AckZapperEvents","ControlUpdateStatus","RetryControlUpdate","EngineInfo","WatchDevices","WatchSpaces","WatchChats","WatchSessions","WatchSidebarPreferences","Mutate","ListHarnesses","ListModels","ListSkills","ListCommands","QueueCommand","WatchDocMessages","WatchQueue","QueueMessage","UpdateQueuedMessage","RemoveQueuedMessage","SendQueuedMessageNow","SteerQueuedMessageNow","ListRepos","AddRepo","CloneRepo","CreateRepo","ListBranches","ListRefs","ListGitHistory","SearchGitHistory","FetchAll","SwitchRef","CreateWorktree","DeleteWorktree","GetWorktreeSettings","SetWorktreeSettings","ListWorkspaceDirectory","SearchWorkspaceFiles","SearchWorkspaceContent","ReadWorkspaceFile","ReadWorkspaceFileChunk","WriteWorkspaceFile","MoveWorkspaceEntry","DeleteWorkspaceEntry","WatchWorkspaceFiles","OpenTerminal","SubscribeTerminal","WriteTerminal","ResizeTerminal","CloseTerminal","WatchCheckoutDiffs","WatchWorkspaceGitStatus","GetCheckoutDiff","GetCheckoutFileDiffText","WatchCheckoutChangeRequest","ListChangeRequestPage","GetChangeRequest","GetChangeRequestDiff","PostChangeRequestComment","ListProjectActions","UpsertProjectAction","DeleteProjectAction","RunProjectAction","GetUsageResume","SetUsageResume","ResumeUsageLimit","GetTitleSettings","SetTitleSettings","InspectRecovery","ResolveRecovery","UpdateStatus","ApplyUpdate"] as const;
 export type ControlMethod = typeof METHODS[number];
+export const ATTENTION_CAPABILITY = "thread-attention.v1" as const;

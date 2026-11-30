@@ -484,6 +484,15 @@ impl Shell {
             );
         let mut list = div().flex().flex_col().px(px(8.0)).pb(px(8.0)).gap(px(1.0));
         for zapper in zappers {
+            // A snoozed or settled captain leaves the sidebar; it stays
+            // reachable from search and links, and keeps running.
+            if self
+                .state
+                .read(cx)
+                .attention_quiet(&zapper.coordinator_chat_id, Utc::now())
+            {
+                continue;
+            }
             let id = zapper.coordinator_chat_id.clone();
             let active = selected.as_deref() == Some(id.as_str())
                 || zapper
@@ -506,7 +515,14 @@ impl Shell {
             let threads: Vec<_> = zapper
                 .workers
                 .iter()
-                .filter(|worker| !self.zapper_thread_archived(&worker.chat_id, cx))
+                // Captain-only keeps threads in the captain's Threads tab.
+                .filter(|worker| {
+                    self.state
+                        .read(cx)
+                        .attention_view()
+                        .sidebar_row(&worker.chat_id, Utc::now())
+                        && !self.zapper_thread_archived(&worker.chat_id, cx)
+                })
                 .map(|worker| {
                     let (phase, awaiting) = self.zapper_thread_phase(&worker.chat_id, cx);
                     (worker, worker_phase(worker, phase), awaiting)
@@ -869,6 +885,37 @@ impl Shell {
                     let archive = self.submenu_hover_row(host, 2, archive, cx);
                     let slack = self.submenu_hover_row(host, ZAPPER_MENU_ROW_SLACK, slack, cx);
                     let delete = self.submenu_hover_row(host, 4, delete, cx);
+                    let attention =
+                        self.render_attention_menu_rows(&zapper.coordinator_chat_id, &theme, cx);
+                    let expanded = self.state.read(cx).worker_sidebar_mode()
+                        == zuse_protocol::WorkerSidebarMode::Expanded;
+                    let worker_rows = self.state.read(cx).attention_supported().then(|| {
+                        row(
+                            "worker-rows",
+                            if expanded {
+                                icons::EYE_CLOSED
+                            } else {
+                                icons::EYE
+                            },
+                            if expanded {
+                                "Show only captains in sidebar"
+                            } else {
+                                "Show threads in sidebar"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_zapper_menu(cx);
+                            this.set_worker_sidebar_mode(
+                                if expanded {
+                                    zuse_protocol::WorkerSidebarMode::CaptainOnly
+                                } else {
+                                    zuse_protocol::WorkerSidebarMode::Expanded
+                                },
+                                cx,
+                            );
+                        }))
+                    });
                     let menu = popover::popover_card(&theme)
                         .w(px(216.0))
                         .flex()
@@ -891,6 +938,8 @@ impl Shell {
                             menu.child(archive)
                         })
                         .child(slack)
+                        .children(attention)
+                        .children(worker_rows)
                         .child(popover::menu_separator())
                         .child(delete)
                         .into_any_element();
@@ -1995,7 +2044,16 @@ impl Shell {
                     )
                 },
             );
-        let asks = needs_you_items(&zapper.issues, &zapper.decisions);
+        let mut asks = needs_you_items(&zapper.issues, &zapper.decisions);
+        {
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            asks.extend(
+                zuse_protocol::presentation::zapper_panel::owner_permission_items(zapper, |chat| {
+                    state.worker_awaits_owner_permission(chat, now)
+                }),
+            );
+        }
         let mut view = div().flex().flex_col().gap(px(14.0)).child(hero).when(
             !zapper.config.purpose.trim().is_empty(),
             |d| {
@@ -2035,6 +2093,9 @@ impl Shell {
                     NeedsYouItem::Issue { id, .. } => {
                         (icons::STATUS_QUESTION, format!("zapper-asked-{id}"))
                     }
+                    NeedsYouItem::Permission { chat_id, .. } => {
+                        (icons::INFO_CIRCLE, format!("zapper-permission-{chat_id}"))
+                    }
                 };
                 let z = zapper.clone();
                 let decisions = zapper.decisions.clone();
@@ -2060,6 +2121,8 @@ impl Shell {
                                 );
                             }
                         }
+                        // Inspecting a thread never gives it a sidebar row.
+                        NeedsYouTarget::Thread(chat) => this.open_chat(chat.clone(), cx),
                     },
                     cx,
                 ));

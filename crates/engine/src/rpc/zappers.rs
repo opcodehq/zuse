@@ -124,6 +124,25 @@ impl EngineRpc {
         let result = zappers
             .command_received(&input, command.clone(), actor.as_deref(), from_coordinator)
             .map_err(failed)?;
+        match (&command.action, &old) {
+            // A deleted captain leaves no stored attention behind.
+            (ZapperAction::Delete, Some(old)) => {
+                self.workspace
+                    .delete_attention(&zuse_protocol::AttentionTarget::zapper(old));
+            }
+            // The owner writing to a thread directly is a human message.
+            (
+                ZapperAction::MessageWorker {
+                    chat_id,
+                    automatic: false,
+                    ..
+                },
+                _,
+            ) if actor.is_none() => {
+                self.reopen_for_human_message(chat_id);
+            }
+            _ => {}
+        }
         let current = result.as_ref().and_then(|z| zappers.get(&z.id).ok());
         if let Some(zapper) = &current {
             let options = zapper.config.coordinator_model.model_options.clone();
