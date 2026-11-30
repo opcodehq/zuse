@@ -10,12 +10,27 @@ Activity View options exposes only Standard/Activity choices. Organization,
 sort, density and custom-section controls apply to Standard and return when
 switching back. Native keyboard traversal uses the same visible item count.
 
+Activity provides a New Zapper action below New project in the global
+navigation. It opens the existing creation form; Standard retains the action
+in its Zappers heading.
+
+Browser fixture captures: [Standard](images/thread-attention/standard.png),
+[Activity](images/thread-attention/activity.png), and
+[New Zapper](images/thread-attention/new-zapper.png).
+
 ## Activity layout
 
 Activity lists thread roots and current captain conversations exactly once.
 Sibling tabs aggregate into their root; delegated workers and child threads
 stay inspectable in their existing captain/Threads views. Search covers all
 threads, including quiet ones.
+
+With several computers connected, native Activity shelves remain grouped by
+computer. The layout chooser stays visible and switches the shared sidebar
+immediately; each computer retains its own account state, attention and pins.
+Activity overrides the saved Standard project grouping, which returns when
+switching back. Keyboard slots follow the visible rows and route to the
+computer that owns the conversation.
 
 Entries partition in this priority order:
 
@@ -210,7 +225,7 @@ intermittent remote-workspace AppState handle leak. Neither has baseline-main
 proof and neither is claimed fixed here. Direct native test binaries require
 `RUST_MIN_STACK=16777216`; Rust socket tests use `TMPDIR=/private/tmp/zt`.
 
-Final correction validation is recorded in `.context/activity-fixes-*.log`:
+Correction validation before rebasing is recorded in `.context/activity-fixes-*.log`:
 321 protocol tests, 33 native Activity tests, 91 browser tests and the targeted
 engine urgency-restart and completion-provenance regressions passed. Browser
 typecheck passed; lint reported no errors and 28 warnings. Earlier focused SDK
@@ -224,6 +239,15 @@ write, drag intent, persisted layout/collapse state and restoration of Standard
 settings. Actual browser captures in `.context/activity-preview-final` show
 the restored Standard view, Activity shelves and layout chooser. Native
 live-desktop proof remains separate from compilation and test results.
+
+After rebasing onto main, focused validation passed 331 protocol tests,
+134 document tests, 35 engine session tests, 8 engine attention tests,
+104 browser tests, 18 SDK tests, SDK generation checks, browser typecheck and
+the disposable browser end-to-end flow. Lint reported no errors and 28 warnings.
+The final multi-computer fix passes `cargo check -p zuse-ui --lib --tests`,
+full Rust formatting and whitespace checks. Its native regression assertions
+have not executed locally: the native build ran out of disk space and left an
+unusable test executable. Hosted native checks are needed for that proof.
 
 Final scaling correction: the plain Bun no-session snapshot benchmark in
 `.context/activity-signals-benchmark.ts` measured the following single ascending

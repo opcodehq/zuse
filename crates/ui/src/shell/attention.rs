@@ -354,7 +354,8 @@ impl Shell {
         let policy = previous.into_policy(uuid::Uuid::new_v4().simple().to_string(), Utc::now());
         if zuse_protocol::attention::validate_policy(&policy, Utc::now()).is_err() {
             // The snooze Undo would restore has expired meanwhile.
-            let policy = AttentionRequest::Active.into_policy(policy.change_id().to_owned(), Utc::now());
+            let policy =
+                AttentionRequest::Active.into_policy(policy.change_id().to_owned(), Utc::now());
             return self.send_undo(target, policy, written, generation, cx);
         }
         self.send_undo(target, policy, written, generation, cx);
@@ -684,7 +685,6 @@ impl Shell {
             (at, task)
         });
     }
-
 
     /// A scope switch voids the open custom-snooze dialog.
     pub(super) fn close_stale_snooze_dialog(&mut self, cx: &mut Context<Self>) {

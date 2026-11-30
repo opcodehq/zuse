@@ -127,10 +127,7 @@ fn optimistic_changes_show_at_once_and_stale_replies_never_undo_newer_intent() {
     );
     assert_eq!(state.attention_policy(&target), Some(&snooze));
     // The first reply confirms; the queued choice goes out against it.
-    let reply = prefs(
-        2,
-        vec![entry(target.clone(), settled("first"))],
-    );
+    let reply = prefs(2, vec![entry(target.clone(), settled("first"))]);
     let Next::Resolved { send, .. } =
         state.resolve_attention_change("first", Outcome::Applied, Some(reply))
     else {
@@ -179,10 +176,7 @@ fn accepted_but_unacknowledged_change_then_newer_choice_reconciles_from_the_watc
     assert!(!state.attention_quiet("root", now), "latest intent shows");
     // The reconnect snapshot proves `a` landed; `b` is handed to the shell
     // to send against it.
-    state.apply_sidebar_preferences(prefs(
-        2,
-        vec![entry(target.clone(), settled("a"))],
-    ));
+    state.apply_sidebar_preferences(prefs(2, vec![entry(target.clone(), settled("a"))]));
     let decided = state.take_attention_decisions();
     let [Next::Resolved { outcome, send, .. }] = decided.as_slice() else {
         panic!("{decided:?}")
@@ -346,10 +340,7 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
     // Settle, then Reopen: the reopen frame reseeds, a late quiet completion
     // stays silent, a genuine later one cues.
     let settle_at = fresh_at + TimeDelta::seconds(10);
-    state.apply_sidebar_preferences(prefs(
-        2,
-        vec![entry(target.clone(), settled("q"))],
-    ));
+    state.apply_sidebar_preferences(prefs(2, vec![entry(target.clone(), settled("q"))]));
     assert_eq!(observe(&state, &done, settle_at), None);
     let reopen_at = settle_at + TimeDelta::minutes(5);
     state.apply_sidebar_preferences(prefs(

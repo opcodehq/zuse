@@ -720,7 +720,10 @@ fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
     assert_eq!(woke.own_state("tab", now), AttentionState::Active);
     assert!(woke.alerts("root", now));
     let gate = woke.alert_gate("root", now);
-    assert_eq!(gate.since, Some(ts(200) - chrono::TimeDelta::milliseconds(1)));
+    assert_eq!(
+        gate.since,
+        Some(ts(200) - chrono::TimeDelta::milliseconds(1))
+    );
     // The waking event, not the snooze choice, decides; policies are unchanged.
     assert_eq!(gate.policies, parked.alert_gate("root", now).policies);
     assert_ne!(gate.generation, parked.alert_gate("root", now).generation);
@@ -736,9 +739,20 @@ fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
     };
     assert!(legacy.quiet("root", now));
     // A start after the deadline is refused; serde keeps old policies readable.
-    assert!(validate_policy(&AttentionPolicy::Snoozed { change_id: "x".into(), until: ts(1), since: Some(ts(2)) }, ts(0)).is_err());
-    let old: AttentionPolicy =
-        serde_json::from_value(json!({"mode":"snoozed","changeId":"o","until":"2026-01-01T00:00:00Z"}))
-            .unwrap();
+    assert!(
+        validate_policy(
+            &AttentionPolicy::Snoozed {
+                change_id: "x".into(),
+                until: ts(1),
+                since: Some(ts(2))
+            },
+            ts(0)
+        )
+        .is_err()
+    );
+    let old: AttentionPolicy = serde_json::from_value(
+        json!({"mode":"snoozed","changeId":"o","until":"2026-01-01T00:00:00Z"}),
+    )
+    .unwrap();
     assert!(matches!(old, AttentionPolicy::Snoozed { since: None, .. }));
 }

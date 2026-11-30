@@ -3562,7 +3562,10 @@ impl AppState {
                 if captains.contains(chat.id.as_str()) {
                     return true;
                 }
-                let live_space = chat.space_id.as_deref().is_none_or(|id| self.space_row(id).is_some());
+                let live_space = chat
+                    .space_id
+                    .as_deref()
+                    .is_none_or(|id| self.space_row(id).is_some());
                 live_space
                     && in_filter(chat)
                     && !zuse_protocol::attention::coordinator_shaped(&chat.id)

@@ -1044,6 +1044,10 @@ mod pinned_session_tests {
                 state.apply_sessions(vec![serde_json::from_value(serde_json::json!({"chatId":"running","deviceId":"local","status":"working","updatedAt":now})).unwrap()]);
             });
             assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active"]));
+            assert_eq!(
+                shell.sidebar_visible_order_for_projects(true, cx),
+                ids(&["pin", "active", "running"])
+            );
             shell.state.update(cx, |state, _| { state.selected_chat = Some("later".into()); });
             assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active", "later"]));
             assert!(shell.reveal_sidebar_chat("settled", cx));

@@ -6,15 +6,13 @@ use super::*;
 use zuse_protocol::attention::{CONFLICT_MESSAGE, validate_policy};
 use zuse_protocol::zappers::Zapper;
 use zuse_protocol::{
-    AttentionChange, AttentionEntry, AttentionPolicy, AttentionTarget, AttentionView,
-    ZapperBinding,
+    AttentionChange, AttentionEntry, AttentionPolicy, AttentionTarget, AttentionView, ZapperBinding,
 };
 
 /// Preference rows that a push decision for a session depends on.
 pub(super) fn gates_notifications(op: &RowOp) -> bool {
     op.kind == KIND_PREFERENCES
-        && (op.id.starts_with("attention:")
-            || op.id.starts_with(ZapperBinding::REGISTRY_PREFIX))
+        && (op.id.starts_with("attention:") || op.id.starts_with(ZapperBinding::REGISTRY_PREFIX))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

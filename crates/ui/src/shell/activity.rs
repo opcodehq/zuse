@@ -57,6 +57,13 @@ impl Shell {
     /// Switch layouts. Nothing else changes: organization, pins, sections,
     /// collapsed projects and the open conversation all stay.
     pub(super) fn set_sidebar_layout(&mut self, layout: SidebarLayout, cx: &mut Context<Self>) {
+        if let Some(owner) = self.sidebar_owner.clone() {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |owner, cx| owner.set_sidebar_layout(layout, cx));
+            });
+            return;
+        }
+        self.pull_settings(cx);
         if self.settings.sidebar_layout == layout {
             return;
         }
@@ -64,6 +71,7 @@ impl Shell {
         self.settings.sidebar_layout = layout;
         self.sidebar_prev_order.clear();
         self.schedule_save(cx);
+        self.sync_computer_sidebar_layout(cx);
         cx.notify();
     }
 
@@ -96,6 +104,7 @@ impl Shell {
         let rows: Vec<(ChatIndicator, zuse_protocol::Chat)> = state
             .activity_entries(now, filter.as_deref())
             .into_iter()
+            .filter(|(_, chat)| self.sidebar_owns_device(state, &chat.device_id))
             .map(|(status, chat)| (status, chat.clone()))
             .collect();
         let keep: HashSet<String> = rows.iter().map(|(_, chat)| chat.id.clone()).collect();
@@ -339,15 +348,16 @@ impl Shell {
                 } else {
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now)
                 };
-                let jump_label =
-                    visible_order
-                        .iter()
-                        .position(|id| id == &chat.id)
-                        .and_then(|slot| {
-                            let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
-                            (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
-                                .then(|| badge_combo(combo).into())
-                        });
+                let jump_label = self
+                    .computer_jump_slots
+                    .as_ref()
+                    .map(|slots| slots.get(&chat.id).copied())
+                    .unwrap_or_else(|| visible_order.iter().position(|id| id == &chat.id))
+                    .and_then(|slot| {
+                        let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
+                        (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
+                            .then(|| badge_combo(combo).into())
+                    });
                 let row = self.render_chat_row(
                     chat.id.clone(),
                     transcript::single_line(

@@ -83,7 +83,11 @@ async fn thread_changes_are_conditional_and_only_human_sends_reopen() {
         "settled"
     );
     // The retired worker sidebar mode is not part of the state.
-    assert!(reply["sidebarPreferences"].get("workerSidebarMode").is_none());
+    assert!(
+        reply["sidebarPreferences"]
+            .get("workerSidebarMode")
+            .is_none()
+    );
     // Retried with an unknown outcome: accepted as already applied.
     call(
         &service,

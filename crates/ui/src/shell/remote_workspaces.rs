@@ -1,4 +1,5 @@
 //! One live sidebar spans computer connections; each computer retains its execution state.
+//! Activity shelves are grouped per connected computer, with account-local attention and pins.
 use super::*;
 use std::collections::HashSet;
 mod registry;
@@ -288,10 +289,13 @@ impl Shell {
         if sources.len() <= 1 {
             return None;
         }
-        let terms = thread_search::search_terms(query);
+        let mut terms = thread_search::search_terms(query);
+        let filter = thread_search::take_attention_filter(&mut terms);
+        let now = Utc::now();
         let mut ranked = Vec::new();
         for source in sources {
             let state = source.state.read(cx);
+            let attention = state.attention_view();
             let device_label = format!(
                 "{} {}",
                 source.label,
@@ -311,6 +315,18 @@ impl Shell {
                 if query.is_empty() && chat.archived {
                     continue;
                 }
+                if filter.is_some_and(|filter| {
+                    let policy = attention
+                        .quiet_source(&chat.id, now)
+                        .and_then(|source| {
+                            zuse_protocol::attention::policy_for(attention.entries, &source)
+                        })
+                        .map_or(zuse_protocol::AttentionState::Active, |p| p.state(now));
+                    !filter.matches(policy)
+                }) || (query.is_empty() && state.attention_quiet(&chat.id, now))
+                {
+                    continue;
+                }
                 let pull_request = state
                     .change_request_for_chat(chat)
                     .map(|pr| {
@@ -322,6 +338,8 @@ impl Shell {
                     .unwrap_or_default();
                 let score = if query.is_empty() {
                     Some(0)
+                } else if terms.is_empty() && filter.is_some() {
+                    Some(1)
                 } else {
                     thread_search::score_thread(
                         &thread_search::ThreadFields {
@@ -1062,20 +1080,50 @@ impl Shell {
         }
     }
 
+    /// Layout is shared by the sidebar, while state, pins and attention stay with each shell.
+    pub(super) fn sync_computer_sidebar_layout(&mut self, cx: &mut Context<Self>) {
+        self.pull_settings(cx);
+        let layout = self.settings.sidebar_layout;
+        for workspace in &self.remote_workspaces {
+            workspace.shell.update(cx, |shell, cx| {
+                if shell.settings.sidebar_layout != layout {
+                    shell.cancel_sidebar_session_transfer(cx);
+                    shell.sidebar_prev_order.clear();
+                }
+                shell.pull_settings(cx);
+                shell.settings.sidebar_layout = layout;
+            });
+        }
+    }
+
+    fn render_computer_sidebar_modes(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(index) = self.active_remote_workspace {
+            self.remote_workspaces[index]
+                .shell
+                .clone()
+                .update(cx, |shell, cx| shell.render_sidebar_modes(theme, cx))
+        } else {
+            self.render_sidebar_modes(theme, cx)
+        }
+    }
+
     pub(super) fn render_multi_computer_sidebar(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.settings.sidebar_organization == SidebarOrganization::ByProject {
+        self.sync_computer_sidebar_layout(cx);
+        if !self.sidebar_activity()
+            && self.settings.sidebar_organization == SidebarOrganization::ByProject
+        {
             return self.render_shared_projects(theme, cx);
         }
         self.sidebar_is_active = self.active_remote_workspace.is_none();
         self.computer_navigation.clear();
-        let SidebarSessionItems {
-            list: local,
-            moving_row: moving,
-        } = self.render_sidebar_session_items(theme, cx);
         if !self.local_computer_collapsed {
             self.computer_navigation
                 .extend(
@@ -1087,6 +1135,18 @@ impl Shell {
                         }),
                 );
         }
+        self.computer_jump_slots = Some(
+            self.computer_navigation
+                .iter()
+                .enumerate()
+                .map(|(slot, target)| (target.chat.clone(), slot))
+                .collect(),
+        );
+        self.jump_hints = self.computer_jump_hints;
+        let SidebarSessionItems {
+            list: local,
+            moving_row: moving,
+        } = self.render_sidebar_session_items(theme, cx);
         let mut groups = vec![
             div()
                 .id("computer-local-projects")
@@ -1134,20 +1194,30 @@ impl Shell {
                 };
                 shell.sidebar_is_active = self.active_remote_workspace == Some(index);
                 let status = shell.computer_status(cx);
+                let offset = self.computer_navigation.len();
+                let order = if collapsed {
+                    Vec::new()
+                } else {
+                    shell.sidebar_visible_order(cx)
+                };
+                shell.computer_jump_slots = Some(
+                    order
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, chat)| (chat.clone(), offset + slot))
+                        .collect(),
+                );
+                shell.jump_hints = self.computer_jump_hints;
                 let SidebarSessionItems {
                     list: items,
                     moving_row: moving,
                 } = shell.render_sidebar_session_items(theme, cx);
                 if !collapsed {
-                    self.computer_navigation.extend(
-                        shell
-                            .sidebar_visible_order(cx)
-                            .into_iter()
-                            .map(|chat| ComputerChat {
-                                computer: key.clone(),
-                                chat,
-                            }),
-                    );
+                    self.computer_navigation
+                        .extend(order.into_iter().map(|chat| ComputerChat {
+                            computer: key.clone(),
+                            chat,
+                        }));
                 }
                 (label, status, items, moving)
             });
@@ -1620,6 +1690,220 @@ mod tests {
             "The bottom switcher must be gone"
         );
         let remote = root.read_with(cx, |root, _| root.remote_workspaces[0].shell.clone());
+        // The active child's header changes the shared layout immediately, without
+        // changing the saved Standard organization or any computer's state scope.
+        let standard = root.read_with(cx, |root, _| {
+            (
+                root.settings.sidebar_organization,
+                root.settings.sidebar_sort,
+                root.settings.sidebar_sections_by_profile.clone(),
+            )
+        });
+        root.update(cx, |root, cx| {
+            let foreign = remote.read(cx).state.read(cx).chats[0].clone();
+            root.state.update(cx, |state, cx| {
+                state.chats.push(foreign);
+                cx.notify();
+            });
+        });
+        let point = cx
+            .debug_bounds("sidebar-view-options")
+            .expect("shared layout chooser")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        redraw(cx);
+        let point = cx
+            .debug_bounds("sidebar-layout-activity")
+            .expect("Activity choice")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("shared-project:device:local:space:project")
+                .is_none()
+        );
+        for selector in [
+            "activity-row-active-local-chat",
+            "activity-row-active-macbook-chat",
+            "activity-row-active-server-chat",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some());
+        }
+        root.read_with(cx, |root, cx| {
+            assert!(root.sidebar_activity());
+            assert_eq!(
+                settings::current(cx).sidebar_layout,
+                root.settings.sidebar_layout
+            );
+            assert_eq!(
+                root.computer_navigation
+                    .iter()
+                    .map(|target| target.chat.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["local-chat", "macbook-chat", "server-chat"]
+            );
+            for (index, workspace) in root.remote_workspaces.iter().enumerate() {
+                let child = workspace.shell.read(cx);
+                assert!(child.sidebar_activity());
+                assert_eq!(
+                    child.settings.sidebar_organization,
+                    SidebarOrganization::ByProject
+                );
+                assert_eq!(
+                    child
+                        .computer_jump_slots
+                        .as_ref()
+                        .unwrap()
+                        .get(&format!("{}-chat", workspace.key)),
+                    Some(&(index + 1))
+                );
+                assert_ne!(child.state, root.state);
+                assert_ne!(
+                    child.active_sidebar_pin_profile_key(cx),
+                    root.active_sidebar_pin_profile_key(cx)
+                );
+            }
+        });
+        // A quiet child row stays in that child's lower shelf; the default
+        // collapsed shelf excludes it from the shared keyboard projection.
+        remote.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, cx| {
+                state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                    initialized: true,
+                    attention: vec![zuse_protocol::AttentionEntry {
+                        target: zuse_protocol::AttentionTarget::thread("macbook-chat"),
+                        policy: zuse_protocol::AttentionPolicy::Settled {
+                            change_id: "shelf-test".into(),
+                        },
+                    }],
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+        });
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("activity-row-settled-macbook-chat")
+                .is_none()
+        );
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.computer_navigation
+                    .iter()
+                    .map(|target| target.chat.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["local-chat", "server-chat"]
+            )
+        });
+        remote.update(cx, |shell, cx| {
+            shell.toggle_activity_shelf(zuse_protocol::activity::ActivityShelf::Settled, cx);
+        });
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("activity-row-settled-macbook-chat")
+                .is_some()
+        );
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computer_navigation[1].computer, "macbook");
+            assert!(
+                root.state
+                    .read(cx)
+                    .attention_view()
+                    .own_state("macbook-chat", Utc::now())
+                    != remote
+                        .read(cx)
+                        .state
+                        .read(cx)
+                        .attention_view()
+                        .own_state("macbook-chat", Utc::now())
+            );
+        });
+        remote.update(cx, |shell, cx| {
+            shell.toggle_activity_shelf(zuse_protocol::activity::ActivityShelf::Settled, cx);
+            shell.state.update(cx, |state, cx| {
+                state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+        });
+        redraw(cx);
+        // Keyboard slots use the visible per-computer shelves and still open
+        // the owning shell, even while a different computer is active.
+        root.update(cx, |root, cx| {
+            assert!(root.navigate_computer_chat(true, Some(2), cx));
+        });
+        redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.active_remote_workspace, Some(1));
+            assert_eq!(
+                root.remote_workspaces[1]
+                    .shell
+                    .read(cx)
+                    .state
+                    .read(cx)
+                    .selected_chat
+                    .as_deref(),
+                Some("server-chat")
+            );
+            assert_ne!(
+                root.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
+        // Collapse a computer: its rows disappear from keyboard order too.
+        root.update(cx, |root, cx| {
+            root.remote_workspaces[0].collapsed = true;
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("activity-row-active-macbook-chat")
+                .is_none()
+        );
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.computer_navigation
+                    .iter()
+                    .map(|target| target.chat.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["local-chat", "server-chat"]
+            )
+        });
+        let point = cx
+            .debug_bounds("sidebar-view-options")
+            .expect("Activity layout chooser")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        redraw(cx);
+        let point = cx
+            .debug_bounds("sidebar-layout-standard")
+            .expect("Standard choice")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("shared-project:device:local:space:project")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("chat-macbook-chat").is_some());
+        root.update(cx, |root, cx| {
+            assert!(!root.sidebar_activity());
+            assert_eq!(
+                (
+                    root.settings.sidebar_organization,
+                    root.settings.sidebar_sort,
+                    root.settings.sidebar_sections_by_profile.clone()
+                ),
+                standard
+            );
+            for workspace in &root.remote_workspaces {
+                assert!(!workspace.shell.read(cx).sidebar_activity());
+            }
+            root.remote_workspaces[0].collapsed = false;
+            root.active_remote_workspace = Some(0);
+            cx.notify();
+        });
         root.update(cx, |root, cx| {
             assert_eq!(root.sidebar_pane, remote.read(cx).sidebar_pane);
             assert_ne!(
@@ -1670,6 +1954,43 @@ mod tests {
                     peek.place,
                     super::super::chat_peek::PeekPlace::Local { device: Some(_) }
                 ));
+            });
+            shared.update(cx, |shell, cx| {
+                shell.state.update(cx, |state, _| {
+                    state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                        initialized: true,
+                        attention: vec![zuse_protocol::AttentionEntry {
+                            target: zuse_protocol::AttentionTarget::thread("macbook-chat"),
+                            policy: zuse_protocol::AttentionPolicy::Settled {
+                                change_id: "quiet".into(),
+                            },
+                        }],
+                        ..Default::default()
+                    });
+                });
+            });
+            let quiet = root.global_thread_matches("is:quiet", 20, cx).unwrap();
+            assert_eq!(
+                quiet,
+                vec![ComputerChat {
+                    computer: "macbook".into(),
+                    chat: "macbook-chat".into()
+                }]
+            );
+            assert_eq!(root.global_thread_matches("", 20, cx).unwrap().len(), 2);
+            assert_eq!(
+                root.global_thread_matches("is:active", 20, cx)
+                    .unwrap()
+                    .len(),
+                2
+            );
+            shared.update(cx, |shell, cx| {
+                shell.state.update(cx, |state, _| {
+                    state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                        revision: 1,
+                        ..Default::default()
+                    });
+                });
             });
             let matches = root.global_thread_matches("macbook", 20, cx).unwrap();
             assert_eq!(matches.len(), 1);
