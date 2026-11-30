@@ -371,11 +371,11 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
     );
 }
 
-/// Activity lists thread roots and the current captain, never workers, tabs
+/// Activity lists regular roots, never Zapper captains, workers, tabs
 /// or child conversations; quiet entries stay listed (they go to their
 /// shelves) and a woken snooze reads Active.
 #[test]
-fn activity_entries_list_roots_and_captains_not_workers() {
+fn activity_entries_list_regular_roots_including_quiet_threads() {
     let now = Utc::now();
     let mut state = AppState::new();
     state.apply_chats(vec![
@@ -386,8 +386,18 @@ fn activity_entries_list_roots_and_captains_not_workers() {
         chat("zapper-z-1", None, None),
         chat("zapper-z-2", None, None),
         chat("zapper-worker-a", None, None),
+        chat("adopted-current", None, None),
+        chat("adopted-previous", None, None),
+        chat("adopted-worker", None, None),
+        chat("bound-captain", None, None),
+        chat("bound-worker", None, None),
     ]);
-    state.apply_zappers(vec![zapper()]);
+    let mut adopted = zapper();
+    adopted.id = "adopted".into();
+    adopted.coordinator_chat_id = "adopted-current".into();
+    adopted.previous_coordinator_chats = vec!["adopted-previous".into()];
+    adopted.workers[0].chat_id = "adopted-worker".into();
+    state.apply_zappers(vec![zapper(), adopted]);
     let snoozed = AttentionPolicy::Snoozed {
         change_id: "s".into(),
         until: now + TimeDelta::hours(1),
@@ -397,13 +407,27 @@ fn activity_entries_list_roots_and_captains_not_workers() {
         1,
         vec![entry(AttentionTarget::thread("other"), snoozed)],
     ));
+    state.sidebar_preferences.zapper_bindings = vec![
+        zuse_protocol::attention::ZapperBinding {
+            chat_id: "bound-captain".into(),
+            home_device_id: "offline".into(),
+            zapper_id: "remote".into(),
+            role: zuse_protocol::attention::ZapperRole::Captain,
+        },
+        zuse_protocol::attention::ZapperBinding {
+            chat_id: "bound-worker".into(),
+            home_device_id: "offline".into(),
+            zapper_id: "remote".into(),
+            role: zuse_protocol::attention::ZapperRole::Worker,
+        },
+    ];
     let mut ids: Vec<_> = state
         .activity_entries(now, None)
         .into_iter()
         .map(|(_, c)| c.id.clone())
         .collect();
     ids.sort();
-    assert_eq!(ids, ["other", "root", "zapper-z-2"]);
+    assert_eq!(ids, ["other", "root"]);
     let view = state.attention_view();
     assert!(matches!(
         view.own_state("other", now),

@@ -3,7 +3,7 @@
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
 import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
-import { navigate, setSidebarVisible, view } from "@/core/view";
+import { setSidebarVisible, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
@@ -50,9 +50,6 @@ function Nav() {
     <nav class="sb-nav" aria-label="Main">
       {row("New chat", "dither-chat", () => newChat())}
       {row("New project", "dither-folder", newProject, () => view.route.kind === "newProject")}
-      <Show when={sidebarLayout() === "activity" && state.zappersSupported !== false}>
-        {row("New Zapper", "plus", () => navigate({ kind: "newZapper" }), () => view.route.kind === "newZapper")}
-      </Show>
       <Show when={signedIn()}>{row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}</Show>
     </nav>
   );
@@ -299,10 +296,7 @@ export function Sidebar() {
     <div class="sb">
       <TitleStrip />
       <Nav />
-      {/* Activity lists captains itself; Standard keeps the Zappers section. */}
-      <Show when={sidebarLayout() === "standard"}>
-        <ZapperSidebar />
-      </Show>
+      <ZapperSidebar />
       <Heading />
       <FilterChip />
       <Search />

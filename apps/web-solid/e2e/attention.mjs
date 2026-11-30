@@ -2,8 +2,8 @@
 // profile and fixture agent (no providers, no paid calls). Covers: Settle hides the row but keeps
 // the open conversation and its draft, with a quiet label and Reopen; saved pins and sections
 // survive; search recovery (`is:settled`) and Reopen; Undo; custom snooze; time-derived expiry with
-// no write; Standard keeps worker rows and the Zappers section; Activity shelves, captains as
-// entries, automatic Working with its exit grace, drop intent, wake on a new failure, persistence.
+// no write; both layouts keep worker rows and the Zappers section; regular Activity shelves,
+// automatic Working with its exit grace, drop intent, wake on a new failure, persistence.
 // Usage: ZUSE_SERVER=<fresh zuse-cli> ZUSE_CHROME=<chrome> [ZUSE_SHOTS=dir] node e2e/attention.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -182,6 +182,7 @@ try {
   };
   await step("Standard keeps worker rows and the Zappers section; no worker visibility preference", async () => {
     assert.equal(await page.eval(`[...document.querySelectorAll(".sb-nav-row")].some((e) => e.textContent.trim() === "New Zapper")`), false, "no duplicate creation action in Standard navigation");
+    assert.equal(await page.eval(`document.querySelectorAll('[aria-label="New Zapper"]').length`), 1, "the existing Zappers + is the sole creation entry");
     assert.equal((await prefs()).workerSidebarMode, undefined, "the retired preference is gone");
     await page.click('[aria-label="New Zapper"]');
     await page.waitFor('!!document.querySelector(".zp-config input")');
@@ -201,21 +202,20 @@ try {
     await shot("standard-workers");
   });
 
-  await step("Activity is a separate unified list: captains listed, workers not, lower shelves collapsed with counts", async () => {
+  await step("Activity keeps Zappers above regular thread shelves, lower shelves collapsed with counts", async () => {
     await engine.rpc("Mutate", { op: "createChat", chatId: "att-run", spaceId: "att-space", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
     await engine.rpc("Mutate", { op: "renameChat", chatId: "att-run", title: "Runner work" });
     await page.press(`button[title="View options"]`);
     await menuItem("Activity");
     await page.waitFor(`document.querySelector("#sb-heading-label")?.textContent === "Activity"`);
-    assert.equal(await page.eval(`!!document.querySelector(".zp-sidebar-group, .zp-sidebar-empty")`), false, "no separate Zappers section");
-    // The captain is an entry: Working while its worker runs (selected, so visible under the
-    // collapsed shelf), then back in Active.
-    await page.waitFor(`document.querySelector(${q(row(captain.coordinatorChatId))})?.dataset.shelf === "working"`);
-    assert.equal(await page.eval(`document.querySelector(".sb-agents")?.getAttribute("aria-label")`), "1 agents working", "Activity footer includes delegated captain work");
-    assert.ok(await page.eval(`!!document.querySelector(${q(row(captain.coordinatorChatId))} + ' [aria-label="Working"]')`), "captain card shows Working");
-    await shot("captain-working");
-    await page.waitFor(`document.querySelector(${q(row(captain.coordinatorChatId))})?.dataset.shelf === "active"`, 20000);
-    assert.equal(await hasRow("att-plain"), false, "workers stay in the captain's views");
+    const group = `.zp-sidebar-group[data-zapper-id="${captain.id}"]`;
+    await page.waitFor(`!!document.querySelector(${q(group)})`);
+    assert.ok(await page.eval(`!!document.querySelector(${q(group + " .zp-sidebar-worker")})`), "existing Zapper worker rows remain visible");
+    assert.equal(await page.eval(`document.querySelectorAll('[aria-label="New Zapper"]').length`), 1, "the existing Zappers + is the sole creation entry");
+    assert.equal(await page.eval(`[...document.querySelectorAll(".sb-nav-row")].some((e) => e.textContent.trim() === "New Zapper")`), false, "no extra global navigation row");
+    assert.ok(await page.eval(`!!(document.querySelector(${q(group)}).compareDocumentPosition(document.querySelector("#sb-heading-label")) & Node.DOCUMENT_POSITION_FOLLOWING)`), "original Zappers section precedes Activity controls");
+    assert.equal(await hasRow(captain.coordinatorChatId), false, "captains stay out of Activity shelves");
+    assert.equal(await hasRow("att-plain"), false, "adopted workers stay out of Activity shelves");
     for (const shelf of ["working", "snoozed", "settled"])
       assert.equal(await page.eval(`document.querySelector('.sb-head[data-shelf="${shelf}"] button')?.getAttribute("aria-expanded")`), "false", `${shelf} starts collapsed`);
     assert.equal(await count("snoozed"), 1, "the snoozed section thread");
@@ -229,17 +229,6 @@ try {
     const gap = await page.eval(`(() => { const s = document.querySelector(".sb-scroll").getBoundingClientRect(); const h = document.querySelector('.sb-head[data-shelf="settled"]').getBoundingClientRect(); return s.bottom - h.bottom; })()`);
     assert.ok(gap < 60, `settled shelf near the bottom (${gap}px)`);
     await shot("activity");
-  });
-
-  await step("Activity global navigation opens the existing New Zapper form", async () => {
-    const priorChat = await page.eval("window.__zuse.view.selectedChatId");
-    const action = `.sb-nav-row:has(span)`;
-    await page.waitFor(`[...document.querySelectorAll(${q(action)})].filter((e) => e.textContent.trim() === "New Zapper").length === 1`);
-    await pressFound(`[...document.querySelectorAll(${q(action)})].find((e) => e.textContent.trim() === "New Zapper")`);
-    await page.waitFor(`window.__zuse.view.route.kind === "newZapper" && !!document.querySelector(".zp-config input[required]") && !!document.querySelector(".zp-config textarea")`);
-    assert.equal(await page.eval(`document.querySelector('.sb-nav-row[aria-current="page"]')?.textContent.trim()`), "New Zapper");
-    await page.press(`${row(priorChat)} .sb-row-open`);
-    await page.waitFor(`window.__zuse.view.route.kind !== "newZapper" && window.__zuse.view.selectedChatId === ${q(priorChat)} && !document.querySelector(".zp-config")`);
   });
 
   await step("Running work goes to Working, then returns to the top of Active after a short grace", async () => {

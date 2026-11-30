@@ -3525,11 +3525,8 @@ impl AppState {
             .collect()
     }
 
-    /// The Activity layout's entries: thread roots and current Zapper
-    /// captains, quiet ones included (they go to their shelves), never
-    /// workers or child conversations (their work counts toward the captain
-    /// or parent). Each carries its thread's rolled-up row status. Captains
-    /// ignore the project filter.
+    /// Regular thread roots, including quiet entries, with rolled-up row status.
+    /// Zapper captains and workers retain their own sidebar section.
     pub fn activity_entries(
         &self,
         now: DateTime<Utc>,
@@ -3537,12 +3534,6 @@ impl AppState {
     ) -> Vec<(ChatIndicator, &Chat)> {
         let in_filter = self.project_filter(space_filter);
         let attention = self.attention_view();
-        let captains: HashSet<&str> = self
-            .zappers
-            .iter()
-            .filter(|z| z.status != zuse_protocol::zappers::ZapperStatus::Archived)
-            .map(|z| z.coordinator_chat_id.as_str())
-            .collect();
         let mut thread_status: HashMap<&str, ChatIndicator> = HashMap::new();
         for chat in self.visible_chats() {
             let status = self.display_status_for(chat, now);
@@ -3559,9 +3550,6 @@ impl AppState {
         self.visible_chats()
             .filter(|chat| chat.thread_id.is_none())
             .filter(|chat| {
-                if captains.contains(chat.id.as_str()) {
-                    return true;
-                }
                 let live_space = chat
                     .space_id
                     .as_deref()
@@ -3569,6 +3557,7 @@ impl AppState {
                 live_space
                     && in_filter(chat)
                     && !zuse_protocol::attention::coordinator_shaped(&chat.id)
+                    && attention.captain_target(&chat.id).is_none()
                     && !attention.is_worker(&chat.id)
             })
             .map(|chat| {

@@ -1,5 +1,6 @@
 //! The optional Activity sidebar: one unified list instead of the Standard
-//! project/device tree. Threads (and Zapper captains) sort into shelves:
+//! project/device tree. Regular threads sort into shelves; Zappers retain
+//! their existing section and presentation.
 //!
 //! | Shelf   | Holds |
 //! |---------|-------|

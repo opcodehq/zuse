@@ -5,7 +5,7 @@ import { deviceOnline } from "@/core/util";
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
 import { ActivityTracker, activitySignals, type Observation, type Signal, type SignalChat, type SignalSession } from "@/core/activity-model";
-import { isZapperWorker } from "@/core/attention-model";
+import { selectActivityCandidates } from "./activity-candidates";
 import { createMemo, createSignal } from "solid-js";
 import { now } from "./util";
 import { sidebarLayout } from "./prefs";
@@ -21,20 +21,9 @@ onScopeSwitch(() => {
   setEpoch((n) => n + 1);
 });
 
-/**
- * Activity entries: thread roots and current Zapper captains, never workers or child chats (their
- * work counts toward the captain or parent instead, and stays inspectable in their own views).
- */
+/** Regular thread roots, including quiet threads; Zappers retain their own section. */
 export function activityCandidates(): Chat[] {
-  const view = attentionView();
-  const captains = new Set(state.zappers.filter((z) => z.status !== "archived").map((z) => z.coordinatorChatId));
-  return Object.values(state.chats).filter((chat) => {
-    if (chat.parentChatId || chat.threadId || isArchived(chat) || chat.id.startsWith("voice-orchestrator-")) return false;
-    if (captains.has(chat.id)) return true;
-    if (chat.spaceId && !state.spaces[chat.spaceId]) return false;
-    if (chat.id.startsWith("zapper-") || chat.id.startsWith("zot-")) return false;
-    return !isZapperWorker(view, chat.id);
-  });
+  return selectActivityCandidates(Object.values(state.chats), attentionView(), id => !!state.spaces[id], isArchived);
 }
 
 /** Shared reactive snapshot for list, row status and footer. */

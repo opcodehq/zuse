@@ -11884,12 +11884,6 @@ impl Shell {
             crate::settings::badge_combo(self.settings.keymap.get(ShortcutId::NewSession)).into();
         let plugins_open = matches!(self.route, Route::Plugins);
         let pull_requests_open = matches!(self.route, Route::PullRequests);
-        let show_new_zapper = self.sidebar_activity()
-            && self.state.read(cx).engine().is_some_and(|engine| {
-                engine
-                    .engine_info()
-                    .supports(zuse_protocol::zappers::CAPABILITY)
-            });
         let row = |id: &'static str, glyph: &'static str, label: &'static str, active: bool| {
             let fade = format!("{id}-hover");
             div()
@@ -11977,26 +11971,6 @@ impl Shell {
                 .aria_label(tr(cx, msg::projects::projects_sidebar_new_project))
                 .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
             )
-            .when(show_new_zapper, |view| {
-                view.child(
-                    row(
-                        "sidebar-new-zapper-row",
-                        icons::PLUS,
-                        "New Zapper",
-                        self.creating_zapper(),
-                    )
-                    .aria_label("New Zapper")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_new_zapper(cx)))
-                    .on_key_down(cx.listener(
-                        |this, event: &gpui::KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                this.open_new_zapper(cx);
-                            }
-                        },
-                    )),
-                )
-            })
             // Plugins need the Zuse account, which local-only builds hide.
             .when(zuse_viewport::cloud_gate::enabled(), |view| {
                 view.child(

@@ -1111,6 +1111,21 @@ impl Shell {
         }
     }
 
+    fn render_computer_zapper_sidebar(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(index) = self.active_remote_workspace {
+            self.remote_workspaces[index]
+                .shell
+                .clone()
+                .update(cx, |shell, cx| shell.render_zapper_sidebar(theme, cx))
+        } else {
+            self.render_zapper_sidebar(theme, cx)
+        }
+    }
+
     pub(super) fn render_multi_computer_sidebar(
         &mut self,
         theme: &Theme,

@@ -360,16 +360,15 @@ export function layout(input: LayoutInput): Layout {
 
 /**
  * The optional unified list: Pinned and Active as two-line cards, then the collapsible Working,
- * Snoozed and Settled shelves (only parked rows are compact). Captains are entries; workers and child chats are
- * not (their work keeps the captain or parent in Working). The open thread stays reachable when
+ * Snoozed and Settled shelves (only parked rows are compact). Child work counts toward its
+ * regular thread root. Zappers keep their own section. The open thread stays reachable when
  * its shelf is collapsed.
  */
 export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   const at = input.at;
   const filter = option("spaceFilter");
   const candidates = state.zappersReady ? activityCandidates() : [];
-  const captains = new Set(state.zappers.map((z) => z.coordinatorChatId));
-  const listed = candidates.filter((chat) => captains.has(chat.id) || inProjectFilter(chat, filter));
+  const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
   forgetOthers(new Set(listed.map((chat) => chat.id)));
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));

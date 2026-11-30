@@ -10,19 +10,18 @@ Activity View options exposes only Standard/Activity choices. Organization,
 sort, density and custom-section controls apply to Standard and return when
 switching back. Native keyboard traversal uses the same visible item count.
 
-Activity provides a New Zapper action below New project in the global
-navigation. It opens the existing creation form; Standard retains the action
-in its Zappers heading.
+Both layouts retain the original Zappers section, captain and worker rows,
+and its existing + creation button. Zapper creation and detail views are
+unchanged; Activity only reorganizes regular threads.
 
-Browser fixture captures: [Standard](images/thread-attention/standard.png),
-[Activity](images/thread-attention/activity.png), and
-[New Zapper](images/thread-attention/new-zapper.png).
+Browser fixture captures: [Standard](images/thread-attention/standard.png) and
+[Activity](images/thread-attention/activity.png).
 
 ## Activity layout
 
-Activity lists thread roots and current captain conversations exactly once.
-Sibling tabs aggregate into their root; delegated workers and child threads
-stay inspectable in their existing captain/Threads views. Search covers all
+Activity lists regular thread roots exactly once. Sibling tabs aggregate into
+their root. Captains and their workers remain in the original Zappers section
+above the thread list and never appear in Activity shelves. Search covers all
 threads, including quiet ones.
 
 With several computers connected, native Activity shelves remain grouped by
@@ -45,8 +44,8 @@ full deadline. Working, Snoozed and Settled initially collapse and persist
 locally. The selected thread remains visible even under a collapsed shelf.
 The lower shelves rest near the bottom when there is room and scroll naturally
 with longer lists. Counts include hidden shelf members. In Activity, the footer
-counts running primary entries, including captains with delegated work; it can
-differ from Working when running work is pinned or explicitly parked.
+counts running regular thread roots; it can differ from Working when running
+work is pinned or explicitly parked. Zapper status stays in its original section.
 
 Signals are classified once per snapshot using chat-root, session, ancestry
 and worker-owner indexes. Browser rows and footer share a reactive batch;
@@ -69,11 +68,10 @@ infer work from a pull request merely existing: a monitor must expose live
 work through session state.
 
 A question, approval, actionable plan or failure bypasses the exit grace,
-including when a sibling is running. Activity additionally rolls up a captain's
-open decisions, owner-needed issues and a worker permission requiring the
-owner. The original worker prompt remains accessible through existing views;
-this does not alter Standard's moods, Needs-you panels or alert routing.
-Activity card status and footer counts use the same live signal.
+including when a sibling is running. Activity card status and footer counts
+use the same live signal for regular threads. Zapper moods, owner requests,
+worker prompts and alert routing retain their existing presentation in both
+layouts.
 
 An ordinary stop starts a stable two-second exit deadline at its first
 non-running observation. Continued work cancels it; repeated reads do not
@@ -262,3 +260,10 @@ Final scaling correction: the plain Bun no-session snapshot benchmark in
 The previous measurements are the review baseline; the new run is recorded in
 `.context/activity-fixes-benchmark.log`. These are pure signal timings, before
 reactive/rendering overhead, and are not asserted as timing tests.
+
+The Zapper presentation scope correction passed 105 browser tests, typecheck,
+lint (0 errors, 28 warnings), native library/test type checking, formatting and
+the disposable browser end-to-end flow. The flow verifies the original Zappers
+section, worker rows and sole + creation entry in both layouts, and confirms
+that Activity shelves exclude captains and workers. The Zapper creation form
+and presentation component files match main.
