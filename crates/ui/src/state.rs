@@ -978,6 +978,8 @@ pub struct AppState {
     /// may hide `zapper-` conversations.
     zappers_watching_since: Option<std::time::Instant>,
     pub connection: ConnectionStatus,
+    /// An attached remote workspace remains readable during transport recovery.
+    pub(crate) remote_reconnecting: bool,
     /// Fixed data boundary of the attached engine. Authentication may change
     /// in place, but changing this scope requires assembling a new runtime.
     pub workspace_scope: Option<WorkspaceScope>,
@@ -1256,6 +1258,7 @@ impl AppState {
             zappers_loaded: HashSet::new(),
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
+            remote_reconnecting: false,
             workspace_scope: None,
             auth: None,
             cloud_account: None,
@@ -3556,7 +3559,12 @@ impl AppState {
     }
 
     pub fn gate(&self) -> GatePhase {
-        gate_phase(&self.connection, self.workspace_scope, self.auth.as_ref())
+        let connection = if self.remote_reconnecting {
+            &ConnectionStatus::Ready
+        } else {
+            &self.connection
+        };
+        gate_phase(connection, self.workspace_scope, self.auth.as_ref())
     }
 
     /// No local collector: the active engine owns identity, consent and delivery.
@@ -3802,6 +3810,7 @@ impl AppState {
         self.diff_stat_tasks.clear();
         self.change_requests = ChangeRequestClientState::default();
         self.connection = ConnectionStatus::Connecting;
+        self.remote_reconnecting = false;
         self.workspace_scope = None;
         self.auth = None;
         self.devices.clear();
@@ -3969,6 +3978,7 @@ impl AppState {
         let data_dir = config.data_dir.clone();
         state.update(cx, |s, cx| {
             s.connection = ConnectionStatus::Connecting;
+            s.remote_reconnecting = false;
             s.workspace_scope = None;
             s.auth = None;
             s.data_dir = Some(data_dir);
@@ -4020,6 +4030,8 @@ impl AppState {
             self.connectivity_observed = false;
             self.reset_configuration_transport();
         }
+        self.remote_reconnecting = matches!(status, remote_connection::Status::Reconnecting)
+            && matches!(self.gate(), GatePhase::Ready);
         self.connection=match status {
             remote_connection::Status::Ready=>ConnectionStatus::Ready,
             remote_connection::Status::Reconnecting=>ConnectionStatus::Failed("Reconnecting to the selected computer… Local edits are preserved; actions are not resent.".into()),
@@ -4035,6 +4047,7 @@ impl AppState {
     /// account-owned conversation, transcript, queue or current selection.
     pub(crate) fn detach_cloud_conversation_execution(&mut self, cx: &mut Context<Self>) {
         self.engine = None;
+        self.remote_reconnecting = false;
         self.watch_tasks.clear();
         self.transcript_task = None;
         self.change_request_tasks.clear();
@@ -4062,6 +4075,7 @@ impl AppState {
     /// Methods the engine doesn't serve yet (chats/devices/auth land with the
     /// workspace doc in M4) fail their subscribe and are skipped gracefully.
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        self.remote_reconnecting = false;
         self.project_creation_watches.clear();
         self.project_creations.clear();
         self.reset_configuration_transport();
