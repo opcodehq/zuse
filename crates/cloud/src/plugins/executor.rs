@@ -404,6 +404,14 @@ impl Executor {
             Some("client_registration_unsupported") => PluginFailure::ClientRegistrationUnsupported,
             Some("auth_unsupported") => PluginFailure::AuthUnsupported,
             Some("unreachable") => PluginFailure::Unreachable,
+            Some("invalid_input") => PluginFailure::InvalidInput,
+            Some("tool_not_found") => PluginFailure::ToolNotFound,
+            Some("tool_blocked") => PluginFailure::ToolBlocked,
+            Some("approval_required") => PluginFailure::ApprovalRequired,
+            Some("tool_policy_failed") => PluginFailure::ToolPolicyFailed,
+            Some("tool_execution_failed") => PluginFailure::ToolExecutionFailed,
+            Some("app_evaluation_failed") => PluginFailure::AppEvaluationFailed,
+            Some("protocol_failed") => PluginFailure::ProtocolFailed,
             _ => PluginFailure::OperationFailed,
         };
         Err(error.into())
@@ -413,6 +421,45 @@ impl Executor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn worker_failures_keep_safe_codes() {
+        for (code, expected) in [
+            ("invalid_input", "plugin_invalid_input"),
+            ("needs_auth", "plugin_needs_auth"),
+            ("tool_not_found", "plugin_tool_not_found"),
+            ("tool_execution_failed", "plugin_tool_execution_failed"),
+            ("approval_required", "plugin_approval_required"),
+            ("private-token", "plugin_operation_failed"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/",
+                post(move || async move {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"ok":false,"code":code,"message":"private"})),
+                    )
+                }),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let mut command = tokio::process::Command::new("sleep");
+            command.arg("60").kill_on_drop(true);
+            let worker = Executor {
+                http: reqwest::Client::new(),
+                url: format!("http://{address}/").parse().unwrap(),
+                token: "fixture".into(),
+                failed: std::sync::atomic::AtomicBool::new(false),
+                _child: tokio::sync::Mutex::new(command.spawn().unwrap()),
+                proxy: tokio::spawn(async {}),
+                stdout: tokio::spawn(async {}),
+            };
+            let error = worker.call(json!({"operation":"call"})).await.unwrap_err();
+            assert_eq!(error.code, expected);
+            server.abort();
+        }
+    }
+
     #[tokio::test]
     async fn executor_deadline_kills_worker_without_retrying() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

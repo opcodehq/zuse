@@ -1032,7 +1032,7 @@ export async function createPluginEngine(
 					}),
 				);
 				if (result.status !== "completed")
-					throw new Error("Plugin requires additional approval");
+					throw new PluginEngineError("approval_required");
 				return result.value;
 			},
 			observe: (epoch) => cache.observe(epoch),

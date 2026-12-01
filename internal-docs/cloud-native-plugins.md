@@ -120,11 +120,22 @@ fails its current request. A later request starts a new worker against the
 retained SDK database, without retrying the failed call.
 Diagnostics retain safe operation and SDK failure tags; provider bodies, tokens,
 URLs and SQL errors are not returned or logged by the bridge.
+Tool failures preserve fixed, actionable codes across the worker, API and runtime:
+`plugin_invalid_input`, `plugin_tool_not_found`, `plugin_needs_auth`,
+`plugin_tool_blocked`, `plugin_approval_required`, `plugin_tool_policy_failed`,
+`plugin_tool_execution_failed`, `plugin_app_evaluation_failed` and
+`plugin_protocol_failed`. Unclassified failures remain `plugin_operation_failed`.
+The runtime accepts only an explicit allowlist of API error codes; arbitrary
+response bodies and unknown codes remain `runtime_plugins_rejected`. A failure
+never causes the bridge to replay a call.
 
 ## Verification
 
 ```sh
+bun test packages/executor-v2/src/errors.test.ts
 node packages/executor-v2/build.mjs --check
+cargo test -p zuse-cloud-runtime --lib plugin_failure_tests
+cargo test -p zuse-cloud --lib worker_failures_keep_safe_codes
 cargo check -p zuse-cloud-api -p zuse-cloud-guest
 cargo test -p zuse-cloud --lib
 cargo test -p zuse-engine --lib runtime_plugins_work_without_workos

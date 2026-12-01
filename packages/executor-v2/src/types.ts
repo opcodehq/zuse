@@ -61,7 +61,8 @@ export interface EngineConnection {
 export type PluginEngineErrorCode =
 	| "client_registration_unsupported"
 	| "auth_unsupported"
-	| "unreachable";
+	| "unreachable"
+	| "approval_required";
 export interface PluginEngine {
 	prepare(
 		owner: string,
