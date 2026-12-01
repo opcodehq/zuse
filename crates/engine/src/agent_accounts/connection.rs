@@ -237,6 +237,7 @@ impl AgentAccounts {
             });
         }
         let store = lock(&self.inner.connection).clone();
+        let found = found.filter(|_| store.forgets == forgets);
         (store.proxy.clone().or(found).or(store.found.clone()), store)
     }
 
@@ -1070,6 +1071,76 @@ mod tests {
 
         core.shutdown().await;
         server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_sent_from_another_computer_runs_on_the_owners_choice() {
+        use zuse_rpc::RpcService;
+        let dir = tempfile::tempdir().unwrap();
+        let (here, elsewhere) = (dir.path().join("owner"), dir.path().join("sender"));
+        std::fs::create_dir_all(&here).unwrap();
+        let (owner, address, server) = fake_claude_behind_a_proxy(&here).await;
+        let sender = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&elsewhere).unwrap(),
+            std::sync::Arc::new(crate::registry::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let create = serde_json::json!({"op":"createChat","chatId":"chat",
+            "deviceId":owner.device_id,"cwd":here});
+        sender
+            .rpc_service()
+            .handle("Mutate", create.clone())
+            .await
+            .unwrap();
+        let mut picked = create;
+        picked["config"] = serde_json::json!({"harness":"cliproxyapi","model":"claude-haiku-4-5",
+            "sandbox":"workspace-write"});
+        owner.rpc_service().handle("Mutate", picked).await.unwrap();
+        assert!(sender.workspace.chat_config("chat").is_none());
+        let queued = serde_json::json!({"chatId":"chat","command":{"kind":"run","messageId":"m1",
+            "request":{"prompt":"hi","harness":"claude-code","model":"claude-haiku-4-5",
+            "cwd":here,"sandbox":"workspace-write","modelOptions":{}}}});
+        sender
+            .rpc_service()
+            .handle("QueueCommand", queued)
+            .await
+            .unwrap();
+        let entry = sender
+            .doc_host
+            .open("chat")
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        let entry = serde_json::to_value(&entry[0]).unwrap();
+        let relayed = serde_json::json!({"chatId":"chat","entry":entry});
+        owner
+            .rpc_service()
+            .handle("RelayCommand", relayed)
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let launch = loop {
+            let lines = std::fs::read_to_string(here.join("launches")).unwrap_or_default();
+            if let Some(line) = lines.lines().next() {
+                break line.to_owned();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the turn never launched"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        sender.shutdown().await;
+        owner.shutdown().await;
+        server.abort();
+        assert_eq!(
+            launch, address,
+            "a turn that names no connection runs on what its owner saved"
+        );
     }
 
     #[cfg(unix)]

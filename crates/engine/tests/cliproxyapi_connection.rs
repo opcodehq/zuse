@@ -209,13 +209,20 @@ async fn a_proxy_saved_or_rotated_mid_check_wins_in_every_order() {
     drop(closed);
     let dir = tempfile::tempdir().unwrap();
     let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+    let request: RunRequest = serde_json::from_value(serde_json::json!({"prompt":"hi",
+        "cwd":"/tmp","sandbox":"read-only","modelOptions":{"zuseClaudeConnection":"proxy"}}))
+    .unwrap();
     found.hold("found");
-    tokio::join!(accounts.get_claude_connection(), async {
+    let (launch, ()) = tokio::join!(accounts.claude_launch_environment(Some(&request)), async {
         found.checking(1).await;
         std::fs::write(config.join("config.yaml"), &gone).unwrap();
         accounts.forget_claude_proxy().await.unwrap();
         found.release();
     });
+    assert!(
+        launch.is_err(),
+        "a launch that started before Forget never uses the forgotten proxy"
+    );
     assert_eq!(
         accounts.get_claude_connection().await.base_url,
         None,

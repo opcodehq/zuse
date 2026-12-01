@@ -4525,10 +4525,10 @@ impl EngineRpc {
                 let mut p: QueueCommandParams = parse_params(params)?;
                 if let SessionCommandPayload::Run { request, .. } = &mut p.command
                     && let Some(harness) = request.harness.as_mut()
+                    && *harness == HarnessId::ClaudeProxy
                 {
-                    let chat = self.workspace.chat_config(&p.chat_id);
                     let options = &mut request.model_options;
-                    crate::agent_accounts::claude_chat_config(harness, options, chat.as_ref());
+                    crate::agent_accounts::claude_chat_config(harness, options, None);
                 }
                 if let SessionCommandPayload::RespondInput { answers, .. } = &p.command {
                     if answers
