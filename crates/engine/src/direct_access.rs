@@ -344,16 +344,22 @@ enum Ran {
     Failed,
     Output(Vec<u8>),
 }
+fn tailscale_command(binary: &Path, arguments: &[&str]) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(binary);
+    // The macOS app executable otherwise launches its GUI without a terminal environment.
+    command
+        .env("TAILSCALE_BE_CLI", "1")
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
 async fn run_tailscale(arguments: &[&str]) -> Ran {
     let Some(binary) = tailscale_binary() else {
         return Ran::Missing;
     };
-    let run = tokio::process::Command::new(binary)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    let run = tailscale_command(&binary, arguments).output();
     match tokio::time::timeout(TAILSCALE_TIMEOUT, run).await {
         Ok(Ok(output)) if output.status.success() || !output.stdout.is_empty() => {
             Ran::Output(output.stdout)
@@ -1051,6 +1057,49 @@ impl DirectAccess {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tailscale_command_selects_cli_without_terminal_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("dual-mode");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+if [ "$#" != 2 ] || [ "$1" != status ] || [ "$2" != --json ]; then
+    exit 2
+fi
+if [ "${TAILSCALE_BE_CLI-}" = 1 ]; then
+    printf '%s' '{"BackendState":"Running","Self":{"TailscaleIPs":["100.100.1.1"]}}'
+else
+    printf '%s' 'The Tailscale GUI failed to start: Tailscale.CLIError error 3.'
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut command = tailscale_command(&binary, &["status", "--json"]);
+        for key in ["TERM", "TERM_PROGRAM", "SHLVL", "PS1"] {
+            command.env_remove(key);
+        }
+        let output = command.output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "fixture exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(parse_tailscale_status(&output.stdout).is_some());
+
+        command.env_remove("TAILSCALE_BE_CLI");
+        let output = command.output().await.unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("GUI failed to start"));
+        assert!(parse_tailscale_status(&output.stdout).is_none());
+    }
+
     #[test]
     fn saved_settings_from_before_network_choice_offer_both() {
         let old: Saved = serde_json::from_str(
