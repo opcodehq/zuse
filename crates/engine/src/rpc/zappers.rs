@@ -36,7 +36,7 @@ impl EngineRpc {
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
             return RpcReply::value(&result);
         }
-        let received = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
+        let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
         let coordinator = zappers
             .get(&command.zapper_id)
             .ok()
@@ -51,6 +51,9 @@ impl EngineRpc {
         if let ZapperAction::Create { config } | ZapperAction::Configure { config } =
             &command.action
         {
+            let _: HarnessId =
+                serde_json::from_value(serde_json::json!(config.coordinator_model.harness))
+                    .map_err(|e| RpcError::BadParams(e.to_string()))?;
             for repository in &config.repositories {
                 let space = self
                     .workspace
@@ -78,7 +81,13 @@ impl EngineRpc {
                 ));
             }
         }
-        if let ZapperAction::Delegate { worker, base, .. } = &command.action {
+        if let ZapperAction::Delegate {
+            worker,
+            model,
+            base,
+            ..
+        } = &command.action
+        {
             if self
                 .workspace
                 .chat(&worker.chat_id)
@@ -97,6 +106,8 @@ impl EngineRpc {
                         .into(),
                 ));
             }
+            let _: HarnessId = serde_json::from_value(serde_json::json!(model.harness))
+                .map_err(|e| RpcError::BadParams(e.to_string()))?;
         }
         let old = zappers.get(&command.zapper_id).ok();
         if matches!(
@@ -111,12 +122,7 @@ impl EngineRpc {
             ));
         }
         let result = zappers
-            .command_received(
-                &received,
-                command.clone(),
-                actor.as_deref(),
-                from_coordinator,
-            )
+            .command_received(&input, command.clone(), actor.as_deref(), from_coordinator)
             .map_err(failed)?;
         let current = result.as_ref().and_then(|z| zappers.get(&z.id).ok());
         if let Some(zapper) = &current {
