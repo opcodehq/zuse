@@ -435,7 +435,7 @@ impl EngineCore {
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
         let workspace_key = format!("{}/{}", profile.org_id(), profile.user_id());
-        agent_accounts.adopt_legacy_proxy_chats(&workspace, workspace_key);
+        agent_accounts.adopt_legacy_proxy_chats(&workspace, workspace_key, default_harness);
         // Claude runs launch against the connection their chat names: the
         // CLI's own login, or the CLIProxyAPI (see `agent_accounts::connection`).
         let connections: Arc<dyn zuse_providers::credentials::CredentialResolver> =
@@ -459,8 +459,14 @@ impl EngineCore {
                 ) as Arc<dyn zuse_providers::Harness>)
             }),
         );
-        let stamp_accounts = agent_accounts.clone();
-        sessions.set_request_stamp(Arc::new(move |harness, request| {
+        let (stamp_accounts, stamp_workspace) = (agent_accounts.clone(), workspace.clone());
+        sessions.set_request_stamp(Arc::new(move |chat_id, mut harness, request| {
+            let chat = stamp_workspace.chat_config(chat_id);
+            agent_accounts::claude_chat_config(
+                &mut harness,
+                &mut request.model_options,
+                chat.as_ref(),
+            );
             stamp_accounts.stamp_selected_account(harness, request);
             if harness == HarnessId::ClaudeCode
                 && !request

@@ -1491,17 +1491,25 @@ impl WorkspaceHost {
         });
     }
 
-    pub fn name_claude_connection(&self, before: chrono::DateTime<Utc>) -> Result<(), EngineError> {
+    pub fn name_claude_connection(
+        &self,
+        default: zuse_protocol::HarnessId,
+    ) -> Result<(), EngineError> {
         use zuse_providers::claude::{CONNECTION_OPTION as KEY, PROXY_CONNECTION as PROXY};
         self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
             for chat in doc.read_chats()? {
-                if let Some(mut config) = chat.config.filter(|config| {
-                    chat.device_id == self.inner.config.device_id
-                        && chat.created_at < before
-                        && config.harness == zuse_protocol::HarnessId::ClaudeCode
-                        && zuse_providers::claude::connection_options(&config.model_options)
-                            .is_empty()
-                }) {
+                let mut config = chat.config.unwrap_or(ChatConfig {
+                    harness: default,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+                    plan: false,
+                });
+                if chat.device_id == self.inner.config.device_id
+                    && config.harness == zuse_protocol::HarnessId::ClaudeCode
+                    && zuse_providers::claude::connection_options(&config.model_options).is_empty()
+                {
                     config.model_options.insert(KEY.into(), PROXY.into());
                     doc.set_chat_config(&chat.id, &config)?;
                 }

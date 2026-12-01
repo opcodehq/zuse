@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{Router, http::HeaderMap, http::StatusCode, routing::get};
 use tokio::sync::watch;
@@ -52,7 +53,12 @@ impl Proxy {
 
     async fn checking(&self, count: usize) {
         let mut waiting = self.waiting.subscribe();
-        let _ = waiting.wait_for(|waiting| *waiting >= count).await;
+        let reached = waiting.wait_for(|waiting| *waiting >= count);
+        let reached = tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .is_ok();
+        let seen = *self.waiting.borrow();
+        assert!(reached, "expected {count} checks at the proxy, saw {seen}");
     }
 
     fn release(&self) {
@@ -197,4 +203,38 @@ async fn a_proxy_saved_or_rotated_mid_check_wins_in_every_order() {
             "a save {order} never brings back a retired key"
         );
     }
+
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone = format!("port: {}\n", closed.local_addr().unwrap().port());
+    drop(closed);
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+    found.hold("found");
+    tokio::join!(accounts.get_claude_connection(), async {
+        found.checking(1).await;
+        std::fs::write(config.join("config.yaml"), &gone).unwrap();
+        accounts.forget_claude_proxy().await.unwrap();
+        found.release();
+    });
+    assert_eq!(
+        accounts.get_claude_connection().await.base_url,
+        None,
+        "a discovery from before Forget never brings the forgotten proxy back"
+    );
+
+    accounts
+        .set_claude_connection(save(&saved, Some("")))
+        .await
+        .unwrap();
+    saved.hold("");
+    let (resaved, ()) = tokio::join!(accounts.set_claude_connection(save(&saved, None)), async {
+        saved.checking(1).await;
+        accounts.forget_claude_proxy().await.unwrap();
+        saved.release();
+    });
+    assert!(resaved.is_err(), "{resaved:?}");
+    assert!(
+        !accounts.get_claude_connection().await.saved,
+        "an address-only save never undoes Forget"
+    );
 }

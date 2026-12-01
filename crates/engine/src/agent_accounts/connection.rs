@@ -64,8 +64,8 @@ pub(super) struct ConnectionStore {
     migrated: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     found: Option<Endpoint>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    upgraded: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(skip)]
+    forgets: u64,
 }
 
 impl ConnectionStore {
@@ -80,9 +80,8 @@ impl ConnectionStore {
         self.proxy.as_ref().or(self.found.as_ref())
     }
 
-    fn key_for(&self, base_url: &str) -> Option<String> {
-        let endpoint = self.endpoint().filter(|p| p.base_url == base_url)?;
-        endpoint.api_key.clone()
+    fn at(&self, base_url: &str) -> Option<Endpoint> {
+        self.endpoint().filter(|p| p.base_url == base_url).cloned()
     }
 }
 
@@ -112,6 +111,9 @@ pub fn claude_chat_config(
         && let Some(chat) = chat.filter(|chat| chat.harness == HarnessId::ClaudeCode)
     {
         connection = connection_options(&chat.model_options);
+    }
+    if connection.is_empty() {
+        connection.insert(CONNECTION_OPTION.into(), DIRECT.into());
     }
     options.remove(ACCOUNT_OPTION);
     options.remove(CONNECTION_OPTION);
@@ -190,22 +192,25 @@ impl AgentAccounts {
         Ok(())
     }
 
-    pub fn adopt_legacy_proxy_chats(&self, workspace: &crate::WorkspaceHost, key: String) {
+    pub fn adopt_legacy_proxy_chats(
+        &self,
+        workspace: &crate::WorkspaceHost,
+        key: String,
+        default: HarnessId,
+    ) {
         let store = lock(&self.inner.connection).clone();
         if store.mode != ClaudeConnectionMode::Proxy || store.migrated.contains(&key) {
             return;
         }
-        let upgraded = store.upgraded.unwrap_or_else(chrono::Utc::now);
-        let recorded = self.update_connection(|store| store.upgraded = Some(upgraded));
-        let recorded = recorded.and_then(|()| workspace.name_claude_connection(upgraded));
+        let warn =
+            |error: &EngineError| tracing::warn!(%error, "Claude chats could not keep their proxy");
+        let _ = workspace.name_claude_connection(default).inspect_err(warn);
         let accounts = self.clone();
         workspace.once_synced(move |workspace| {
-            if let Err(error) = recorded
-                .and_then(|()| workspace.name_claude_connection(upgraded))
+            let _ = workspace
+                .name_claude_connection(default)
                 .and_then(|()| accounts.update_connection(|store| store.migrated.push(key)))
-            {
-                tracing::warn!(%error, "Claude chats could not keep their proxy");
-            }
+                .inspect_err(warn);
         });
     }
 
@@ -220,12 +225,16 @@ impl AgentAccounts {
     }
 
     async fn claude_proxy(&self) -> (Option<Endpoint>, ConnectionStore) {
-        let mut found = None;
+        let (mut found, forgets) = (None, lock(&self.inner.connection).forgets);
         if lock(&self.inner.connection).proxy.is_none() {
             found = self.detect_local_proxy().await;
         }
         if found.is_some() && found != lock(&self.inner.connection).found {
-            let _ = self.update_connection(|store| store.found = found.clone());
+            let _ = self.update_connection(|store| {
+                if store.forgets == forgets {
+                    store.found = found.clone();
+                }
+            });
         }
         let store = lock(&self.inner.connection).clone();
         (store.proxy.clone().or(found).or(store.found.clone()), store)
@@ -291,8 +300,9 @@ impl AgentAccounts {
                 Some(key) => endpoint.api_key = Some(key.to_owned()),
                 // Same address, no new key: keep the one in use.
                 None if endpoint.api_key.is_none() => {
-                    endpoint.api_key = lock(&self.inner.connection).key_for(&endpoint.base_url);
-                    inherited = Some(endpoint.clone());
+                    let current = lock(&self.inner.connection).at(&endpoint.base_url);
+                    endpoint.api_key = current.as_ref().and_then(|p| p.api_key.clone());
+                    inherited = Some((endpoint.base_url.clone(), current));
                 }
                 None => {}
             }
@@ -302,7 +312,7 @@ impl AgentAccounts {
             proxy = Some(endpoint);
         }
         self.update_connection(|store| {
-            stale = inherited.is_some_and(|p| store.key_for(&p.base_url) != p.api_key);
+            stale = inherited.is_some_and(|(base_url, from)| store.at(&base_url) != from);
             if let Some(enabled) = request.enabled.filter(|_| !stale) {
                 store.hidden = !enabled;
             }
@@ -322,6 +332,7 @@ impl AgentAccounts {
             store.proxy = None;
             store.found = None;
             store.hidden = false;
+            store.forgets += 1;
         })?;
         Ok(self.get_claude_connection().await)
     }
@@ -934,17 +945,20 @@ mod tests {
         };
         let cwd = dir.path().to_string_lossy().into_owned();
         let mut sent = 0;
-        let mut run = async |harness: &str| {
+        let mut send = async |method: &'static str, harness: &str| {
             sent += 1;
-            call(
-                "QueueCommand",
-                serde_json::json!({"chatId":"chat","command":{"kind":"run",
-                "messageId":format!("m{sent}"),"request":{"prompt":"hi","harness":harness,
-                "model":"claude-haiku-4-5","reasoning":null,"modelOptions":{},"cwd":cwd,
-                "sandbox":"workspace-write","plan":false,"autoApprove":false,"resume":null,
-                "attachments":[]}}}),
-            )
-            .await;
+            let command = serde_json::json!({"kind":"run","messageId":format!("m{sent}"),
+                "request":{"prompt":"hi","harness":harness,"model":"claude-haiku-4-5",
+                "reasoning":null,"modelOptions":{},"cwd":cwd,"sandbox":"workspace-write",
+                "plan":false,"autoApprove":false,"resume":null,"attachments":[]}});
+            let params = if method == "RelayCommand" {
+                serde_json::json!({"chatId":"chat","entry":{"id":format!("e{sent}"),
+                    "issuedAt":crate::now_ms(),"issuedBy":"older-computer","status":"pending",
+                    "payload":command}})
+            } else {
+                serde_json::json!({"chatId":"chat","command":command})
+            };
+            call(method, params).await;
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
             loop {
                 let lines = std::fs::read_to_string(&launches).unwrap_or_default();
@@ -1027,11 +1041,16 @@ mod tests {
                 assert_eq!(claude[0]["name"], "compact");
             }
         }
-        assert_eq!(run("cliproxyapi").await, address);
+        assert_eq!(send("QueueCommand", "cliproxyapi").await, address);
         assert_eq!(
-            run("claude-code").await,
+            send("QueueCommand", "claude-code").await,
             address,
             "a follow-up stays on its proxy"
+        );
+        assert_eq!(
+            send("RelayCommand", "claude-code").await,
+            address,
+            "a turn relayed from an older computer stays on its proxy"
         );
         call(
             "Mutate",
@@ -1047,7 +1066,7 @@ mod tests {
         )
         .await;
         assert_eq!(stored(&core), (HarnessId::ClaudeCode, Some(DIRECT.into())));
-        assert_eq!(run("claude-code").await, "account");
+        assert_eq!(send("QueueCommand", "claude-code").await, "account");
 
         core.shutdown().await;
         server.abort();
@@ -1268,8 +1287,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = std::sync::Arc::new(crate::registry::HarnessRegistry::new());
         let start = || {
-            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
-                .unwrap()
+            let profile = crate::EngineProfile::local(dir.path()).unwrap();
+            crate::EngineCore::assemble_with_profile(
+                profile,
+                registry.clone(),
+                HarnessId::ClaudeCode,
+                None,
+            )
+            .unwrap()
         };
         let synced = || {
             crate::EngineCore::assemble_with_identity(
@@ -1297,7 +1322,7 @@ mod tests {
                 .unwrap();
         };
         let connection = |core: &crate::EngineCore, chat: &str| {
-            let options = core.workspace.chat_config(chat).unwrap().model_options;
+            let options = core.workspace.chat_config(chat)?.model_options;
             options
                 .get(zuse_providers::claude::CONNECTION_OPTION)
                 .and_then(Value::as_str)
@@ -1305,6 +1330,10 @@ mod tests {
         };
         let core = start();
         create(&core, "before", serde_json::json!({}));
+        create(&core, "skewed", serde_json::json!({}));
+        core.workspace
+            .create_chat_with_parent("unset", None, Some(&core.device_id), None, None, None)
+            .unwrap();
         create(
             &core,
             "account",
@@ -1316,8 +1345,21 @@ mod tests {
             serde_json::json!({ACCOUNT_OPTION: "aaaaaaaaaaaaaaaa"}),
         );
         let file = core.agent_accounts.connection_file();
+        let device = core.device_id.clone();
         core.shutdown().await;
         drop(core);
+        let profile = crate::EngineProfile::local(dir.path()).unwrap();
+        let store = zuse_sync::DocsStore::open(profile.store_root()).unwrap();
+        let saved = store.load_snapshot(zuse_doc::REGISTRY_DOC_ID).unwrap();
+        let mut saved = zuse_doc::RegistryDoc::from_bytes(&saved.unwrap(), &device).unwrap();
+        let mut skewed = saved.chat("skewed").unwrap().unwrap();
+        skewed.created_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        saved.upsert_chat(&skewed).unwrap();
+        let saved = saved.to_bytes().unwrap();
+        store
+            .save_snapshot(zuse_doc::REGISTRY_DOC_ID, &saved)
+            .unwrap();
+        drop(store);
         let core = synced();
         create(&core, "elsewhere", serde_json::json!({}));
         core.shutdown().await;
@@ -1328,6 +1370,16 @@ mod tests {
 
         let core = start();
         assert_eq!(connection(&core, "before").as_deref(), Some(PROXY));
+        assert_eq!(
+            connection(&core, "skewed").as_deref(),
+            Some(PROXY),
+            "a clock set back since never keeps a chat from before off its proxy"
+        );
+        assert_eq!(
+            connection(&core, "unset").as_deref(),
+            Some(PROXY),
+            "a chat that never saved its choices keeps the proxy too"
+        );
         assert_eq!(connection(&core, "account").as_deref(), Some(DIRECT));
         assert_eq!(
             connection(&core, "saved account"),
@@ -1462,12 +1514,26 @@ mod tests {
             Some(PROXY),
             "a computer that can't sync yet moves the chats it already has"
         );
-        create(&core, "new");
+        use zuse_rpc::RpcService;
+        let new = serde_json::json!({"op":"createChat","chatId":"new","deviceId":core.device_id,
+            "config":{"harness":"claude-code","model":null,"reasoning":null,"modelOptions":{},
+            "sandbox":"read-only"}});
+        core.rpc_service().handle("Mutate", new).await.unwrap();
         core.agent_accounts.forget_claude_proxy().await.unwrap();
         core.shutdown().await;
         drop(core);
 
+        let profile = crate::EngineProfile::synced(here.path(), "org", "user");
+        let gate = rusqlite::Connection::open(profile.store_root().join("docs.sqlite3"));
+        let gate = gate.unwrap();
+        gate.execute_batch(
+            "CREATE TABLE gate(closed); INSERT INTO gate VALUES (1);
+             CREATE TRIGGER gated BEFORE INSERT ON snapshots WHEN EXISTS (SELECT 1 FROM gate)
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+        )
+        .unwrap();
         let core = boot(here.path(), offline());
+        gate.execute_batch("DELETE FROM gate;").unwrap();
         core.workspace.connect_registry_url(&server.url());
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while connection(&core, "legacy").is_none() {
@@ -1479,8 +1545,8 @@ mod tests {
         }
         assert_eq!(connection(&core, "legacy").as_deref(), Some(PROXY));
         assert_eq!(
-            connection(&core, "new"),
-            None,
+            connection(&core, "new").as_deref(),
+            Some(DIRECT),
             "a chat made after the upgrade stays on the account"
         );
         core.shutdown().await;

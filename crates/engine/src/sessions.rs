@@ -369,7 +369,7 @@ impl Drop for FilesystemAdmission {
 /// retain the existing base rather than inventing another user turn.
 /// Edits a run request on the host before it is routed (see
 /// [`Sessions::set_request_stamp`]).
-pub type RequestStamp = Arc<dyn Fn(HarnessId, &mut RunRequest) + Send + Sync>;
+pub type RequestStamp = Arc<dyn Fn(&str, HarnessId, &mut RunRequest) + Send + Sync>;
 
 pub type TurnListener =
     Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
@@ -1144,7 +1144,7 @@ impl SessionsEngine {
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
         if let Some(stamp) = self.inner.request_stamp.get() {
-            stamp(harness_id, &mut request);
+            stamp(chat_id, harness_id, &mut request);
         }
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
