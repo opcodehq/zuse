@@ -137,6 +137,11 @@ impl ComposerDefaults {
     pub fn save(&self, data_dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(data_dir)?;
         let path = Self::path(data_dir);
+        if let Err(err) = std::fs::read(&path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
         // Each writer owns its temporary file; overlapping windows must not
         // truncate or rename one another's in-progress writes.
         let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));

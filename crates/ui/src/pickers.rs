@@ -9783,6 +9783,53 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_star_never_replaces_composer_defaults_it_cannot_read(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let saved = |project: &str| {
+            let defaults = ComposerDefaults {
+                project: Some(project.into()),
+                ..Default::default()
+            };
+            defaults.save(dir.path()).unwrap();
+        };
+        saved("old-project");
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| state.data_dir = Some(dir.path().into()));
+            Pickers::new(state, cx)
+        });
+        let file = ComposerDefaults::path(dir.path());
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(file.file_name().unwrap(), &file).unwrap();
+        let star = |cx: &mut gpui::TestAppContext| {
+            picker
+                .update(cx, |p, _, cx| {
+                    p.toggle_model_favorite(HarnessId::ClaudeCode, "opus", cx)
+                })
+                .unwrap();
+        };
+        star(cx);
+        assert!(
+            std::fs::symlink_metadata(&file)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "a star never replaces composer defaults that couldn't be read"
+        );
+        std::fs::remove_file(&file).unwrap();
+        saved("new-project");
+        star(cx);
+        let after = ComposerDefaults::read(dir.path()).unwrap();
+        assert_eq!(after.project.as_deref(), Some("new-project"));
+        assert!(after.favorites.iter().any(|f| f.model == "opus"));
+    }
+
     #[gpui::test]
     fn compact_picker_shares_selection_reset_and_thread_restrictions(
         cx: &mut gpui::TestAppContext,
