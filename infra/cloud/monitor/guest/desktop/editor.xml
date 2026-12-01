@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<style-scheme id="poof-dark" _name="Poof Dark" version="1.0">
+  <author>Poof</author>
+  <description>A quiet slate palette for the desktop editor.</description>
+  <style name="text" foreground="#e2e9f2" background="#17202b"/>
+  <style name="selection" foreground="#f4f7fc" background="#344e70"/>
+  <style name="search-match" foreground="#17202b" background="#e0c28c"/>
+  <style name="cursor" foreground="#a8c7fa"/>
+  <style name="current-line" background="#212d3b"/>
+  <style name="line-numbers" foreground="#788ba4" background="#17202b"/>
+  <style name="bracket-match" foreground="#c6dcff" background="#344e70" bold="true"/>
+  <style name="def:comment" foreground="#8596ac"/>
+  <style name="def:keyword" foreground="#adc2fa"/>
+  <style name="def:type" foreground="#c5adf1"/>
+  <style name="def:function" foreground="#9cd3dd"/>
+  <style name="def:string" foreground="#adc9a1"/>
+  <style name="def:character" foreground="#adc9a1"/>
+  <style name="def:number" foreground="#e0b58c"/>
+  <style name="def:boolean" foreground="#e0b58c"/>
+  <style name="def:constant" foreground="#c5adf1"/>
+  <style name="def:preprocessor" foreground="#c5adf1"/>
+  <style name="def:error" foreground="#f3a0a8" underline="true"/>
+</style-scheme>

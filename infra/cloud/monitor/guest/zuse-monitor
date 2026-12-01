@@ -54,6 +54,10 @@ def serve():
 
     signal.signal(signal.SIGTERM, stop)
     try:
+        # CLI launches join the same bus as the dock and other desktop children.
+        bus_file = STATE / "session-bus"
+        bus_file.write_text(os.environ["DBUS_SESSION_BUS_ADDRESS"] + "\n")
+        bus_file.chmod(0o600)
         launch("Xvfb", DISPLAY, "-screen", "0", f"{size}x24",
                "-auth", str(authority), "-nolisten", "tcp")
         for _ in range(100):
@@ -65,6 +69,9 @@ def serve():
             time.sleep(0.05)
         else:
             raise RuntimeError("virtual display failed to start")
+        sys.path.append("/usr/local/lib/poof")
+        from desktop_style import configure
+        configure()
         launch("openbox" if shutil.which("openbox") else "metacity")
         launch("zuse-apps")
         launch("zuse-display", env={**os.environ, "ZUSE_DISPLAY_PASSWORD": password,
@@ -78,6 +85,7 @@ def serve():
         (STATE / "password").unlink(missing_ok=True)
         (STATE / "control-password").unlink(missing_ok=True)
         (STATE / "serve.pid").unlink(missing_ok=True)
+        (STATE / "session-bus").unlink(missing_ok=True)
         for child in reversed(children):
             child.terminate()
             try:
@@ -167,6 +175,8 @@ def main():
     os.environ["XAUTHORITY"] = str(STATE / "Xauthority")
     os.umask(0o077)
     if args.action == "serve":
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            os.execvp("dbus-run-session", ["dbus-run-session", "--", sys.executable, __file__, "serve"])
         serve()
     elif args.action == "attach":
         print(ensure_started(), flush=True)
@@ -194,6 +204,10 @@ def main():
         if not args.command:
             parser.error("launch requires an application")
         ensure_started()
+        address = (STATE / "session-bus").read_text().strip()
+        if not address:
+            raise RuntimeError("Desktop session bus is unavailable; restart the desktop")
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
         os.execvp(args.command[0], args.command)
     elif args.action == "password":
         print((STATE / "password").read_text())

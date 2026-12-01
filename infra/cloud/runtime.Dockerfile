@@ -16,7 +16,7 @@ RUN rustc --edition=2021 -O --crate-type staticlib scroll_delta.rs -o libdelta.a
 # Prepared workspace images derive from this guest base and install their selected CLIs.
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-aiohttp python3-xlib chromium chromium-sandbox openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 thunar mousepad xterm libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 \
+    python3-aiohttp python3-xlib chromium chromium-sandbox openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter fonts-dejavu-core papirus-icon-theme libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 \
     ca-certificates zlib1g git openssh-client ripgrep python3 build-essential sudo util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 zuse \
@@ -27,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=poof /usr/local/bin/zuse-capture /usr/local/bin/
 COPY --from=poof /src/target/release/zuse-display /usr/local/bin/
 COPY infra/cloud/monitor/demo/control.py infra/cloud/monitor/demo/control.js /usr/local/lib/poof/
+COPY infra/cloud/monitor/guest/desktop_style.py /usr/local/lib/poof/desktop_style.py
+COPY infra/cloud/monitor/guest/desktop /usr/local/lib/poof/desktop
 COPY infra/cloud/monitor/guest/assets/wallpaper.jpg /usr/local/share/zuse-monitor/wallpaper.jpg
 COPY --chmod=0755 infra/cloud/monitor/guest/zuse-monitor infra/cloud/monitor/guest/zuse-apps /usr/local/bin/
 COPY --from=build /src/target/release/zuse-cloud-runtime /usr/local/bin/zuse-cloud-runtime

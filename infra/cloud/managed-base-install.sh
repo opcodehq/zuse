@@ -94,7 +94,7 @@ if [[ -f "$bundle_root/monitor.tar" ]]; then
   [[ ! -L "$bundle_root/monitor.tar" && -f "$bundle_root/monitor-bundle.py" && ! -L "$bundle_root/monitor-bundle.py" ]]
   apt-get install -y -qq --no-install-recommends \
     python3-aiohttp python3-xlib openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 \
-    thunar mousepad xterm libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 fonts-dejavu-core
+    thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter papirus-icon-theme libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 fonts-dejavu-core
   os_id="$(. /etc/os-release && printf '%s' "$ID")"
   case "$os_id" in
     debian) apt-get install -y -qq --no-install-recommends chromium chromium-sandbox ;;

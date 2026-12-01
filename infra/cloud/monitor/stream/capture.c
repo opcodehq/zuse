@@ -118,7 +118,7 @@ int main(void) {
   struct pollfd inputs[] = {{ConnectionNumber(display), POLLIN, 0},
                             {STDIN_FILENO, POLLIN, 0}};
   uint64_t start = monotonic_ns(), last_key = 0, last_capture = 0,
-           last_emit = 0;
+           last_emit = 0, video_until = 0;
   int last_x = -1, last_y = -1;
   for (;;) {
     // Wake on a painted frame; the short timeout also tracks cursor-only
@@ -184,6 +184,15 @@ int main(void) {
                               width, height, &last_shift, patch, PATCH_LIMIT,
                               regional)
                  : 0;
+    // Keep temporal video references warm across mixed scrolling and repaint
+    // bursts. Switching to a patch after every video picture forces the next
+    // video picture to be an IDR, flooding the link during ordinary motion.
+    if (regional && !key_due) {
+      if (!patch_size)
+        video_until = last_capture + UINT64_C(500000000);
+      if (last_capture < video_until)
+        patch_size = 0;
+    }
     if (patch_size) {
       // Suppress unchanged updates between heartbeats.
       if (patch_size > 2 || patch[0] || patch[1] || heartbeat) {
@@ -196,7 +205,8 @@ int main(void) {
       }
     } else {
       const uint8_t *payload;
-      size_t packed = regional && (key_due || sent_patch)
+      size_t packed = regional && (key_due || sent_patch) &&
+                              last_capture >= video_until
                           ? raster_recovery(raster, image, &payload)
                           : 0;
       if (packed) {
