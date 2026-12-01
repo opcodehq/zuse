@@ -4,7 +4,7 @@ import type { Chat } from "./protocol";
 import type { Zapper } from "./zapper-types";
 import {
   compactDeadline, ChangeQueue, MAX_TIMER_DELAY_MS, NotificationBaselines, alertGate, alerts, isQuiet, label, matchesFilter, nextDeadline, policyState, quietSource,
-  sidebarRow, toPolicy, snoozeError, stateOf, takeSearchFilter, targetFor as resolveTarget, threadRoot, timerDelay, tomorrowMorning,
+  sidebarRow, toPolicy, snoozeError, stateOf, takeSearchFilter, targetFor as resolveTarget, threadRoot, timerDelay, tomorrowMorning, undoRequest,
   type AttentionEntry, type AttentionPolicy, type AttentionTarget, type AttentionView, type Baseline, type ZapperBinding,
 } from "./attention-model";
 
@@ -236,6 +236,19 @@ describe("attention model (mirrors crates/protocol/src/attention.rs)", () => {
     assert.equal(quietSource(hostView(marked(until, {}, 9_000_000), unfamiliar), "root", now), null, "an empty record is still the new contract");
     // Neither ordering input: only the deadline ends it.
     assert.notEqual(quietSource(hostView(marked(until, null), asked), "root", now), null);
+  });
+
+  test("Undo restores the effective state: a snooze an urgent event woke is Active", () => {
+    const until = 10_000_000;
+    const now = 50_000;
+    const policy = marked(until, { h: 90_000 });
+    // Woken by an unseen question: Settle then Undo must not hide it again.
+    assert.deepEqual(undoRequest(hostView(policy, { tab: { lastUrgentAt: iso(110_000), deviceId: "h" } }), rootTarget, policy, now), { mode: "active" });
+    // Still effective: Undo restores the same snooze.
+    assert.deepEqual(undoRequest(hostView(policy, { tab: { lastUrgentAt: iso(90_000), deviceId: "h" } }), rootTarget, policy, now), { mode: "snoozed", until: iso(until) });
+    assert.deepEqual(undoRequest(hostView(policy, {}), rootTarget, policy, until + 1), { mode: "active" }, "an expired snooze");
+    assert.deepEqual(undoRequest(hostView(settled(), {}), rootTarget, settled(), now), { mode: "settled" });
+    assert.deepEqual(undoRequest(hostView(settled(), {}), rootTarget, undefined, now), { mode: "active" });
   });
 
   test("a captain's members on several hosts are each ordered by their own host", () => {

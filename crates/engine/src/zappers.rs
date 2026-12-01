@@ -42,6 +42,8 @@ struct Inner {
     token: String,
     grants: Mutex<std::collections::HashMap<String, String>>,
     admission: Mutex<()>,
+    /// Weak leases exist only for admitted runs/steers; dead leases are swept on pruning.
+    turn_leases: Mutex<Vec<std::sync::Weak<str>>>,
     peers: Mutex<Option<Arc<zuse_rpc::LinkCache>>>,
 }
 
@@ -354,6 +356,7 @@ impl Zappers {
                 token,
                 grants: Mutex::new(Default::default()),
                 admission: Mutex::new(()),
+                turn_leases: Mutex::new(Vec::new()),
                 peers: Mutex::new(None),
             }),
         })

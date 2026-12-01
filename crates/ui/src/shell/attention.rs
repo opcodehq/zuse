@@ -121,16 +121,8 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
         }
-        // Undo restores what was shown, including an expired snooze (Active).
-        let previous = self
-            .state
-            .read(cx)
-            .attention_policy(&target)
-            .map(|p| match p.state(now) {
-                zuse_protocol::AttentionState::Active => AttentionRequest::Active,
-                _ => p.request(),
-            })
-            .unwrap_or(AttentionRequest::Active);
+        // Undo restores what was shown: an expired or already-woken snooze is Active.
+        let previous = self.state.read(cx).attention_undo_request(&target, now);
         let meta = AttentionChangeMeta {
             previous,
             undo: false,
@@ -352,6 +344,11 @@ impl Shell {
         // Checked before anything is sent: an Undo offered for another
         // account/organization is void.
         if self.state.read(cx).runtime_generation != generation {
+            return;
+        }
+        // Nothing is queued unless it can be sent now: a change queued with no
+        // engine behind it would never get a reply and would block later ones.
+        if self.attention_writable(cx) != Some(generation) {
             return;
         }
         // A fresh choice: it records the urgent events seen now, not the

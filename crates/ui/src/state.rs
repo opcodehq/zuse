@@ -1804,6 +1804,24 @@ impl AppState {
         zuse_protocol::attention::policy_for(&self.attention_entries, target)
     }
 
+    /// What Undo of a new choice for `target` restores: the state shown now,
+    /// so an expired snooze, or one an unseen urgent event already woke, is
+    /// Active.
+    pub fn attention_undo_request(
+        &self,
+        target: &zuse_protocol::AttentionTarget,
+        now: DateTime<Utc>,
+    ) -> zuse_protocol::attention::AttentionRequest {
+        use zuse_protocol::attention::AttentionRequest;
+        match self.attention_policy(target) {
+            Some(policy) => match self.attention_view().policy_state(target, policy, now) {
+                zuse_protocol::AttentionState::Active => AttentionRequest::Active,
+                _ => policy.request(),
+            },
+            None => AttentionRequest::Active,
+        }
+    }
+
     pub fn attention_entries(&self) -> &[zuse_protocol::AttentionEntry] {
         &self.attention_entries
     }
@@ -3554,9 +3572,12 @@ impl AppState {
                     .space_id
                     .as_deref()
                     .is_none_or(|id| self.space_row(id).is_some());
+                // A coordinator stays with its Zapper until Standard releases it
+                // (`zapper_hides_chat`); a true orphan is then a regular root.
                 live_space
                     && in_filter(chat)
-                    && !zuse_protocol::attention::coordinator_shaped(&chat.id)
+                    && !(zuse_protocol::attention::coordinator_shaped(&chat.id)
+                        && self.zapper_hides_chat(chat))
                     && attention.captain_target(&chat.id).is_none()
                     && !attention.is_worker(&chat.id)
             })

@@ -136,12 +136,22 @@ impl RegistryDoc {
         if keys.is_empty() {
             return false;
         }
+        self.delete_preference_rows(&keys);
+        true
+    }
+
+    /// Delete preference rows, ordered after every clock already observed on
+    /// them: a row synced from a device whose clock runs ahead of ours would
+    /// otherwise reject our older deletion and survive.
+    fn delete_preference_rows(&mut self, keys: &[String]) {
+        for key in keys {
+            self.observe_sidebar_row(KIND_PREFERENCES, key);
+        }
         let keys: Vec<(&str, &str)> = keys
             .iter()
             .map(|k| (KIND_PREFERENCES, k.as_str()))
             .collect();
         self.delete_row_ops(&keys);
-        true
     }
 
     /// Trusted conversation→Zapper links (see [`ZapperBinding`]).
@@ -198,7 +208,7 @@ impl RegistryDoc {
         self.delete_attention(&AttentionTarget::thread(chat_id));
         let key = ZapperBinding::registry_id(chat_id);
         if self.overlay_row(KIND_PREFERENCES, &key).is_some() {
-            self.delete_row_ops(&[(KIND_PREFERENCES, &key)]);
+            self.delete_preference_rows(&[key]);
         }
     }
 

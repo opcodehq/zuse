@@ -12,7 +12,7 @@ import { matchesFilter, takeSearchFilter } from "@/core/attention-model";
 import { chatAttentionState, chatSidebarRow } from "./attention";
 import { threadRoot } from "@/core/attention-model";
 import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
-import { activityCandidates, forgetOthers, observe, activitySignalsSnapshot } from "./activity";
+import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
 import { view as uiView } from "@/core/view";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
@@ -369,7 +369,10 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   const filter = option("spaceFilter");
   const candidates = state.zappersReady ? activityCandidates() : [];
   const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
-  forgetOthers(new Set(listed.map((chat) => chat.id)));
+  // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
+  // hidden keeps its Working grace and return order.
+  const signals = activitySignalsSnapshot();
+  const observed = observeAll(candidates, signals, at);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
   const status = new Map<string, Indicator>();
@@ -379,13 +382,12 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     status.set(root, louder(status.get(root), indicatorFor(chat, at)));
   }
   const buckets: Record<Shelf, { chat: Chat; rank: number }[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
-  const signals = activitySignalsSnapshot();
   for (const chat of listed) {
     const signal = signals.get(chat.id) ?? { running: false, urgent: false };
     if (signal.running && !signal.urgent) status.set(chat.id, "working");
     else if (signal.urgent && status.get(chat.id) !== "errored") status.set(chat.id, "awaitingInput");
     else if (!signal.running && !signal.urgent && status.get(chat.id) === "working") status.set(chat.id, unseen(chat) ? "completed" : "idle");
-    const seen = observe(chat, signal, at);
+    const seen = observed.get(chat.id)!;
     const attention = chatAttentionState(chat.id, at);
     const shelf = shelfFor(attention, pinRank.has(chat.id), seen.working);
     const rank =

@@ -7118,6 +7118,22 @@ impl DocHost {
         request: zuse_protocol::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.dispatch_with_source_context_and_protection(
+            sessions, chat_id, harness, request, message_id, None,
+        )
+        .await
+    }
+
+    /// Internal redispatch preserves its captured source through catalog changes.
+    pub(crate) async fn dispatch_with_source_context_and_protection(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        harness: HarnessId,
+        request: zuse_protocol::RunRequest,
+        message_id: Option<String>,
+        turn_protection: Option<Arc<str>>,
+    ) -> Result<String, EngineError> {
         if let Some(workspace) = self.workspace()
             && let Some(context) = self.capture_source_context(&request.cwd).await
             && let Err(err) = workspace.set_chat_source_context(chat_id, &context)
@@ -7125,7 +7141,14 @@ impl DocHost {
             tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_with(
+                chat_id,
+                harness,
+                request,
+                message_id,
+                false,
+                turn_protection,
+            )
             .await
     }
 

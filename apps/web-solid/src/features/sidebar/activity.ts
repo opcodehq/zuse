@@ -33,14 +33,10 @@ export const activitySignalsSnapshot = createMemo(() => {
   return activitySignals(state.chats as Record<string, SignalChat>, state.sessions as Record<string, SignalSession>, at, id => deviceOnline(id, at));
 });
 
-/** Record the already-classified signal, without scanning the catalog. */
-export function observe(root: Chat, signal: Signal, at: number): Observation {
+/** Record every candidate's already-classified signal (filtered or not), forgetting the rest. */
+export function observeAll(roots: Chat[], signals: ReadonlyMap<string, Signal>, at: number): Map<string, Observation> {
   epoch();
-  return tracker.observe(root.id, signal, at);
-}
-
-export function forgetOthers(keep: Set<string>) {
-  tracker.retain((id) => keep.has(id));
+  return tracker.observeAll(roots.map((root) => root.id), signals, at);
 }
 
 /** The nearest grace end: the one time a finished thread must leave Working without new data. */

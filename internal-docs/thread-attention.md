@@ -46,6 +46,8 @@ The lower shelves rest near the bottom when there is room and scroll naturally
 with longer lists. Counts include hidden shelf members. In Activity, the footer
 counts running regular thread roots; it can differ from Working when running
 work is pinned or explicitly parked. Zapper status stays in its original section.
+A coordinator conversation whose Zapper is gone (no live captain or binding)
+joins the regular roots once Standard releases it into its project.
 
 Signals are classified once per snapshot using chat-root, session, ancestry
 and parent indexes. Browser rows and footer share a reactive batch;
@@ -76,11 +78,14 @@ layouts.
 An ordinary stop starts a stable two-second exit deadline at its first
 non-running observation. Continued work cancels it; repeated reads do not
 extend it. On exit the thread returns to the top of Active. Return ordering
-survives selection, read receipts and component remounts. Ephemeral trackers
+survives selection, read receipts, component remounts and the project filter:
+threads the filter hides are still tracked. Ephemeral trackers
 reset on account/organization changes. These observations never write synced
 attention policies.
 
-Drops on Pinned pin and wake; Active unpins and wakes; Settled settles.
+Drops on Pinned pin and wake (reordering an existing pin never wakes it);
+Active unpins and wakes; Settled settles. A drag that began under another
+account or organization changes nothing.
 Working is automatic and Snoozed requires a deadline, so neither accepts a
 manual state drop. Row menus provide explicit attention actions.
 
@@ -96,6 +101,11 @@ attention only after a successful archived-to-active transition.
 | Active | ordinary presentation | Pinned, Active or Working | current execution and pin state |
 | Snoozed | hidden from ordinary lists, silent | Snoozed | deadline, new urgency, Reopen or accepted human send |
 | Settled | hidden from ordinary lists, silent | Settled | Reopen or accepted human send |
+
+A new cloud chat still starting for a snoozed or settled workspace stays out of
+the sidebar with it. A failed launch stays listed as a failed launch (error
+status, not the workspace's row) so its Retry and Delete remain reachable.
+In Standard, renaming a quiet thread is refused with its attention state.
 
 Snooze is always explicit. Starting a run never creates one. A routine
 completion does not wake it. Newly urgent session events after the snooze's
@@ -169,7 +179,9 @@ automated messages do not. Changes preserve execution and archive state.
 Native and browser apply optimistic attention through `ChangeQueue`. Each
 target has one write in flight and one latest queued intent. Unknown outcomes
 stay pending until an authoritative snapshot confirms or a conditional retry
-decides them. Undo is conditional on the exact version it wrote. Account and
+decides them. Undo is conditional on the exact version it wrote and restores
+the state shown when the choice was made: a snooze an urgent event already
+woke restores as Active. Undo with no engine attached queues nothing. Account and
 organization transitions clear the overlay, dialogs, Undo and transition
 history; stale replies cannot cross scope. Same-scope reconnects reconcile
 pending choices. Writes wait for this scope's initial preference snapshot.
@@ -191,7 +203,9 @@ new urgent timestamp so that event itself can cue without replaying earlier
 completions. `lastCompletedTurnAt` advances atomically with the durable
 completion marker; heartbeats cannot turn an old completion into a new event.
 Automatic captain completions retain their engine-recorded provenance and do
-not chime. Clock skew between hosts and clients affects events close to a
+not chime. Summary pruning preserves exact pending command references and
+live run/steer leases, including retry handoffs; released work leaves only the
+recent display cache. Clock skew between hosts and clients affects events close to a
 cutoff. Reconnect/first observation may seed silently.
 
 Mobile currently does not consume these attention policies and bindings for

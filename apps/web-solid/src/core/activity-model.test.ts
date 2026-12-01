@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ActivityTracker, EXIT_GRACE_MS, activeRank, activitySignal, activitySignals, quietShelf, shelfFor, type Signal } from "./activity-model";
+import { ActivityTracker, EXIT_GRACE_MS, activeRank, activitySignal, activitySignals, pinDropReopens, quietShelf, shelfFor, type Signal } from "./activity-model";
 
 const RUN: Signal = { running: true, urgent: false };
 const DONE: Signal = { running: false, urgent: false };
@@ -62,6 +62,27 @@ describe("activity model (mirrors crates/protocol/src/activity.rs)", () => {
     t.reset();
     assert.equal(t.observe("a", DONE, 10).working, false);
     assert.equal(t.nextWake(10), null);
+  });
+
+  test("a thread the project filter hides keeps its grace and return order", () => {
+    const t = new ActivityTracker();
+    // Both are candidates; the filter lists only "other" while "a" runs and then finishes.
+    t.observeAll(["a", "other"], new Map([["a", RUN]]), 0);
+    t.observeAll(["a", "other"], new Map(), 5_000);
+    assert.equal(t.nextWake(5_000), 5_000 + EXIT_GRACE_MS, "the stop is seen while hidden");
+    const back = t.observeAll(["a", "other"], new Map(), 8_000).get("a");
+    assert.deepEqual(back, { working: false, returnedAt: 7_000 }, "returns at its own grace deadline");
+    assert.ok(activeRank(0, back!.returnedAt) > activeRank(6_000, null), "ranks above older activity");
+    // Restoring the filter later still shows that return; leaving the candidates forgets it.
+    assert.equal(t.observeAll(["a"], new Map(), 60_000).get("a")?.returnedAt, 7_000);
+    assert.equal(t.observeAll(["other"], new Map(), 61_000).has("a"), false);
+    assert.equal(t.observeAll(["a"], new Map(), 62_000).get("a")?.returnedAt, null);
+  });
+
+  test("only a new pin wakes a quiet thread; reordering existing pins doesn't", () => {
+    assert.equal(pinDropReopens(["x"], "q", true), true, "first pin of a quiet thread");
+    assert.equal(pinDropReopens(["x", "q"], "q", true), false, "reorder of a quiet pin");
+    assert.equal(pinDropReopens([], "q", false), false, "already active");
   });
 
   test("signals aggregate tabs and children; stale rows count nothing (mirrors activity_signal)", () => {

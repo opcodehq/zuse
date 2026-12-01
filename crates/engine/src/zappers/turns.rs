@@ -9,23 +9,75 @@ use zuse_protocol::slack::MessageSource;
 /// Summaries kept for event wakes still waiting to dispatch. Older rows only
 /// matter for a retried dispatch, which falls back to a generic summary.
 const KEPT_SUMMARIES: i64 = 500;
-
 impl Zappers {
-    /// Remember the short summary for an event wake queued under `message_id`.
+    /// Remember display text before queueing the durable wake command. Pruning
+    /// happens after reconciliation, once pending commands have been collected.
     pub(crate) fn record_turn_summary(&self, message_id: &str, summary: &str) -> Result<()> {
-        let db = self
+        self.inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .execute(
+                "INSERT OR REPLACE INTO zapper_turn_summaries(id, summary) VALUES(?1,?2)",
+                params![message_id, summary],
+            )?;
+        Ok(())
+    }
+
+    /// Hold provenance through admission, execution, confirmed steers and retry
+    /// handoffs. The owning run/steer drops this lease on every exit path.
+    pub(crate) fn protect_turn(&self, chat: &str, message_id: &str) -> Option<Arc<str>> {
+        let mut leases = self
+            .inner
+            .turn_leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Keep registration bounded even if reconciliation is unavailable.
+        leases.retain(|weak| weak.strong_count() > 0);
+        if !self.engine_queued_turn(chat, message_id) {
+            return None;
+        }
+        let lease: Arc<str> = Arc::from(message_id);
+        leases.push(Arc::downgrade(&lease));
+        Some(lease)
+    }
+
+    /// Keep the recent display cache plus exact pending/admitted wake references.
+    /// Pending commands come from their durable docs, including after restart.
+    /// Never hold a doc/session lock while acquiring this store's database lock.
+    pub(crate) fn prune_turn_summaries(
+        &self,
+        mut pending: std::collections::HashSet<String>,
+    ) -> Result<()> {
+        let mut leases = self
+            .inner
+            .turn_leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leases.retain(|weak| {
+            if let Some(lease) = weak.upgrade() {
+                pending.insert(lease.to_string());
+                true
+            } else {
+                false
+            }
+        });
+        let mut db = self
             .inner
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
-        db.execute(
-            "INSERT OR REPLACE INTO zapper_turn_summaries(id, summary) VALUES(?1,?2)",
-            params![message_id, summary],
-        )?;
-        db.execute(
-            "DELETE FROM zapper_turn_summaries WHERE rowid <= (SELECT MAX(rowid) FROM zapper_turn_summaries) - ?1",
-            [KEPT_SUMMARIES],
-        )?;
+        let tx = db.transaction()?;
+        let old = tx
+            .prepare("SELECT id FROM zapper_turn_summaries ORDER BY rowid DESC LIMIT -1 OFFSET ?1")?
+            .query_map([KEPT_SUMMARIES], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in old {
+            if !pending.contains(&id) {
+                tx.execute("DELETE FROM zapper_turn_summaries WHERE id=?1", [id])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -191,6 +243,59 @@ mod tests {
             summary: summary.into(),
             acknowledged: false,
         }
+    }
+
+    #[test]
+    fn wake_protection_is_exact_and_released_with_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store
+            .record_turn_summary("running", "running wake")
+            .unwrap();
+        store
+            .record_turn_summary("pending", "pending wake")
+            .unwrap();
+        let lease = store.protect_turn(&chat, "running").unwrap();
+        assert!(store.protect_turn(&chat, "owner").is_none());
+        for n in 0..600 {
+            store
+                .record_turn_summary(&format!("busy-{n}"), "update")
+                .unwrap();
+            drop(store.protect_turn(&chat, &format!("busy-{n}")));
+        }
+        assert!(
+            store.inner.turn_leases.lock().unwrap().len() <= 2,
+            "dead admission leases cannot accumulate without reconciliation"
+        );
+        store
+            .prune_turn_summaries(["pending".to_owned()].into())
+            .unwrap();
+        assert!(store.engine_queued_turn(&chat, "running"));
+        assert!(store.engine_queued_turn(&chat, "pending"));
+        drop(lease);
+        store
+            .command(super::super::tests::command(
+                "release",
+                "delete-release",
+                ZapperAction::Delete,
+            ))
+            .unwrap();
+        store.prune_turn_summaries(Default::default()).unwrap();
+        assert!(!store.engine_queued_turn(&chat, "running"));
+        assert!(!store.engine_queued_turn(&chat, "pending"));
+        assert!(store.inner.turn_leases.lock().unwrap().is_empty());
+        let count: i64 = store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM zapper_turn_summaries", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, KEPT_SUMMARIES);
     }
 
     #[test]

@@ -2692,6 +2692,64 @@ mod attention {
         assert!(doc.attention_policy(&captain).is_none());
     }
 
+    /// Rows synced from a device whose clock runs ahead still delete: the
+    /// deletion orders after every clock observed on each row, for both the
+    /// thread policy and the Zapper binding of a deleted conversation.
+    #[test]
+    fn deleting_a_chat_removes_ahead_clock_policy_and_binding_rows() {
+        use zuse_protocol::{ZapperBinding, ZapperRole};
+        let mut doc = RegistryDoc::new("desktop");
+        doc.set_local_only(true);
+        doc.upsert_chat(&root("zapper-worker-1")).unwrap();
+        let thread = AttentionTarget::thread("zapper-worker-1");
+        let binding = ZapperBinding {
+            chat_id: "zapper-worker-1".into(),
+            home_device_id: "home".into(),
+            zapper_id: "z".into(),
+            role: ZapperRole::Worker,
+        };
+        let ahead = |id: String, field: &str, value: Value| {
+            let op = RowOp {
+                kind: KIND_PREFERENCES.into(),
+                id,
+                op: OpKind::Upsert,
+                set: Some(fields([(field, value)])),
+                hlc: "9999999999999-000001-remote".into(),
+                clocks: None,
+            };
+            let mut row = apply_op(None, &op).0.unwrap();
+            row.seq = 1;
+            row
+        };
+        let _ = doc.apply_rows(
+            1,
+            vec![
+                ahead(thread.registry_id(), "policy", json!(settle("remote"))),
+                ahead(
+                    ZapperBinding::registry_id("zapper-worker-1"),
+                    "binding",
+                    json!(binding),
+                ),
+            ],
+        );
+        assert_eq!(doc.attention_policy(&thread), Some(settle("remote")));
+        assert_eq!(doc.zapper_bindings(), [binding]);
+        doc.delete_chat("zapper-worker-1").unwrap();
+        assert!(
+            doc.attention_policy(&thread).is_none(),
+            "the policy row is gone"
+        );
+        assert!(doc.zapper_bindings().is_empty(), "the binding row is gone");
+        // The deletions themselves carry clocks newer than the ahead rows.
+        assert!(
+            doc.pending_ops()
+                .filter(|op| op.kind == KIND_PREFERENCES)
+                .all(
+                    |op| op.op == OpKind::Delete && op.hlc.as_str() > "9999999999999-000001-remote"
+                )
+        );
+    }
+
     #[test]
     fn completed_turn_provenance_round_trips_with_its_marker() {
         let mut doc = RegistryDoc::new("desktop");

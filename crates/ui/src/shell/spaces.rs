@@ -1063,6 +1063,201 @@ mod pinned_session_tests {
         cx.run_until_parked();
     }
 
+    /// Standard lists no row for a quiet root, so its rename is refused with
+    /// the attention reason, not a project filter nobody set.
+    #[gpui::test]
+    fn standard_rename_of_a_quiet_thread_names_its_attention_state(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use zuse_protocol::{AttentionEntry, AttentionPolicy, AttentionTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let window = pin_test_shell(cx, dir.path());
+        window
+            .update(cx, |shell, _, cx| {
+                shell.settings.space_filter = None;
+                shell.state.update(cx, |state, _| {
+                    state.workspace_scope = Some(WorkspaceScope::Local);
+                    state.apply_chats(vec![pin_test_chat("settled"), pin_test_chat("active")]);
+                    state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                        initialized: true,
+                        attention: vec![AttentionEntry {
+                            target: AttentionTarget::thread("settled"),
+                            policy: AttentionPolicy::Settled {
+                                change_id: "q".into(),
+                            },
+                        }],
+                        ..Default::default()
+                    });
+                });
+                assert!(!shell.reveal_sidebar_chat("settled", cx));
+                assert_eq!(
+                    shell.sidebar_notice.as_deref(),
+                    Some("This session is settled. Reopen it to rename it")
+                );
+                assert!(shell.reveal_sidebar_chat("active", cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The custom Snooze dialog is modal over the thread it captured: session
+    /// cycling, jumps and Archive stay quiet until it closes.
+    #[gpui::test]
+    fn snooze_dialog_owns_the_keyboard_over_session_navigation(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let window = pin_test_shell(cx, dir.path());
+        window
+            .update(cx, |shell, window, cx| {
+                shell.state.update(cx, |state, _| {
+                    state.workspace_scope = Some(WorkspaceScope::Local);
+                    state.apply_chats(vec![pin_test_chat("a"), pin_test_chat("b")]);
+                    state.selected_chat = Some("a".into());
+                });
+                assert!(!shell.overlay_owns_keyboard(cx));
+                shell.open_snooze_dialog(zuse_protocol::AttentionTarget::thread("a"), window, cx);
+                assert!(
+                    shell.overlay_owns_keyboard(cx),
+                    "jump and Archive check this before acting"
+                );
+                shell.cycle_session(true, cx);
+                assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
+                // Once it closes, the same shortcut moves on.
+                shell.snooze_dialog = None;
+                shell.cycle_session(true, cx);
+                assert_ne!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// An Undo offered before the engine detached (same runtime generation)
+    /// is refused with a notice and queues nothing: a queued change with no
+    /// request behind it would never resolve and would block later choices.
+    #[gpui::test]
+    fn undo_without_an_engine_leaves_the_change_queue_alone(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use zuse_protocol::{AttentionEntry, AttentionPolicy, AttentionRequest, AttentionTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let window = pin_test_shell(cx, dir.path());
+        window
+            .update(cx, |shell, _, cx| {
+                let target = AttentionTarget::thread("a");
+                let settled = vec![AttentionEntry {
+                    target: target.clone(),
+                    policy: AttentionPolicy::Settled {
+                        change_id: "q".into(),
+                    },
+                }];
+                let generation = shell.state.update(cx, |state, _| {
+                    state.workspace_scope = Some(WorkspaceScope::Local);
+                    state.apply_chats(vec![pin_test_chat("a")]);
+                    state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                        initialized: true,
+                        attention: settled.clone(),
+                        ..Default::default()
+                    });
+                    state.runtime_generation
+                });
+                assert!(shell.state.read(cx).engine().is_none());
+                shell.undo_attention(
+                    target.clone(),
+                    AttentionRequest::Active,
+                    "q",
+                    generation,
+                    cx,
+                );
+                assert_eq!(
+                    shell.sidebar_notice.as_deref(),
+                    Some("Engine not connected. Nothing was changed.")
+                );
+                assert_eq!(shell.state.read(cx).attention_entries(), settled.as_slice());
+                // Nothing is pending: a later Undo of the same write is judged on
+                // the stored version, not blocked behind a phantom change.
+                let refused = shell.state.update(cx, |state, _| {
+                    state.begin_attention_undo(
+                        &target,
+                        AttentionRequest::Active.into_policy("u".into(), &[]),
+                        "q",
+                    )
+                });
+                assert!(refused.is_ok());
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The project filter only narrows what Activity shows: a thread it hides
+    /// is still tracked, so a finish while hidden keeps its Working grace.
+    #[gpui::test]
+    fn activity_tracks_threads_the_project_filter_hides(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use zuse_protocol::activity::SidebarLayout;
+        let dir = tempfile::tempdir().unwrap();
+        let window = pin_test_shell(cx, dir.path());
+        window.update(cx, |shell, _, cx| {
+            shell.settings.sidebar_layout = SidebarLayout::Activity;
+            let now = Utc::now();
+            shell.state.update(cx, |state, _| {
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                state.apply_chats(vec![pin_test_chat("running")]);
+                state.apply_sessions(vec![serde_json::from_value(serde_json::json!({"chatId":"running","deviceId":"local","status":"working","updatedAt":now})).unwrap()]);
+            });
+            assert_eq!(shell.activity_entries(cx).len(), 1);
+            shell.settings.space_filter = Some("elsewhere".into());
+            shell.state.update(cx, |state, _| state.sessions.clear());
+            assert!(shell.activity_entries(cx).is_empty(), "the filter hides it");
+            assert!(
+                shell.activity_tracker.next_wake(Utc::now() - chrono::Duration::seconds(1)).is_some(),
+                "its stop was seen while hidden and keeps the grace"
+            );
+            shell.settings.space_filter = None;
+            let entries = shell.activity_entries(cx);
+            assert_eq!(entries[0].shelf, zuse_protocol::activity::ActivityShelf::Working);
+        }).unwrap();
+        cx.run_until_parked();
+    }
+
+    /// A shelf drop from a drag that began under another account or
+    /// organization cancels the transfer and changes neither profile.
+    #[gpui::test]
+    fn activity_shelf_drop_from_a_stale_profile_changes_nothing(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use zuse_protocol::activity::{ActivityShelf, SidebarLayout};
+        let dir = tempfile::tempdir().unwrap();
+        let window = pin_test_shell(cx, dir.path());
+        window
+            .update(cx, |shell, _, cx| {
+                shell.settings.sidebar_layout = SidebarLayout::Activity;
+                shell.state.update(cx, |state, _| {
+                    state.workspace_scope = Some(WorkspaceScope::Local);
+                    state.apply_chats(vec![pin_test_chat("a")]);
+                });
+                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
+                let drag = |profile_key: &str| SidebarSessionDrag {
+                    chat_id: "a".into(),
+                    visible_ids: Default::default(),
+                    filter: None,
+                    profile_key: profile_key.into(),
+                };
+                for shelf in [ActivityShelf::Pinned, ActivityShelf::Settled] {
+                    shell.drop_payload_on_activity_shelf(&drag("another-profile"), shelf, cx);
+                }
+                assert!(shell.active_sidebar_pins(cx).is_empty());
+                assert!(
+                    shell
+                        .settings
+                        .sidebar_pinned_session_ids_by_profile
+                        .values()
+                        .all(Vec::is_empty)
+                );
+                assert!(shell.sidebar_notice.is_none(), "no Settle was attempted");
+                shell.drop_payload_on_activity_shelf(&drag(&key), ActivityShelf::Pinned, cx);
+                assert_eq!(shell.active_sidebar_pins(cx), ["a"]);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn activity_layout_menu_switch_preserves_standard_preferences(cx: &mut gpui::TestAppContext) {
         use super::*;
@@ -6044,10 +6239,11 @@ impl Shell {
         if self.sidebar_activity() {
             return self.reveal_activity_chat(chat_id, cx);
         }
-        let (active, archived) = {
+        let (active, archived, quiet) = {
             let state = self.state.read(cx);
+            let now = Utc::now();
             let active = self
-                .computer_sidebar_chats(state, Utc::now(), self.settings.space_filter.as_deref())
+                .computer_sidebar_chats(state, now, self.settings.space_filter.as_deref())
                 .into_iter()
                 .find(|(_, chat)| chat.id == chat_id)
                 .map(|(_, chat)| chat.clone());
@@ -6055,18 +6251,26 @@ impl Shell {
                 .chats
                 .iter()
                 .any(|chat| chat.id == chat_id && chat.archived);
-            (active, archived)
+            // Snoozed and Settled threads have no Standard row to rename on.
+            let quiet = state
+                .attention_label(chat_id, now)
+                .filter(|label| !label.is_empty());
+            (active, archived, quiet)
         };
         let Some(chat) = active else {
-            self.show_notice(
-                crate::toast::ToastKind::Error,
-                if archived {
-                    "Unarchive this session to rename it"
-                } else {
-                    "Clear the project filter to rename this session"
-                },
-                cx,
-            );
+            let notice = if archived {
+                "Unarchive this session to rename it".to_owned()
+            } else if let Some(label) = quiet {
+                let mut state = label.chars();
+                let state = state
+                    .next()
+                    .map(|first| first.to_lowercase().chain(state).collect::<String>())
+                    .unwrap_or_default();
+                format!("This session is {state}. Reopen it to rename it")
+            } else {
+                "Clear the project filter to rename this session".to_owned()
+            };
+            self.show_notice(crate::toast::ToastKind::Error, notice, cx);
             return false;
         };
         if self.active_sidebar_pins(cx).contains(&chat.id) {

@@ -31,6 +31,9 @@ export function shelfFor(attention: AttentionState, pinned: boolean, working: bo
   return working ? "working" : "active";
 }
 
+/** A drop into Pinned wakes a quiet thread only when it newly pins it; reordering a pin never does. */
+export const pinDropReopens = (pins: readonly string[], id: string, quiet: boolean) => quiet && !pins.includes(id);
+
 export interface Signal {
   /** Its own turn, or work it waits on (child threads, subagents, monitors), runs. */
   running: boolean;
@@ -74,6 +77,16 @@ export class ActivityTracker {
     let next: number | null = null;
     for (const { exitAt } of this.tracks.values()) if (exitAt !== null && exitAt > now && (next === null || exitAt < next)) next = exitAt;
     return next;
+  }
+
+  /**
+   * Observe every candidate, including ones a project filter hides, and forget the rest: a thread
+   * that finishes while hidden keeps its grace and return order. Missing signals are idle.
+   */
+  observeAll(ids: string[], signals: ReadonlyMap<string, Signal>, now: number): Map<string, Observation> {
+    const keep = new Set(ids);
+    this.retain(id => keep.has(id));
+    return new Map(ids.map(id => [id, this.observe(id, signals.get(id) ?? { running: false, urgent: false }, now)]));
   }
 
   retain(keep: (id: string) => boolean) {

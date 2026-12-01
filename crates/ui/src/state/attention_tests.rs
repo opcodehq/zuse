@@ -460,6 +460,87 @@ fn activity_entries_list_regular_roots_including_quiet_threads() {
     assert!(state.attention_alerts("other", now));
 }
 
+/// Undo of a new choice restores what was shown: a snooze an unseen urgent
+/// event already woke is Active (restoring it would hide the thread again),
+/// while a snooze still in effect restores with its exact deadline.
+#[test]
+fn undo_captures_the_effective_state_of_a_woken_snooze() {
+    let now = Utc::now();
+    let urgent = |at: DateTime<Utc>| -> Session {
+        serde_json::from_value(serde_json::json!({
+            "chatId": "root", "deviceId": "dev", "status": "awaitingInput",
+            "updatedAt": at, "lastUrgentAt": at,
+        }))
+        .unwrap()
+    };
+    let seen = now - TimeDelta::minutes(10);
+    let until = now + TimeDelta::hours(2);
+    let snoozed = AttentionPolicy::Snoozed {
+        change_id: "s".into(),
+        until,
+        since: None,
+        seen_urgent: Some([("dev".to_owned(), Some(seen))].into()),
+    };
+    let target = AttentionTarget::thread("root");
+    let mut state = AppState::new();
+    state.apply_chats(vec![chat("root", None, None)]);
+    state.apply_sidebar_preferences(prefs(1, vec![entry(target.clone(), snoozed)]));
+    state.apply_sessions(vec![urgent(seen)]);
+    assert_eq!(
+        state.attention_undo_request(&target, now),
+        zuse_protocol::AttentionRequest::Snoozed(until),
+        "still in effect"
+    );
+    state.apply_sessions(vec![urgent(now - TimeDelta::minutes(1))]);
+    assert_eq!(
+        state.attention_undo_request(&target, now),
+        zuse_protocol::AttentionRequest::Active,
+        "woken by an unseen question"
+    );
+    assert_eq!(
+        state.attention_undo_request(&target, until + TimeDelta::seconds(1)),
+        zuse_protocol::AttentionRequest::Active,
+        "expired"
+    );
+}
+
+/// Activity matches Standard for coordinators: one whose Zapper is gone
+/// (no binding, lists loaded, past the creation grace) is a regular root in
+/// both, while a live captain and a just-created coordinator stay out of both.
+#[test]
+fn activity_lists_orphaned_coordinators_once_standard_releases_them() {
+    let now = Utc::now();
+    let mut state = AppState::new();
+    let mut fresh = chat("zapper-new-1", None, None);
+    fresh.created_at = now - TimeDelta::minutes(1);
+    state.apply_chats(vec![
+        chat("root", None, None),
+        chat("zapper-z-2", None, None),
+        chat("zapper-gone-1", None, None),
+        fresh,
+    ]);
+    state.apply_zappers(vec![zapper()]);
+    let activity = |state: &AppState| {
+        let mut ids: Vec<_> = state
+            .activity_entries(now, None)
+            .into_iter()
+            .map(|(_, c)| c.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(rows(&state, now), ["root", "zapper-gone-1"]);
+    assert_eq!(activity(&state), rows(&state, now));
+    // While its Zapper owns it again, it leaves both.
+    let mut owner = zapper();
+    owner
+        .previous_coordinator_chats
+        .push("zapper-gone-1".into());
+    state.apply_zappers(vec![owner]);
+    assert_eq!(activity(&state), ["root"]);
+    assert_eq!(rows(&state, now), ["root"]);
+}
+
 /// Each choice records the urgent markers in view when it is made (the
 /// shell builds it with `into_policy(id, &state.sessions)`), and the queue
 /// then carries it unchanged: a queued snooze sent after an earlier change

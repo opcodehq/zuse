@@ -3,7 +3,7 @@
 import { state } from "@/core/store";
 import { isQuiet, type AttentionTarget } from "@/core/attention-model";
 import {
-  attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, tomorrowMorning,
+  attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, quietTarget, tomorrowMorning,
 } from "./attention";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -126,12 +126,15 @@ export function EntriesMenu(props: {
 
 // ---- attention (crates/ui shell/attention.rs render_attention_menu_rows) ----
 
-/** Reopen (when quiet), Snooze presets and Settle for a thread, captain or cloud workspace. */
-export function attentionEntries(target: AttentionTarget): Entry[] {
+/**
+ * Reopen (when quiet), Snooze presets and Settle for a thread, captain or cloud workspace.
+ * `reopen` is the target Reopen clears when it differs from the one Snooze and Settle act on
+ * (a worker silenced by its captain); by default it is `target` itself, when that is quiet.
+ */
+export function attentionEntries(target: AttentionTarget, reopen: AttentionTarget | null = isQuiet(policyFor(target), now()) ? target : null): Entry[] {
   if (!attentionSupported()) return [];
-  const quiet = isQuiet(policyFor(target), now());
   return [
-    ...(quiet ? [{ kind: "item", label: "Reopen", icon: "arrow-up-right", onSelect: () => void changeAttention(target, { mode: "active" }) } as Entry] : []),
+    ...(reopen ? [{ kind: "item", label: "Reopen", icon: "arrow-up-right", onSelect: () => void changeAttention(reopen, { mode: "active" }) } as Entry] : []),
     {
       kind: "sub",
       label: "Snooze",
@@ -158,7 +161,8 @@ export function chatEntries(chatId: string): Entry[] {
   const entries: Entry[] = [{ kind: "item", label: "Rename", icon: "pen", onSelect: () => setRenaming(chatId) }];
   if (!archived) {
     const target = chatTarget(chatId);
-    if (target) entries.push(...attentionEntries(target));
+    // Reopen clears whatever silences the thread (as reopenChat does), even its captain's policy.
+    if (target) entries.push(...attentionEntries(target, quietTarget(chatId)));
   }
   if (!archived) {
     entries.push({ kind: "item", label: pinned ? "Unpin" : "Pin", icon: "pin", onSelect: () => setPinned(chatId, !pinned) });

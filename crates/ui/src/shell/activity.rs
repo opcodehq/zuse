@@ -19,6 +19,9 @@ pub(super) struct ActivityEntry {
     pub status: ChatIndicator,
     pub chat: zuse_protocol::Chat,
     pub shelf: ActivityShelf,
+    /// The attention state `shelf` was chosen from; the row's label reads
+    /// this same snapshot, so a deadline passing mid-render can't split them.
+    pub attention: AttentionState,
     rank: i64,
 }
 
@@ -101,17 +104,35 @@ impl Shell {
             tracker.reset();
         }
         let attention = state.attention_view();
-        let rows: Vec<(ChatIndicator, zuse_protocol::Chat)> = state
-            .activity_entries(now, filter.as_deref())
+        // Every candidate is tracked, even ones the project filter hides: a
+        // thread that finishes while hidden keeps its Working grace and return
+        // order. Only threads that leave the candidates are forgotten.
+        let candidates: Vec<(ChatIndicator, &zuse_protocol::Chat)> = state
+            .activity_entries(now, None)
             .into_iter()
             .filter(|(_, chat)| self.sidebar_owns_device(state, &chat.device_id))
-            .map(|(status, chat)| (status, chat.clone()))
             .collect();
-        let keep: HashSet<String> = rows.iter().map(|(_, chat)| chat.id.clone()).collect();
+        let keep: HashSet<&str> = candidates
+            .iter()
+            .map(|(_, chat)| chat.id.as_str())
+            .collect();
         tracker.retain(|id| keep.contains(id));
         let signals = activity_signals_on_hosts(&state.chats, &state.sessions, now, |id| {
             state.device_online(id, now)
         });
+        let in_filter = state.project_filter(filter.as_deref());
+        let mut rows: Vec<(ChatIndicator, zuse_protocol::Chat)> = Vec::new();
+        for (status, chat) in candidates {
+            if in_filter(chat) {
+                rows.push((status, chat.clone()));
+            } else {
+                tracker.observe(
+                    &chat.id,
+                    signals.get(&chat.id).copied().unwrap_or_default(),
+                    now,
+                );
+            }
+        }
         let mut entries: Vec<ActivityEntry> = rows
             .into_iter()
             .map(|(status, chat)| {
@@ -146,6 +167,7 @@ impl Shell {
                     status,
                     chat,
                     shelf,
+                    attention: own,
                     rank,
                 }
             })
@@ -224,6 +246,28 @@ impl Shell {
     }
 
     /// What a drop on `shelf` means for `chat_id`.
+    /// A drop on a shelf heading or body. Only Pinned, Active and Settled
+    /// take drops, and only from a drag that began in the profile still
+    /// shown: one from another account or organization changes nothing.
+    pub(super) fn drop_payload_on_activity_shelf(
+        &mut self,
+        payload: &SidebarSessionDrag,
+        shelf: ActivityShelf,
+        cx: &mut Context<Self>,
+    ) {
+        let takes_drops = matches!(
+            shelf,
+            ActivityShelf::Pinned | ActivityShelf::Active | ActivityShelf::Settled
+        );
+        if takes_drops
+            && self.active_sidebar_pin_profile_key(cx).as_deref() == Some(&payload.profile_key)
+        {
+            self.drop_on_activity_shelf(&payload.chat_id, shelf, cx);
+        } else {
+            self.cancel_sidebar_session_transfer(cx);
+        }
+    }
+
     pub(super) fn drop_on_activity_shelf(
         &mut self,
         chat_id: &str,
@@ -327,11 +371,7 @@ impl Shell {
                     .then(|| chat.config.as_ref().map(|c| c.harness))
                     .flatten();
                 let background = self.state.read(cx).background_work_for(&chat.id, now);
-                let attention = self
-                    .state
-                    .read(cx)
-                    .attention_view()
-                    .own_state(&chat.id, now);
+                let attention = entry.attention;
                 let full_label = match attention {
                     AttentionState::Snoozed { until } => format!(
                         "Snoozed until {}",
@@ -347,11 +387,21 @@ impl Shell {
                 } else {
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now)
                 };
-                let jump_label = self
-                    .computer_jump_slots
-                    .as_ref()
-                    .map(|slots| slots.get(&chat.id).copied())
-                    .unwrap_or_else(|| visible_order.iter().position(|id| id == &chat.id))
+                // Only the first JUMP_SLOTS rows can wear a hint, and none
+                // while hints are hidden.
+                let jump_label = jump_hints
+                    .then(|| {
+                        self.computer_jump_slots
+                            .as_ref()
+                            .map(|slots| slots.get(&chat.id).copied())
+                            .unwrap_or_else(|| {
+                                visible_order
+                                    .iter()
+                                    .take(JUMP_SLOTS)
+                                    .position(|id| id == &chat.id)
+                            })
+                    })
+                    .flatten()
                     .and_then(|slot| {
                         let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
                         (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
@@ -470,10 +520,6 @@ impl Shell {
                     this.toggle_activity_shelf(shelf, cx);
                 }))
             });
-            let takes_drops = matches!(
-                shelf,
-                ActivityShelf::Pinned | ActivityShelf::Active | ActivityShelf::Settled
-            );
             let element = div()
                 .id(SharedString::from(format!("activity-{}", shelf.key())))
                 .w_full()
@@ -497,11 +543,7 @@ impl Shell {
                 .on_drop::<SidebarSessionDrag>(cx.listener(
                     move |this, payload: &SidebarSessionDrag, _, cx| {
                         cx.stop_propagation();
-                        if takes_drops {
-                            this.drop_on_activity_shelf(&payload.chat_id, shelf, cx);
-                        } else {
-                            this.cancel_sidebar_session_transfer(cx);
-                        }
+                        this.drop_payload_on_activity_shelf(payload, shelf, cx);
                     },
                 ))
                 .into_any_element();

@@ -3,7 +3,8 @@
 // the open conversation and its draft, with a quiet label and Reopen; saved pins and sections
 // survive; search recovery (`is:settled`) and Reopen; Undo; custom snooze; time-derived expiry with
 // no write; both layouts keep worker rows and the Zappers section; regular Activity shelves,
-// automatic Working with its exit grace, drop intent, wake on a new failure, persistence.
+// automatic Working with its exit grace (held by a controlled page clock) and return order against
+// a newer Active thread, drop intent, wake on a new failure, persistence.
 // Usage: ZUSE_SERVER=<fresh zuse-cli> ZUSE_CHROME=<chrome> [ZUSE_SHOTS=dir] node e2e/attention.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -17,19 +18,65 @@ const shots = process.env.ZUSE_SHOTS;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const q = (s) => JSON.stringify(s);
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
-const project = mkdtempSync(join(tmpdir(), "zuse-attention-"));
-execFileSync("git", ["init", "-q", "-b", "main"], { cwd: project });
-writeFileSync(join(project, "README.md"), "# attention\n");
-execFileSync("git", ["add", "."], { cwd: project });
-execFileSync("git", ["commit", "-qm", "Initial commit"], { cwd: project, env: gitEnv });
 
-const assets = process.env.ZUSE_ASSETS ?? buildApp();
-const engine = await startEngine({ assets });
-const page = await openBrowser(engine.url, { width: 1280, height: 820 });
+// Every resource registers its release as soon as it exists, so a failure anywhere (a build, the
+// engine, the browser, a step) still releases what was acquired. One failed release never skips
+// the others. Caller-supplied assets (ZUSE_ASSETS) are never removed.
+const cleanups = [];
+const cleanUp = async () => {
+  for (const release of cleanups.splice(0).reverse()) {
+    try { await release(); } catch (error) { console.error(`cleanup failed: ${error?.stack ?? error}`); }
+  }
+};
+// The page's clock, controllable from here (installed before the app loads). Only the app's
+// notion of "now" moves; the engine and this script keep real time.
+const clockShim = `(() => {
+  const Real = Date;
+  let pinned = null;
+  const read = () => pinned ?? Real.now();
+  function Clock(...args) { return new.target ? (args.length ? new Real(...args) : new Real(read())) : new Real(read()).toString(); }
+  Clock.prototype = Real.prototype;
+  Clock.now = read; Clock.parse = Real.parse; Clock.UTC = Real.UTC;
+  Object.defineProperty(window, "__attentionClock", { value: {
+    pin: (ms) => { pinned = ms; },
+    advance: (ms) => { pinned = read() + ms; },
+    release: () => { pinned = null; },
+    caughtUp: () => pinned === null || Real.now() >= pinned,
+  } });
+  window.Date = Clock;
+})()`;
+let project, assets, engine, page;
+try {
+  project = mkdtempSync(join(tmpdir(), "zuse-attention-"));
+  cleanups.push(() => rmSync(project, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: project });
+  writeFileSync(join(project, "README.md"), "# attention\n");
+  execFileSync("git", ["add", "."], { cwd: project });
+  execFileSync("git", ["commit", "-qm", "Initial commit"], { cwd: project, env: gitEnv });
+  if (process.env.ZUSE_ASSETS) assets = process.env.ZUSE_ASSETS;
+  else {
+    const built = mkdtempSync(join(tmpdir(), "zuse-solid-"));
+    cleanups.push(() => rmSync(built, { recursive: true, force: true }));
+    assets = buildApp(built);
+  }
+  engine = await startEngine({ assets });
+  cleanups.push(() => engine.close());
+  page = await openBrowser("about:blank", { width: 1280, height: 820 });
+  cleanups.push(() => page.close());
+  await page.call("Page.addScriptToEvaluateOnNewDocument", { source: clockShim });
+  await page.goto(engine.url);
+} catch (error) {
+  await cleanUp();
+  throw error;
+}
 const shot = async (name) => shots && (await page.screenshot(join(shots, `attention-${name}.png`)));
 const step = async (name, fn) => {
   process.stdout.write(`- ${name} … `);
-  try { await fn(); } catch (error) { await shot(`fail-${name.slice(0, 30).replace(/\W+/g, "-")}`); throw error; }
+  try { await fn(); } catch (error) {
+    // A screenshot that fails too is reported on its own; the step's error stays the failure.
+    try { await shot(`fail-${name.slice(0, 30).replace(/\W+/g, "-")}`); } catch (shotError) { console.error(`\n(failure screenshot not saved: ${shotError?.message ?? shotError})`); }
+    throw error;
+  }
   console.log("ok");
 };
 const row = (id) => `.sb-row[data-chat-id=${q(id)}]`;
@@ -62,7 +109,7 @@ const policy = async (threadId) => (await prefs()).attention.find((e) => e.targe
 
 let captain;
 try {
-  await page.waitFor("window.__zuse?.state.zappersReady && window.__zuse.state.localDeviceId");
+  await page.waitFor("window.__zuse?.state.zappersReady && window.__zuse.state.localDeviceId && !!window.__attentionClock");
   const deviceId = await page.eval("window.__zuse.state.localDeviceId");
   assert.ok(await page.eval(`window.__zuse.state.devices[${q(deviceId)}]?.capabilities?.includes("thread-attention.v1")`), "engine advertises the capability");
   await engine.rpc("Mutate", { op: "createSpace", spaceId: "att-space", deviceId, path: project, name: "Attention", gitDetected: true });
@@ -202,6 +249,22 @@ try {
     await shot("standard-workers");
   });
 
+  await step("A worker menu reopens its quiet captain without changing the worker policy", async () => {
+    const target = { kind: "zapper", homeDeviceId: deviceId, zapperId: captain.id };
+    const previousWorker = await policy("att-plain");
+    await engine.rpc("Mutate", { op: "changeAttention", change: { target, policy: { mode: "settled", changeId: randomUUID().replaceAll("-", "") }, expectedChangeId: null } });
+    await page.click('button[aria-label="Search threads"]');
+    await page.type("is:settled Plain");
+    await page.waitFor(`!!document.querySelector(${q(row("att-plain"))})`);
+    await contextMenu("att-plain");
+    await menuItem("Reopen");
+    await page.waitFor(`!document.querySelector(${q(row("att-plain"))})`);
+    const entries = (await prefs()).attention;
+    assert.equal(entries.find((entry) => entry.target.kind === "zapper" && entry.target.zapperId === captain.id)?.policy.mode, "active");
+    assert.deepEqual(await policy("att-plain"), previousWorker, "worker's own policy is untouched");
+    await page.click('button[aria-label="Close search"]');
+  });
+
   await step("Activity keeps Zappers above regular thread shelves, lower shelves collapsed with counts", async () => {
     await engine.rpc("Mutate", { op: "createChat", chatId: "att-run", spaceId: "att-space", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
     await engine.rpc("Mutate", { op: "renameChat", chatId: "att-run", title: "Runner work" });
@@ -225,14 +288,21 @@ try {
     assert.equal(await page.eval(`document.querySelector(${q(row("att-section"))}).dataset.twoLine`), undefined, "parked rows are compact");
     assert.ok(await page.eval(`document.querySelector(${q(row("att-section"))} + " .sb-row-quiet")?.getAttribute("title").includes("Snoozed until")`));
     assert.ok(await page.eval(`(() => { const badge = document.querySelector(${q(row("att-section"))} + " .sb-row-quiet"); return badge.scrollWidth <= badge.clientWidth && badge.title.includes("2099"); })()`), "compact deadline fits with its full date accessible");
-    // The lower shelves rest at the bottom of a short list.
-    const gap = await page.eval(`(() => { const s = document.querySelector(".sb-scroll").getBoundingClientRect(); const h = document.querySelector('.sb-head[data-shelf="settled"]').getBoundingClientRect(); return s.bottom - h.bottom; })()`);
-    assert.ok(gap < 60, `settled shelf near the bottom (${gap}px)`);
+    // The lower shelves rest at the bottom of a short list: the Settled heading is inside the
+    // scroll viewport (1px rounding tolerance) and close to its bottom.
+    const bounds = await page.eval(`(() => { const s = document.querySelector(".sb-scroll").getBoundingClientRect(); const h = document.querySelector('.sb-head[data-shelf="settled"]').getBoundingClientRect(); return { top: h.top - s.top, gap: s.bottom - h.bottom }; })()`);
+    assert.ok(bounds.top >= -1 && bounds.gap >= -1, `settled heading inside the viewport (${JSON.stringify(bounds)})`);
+    assert.ok(bounds.gap < 60, `settled shelf near the bottom (${bounds.gap}px)`);
     await shot("activity");
   });
 
-  await step("Running work goes to Working, then returns to the top of Active after a short grace", async () => {
+  await step("Running work goes to Working, stays for its grace after finishing, then returns to the top of Active", async () => {
     setAgent(`sleep 5\n${reply("Slow reply.")}`);
+    const completedBefore = await page.eval(`window.__zuse.state.sessions["att-run"]?.lastCompletedTurn ?? null`);
+    // Hold the page's clock (10 s ahead, well inside session freshness) from before the run starts
+    // until after it finishes, so the exit grace cannot end on its own however long observation
+    // takes; this script and the engine keep real time.
+    await page.eval(`window.__attentionClock.pin(Date.now() + 10_000), true`);
     await run("att-run", "Take your time");
     await page.waitFor(`Number(document.querySelector('.sb-head[data-shelf="working"] .sb-count')?.textContent) === 1`, 20000);
     assert.equal(await hasRow("att-run"), false, "collapsed Working hides it");
@@ -240,13 +310,34 @@ try {
     await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "working"`);
     assert.equal(await page.eval(`document.querySelector(${q(row("att-run"))}).dataset.twoLine`), "true", "Working rows are cards");
     await shot("working");
-    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`, 20000);
-    const first = await page.eval(`document.querySelector('.sb-row[data-shelf="active"]')?.dataset.chatId`);
-    assert.equal(first, "att-run", "returns at the top of Active");
+    await page.waitFor(`(() => { const s = window.__zuse.state.sessions["att-run"]; return !!s?.lastCompletedTurn && s.lastCompletedTurn !== ${q(completedBefore)} && s.status !== "working"; })()`, 20000);
+    await page.eval(`window.dispatchEvent(new Event("focus")), true`);
+    await sleep(100);
+    assert.equal(await shelfOf("att-run"), "working", "a finished run stays in Working before its grace ends");
+    // Activity that would outrank it on its own: a regular thread created after it finished.
+    await engine.rpc("Mutate", { op: "createChat", chatId: "att-rival", spaceId: "att-space", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
+    await engine.rpc("Mutate", { op: "renameChat", chatId: "att-rival", title: "Rival work" });
+    await page.waitFor(`document.querySelector(${q(row("att-rival"))})?.dataset.shelf === "active"`);
+    assert.equal(await shelfOf("att-run"), "working");
+    // Past the grace deadline: it returns, and its return outranks the newer thread.
+    await page.eval(`window.__attentionClock.advance(${2_000 + 50}), window.dispatchEvent(new Event("focus")), true`);
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`, 5000);
+    const activeOrder = () => page.eval(`[...document.querySelectorAll('.sb-row[data-shelf="active"]')].map((e) => e.dataset.chatId)`);
+    const ahead = async (label) => {
+      const order = await activeOrder();
+      assert.ok(order.includes("att-rival"), `${label}: both Active (${order})`);
+      assert.ok(order.indexOf("att-run") < order.indexOf("att-rival"), `${label}: returned thread first (${order})`);
+      assert.equal(order[0], "att-run", `${label}: top of Active (${order})`);
+    };
+    await ahead("after return");
     // Selecting it (read state) keeps it on top.
     await page.click(`${row("att-run")} .sb-row-open`);
+    await page.waitFor(`window.__zuse.view.selectedChatId === "att-run"`);
     await sleep(400);
-    assert.equal(await page.eval(`document.querySelector('.sb-row[data-shelf="active"]')?.dataset.chatId`), "att-run");
+    await ahead("after selection");
+    // Hand the page back to real time once it has caught up, so no clock runs backwards.
+    await page.waitFor(`window.__attentionClock.caughtUp()`, 20000);
+    await page.eval(`window.__attentionClock.release(), true`);
   });
 
   await step("Drops carry intent: Settled settles, Active wakes; Working takes no drops", async () => {
@@ -308,6 +399,22 @@ try {
     await page.waitFor(`document.querySelector(".t-question")?.textContent.includes("Which task should run next?")`, 20000);
   });
 
+  await step("Undo after settling an urgently woken snooze restores Active", async () => {
+    // Earlier actions can still offer Undo. Dismiss those notifications so this
+    // click can only invoke the version written by the choice below.
+    await page.eval(`document.querySelectorAll(".toast-close").forEach((button) => button.click()), true`);
+    await page.waitFor(`document.querySelectorAll(".toast").length === 0`);
+    assert.equal((await policy("att-run")).mode, "snoozed");
+    assert.equal(await shelfOf("att-run"), "active");
+    await contextMenu("att-run");
+    await menuItem("Settle");
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "settled"`);
+    await toast("Settled");
+    await pressFound(`[...document.querySelectorAll(".toast-action")].find((b) => b.textContent === "Undo")`);
+    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`);
+    assert.equal((await policy("att-run")).mode, "active", "Undo does not restore the already-woken future snooze");
+  });
+
   await step("The layout and shelves persist; Standard returns unchanged", async () => {
     await page.eval("location.reload(), true");
     await page.waitFor(`window.__zuse?.state.zappersReady && document.querySelector("#sb-heading-label")?.textContent === "Activity"`, 20000);
@@ -335,8 +442,5 @@ try {
   assert.deepEqual(page.errors.filter((e) => !/favicon|ResizeObserver/.test(e)), [], "no page errors");
   console.log("attention e2e: ok");
 } finally {
-  await page.close();
-  await engine.close();
-  rmSync(project, { recursive: true, force: true });
-  if (!process.env.ZUSE_ASSETS) rmSync(assets, { recursive: true, force: true });
+  await cleanUp();
 }

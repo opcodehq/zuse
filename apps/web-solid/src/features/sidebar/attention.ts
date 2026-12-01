@@ -9,7 +9,7 @@ import { state } from "@/core/store";
 import { RpcError } from "@/core/rpc";
 import {
   ATTENTION_CAPABILITY, ATTENTION_CONFLICT, ChangeQueue, alertGate, alerts, label, nextDeadline, policyIn, policyState, quietSource, sidebarRow,
-  snoozeError, stateOf, targetFor, timerDelay, toPolicy, tomorrowMorning,
+  snoozeError, stateOf, targetFor, timerDelay, toPolicy, tomorrowMorning, undoRequest,
   type AlertGate, type AttentionChange, type AttentionEntry, type AttentionPolicy, type AttentionRequest, type AttentionTarget,
   type AttentionView, type Next, type Outcome,
 } from "@/core/attention-model";
@@ -131,10 +131,7 @@ export function changeAttention(target: AttentionTarget, request: AttentionReque
     const error = snoozeError(Date.parse(request.until), Date.now());
     if (error) { toast(error, "danger"); return; }
   }
-  const current = policyFor(target);
-  const previous: AttentionRequest = !current || stateOf(current, Date.now()).mode === "active"
-    ? { mode: "active" }
-    : current.mode === "snoozed" ? { mode: "snoozed", until: current.until } : { mode: "settled" };
+  const previous = undoRequest(attentionView(), target, policyFor(target), Date.now());
   const change = queue.begin(target, toPolicy(request, newId(), sessionsInView()), { previous, undo: false }, storedEntries());
   bump();
   if (change) send(change);

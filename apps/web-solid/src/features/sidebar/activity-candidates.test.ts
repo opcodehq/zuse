@@ -5,7 +5,7 @@ import type { Zapper } from "@/core/zapper-types";
 import type { AttentionView } from "@/core/attention-model";
 import { selectActivityCandidates } from "./activity-candidates";
 
-test("Activity retains quiet regular roots and excludes every Zapper role, including arbitrary adopted and bound ids", () => {
+test("Activity retains quiet regular roots and orphaned coordinators; excludes every claimed Zapper role, including adopted and bound ids", () => {
   const chat = (id: string, extra: Partial<Chat> = {}) => ({ id, deviceId: "home", archived: false, ...extra }) as Chat;
   const chats = [
     chat("regular"), chat("snoozed"), chat("settled"),
@@ -34,6 +34,7 @@ test("Activity retains quiet regular roots and excludes every Zapper role, inclu
   };
   assert.deepEqual(
     selectActivityCandidates(chats, view, id => id === "existing", c => c.archived || c.id === "overlay-archived").map(c => c.id),
-    ["regular", "snoozed", "settled", "project"],
+    // Coordinator-shaped ids no Zapper or binding claims are orphans Standard lists in their project.
+    ["regular", "snoozed", "settled", "zapper-unknown-1", "zot-unknown-1", "project"],
   );
 });

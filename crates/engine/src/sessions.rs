@@ -186,6 +186,7 @@ struct RunHandle {
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
 #[derive(Debug, Clone)]
 struct RoutedSteer {
+    turn_protection: Option<Arc<str>>,
     epoch: u64,
     prompt: String,
     message_id: String,
@@ -316,6 +317,13 @@ struct Inner {
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
     hubs: Mutex<HashMap<String, broadcast::Sender<JournaledEvent>>>,
     statuses: Mutex<HashMap<String, Session>>,
+    /// Serializes session publication: a writer holds this from its status
+    /// mutation through its registry write, so a row snapshotted before a
+    /// newer transition (a question, a failure) can never be recorded after
+    /// it and roll back its urgency or status. Lock order: `publication`,
+    /// then `statuses` (released before recording), then the workspace
+    /// registry. Nothing that holds `statuses` or the registry waits on it.
+    publication: Mutex<()>,
     sessions_tx: watch::Sender<Vec<Session>>,
     /// Last dispatched request per chat — the steer→new-turn fallback re-derives its
     /// run config from this (chat config rows land with the workspace doc in M4).
@@ -543,6 +551,7 @@ impl SessionsEngine {
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
+                publication: Mutex::new(()),
                 sessions_tx,
                 last_requests: Mutex::new(HashMap::new()),
                 harness_sessions: Mutex::new(HashMap::new()),
@@ -999,7 +1008,7 @@ impl SessionsEngine {
                 _ => break,
             }
         }
-        self.dispatch_inner(chat_id, HarnessId::Codex, request, None, false, true)
+        self.dispatch_inner(chat_id, HarnessId::Codex, request, None, false, true, None)
             .await
     }
 
@@ -1033,7 +1042,7 @@ impl SessionsEngine {
         request: RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
-        self.dispatch_with(chat_id, harness_id, request, message_id, false)
+        self.dispatch_with(chat_id, harness_id, request, message_id, false, None)
             .await
     }
 
@@ -1042,13 +1051,14 @@ impl SessionsEngine {
     /// final (its own startup death surfaces instead of retrying again).
     /// Boxed future: `drive_run` re-enters this for that retry, and the
     /// erasure breaks the opaque-type cycle the recursion would otherwise form.
-    fn dispatch_with<'a>(
+    pub(crate) fn dispatch_with<'a>(
         &'a self,
         chat_id: &'a str,
         harness_id: HarnessId,
         request: RunRequest,
         message_id: Option<String>,
         startup_retry: bool,
+        turn_protection: Option<Arc<str>>,
     ) -> futures::future::BoxFuture<'a, Result<String, EngineError>> {
         Box::pin(self.dispatch_inner(
             chat_id,
@@ -1057,6 +1067,7 @@ impl SessionsEngine {
             message_id,
             startup_retry,
             false,
+            turn_protection,
         ))
     }
 
@@ -1068,6 +1079,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         startup_retry: bool,
         idle: bool,
+        turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
         if !self.agent_preparation_ready() {
             return Err(EngineError::Other("runtime_preparation_pending".into()));
@@ -1081,6 +1093,7 @@ impl SessionsEngine {
                 message_id,
                 startup_retry,
                 idle,
+                turn_protection,
             ))
             .await;
         // A Zapper turn that never started was never seen: its next turn
@@ -1102,6 +1115,7 @@ impl SessionsEngine {
         mut message_id: Option<String>,
         startup_retry: bool,
         idle: bool,
+        turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
         let admission = self.filesystem_admission().await;
         self.require_unarchived(chat_id)?;
@@ -1111,6 +1125,18 @@ impl SessionsEngine {
         }
         let _activity = self.claim_filesystem_admission(chat_id);
         drop(admission);
+        // Internal retries carry the original trusted admission even if its
+        // coordinator has since been deleted. It can only follow that source.
+        let turn_protection = turn_protection
+            .filter(|lease| Some(lease.as_ref()) == message_id.as_deref())
+            .or_else(|| {
+                message_id.as_deref().and_then(|id| {
+                    self.inner
+                        .zappers
+                        .get()
+                        .and_then(|z| z.protect_turn(chat_id, id))
+                })
+            });
         let mut turn_source = None;
         if let Some(context) = self.inner.prompt_context.get()
             && let Some(text) = context(chat_id)
@@ -1221,6 +1247,7 @@ impl SessionsEngine {
                     &turn,
                     message,
                     RoutedSteer {
+                        turn_protection: turn_protection.clone(),
                         epoch: 0,
                         prompt: request.prompt.clone(),
                         message_id: user_id.clone(),
@@ -1539,6 +1566,7 @@ impl SessionsEngine {
             engine_rx,
             cancel_rx,
             RunResumeState {
+                turn_protection,
                 idle,
                 voice_active,
                 user_message_id: user_id,
@@ -1709,6 +1737,11 @@ impl SessionsEngine {
             &turn,
             message,
             RoutedSteer {
+                turn_protection: self
+                    .inner
+                    .zappers
+                    .get()
+                    .and_then(|z| z.protect_turn(chat_id, &user_id)),
                 epoch: 0,
                 prompt: prompt.to_string(),
                 message_id: user_id.clone(),
@@ -2550,25 +2583,47 @@ impl Inner {
     /// workspace-doc mirror per delta would be far too chatty.
     fn touch_session(&self, chat_id: &str) {
         const TOUCH_THROTTLE_MS: i64 = 10_000;
-        let now = Utc::now();
+        let stale = |entry: &Session| {
+            Utc::now()
+                .signed_duration_since(entry.updated_at)
+                .num_milliseconds()
+                >= TOUCH_THROTTLE_MS
+        };
+        self.publish_session_change(chat_id, stale, |entry| entry.updated_at = Utc::now());
+    }
+
+    /// Change `chat_id`'s session row and publish it (watchers and the
+    /// workspace registry), when `needed` says there is anything to change.
+    /// The no-op check runs first without waiting on a publication in
+    /// flight; the change, its snapshot and its registry write then happen
+    /// in order under `publication` (see [`Inner::publication`]).
+    fn publish_session_change(
+        &self,
+        chat_id: &str,
+        needed: impl Fn(&Session) -> bool,
+        change: impl FnOnce(&mut Session),
+    ) {
+        if !lock(&self.statuses).get(chat_id).is_some_and(&needed) {
+            return;
+        }
+        let _publishing = lock(&self.publication);
         let session = {
             let mut statuses = lock(&self.statuses);
             let Some(entry) = statuses.get_mut(chat_id) else {
                 return;
             };
-            let age = now
-                .signed_duration_since(entry.updated_at)
-                .num_milliseconds();
-            if age < TOUCH_THROTTLE_MS {
+            if !needed(entry) {
                 return;
             }
-            entry.updated_at = now;
+            change(entry);
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
             list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
             self.sessions_tx.send_replace(list);
             session
         };
+        #[cfg(test)]
+        tests::pause_publication(&session);
         if let Some(ws) = self.workspace() {
             ws.record_session(&session);
         }
@@ -2583,17 +2638,16 @@ impl Inner {
     /// (`source_message_id`, which follows confirmed steers) — never the
     /// pending next admission.
     fn completed_turn(
-        &self,
-        chat_id: &str,
         marker: &str,
         source_message_id: &str,
+        protection: Option<&str>,
     ) -> CompletedTurn {
         CompletedTurn {
             marker: marker.to_owned(),
-            automatic: self
-                .zappers
-                .get()
-                .is_some_and(|z| z.engine_queued_turn(chat_id, source_message_id)),
+            // Captured from the engine's record at admission, held by the
+            // actual source through confirmed steers and retry handoffs.
+            // Later catalog changes (including deletion) cannot rewrite it.
+            automatic: protection == Some(source_message_id),
         }
     }
 
@@ -2601,6 +2655,7 @@ impl Inner {
     /// Every request is a new urgent event, even one asked while another
     /// question is pending (a snoozed thread wakes for it).
     fn note_awaiting_input(&self, chat_id: &str, kind: zuse_protocol::AwaitingInputKind) {
+        let _publishing = lock(&self.publication);
         if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
             entry.awaiting_input = Some(kind);
             entry.last_urgent_at = Some(Utc::now());
@@ -2613,25 +2668,14 @@ impl Inner {
     /// nothing to badge yet.
     fn set_running_subagents(&self, chat_id: &str, running: usize) {
         let running = u32::try_from(running).unwrap_or(u32::MAX);
-        let session = {
-            let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
-                return;
-            };
-            if entry.running_subagents == running {
-                return;
-            }
-            entry.running_subagents = running;
-            entry.updated_at = Utc::now();
-            let session = entry.clone();
-            let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
-            self.sessions_tx.send_replace(list);
-            session
-        };
-        if let Some(ws) = self.workspace() {
-            ws.record_session(&session);
-        }
+        self.publish_session_change(
+            chat_id,
+            |entry| entry.running_subagents != running,
+            |entry| {
+                entry.running_subagents = running;
+                entry.updated_at = Utc::now();
+            },
+        );
     }
 
     /// Publish (or clear, with `None`) the transient status the agent reported
@@ -2639,50 +2683,28 @@ impl Inner {
     /// like [`Self::set_running_subagents`]. An unchanged notice is a no-op,
     /// so clearing on every streamed event costs one map lookup.
     fn set_notice(&self, chat_id: &str, notice: Option<String>) {
-        let session = {
-            let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
-                return;
-            };
-            if entry.notice == notice {
-                return;
-            }
-            entry.notice = notice;
-            entry.updated_at = Utc::now();
-            let session = entry.clone();
-            let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
-            self.sessions_tx.send_replace(list);
-            session
-        };
-        if let Some(ws) = self.workspace() {
-            ws.record_session(&session);
-        }
+        self.publish_session_change(
+            chat_id,
+            |entry| entry.notice != notice,
+            |entry| {
+                entry.notice = notice.clone();
+                entry.updated_at = Utc::now();
+            },
+        );
     }
 
     /// Publish the background tasks of `chat_id`'s runtime, mirrored like
     /// [`Self::set_running_subagents`]: a change is a status transition, an
     /// unchanged list is a no-op.
     fn set_background_tasks(&self, chat_id: &str, tasks: Vec<zuse_protocol::BackgroundTask>) {
-        let session = {
-            let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
-                return;
-            };
-            if entry.background_tasks == tasks {
-                return;
-            }
-            entry.background_tasks = tasks;
-            entry.updated_at = Utc::now();
-            let session = entry.clone();
-            let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
-            self.sessions_tx.send_replace(list);
-            session
-        };
-        if let Some(ws) = self.workspace() {
-            ws.record_session(&session);
-        }
+        self.publish_session_change(
+            chat_id,
+            |entry| entry.background_tasks != tasks,
+            |entry| {
+                entry.background_tasks = tasks.clone();
+                entry.updated_at = Utc::now();
+            },
+        );
     }
 
     fn has_pending_steers(&self, chat_id: &str, run_id: &str) -> bool {
@@ -2723,6 +2745,8 @@ impl Inner {
         } else {
             None
         };
+        // Held through the registry write below (see `publication`).
+        let _publishing = lock(&self.publication);
         let now = Utc::now();
         let session = {
             let mut statuses = lock(&self.statuses);
@@ -2797,6 +2821,8 @@ impl Inner {
             self.sessions_tx.send_replace(list);
             session
         };
+        #[cfg(test)]
+        tests::pause_publication(&session);
         // Mirror the transition into the workspace doc's session-status row so
         // remote devices' sidebars show this run (staleness-checked client-side).
         if let Some(ws) = self.workspace() {
@@ -3876,6 +3902,7 @@ fn finish_segment<'a>(
 /// engine-injected resumes retry — a caller-specified resume fails loudly),
 /// and whether this run already IS the retry (one attempt only).
 struct RunResumeState {
+    turn_protection: Option<Arc<str>>,
     idle: bool,
     voice_active: Arc<VoiceActivity>,
     user_message_id: String,
@@ -3959,7 +3986,7 @@ async fn drive_run(
     mut controls: RunControls,
     mut engine_rx: mpsc::UnboundedReceiver<AgentEvent>,
     mut cancel_rx: watch::Receiver<bool>,
-    resume_state: RunResumeState,
+    mut resume_state: RunResumeState,
     turn: TurnControl,
 ) {
     let device_id = inner.device_id.clone();
@@ -3980,6 +4007,7 @@ async fn drive_run(
     let mut usage_resets_at: Option<i64> = None;
     let mut usage_reset_unknown = false;
     let title_request = request.clone();
+    let mut turn_protection = resume_state.turn_protection.take();
     let mut source_message_id = resume_state.user_message_id.clone();
     let mut consumed_request: Option<RunRequest> = None;
     let run_cwd = request.cwd.clone();
@@ -4588,7 +4616,7 @@ async fn drive_run(
                     let completed_turn = ((!folded.is_empty() || writer.is_some())
                         && !inner.has_pending_steers(&chat_id, &run_id)
                         && !inner.continues_with_sent_message(&chat_id))
-                        .then(|| inner.completed_turn(&chat_id, &entry_id, &source_message_id));
+                        .then(|| Inner::completed_turn(&entry_id, &source_message_id, turn_protection.as_deref()));
                     // The Slack receipt only needs this message's output. It must
                     // not wait on the notification rules above: a follow-up steer
                     // in flight would otherwise leave the Slack thread waiting.
@@ -5207,11 +5235,19 @@ async fn drive_run(
             };
             let chat = chat_id.clone();
             let message_id = resume_state.user_message_id.clone();
+            let retry_protection = turn_protection.clone();
             tokio::spawn(async move {
                 // The user entry write inside dispatch is idempotent by
                 // message id; `startup_retry` makes this attempt final.
                 if let Err(err) = engine
-                    .dispatch_with(&chat, harness_id, retry, Some(message_id), true)
+                    .dispatch_with(
+                        &chat,
+                        harness_id,
+                        retry,
+                        Some(message_id),
+                        true,
+                        retry_protection,
+                    )
                     .await
                 {
                     tracing::error!(chat = %chat, error = %err, "startup-crash retry dispatch failed");
@@ -5323,6 +5359,7 @@ async fn drive_run(
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
             if let Some(steer) = &confirmed {
+                turn_protection = steer.turn_protection.clone();
                 source_message_id = steer.message_id.clone();
                 consumed_request = steer
                     .request
@@ -5588,7 +5625,9 @@ async fn drive_run(
                 && turn_was_active
                 && !pending_steer
                 && !inner.continues_with_sent_message(&chat_id))
-            .then(|| inner.completed_turn(&chat_id, &entry_id, &source_message_id));
+            .then(|| {
+                Inner::completed_turn(&entry_id, &source_message_id, turn_protection.as_deref())
+            });
             // PERSISTENT SESSION: a cleanly completed turn on a steerable
             // harness PARKS instead of ending — child + mailbox stay warm for
             // the next routed dispatch; per-turn state resets for it.
@@ -5768,12 +5807,13 @@ async fn drive_run(
                     break;
                 };
                 if let Err(err) = host
-                    .dispatch_with_source_context(
+                    .dispatch_with_source_context_and_protection(
                         &engine,
                         &chat,
                         harness_id,
                         request,
                         Some(steer.message_id.clone()),
+                        steer.turn_protection,
                     )
                     .await
                 {
@@ -5864,6 +5904,30 @@ mod update_checkpoint_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One armed pause: the next publication of `chat` stops after its
+    /// snapshot, before its registry write, until released.
+    struct Pause {
+        chat: String,
+        paused: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+    static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+
+    pub(super) fn pause_publication(session: &Session) {
+        let pause = {
+            let mut slot = lock(&PAUSE);
+            if slot.as_ref().is_some_and(|p| p.chat == session.chat_id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            let _ = pause.paused.send(());
+            let _ = pause.release.recv();
+        }
+    }
 
     fn handoff_json(context: &str) -> serde_json::Value {
         let body = context
@@ -6098,6 +6162,7 @@ mod tests {
                         config: None,
                     },
                     RoutedSteer {
+                        turn_protection: None,
                         epoch: 0,
                         prompt: "after stop".into(),
                         message_id: "new".into(),
@@ -6137,6 +6202,7 @@ mod tests {
 
     fn routed_steer(message_id: &str) -> RoutedSteer {
         RoutedSteer {
+            turn_protection: None,
             epoch: 0,
             prompt: format!("prompt {message_id}"),
             message_id: message_id.into(),
@@ -6290,6 +6356,509 @@ mod tests {
         restarted.shutdown().await;
     }
 
+    /// Every metadata writer snapshots a session row and records it in the
+    /// registry. A snapshot taken before a question arrives must never be
+    /// recorded after the question's own publication: the registry row would
+    /// lose its status and urgency (and a snoozed thread its wake) until the
+    /// next write. Each writer is paused between snapshot and registry write
+    /// while the question is published, then released.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_older_session_snapshot_never_overwrites_a_newer_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        for writer in ["touch", "subagents", "notice", "background"] {
+            let chat = format!("stale-publication-{writer}");
+            core.workspace
+                .create_chat(&chat, None, Some(&core.device_id), None, None)
+                .unwrap();
+            let inner = core.sessions.inner.clone();
+            inner.set_status(&chat, SessionStatus::Working, true);
+            // Old enough for a freshness touch to publish.
+            lock(&inner.statuses).get_mut(&chat).unwrap().updated_at -=
+                chrono::Duration::minutes(1);
+            let (paused_tx, paused) = std::sync::mpsc::sync_channel(1);
+            let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+            *lock(&PAUSE) = Some(Pause {
+                chat: chat.clone(),
+                paused: paused_tx,
+                release: release_rx,
+            });
+            let older = {
+                let (inner, chat) = (inner.clone(), chat.clone());
+                std::thread::spawn(move || match writer {
+                    "touch" => inner.touch_session(&chat),
+                    "subagents" => inner.set_running_subagents(&chat, 2),
+                    "notice" => inner.set_notice(&chat, Some("Reconnecting".into())),
+                    _ => inner.set_background_tasks(
+                        &chat,
+                        vec![zuse_protocol::BackgroundTask {
+                            id: "dev-server".into(),
+                            kind: zuse_protocol::BackgroundTaskKind::Shell,
+                            description: "dev server".into(),
+                            command: None,
+                            started_at: Utc::now(),
+                            ended_at: None,
+                            outcome: None,
+                            stoppable: false,
+                        }],
+                    ),
+                })
+            };
+            paused.recv().unwrap();
+            let (done_tx, done) = std::sync::mpsc::sync_channel(1);
+            let newer = {
+                let (inner, chat) = (inner.clone(), chat.clone());
+                std::thread::spawn(move || {
+                    inner.note_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
+                    inner.set_status(&chat, SessionStatus::AwaitingInput, false);
+                    let _ = done_tx.send(());
+                })
+            };
+            // Unserialized, the question would be recorded here, before the
+            // older snapshot; serialized, it waits for that write.
+            let _ = done.recv_timeout(std::time::Duration::from_millis(300));
+            release.send(()).unwrap();
+            older.join().unwrap();
+            newer.join().unwrap();
+            let local = lock(&inner.statuses).get(&chat).cloned().unwrap();
+            let row = core
+                .workspace
+                .read_sessions()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.chat_id == chat)
+                .unwrap();
+            assert_eq!(row.status, SessionStatus::AwaitingInput, "{writer}");
+            assert_eq!(
+                row.awaiting_input,
+                Some(zuse_protocol::AwaitingInputKind::Question),
+                "{writer}"
+            );
+            let watched = core.workspace.watch_session_rows();
+            let watched = watched.borrow();
+            let watched = watched.iter().find(|s| s.chat_id == chat).unwrap();
+            assert_eq!(watched.status, row.status, "registry watch: {writer}");
+            assert_eq!(
+                watched.last_urgent_at, row.last_urgent_at,
+                "registry watch: {writer}"
+            );
+            let millis = |at: Option<chrono::DateTime<Utc>>| at.map(|at| at.timestamp_millis());
+            assert!(local.last_urgent_at.is_some(), "{writer}");
+            assert_eq!(
+                millis(row.last_urgent_at),
+                millis(local.last_urgent_at),
+                "{writer}"
+            );
+        }
+        core.shutdown().await;
+    }
+
+    struct GatedCompletionFixture(Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>);
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for GatedCompletionFixture {
+        fn id(&self) -> HarnessId {
+            HarnessId::Codex
+        }
+        fn display_name(&self) -> &str {
+            "Gated completion fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            _: RunRequest,
+            _: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt;
+            let rx = lock(&self.0).take().unwrap();
+            Ok(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (Ok(event), rx))
+            })
+            .boxed())
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_running_completion_survives_summary_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(GatedCompletionFixture(Mutex::new(Some(recv)))));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(),
+            Arc::new(registry),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let zappers = core.zappers.clone();
+        let mut config = crate::zappers::tests::config();
+        config.home_device_id = core.device_id.clone();
+        zappers
+            .command(crate::zappers::tests::command(
+                "release",
+                "create-release",
+                zuse_protocol::zappers::ZapperAction::Create { config },
+            ))
+            .unwrap();
+        let chat = zappers.get("release").unwrap().coordinator_chat_id;
+        core.workspace
+            .create_chat(&chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        zappers
+            .record_turn_summary("wake-running", "1 thread report")
+            .unwrap();
+        core.sessions.set_zappers(zappers.clone());
+        core.sessions
+            .dispatch(
+                &chat,
+                HarnessId::Codex,
+                request(),
+                Some("wake-running".into()),
+            )
+            .await
+            .unwrap();
+        for n in 0..600 {
+            zappers
+                .record_turn_summary(&format!("other-{n}"), "update")
+                .unwrap();
+        }
+        zappers.prune_turn_summaries(Default::default()).unwrap();
+        assert!(zappers.engine_queued_turn(&chat, "wake-running"));
+        zappers
+            .command(crate::zappers::tests::command(
+                "release",
+                "delete-while-running",
+                zuse_protocol::zappers::ZapperAction::Delete,
+            ))
+            .unwrap();
+        send.send(AgentEvent::SessionStarted {
+            harness: HarnessId::Codex,
+            model: "fixture".into(),
+            tools: vec![],
+            cwd: "/tmp".into(),
+            session_id: "gated".into(),
+            assistant_message_id: "gated-answer".into(),
+        })
+        .unwrap();
+        send.send(AgentEvent::TextDelta {
+            text: "Finished".into(),
+        })
+        .unwrap();
+        send.send(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: Some("gated".into()),
+        })
+        .unwrap();
+        drop(send);
+        let mut rows = core.sessions.watch_sessions();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if rows
+                    .borrow()
+                    .iter()
+                    .any(|s| s.chat_id == chat && s.last_completed_turn.is_some())
+                {
+                    break;
+                }
+                rows.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let row = core.sessions.session_status(&chat).unwrap();
+        assert!(row.last_completed_turn_automatic);
+        assert!(
+            core.workspace
+                .read_sessions()
+                .unwrap()
+                .iter()
+                .find(|s| s.chat_id == chat)
+                .unwrap()
+                .last_completed_turn_automatic
+        );
+        assert!(!Inner::completed_turn("owner", "owner-message", Some("wake-running")).automatic);
+        core.shutdown().await;
+        drop(core);
+        zappers.prune_turn_summaries(Default::default()).unwrap();
+        assert!(
+            !zappers.engine_queued_turn(&chat, "wake-running"),
+            "completed task released its lease"
+        );
+    }
+
+    struct RetryCompletionFixture {
+        streams:
+            Mutex<std::collections::VecDeque<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
+        started: tokio::sync::mpsc::UnboundedSender<RunRequest>,
+    }
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for RetryCompletionFixture {
+        fn id(&self) -> HarnessId {
+            HarnessId::Codex
+        }
+        fn display_name(&self) -> &str {
+            "Retry completion fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            controls: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt;
+            let rx = lock(&self.streams)
+                .pop_front()
+                .expect("only two admissions expected");
+            self.started.send(request).unwrap();
+            // Keep the mailbox receiver alive without confirming its steers.
+            Ok(
+                futures::stream::unfold((rx, controls), |(mut rx, controls)| async move {
+                    rx.recv().await.map(|event| (Ok(event), (rx, controls)))
+                })
+                .boxed(),
+            )
+        }
+    }
+
+    async fn deletion_between_attempts_keeps_provenance(startup_retry: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let (first_tx, first_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (second_tx, second_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (started_tx, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(RetryCompletionFixture {
+            streams: Mutex::new([first_rx, second_rx].into()),
+            started: started_tx,
+        }));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(),
+            Arc::new(registry),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let mut config = crate::zappers::tests::config();
+        config.home_device_id = core.device_id.clone();
+        core.zappers
+            .command(crate::zappers::tests::command(
+                "release",
+                "create",
+                zuse_protocol::zappers::ZapperAction::Create { config },
+            ))
+            .unwrap();
+        let chat = core.zappers.get("release").unwrap().coordinator_chat_id;
+        core.workspace
+            .create_chat(&chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.zappers
+            .record_turn_summary("retry-wake", "1 report")
+            .unwrap();
+        if startup_retry {
+            core.sessions.inner.remember_owned_harness_session(
+                &chat,
+                "old-session",
+                core.zappers.workspace("release").unwrap().to_str().unwrap(),
+                HarnessId::Codex,
+            );
+        }
+        core.sessions
+            .dispatch(
+                &chat,
+                HarnessId::Codex,
+                request(),
+                Some(
+                    if startup_retry {
+                        "retry-wake"
+                    } else {
+                        "initial-owner"
+                    }
+                    .into(),
+                ),
+            )
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let session_started = |id: &str, cwd: String| AgentEvent::SessionStarted {
+            harness: HarnessId::Codex,
+            model: "fixture".into(),
+            tools: vec![],
+            cwd,
+            session_id: id.into(),
+            assistant_message_id: format!("answer-{id}"),
+        };
+        if startup_retry {
+            assert_eq!(first.resume.as_deref(), Some("old-session"));
+        } else {
+            first_tx.send(session_started("first", first.cwd)).unwrap();
+            assert_eq!(
+                core.sessions
+                    .steer(&chat, "automatic update", Some("retry-wake".into()))
+                    .await
+                    .unwrap(),
+                SteerOutcome::Accepted
+            );
+        }
+        // Delete only after the original admission/steer captured its trust.
+        core.zappers
+            .command(crate::zappers::tests::command(
+                "release",
+                "delete-between-attempts",
+                zuse_protocol::zappers::ZapperAction::Delete,
+            ))
+            .unwrap();
+        first_tx
+            .send(AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some("attempt ended".into()),
+                session_id: None,
+            })
+            .unwrap();
+        drop(first_tx);
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+            .await
+            .unwrap()
+            .expect("captured source is redispatched");
+        second_tx
+            .send(session_started("second", second.cwd))
+            .unwrap();
+        second_tx
+            .send(AgentEvent::TextDelta {
+                text: "Automatic result".into(),
+            })
+            .unwrap();
+        second_tx
+            .send(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("second".into()),
+            })
+            .unwrap();
+        let mut rows = core.sessions.watch_sessions();
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(row) = rows
+                    .borrow()
+                    .iter()
+                    .find(|s| s.chat_id == chat && s.last_completed_turn.is_some())
+                {
+                    break row.clone();
+                }
+                rows.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            completed.last_completed_turn_automatic,
+            "deletion cannot erase the captured wake across a handoff"
+        );
+        assert!(
+            core.workspace
+                .read_sessions()
+                .unwrap()
+                .iter()
+                .find(|s| s.chat_id == chat)
+                .unwrap()
+                .last_completed_turn_automatic
+        );
+        // A subsequent confirmed owner steer must replace, rather than inherit, trust.
+        assert_eq!(
+            core.sessions
+                .steer(&chat, "owner follow-up", Some("confirmed-owner".into()))
+                .await
+                .unwrap(),
+            SteerOutcome::Accepted
+        );
+        second_tx
+            .send(AgentEvent::Steered {
+                assistant_message_id: None,
+                next_assistant_message_id: Some("owner-answer".into()),
+                message_id: Some("confirmed-owner".into()),
+            })
+            .unwrap();
+        second_tx
+            .send(AgentEvent::TextDelta {
+                text: "Owner result".into(),
+            })
+            .unwrap();
+        second_tx
+            .send(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("second".into()),
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if rows.borrow().iter().any(|s| {
+                    s.chat_id == chat
+                        && s.last_completed_turn.is_some()
+                        && s.last_completed_turn != completed.last_completed_turn
+                        && !s.last_completed_turn_automatic
+                }) {
+                    break;
+                }
+                rows.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn startup_retry_keeps_provenance_when_coordinator_is_deleted_between_attempts() {
+        deletion_between_attempts_keeps_provenance(true).await;
+    }
+
+    #[tokio::test]
+    async fn orphan_steer_redispatch_keeps_provenance_when_coordinator_is_deleted_between_attempts()
+    {
+        deletion_between_attempts_keeps_provenance(false).await;
+    }
+
     /// The completion flag describes the turn that produced the marker, never
     /// the next admission: a coalesced snapshot taken after the next turn
     /// started must keep the completed turn's provenance in both directions.
@@ -6308,6 +6877,7 @@ mod tests {
         zappers
             .record_turn_summary("wake-1", "2 thread reports")
             .unwrap();
+        let protection = zappers.protect_turn(&chat, "wake-1");
         sessions.set_zappers(zappers);
         let inner = &sessions.inner;
         let row = || {
@@ -6322,14 +6892,14 @@ mod tests {
         let now = Utc::now;
 
         // Provenance comes from the executed message id only.
-        assert!(inner.completed_turn(&chat, "t", "wake-1").automatic);
-        assert!(!inner.completed_turn(&chat, "t", "typed-1").automatic);
+        assert!(Inner::completed_turn("t", "wake-1", protection.as_deref()).automatic);
+        assert!(!Inner::completed_turn("t", "typed-1", protection.as_deref()).automatic);
 
         // Human turn running, then an automatic wake completes and a human
         // turn starts before any watcher looked.
         inner.set_status(&chat, SessionStatus::Working, true);
         let before = SessionNotificationState::new(&row(), now());
-        let done = inner.completed_turn(&chat, "turn-wake", "wake-1");
+        let done = Inner::completed_turn("turn-wake", "wake-1", protection.as_deref());
         inner.set_status_with_completion(&chat, SessionStatus::Idle, false, Some(done));
         inner.set_status(&chat, SessionStatus::Working, true);
         let coalesced = row();
@@ -6344,7 +6914,7 @@ mod tests {
         // A human turn completes, then an automatic wake starts: the
         // completion still chimes from the coalesced Working row.
         let before = SessionNotificationState::new(&coalesced, now());
-        let done = inner.completed_turn(&chat, "turn-typed", "typed-1");
+        let done = Inner::completed_turn("turn-typed", "typed-1", protection.as_deref());
         inner.set_status_with_completion(&chat, SessionStatus::Idle, false, Some(done));
         inner.set_status(&chat, SessionStatus::Working, true);
         let coalesced = row();

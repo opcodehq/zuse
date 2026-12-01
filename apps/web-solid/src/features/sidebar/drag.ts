@@ -7,7 +7,7 @@ import { createSignal } from "solid-js";
 import type { Zone } from "./model";
 import { dragging, setDragging } from "./overlay";
 import { changePins, changeSection, pinnedIds, placePin, sections } from "./pins";
-import type { Shelf } from "@/core/activity-model";
+import { pinDropReopens, type Shelf } from "@/core/activity-model";
 import { chatAttentionState, reopenChat, setChatAttention } from "./attention";
 
 const MIME = "application/x-zuse-chat";
@@ -109,8 +109,9 @@ function drop(chatId: string, target: DropTarget, where: Position) {
   const pins = pinnedIds();
   const shelf = target.kind === "shelf" ? target.shelf : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf : null;
   if (shelf) return dropOnShelf(chatId, shelf);
-  // Pinning from a quiet Activity shelf also wakes the thread.
-  if ((target.kind === "pinned" || (target.kind === "row" && target.zone.kind === "pinned")) && chatAttentionState(chatId).mode !== "active")
+  // Pinning from a quiet Activity shelf also wakes the thread; reordering an existing pin doesn't.
+  const intoPinned = target.kind === "pinned" || (target.kind === "row" && target.zone.kind === "pinned");
+  if (intoPinned && pinDropReopens(pins, chatId, chatAttentionState(chatId).mode !== "active"))
     reopenChat(chatId);
   const section = sections().find((s) => s.sessionIds.includes(chatId));
   if (target.kind === "pinned") return placePin(chatId, null, pins.find((id) => id !== chatId) ?? null);

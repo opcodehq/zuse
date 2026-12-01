@@ -1150,7 +1150,7 @@ impl Shell {
                 let state = source.state.read(cx);
                 let chat = state.chats.iter().find(|chat| chat.id == target.chat)?;
                 let title = chat.title.as_deref().unwrap_or("New session").to_owned();
-                let detail = format!(
+                let mut detail = format!(
                     "{} · {}",
                     source.label,
                     state
@@ -1158,6 +1158,10 @@ impl Shell {
                         .map(|space| space.display_name())
                         .unwrap_or("No project")
                 );
+                // Quiet threads say so, from the owning computer's state.
+                if let Some(label) = state.attention_label(&chat.id, Utc::now()) {
+                    detail = format!("{detail} · {label}");
+                }
                 let row = row.clone();
                 popover::menu_row(theme, active, format!("computer-palette-chat-{ix}"))
                     .id(("computer-palette-chat", ix))

@@ -243,6 +243,12 @@ export function policyState(view: AttentionView, target: AttentionTarget, policy
   return state;
 }
 
+/** What Undo restores: the state the user saw, so a snooze an urgent event already woke is Active. */
+export function undoRequest(view: AttentionView, target: AttentionTarget, policy: AttentionPolicy | undefined, now: number): AttentionRequest {
+  if (!policy || policyState(view, target, policy, now).mode === "active") return { mode: "active" };
+  return policy.mode === "snoozed" ? { mode: "snoozed", until: policy.until } : { mode: "settled" };
+}
+
 /** Every target whose policy can silence `id`, in resolver order (own, worker captain, parents). */
 function consultedTargets(view: AttentionView, id: string): AttentionTarget[] {
   const out: AttentionTarget[] = [];
