@@ -23,6 +23,8 @@ on:
       - crates/protocol/src/**
       - .github/workflows/native-client-core.yml
   workflow_dispatch:
+  schedule:
+    - cron: '30 21 * * *'
 
 concurrency:
   group: native-client-core-${{ github.ref }}
@@ -33,13 +35,33 @@ permissions:
 
 jobs:
   portable:
-    runs-on: macos-26-intel
-    timeout-minutes: 15
+    runs-on: macos-latest
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
       - run: bash apps/ios/scripts/test-portable.sh
 
   apple-builds:
+    # Keep the existing PR check fast; full SDK builds run after merge.
+    runs-on: macos-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install xcodeproj --no-document
+      - name: Verify project source membership
+        run: ruby apps/ios/scripts/check-project.rb
+      - name: Parse Mac and iOS app sources
+        run: |
+          swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
+          swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
+
+  apple-integration:
+    # Pairing packaging, SDK builds and simulator tests take 30–45 minutes.
+    # Preserve coverage on main, nightly and on demand without blocking PRs.
+    if: github.event_name != 'pull_request'
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
@@ -49,6 +71,8 @@ jobs:
         with:
           shared-key: native-client-apple
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
