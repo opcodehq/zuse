@@ -561,11 +561,10 @@ impl WorkspaceView {
                                 .as_ref()
                                 .map(|c| c.provider.clone())
                                 .unwrap_or_else(|| "claude-code".into()),
-                            model_options: composer
-                                .as_ref()
-                                .map(|c| zuse_protocol::claude_connection_options(&c.model_options))
-                                .unwrap_or_default(),
                             model: composer.and_then(|c| c.model),
+                            model_options: zuse_protocol::claude_connection_options(
+                                &self.model_options,
+                            ),
                         },
                         worker_device_id: form.worker_device.clone(),
                         max_concurrent_workers: 4,

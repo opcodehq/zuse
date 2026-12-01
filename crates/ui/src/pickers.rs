@@ -1085,6 +1085,7 @@ impl Pickers {
         // force-refresh the cached catalog so the rail/chips follow without a
         // restart (stale rows stay visible while the reload runs).
         let catalog_observe = cx.observe_global::<HarnessCatalogChanged>(|this: &mut Self, cx| {
+            this.reload_defaults();
             this.ensure_harnesses(true, cx);
             cx.notify();
         });
@@ -1118,7 +1119,6 @@ impl Pickers {
         }
         let settings_observe =
             cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Self, cx| {
-                this.reload_defaults();
                 this.catalog_rev += 1;
                 cx.notify();
             });
@@ -11195,6 +11195,13 @@ mod tests {
             cx.add_window(|_, cx| {
                 let state = cx.new(|_| AppState::new());
                 state.update(cx, |state, _| {
+                    state.chats = vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id":"chat", "deviceId":"host", "createdAt":"2026-01-01T00:00:00Z",
+                            "archived":false, "config":saved
+                        }))
+                        .unwrap(),
+                    ];
                     state.data_dir = Some(dir.path().into());
                     state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
                         host.clone(),
@@ -11283,12 +11290,28 @@ mod tests {
         );
 
         first
-            .update(cx, |p, window, cx| {
+            .update(cx, |p, _, cx| {
                 p.defaults
-                    .model_options_mut(HarnessId::ClaudeProxy, "claude-haiku-4-5")
+                    .model_options_mut(HarnessId::ClaudeProxy, "claude-opus-5-5")
                     .insert(accounts::OPTION.into(), "work".into());
-                p.open_model_menu(window, cx);
+                p.persist_defaults();
+                p.state.update(cx, |state, cx| {
+                    state.selected_chat = Some("chat".into());
+                    state.reconcile_configuration_watch(cx);
+                    cx.notify();
+                });
             })
+            .unwrap();
+        settle(cx, line!(), &|cx| {
+            first
+                .read_with(cx, |p, cx| {
+                    !p.state.read(cx).configuration_blocked()
+                        && p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+                })
+                .unwrap()
+        });
+        first
+            .update(cx, |p, window, cx| p.open_model_menu(window, cx))
             .unwrap();
         settle(cx, line!(), &|cx| {
             first
@@ -11305,17 +11328,13 @@ mod tests {
             .debug_bounds("model-row-CLIProxyAPI-claude-haiku-4-5")
             .expect("CLIProxyAPI is in the model picker");
         visual.simulate_click(row.center(), gpui::Modifiers::default());
-        settle(cx, line!(), &|cx| {
-            first
-                .read_with(cx, |p, cx| {
-                    p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
-                })
-                .unwrap()
+        settle(cx, line!(), &|_| {
+            host.config.lock().unwrap().model.as_deref() == Some("claude-haiku-4-5")
         });
-        let resolved = first.read_with(cx, |p, cx| p.resolved(cx)).unwrap();
-        assert_eq!(resolved.model_options[connection], "proxy");
-        assert!(
-            !resolved.model_options.contains_key(accounts::OPTION),
+        let sent = host.config.lock().unwrap().clone();
+        assert_eq!(
+            serde_json::Value::Object(sent.model_options),
+            serde_json::json!({ connection: "proxy" }),
             "a stale account never rides along on a CLIProxyAPI pick"
         );
     }
@@ -11655,6 +11674,11 @@ mod tests {
                 crate::settings::current(cx).claude_proxy_adopted
                     && p.defaults.harness == Some(HarnessId::ClaudeProxy)
             });
+            for window in cx.windows() {
+                cx.update_window(window, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+            cx.run_until_parked();
         }
     }
 }

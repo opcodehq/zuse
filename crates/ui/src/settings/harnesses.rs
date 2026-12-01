@@ -828,6 +828,7 @@ impl HarnessesPage {
             can_install: true,
             enabled: Some(enabled),
             signed_in: None,
+            claude_default: false,
         };
         self.harnesses = Loadable::Ready(vec![
             descriptor(HarnessId::ClaudeCode, "Claude Code", true, true),
@@ -1213,6 +1214,16 @@ mod tests {
         });
         assert!(!shown(cx, "proxy-add"));
         assert!(!shown(cx, "proxy-forget"));
+        click(cx, "provider-detail-toggle");
+        for _ in 0..20 {
+            settle(cx, &|_| true);
+        }
+        assert!(
+            called(zuse_rpc::methods::SET_HARNESS_ENABLED)
+                .iter()
+                .all(|params| params["harness"] != "claude-code"),
+            "CLIProxyAPI never counts as the agent that keeps Claude Code's switch free"
+        );
 
         click(cx, "provider-item-ClaudeProxy");
         settle(cx, &|page| {

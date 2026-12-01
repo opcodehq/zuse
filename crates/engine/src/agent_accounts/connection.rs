@@ -197,6 +197,7 @@ impl AgentAccounts {
         }
         let upgraded = store.upgraded.unwrap_or_else(chrono::Utc::now);
         let recorded = self.update_connection(|store| store.upgraded = Some(upgraded));
+        let recorded = recorded.and_then(|()| workspace.name_claude_connection(upgraded));
         let accounts = self.clone();
         workspace.once_synced(move |workspace| {
             if let Err(error) = recorded
@@ -219,11 +220,10 @@ impl AgentAccounts {
     }
 
     async fn claude_proxy(&self) -> (Option<Endpoint>, ConnectionStore) {
-        let store = lock(&self.inner.connection).clone();
-        if store.proxy.is_some() {
-            return (store.proxy.clone(), store);
+        let mut found = None;
+        if lock(&self.inner.connection).proxy.is_none() {
+            found = self.detect_local_proxy().await;
         }
-        let found = self.detect_local_proxy().await;
         if found.is_some() && found != lock(&self.inner.connection).found {
             let _ = self.update_connection(|store| store.found = found.clone());
         }
@@ -278,8 +278,7 @@ impl AgentAccounts {
         &self,
         request: SetClaudeConnection,
     ) -> Result<ClaudeConnection, EngineError> {
-        let mut proxy = None;
-        let mut inherited = None;
+        let (mut proxy, mut inherited, mut stale) = (None, None, false);
         if let Some(address) = request
             .base_url
             .as_deref()
@@ -302,16 +301,12 @@ impl AgentAccounts {
                 .map_err(|c| EngineError::Other(c.message()))?;
             proxy = Some(endpoint);
         }
-        let mut stale = false;
         self.update_connection(|store| {
             stale = inherited.is_some_and(|p| store.key_for(&p.base_url) != p.api_key);
-            if stale {
-                return;
-            }
-            if let Some(enabled) = request.enabled {
+            if let Some(enabled) = request.enabled.filter(|_| !stale) {
                 store.hidden = !enabled;
             }
-            if proxy.is_some() {
+            if proxy.is_some() && !stale {
                 store.proxy = proxy;
             }
         })?;
@@ -324,12 +319,9 @@ impl AgentAccounts {
     /// Forget the saved proxy and its On/Off. Chats on it keep naming it.
     pub async fn forget_claude_proxy(&self) -> Result<ClaudeConnection, EngineError> {
         self.update_connection(|store| {
-            *store = ConnectionStore {
-                mode: store.mode,
-                migrated: store.migrated.clone(),
-                upgraded: store.upgraded,
-                ..Default::default()
-            }
+            store.proxy = None;
+            store.found = None;
+            store.hidden = false;
         })?;
         Ok(self.get_claude_connection().await)
     }
@@ -414,9 +406,7 @@ impl AgentAccounts {
         match response.status().as_u16() {
             200..=299 => match response.json::<Value>().await {
                 Ok(listing) if listing["data"].is_array() => Ok(listing),
-                _ => Err(Check::Rejected(
-                    "The proxy's reply isn't a model list.".into(),
-                )),
+                _ => Err(Check::Rejected("The reply isn't a model list.".into())),
             },
             401 | 403 => Err(Check::Rejected(match endpoint.api_key {
                 Some(_) => "The proxy rejected that key.".into(),
@@ -663,6 +653,7 @@ mod tests {
             get(|headers: HeaderMap| async move {
                 match headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
                     Some("html") => return (StatusCode::OK, "<html>Sign in</html>"),
+                    Some("json") => return (StatusCode::OK, r#"{"error":"no models here"}"#),
                     Some("empty") => return (StatusCode::OK, r#"{"data":[]}"#),
                     _ => {}
                 }
@@ -703,11 +694,11 @@ mod tests {
             refused.to_string().contains("rejected that key"),
             "{refused}"
         );
-        let page = accounts
-            .set_claude_connection(set("html"))
-            .await
-            .expect_err("a page that isn't a model list counts as a working proxy");
-        assert!(page.to_string().contains("isn't a model list"), "{page}");
+        for reply in ["html", "json"] {
+            let page = accounts.set_claude_connection(set(reply)).await;
+            let page = page.expect_err("a reply that isn't a model list counts as a working proxy");
+            assert!(page.to_string().contains("isn't a model list"), "{page}");
+        }
         let empty = accounts.set_claude_connection(set("empty")).await.unwrap();
         assert_eq!(empty.health, Some(ProxyHealth::Connected));
         let view = accounts.set_claude_connection(set("good")).await.unwrap();
@@ -1458,6 +1449,7 @@ mod tests {
             ))
         };
         let core = boot(here.path(), offline());
+        create(&core, "local");
         let file = core.agent_accounts.connection_file();
         core.shutdown().await;
         drop(core);
@@ -1465,6 +1457,11 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, legacy.to_string()).unwrap();
         let core = boot(here.path(), offline());
+        assert_eq!(
+            connection(&core, "local").as_deref(),
+            Some(PROXY),
+            "a computer that can't sync yet moves the chats it already has"
+        );
         create(&core, "new");
         core.agent_accounts.forget_claude_proxy().await.unwrap();
         core.shutdown().await;

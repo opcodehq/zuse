@@ -1492,7 +1492,7 @@ impl WorkspaceHost {
     }
 
     pub fn name_claude_connection(&self, before: chrono::DateTime<Utc>) -> Result<(), EngineError> {
-        let key = zuse_providers::claude::CONNECTION_OPTION;
+        use zuse_providers::claude::{CONNECTION_OPTION as KEY, PROXY_CONNECTION as PROXY};
         self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
             for chat in doc.read_chats()? {
                 if let Some(mut config) = chat.config.filter(|config| {
@@ -1502,8 +1502,7 @@ impl WorkspaceHost {
                         && zuse_providers::claude::connection_options(&config.model_options)
                             .is_empty()
                 }) {
-                    let proxy = zuse_providers::claude::PROXY_CONNECTION;
-                    config.model_options.insert(key.into(), proxy.into());
+                    config.model_options.insert(KEY.into(), PROXY.into());
                     doc.set_chat_config(&chat.id, &config)?;
                 }
             }

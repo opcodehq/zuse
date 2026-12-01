@@ -831,7 +831,10 @@ impl HarnessesPage {
             status
         };
         let enabled_count = match &self.harnesses {
-            Loadable::Ready(list) => list.iter().filter(|d| descriptor_enabled(d)).count(),
+            Loadable::Ready(list) if harness != HarnessId::ClaudeProxy => list
+                .iter()
+                .filter(|d| d.id != HarnessId::ClaudeProxy && descriptor_enabled(d))
+                .count(),
             _ => 0,
         };
         let interactive =
