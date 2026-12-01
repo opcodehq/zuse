@@ -1223,11 +1223,19 @@ impl Pickers {
 
     /// Re-read the shared memory: the composer and the thread-naming picker
     /// each hold a copy, and both write favorites.
-    pub(crate) fn reload_defaults(&mut self) {
-        if let Some(dir) = self.data_dir.as_deref() {
-            self.defaults = ComposerDefaults::load(dir);
-            self.catalog_rev += 1;
+    pub(crate) fn reload_defaults(&mut self) -> bool {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return true;
+        };
+        match ComposerDefaults::read(dir) {
+            Ok(defaults) => self.defaults = defaults,
+            Err(error) => {
+                tracing::warn!(%error, "composer-defaults unreadable; keeping the last read");
+                return false;
+            }
         }
+        self.catalog_rev += 1;
+        true
     }
 
     fn persist_defaults(&self) {
@@ -1299,8 +1307,8 @@ impl Pickers {
     }
 
     fn adopt_legacy_proxy(&mut self, cx: &mut Context<Self>) {
-        self.reload_defaults();
-        let legacy = self.space_target(cx).is_none()
+        let legacy = self.reload_defaults()
+            && self.space_target(cx).is_none()
             && self
                 .engine(cx)
                 .is_some_and(|engine| engine.on_this_machine())
@@ -1311,10 +1319,12 @@ impl Pickers {
         if !legacy || crate::settings::current(cx).claude_proxy_adopted {
             return;
         }
-        self.defaults.adopt_claude_proxy();
-        let Some(Ok(())) = self.data_dir.as_deref().map(|dir| self.defaults.save(dir)) else {
+        let mut defaults = self.defaults.clone();
+        defaults.adopt_claude_proxy();
+        let Some(Ok(())) = self.data_dir.as_deref().map(|dir| defaults.save(dir)) else {
             return;
         };
+        self.defaults = defaults;
         crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
             settings.claude_proxy_adopted = true;
             if let Some(selection) = settings
@@ -11252,7 +11262,47 @@ mod tests {
         let adopted = |cx: &mut gpui::TestAppContext| {
             cx.update(|cx| crate::settings::current(cx).claude_proxy_adopted)
         };
+        let live = |cx: &mut gpui::TestAppContext| {
+            let default = cx.update(|cx| crate::settings::default_model(cx).cloned());
+            let policy = crate::settings::SavePolicy::Immediate;
+            cx.update(|cx| crate::settings::update(policy, cx, |s| s.default_model = None));
+            let harness = first
+                .read_with(cx, |p, cx| p.effective_harness(cx))
+                .unwrap();
+            cx.update(|cx| crate::settings::update(policy, cx, |s| s.default_model = default));
+            harness
+        };
         let file = ComposerDefaults::path(dir.path());
+        std::fs::write(&file, "{").unwrap();
+        adopt(cx);
+        settle(cx, line!(), &|_| true);
+        assert!(
+            !adopted(cx),
+            "a defaults file that can't be read is never moved"
+        );
+        assert_eq!(live(cx), Some(HarnessId::ClaudeCode));
+        first.update(cx, |p, _, _| p.persist_defaults()).unwrap();
+        assert_eq!(
+            ComposerDefaults::load(dir.path()).model_by_harness,
+            before.model_by_harness,
+            "a failed read never erases what the composer remembers"
+        );
+
+        first
+            .update(cx, |p, _, cx| {
+                let data_dir = p.data_dir.take();
+                p.adopt_legacy_proxy(cx);
+                p.data_dir = data_dir;
+            })
+            .unwrap();
+        settle(cx, line!(), &|_| true);
+        assert!(!adopted(cx));
+        assert_eq!(
+            live(cx),
+            Some(HarnessId::ClaudeCode),
+            "a move that can't be saved leaves the composer on Claude Code"
+        );
+
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         adopt(cx);
@@ -11261,6 +11311,7 @@ mod tests {
             !adopted(cx),
             "the move is marked done although composer defaults never saved"
         );
+        assert_eq!(live(cx), Some(HarnessId::ClaudeCode));
         std::fs::remove_dir(&file).unwrap();
         before.save(dir.path()).unwrap();
 

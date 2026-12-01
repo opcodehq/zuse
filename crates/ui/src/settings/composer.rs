@@ -126,6 +126,14 @@ impl ComposerDefaults {
         }
     }
 
+    /// [`Self::load`], but a file that exists and can't be read is an error.
+    pub fn read(data_dir: &Path) -> io::Result<Self> {
+        match std::fs::read_to_string(Self::path(data_dir)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            text => Ok(serde_json::from_str(&text?)?),
+        }
+    }
+
     /// Write atomically (temp file + rename) so a crash mid-write never corrupts.
     pub fn save(&self, data_dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(data_dir)?;
