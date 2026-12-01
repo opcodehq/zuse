@@ -1081,6 +1081,7 @@ pub struct AppState {
     /// prunes against the doc (open tabs, the sidebar space filter) must not
     /// judge by the empty pre-sync lists.
     pub chats_synced: bool,
+    pub(crate) vanished_chats: HashSet<String>,
     pub spaces_synced: bool,
     pending_deep_link: Option<crate::links::ConversationDeepLink>,
     cloud_deep_link: Option<String>,
@@ -1351,6 +1352,7 @@ impl AppState {
             sub_watch_tasks: HashMap::new(),
             auto_selected: false,
             chats_synced: false,
+            vanished_chats: HashSet::new(),
             spaces_synced: false,
             pending_deep_link: None,
             cloud_deep_link: None,
@@ -1560,6 +1562,13 @@ impl AppState {
     pub fn take_review_comments(&mut self, key: &str) -> Vec<ReviewComment> {
         self.review_comment_flushes.remove(key);
         self.review_comments.remove(key).unwrap_or_default()
+    }
+
+    pub(crate) fn draft_item_keys(&self) -> impl Iterator<Item = &str> {
+        self.review_comments
+            .keys()
+            .chain(self.context_items.keys())
+            .map(String::as_str)
     }
 
     pub fn context_items(&self, key: &str) -> &[crate::context_items::ContextItem] {
@@ -1772,6 +1781,10 @@ impl AppState {
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
+            self.vanished_chats
+                .extend(self.chats.iter().map(|chat| chat.id.clone()));
+            self.vanished_chats
+                .retain(|id| !chats.iter().any(|chat| &chat.id == id));
             self.chats = chats;
             self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
             self.chats_synced = true;

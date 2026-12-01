@@ -17,6 +17,7 @@ mod load;
 pub(super) use load::{MachineLoad, machine_load};
 
 pub(super) enum CloudConversationEvent {
+    Sleep,
     Desktop,
     Terminal,
     Files,
@@ -244,7 +245,7 @@ impl CloudConversation {
                 ComposerEvent::CloudForegroundAdmitted => this.foreground_admitted(cx),
                 ComposerEvent::CloudStatusRetry => this.retry_failed_computer(cx),
                 ComposerEvent::CloudStatusDelete => this.delete_failed_computer(cx),
-                ComposerEvent::CloudSleepRequested => this.sleep(cx),
+                ComposerEvent::CloudSleepRequested => cx.emit(CloudConversationEvent::Sleep),
                 ComposerEvent::CloudWakeRequested => this.wake_for_upload(cx),
                 ComposerEvent::CloudComputerRecreating { recreation } => {
                     this.computer_recreation_started(recreation.clone(), cx)
@@ -1889,6 +1890,30 @@ impl Shell {
             .map(|view| view.read(cx).state.clone())
             .unwrap_or_else(|| self.state.clone())
     }
+    fn sleep_cloud_computer(&mut self, view: Entity<CloudConversation>, cx: &mut Context<Self>) {
+        let workspace = view.read(cx).target.workspace.clone();
+        let drafted = self
+            .cloud_conversation
+            .iter()
+            .chain(self.cloud_tabs.conversations())
+            .map(|tab| tab.read(cx))
+            .find(|tab| {
+                tab.target.workspace == workspace
+                    && tab.composer.read(cx).unsent_input_key(cx).is_some()
+            })
+            .map(|tab| tab.tab_title(cx));
+        if let Some(title) = drafted {
+            crate::toast::error(
+                cx,
+                format!(
+                    "\"{title}\" has an unsent draft. Send or clear it before putting this computer to sleep."
+                ),
+            );
+            return;
+        }
+        view.update(cx, |view, cx| view.sleep(cx));
+    }
+
     pub(super) fn subscribe_cloud_conversation(
         &mut self,
         view: &Entity<CloudConversation>,
@@ -1918,8 +1943,12 @@ impl Shell {
                     this.on_transcript_event(transcript, event, cx);
                 }
             }));
+        let conversation = view.clone();
         self.cloud_conversation_events =
             Some(cx.subscribe(view, move |this, _, event, cx| match event {
+                CloudConversationEvent::Sleep => {
+                    this.sleep_cloud_computer(conversation.clone(), cx)
+                }
                 CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
                 CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
                 CloudConversationEvent::Skills => this.open_skills_page(cx),
@@ -4810,6 +4839,158 @@ mod tests {
         });
     }
 
+    struct SleepController(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for SleepController {
+        async fn handle(
+            &self,
+            method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            self.0.lock().unwrap().push(method.to_owned());
+            if method == methods::CLOUD_PAUSE {
+                return Ok(zuse_rpc::RpcReply::Value(
+                    json!({"workspace":{"workspaceId":"task","state":"paused"}}),
+                ));
+            }
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+    fn a_draft_in_any_tab_keeps_its_cloud_computer_awake(from_menu: bool, cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(SleepController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                account(&mut state);
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                state
+            });
+            let mut shell = Shell::new(state, boot(directory.path()), cx);
+            for session in ["first", "second"] {
+                shell.open_cloud_conversation(
+                    CloudTarget {
+                        controller: controller.clone(),
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: session.into(),
+                    },
+                    json!({"workspaceId":"task","initialSessionId":session}),
+                    json!({"firstMessage":"Accepted task","agent":"codex","model":"fixture"}),
+                    cx,
+                );
+            }
+            for view in shell.cloud_tabs.conversations().to_vec() {
+                view.update(cx, |view, cx| {
+                    view.authorized = true;
+                    view.status = json!({"state": "ready"});
+                    view.state.update(cx, |state, _| {
+                        state.set_test_engine(controller.clone());
+                        state.connection = ConnectionStatus::Ready
+                    });
+                });
+            }
+            shell
+        });
+        let (first, second) = shell.read_with(cx, |shell, cx| {
+            let tabs = shell.cloud_tabs.conversations();
+            assert_eq!(tabs.len(), 2);
+            let composer = |index: usize| tabs[index].read(cx).composer.clone();
+            (composer(0), composer(1))
+        });
+        let pauses = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(10)));
+            }
+            service
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|method| *method == methods::CLOUD_PAUSE)
+                .count()
+        };
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let point = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("Missing {selector}"))
+                .center();
+            cx.simulate_click(point, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let sleep = |cx: &mut gpui::VisualTestContext| {
+            if from_menu {
+                cx.update(|window, cx| window.draw(cx).clear());
+                if cx.debug_bounds("native-cloud-lifecycle").is_none() {
+                    if cx.debug_bounds("computer-more").is_none() {
+                        click("native-cloud-computer", cx);
+                    }
+                    click("computer-more", cx);
+                }
+                click("native-cloud-lifecycle", cx);
+            } else {
+                click("toggle-session-info", cx);
+                click("cloud-session-info-sleep", cx);
+            }
+        };
+
+        first.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("Unsent note", cx))
+        });
+        sleep(cx);
+        assert_eq!(pauses(cx), 0);
+        assert!(
+            cx.update(|_, cx| crate::toast::messages(cx))
+                .last()
+                .is_some_and(|toast| toast.contains("unsent draft"))
+        );
+
+        first.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("", cx))
+        });
+        sleep(cx);
+        assert_eq!(pauses(cx), 1);
+    }
+    #[gpui::test]
+    fn the_computer_menu_keeps_a_cloud_computer_with_a_draft_awake(cx: &mut TestAppContext) {
+        a_draft_in_any_tab_keeps_its_cloud_computer_awake(true, cx);
+    }
+    #[gpui::test]
+    fn session_info_keeps_a_cloud_computer_with_a_draft_awake(cx: &mut TestAppContext) {
+        a_draft_in_any_tab_keeps_its_cloud_computer_awake(false, cx);
+    }
     struct ConversationHost {
         shell: Entity<Shell>,
         _directory: tempfile::TempDir,

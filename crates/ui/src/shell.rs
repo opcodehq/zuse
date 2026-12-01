@@ -5881,7 +5881,7 @@ impl Shell {
             || self
                 .side_chats
                 .values()
-                .any(|side| side.composer.read(cx).has_draft(cx))
+                .any(|side| side.composer.read(cx).unsent_input_key(cx).is_some())
     }
 
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {

@@ -118,6 +118,7 @@ impl Composer {
                 tray.child(
                     div()
                         .id(("question-option", index))
+                        .debug_selector(move || format!("question-option-{index}"))
                         .mx(px(6.))
                         .px(px(8.))
                         .py(px(7.))
