@@ -126,7 +126,6 @@ impl ComposerDefaults {
         }
     }
 
-    /// [`Self::load`], but a file that exists and can't be read is an error.
     pub fn read(data_dir: &Path) -> io::Result<Self> {
         match std::fs::read_to_string(Self::path(data_dir)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
