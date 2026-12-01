@@ -193,6 +193,9 @@ fn claude_model(
     let bad = |e: serde_json::Error| RpcError::BadParams(e.to_string());
     let mut harness: HarnessId =
         serde_json::from_value(serde_json::json!(model.harness)).map_err(bad)?;
+    if let Some(chat) = chat.filter(|c| model.model_options.is_empty() && c.harness == harness) {
+        model.model_options = chat.model_options.clone();
+    }
     crate::agent_accounts::claude_chat_config(&mut harness, &mut model.model_options, chat);
     model.harness = serde_json::to_value(harness)
         .map_err(bad)?
@@ -514,8 +517,11 @@ mod tests {
             serde_json::Value::Object(stored.model_options.clone()),
             proxy
         );
-        let account = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "direct" });
-        for options in [account, proxy.clone()] {
+        let account = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "direct",
+            "effort": "high" });
+        let kept = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "proxy",
+            "effort": "high" });
+        for options in [account, kept.clone()] {
             let mut config = stored.clone();
             config.model_options = options.as_object().unwrap().clone();
             value(
@@ -536,7 +542,7 @@ mod tests {
         let fresh = core.zappers.get("release").unwrap().coordinator_chat_id;
         assert_ne!(fresh, coordinator);
         let config = core.workspace.chat_config(&fresh).unwrap();
-        assert_eq!(config.model_options, stored.model_options);
+        assert_eq!(serde_json::Value::Object(config.model_options), kept);
 
         let picked = |harness: &str, model: &str| {
             serde_json::json!({"name":"Web","purpose":"Coordinate","homeDeviceId":core.device_id,
@@ -558,6 +564,30 @@ mod tests {
         assert_eq!(config.harness, HarnessId::ClaudeCode);
         assert_eq!(config.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(serde_json::Value::Object(config.model_options), proxy);
+
+        let chat = zapper.coordinator_chat_id;
+        let mut tuned = core.workspace.chat_config(&chat).unwrap();
+        tuned.model_options.insert("effort".into(), "high".into());
+        value(
+            &service,
+            "Mutate",
+            serde_json::json!({"op":"setChatConfig","chatId":chat,"config":tuned}),
+        )
+        .await;
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"web-haiku","zapperId":"web","expectedRevision":null,"action":{"type":"configure","config":picked("claude-code","claude-haiku-4-5")}})).await;
+        let config = core.workspace.chat_config(&chat).unwrap();
+        assert_eq!(config.model.as_deref(), Some("claude-haiku-4-5"));
+        assert_eq!(
+            config.model_options, tuned.model_options,
+            "a model change that names no options keeps the chat's"
+        );
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"web-mock","zapperId":"web","expectedRevision":null,"action":{"type":"configure","config":picked("mock","default")}})).await;
+        let config = core.workspace.chat_config(&chat).unwrap();
+        assert_eq!(config.harness, HarnessId::Mock);
+        assert!(
+            config.model_options.is_empty(),
+            "another agent starts without Claude's options"
+        );
         core.shutdown().await;
     }
 

@@ -1477,23 +1477,39 @@ impl WorkspaceHost {
         Ok(updated)
     }
 
-    pub fn name_claude_connection(&self, connection: &str) -> Result<(), EngineError> {
+    pub fn once_synced(&self, then: impl FnOnce(&Self) + Send + 'static) {
+        if !self.edge_expected() {
+            return then(self);
+        }
+        let host = Arc::downgrade(&self.inner);
+        let mut ready = self.watch_sidebar_preferences();
+        tokio::spawn(async move {
+            let synced = ready.wait_for(|state| state.synced).await.is_ok();
+            if synced && let Some(inner) = host.upgrade() {
+                then(&Self { inner });
+            }
+        });
+    }
+
+    pub fn name_claude_connection(&self, before: chrono::DateTime<Utc>) -> Result<(), EngineError> {
         let key = zuse_providers::claude::CONNECTION_OPTION;
         self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
             for chat in doc.read_chats()? {
                 if let Some(mut config) = chat.config.filter(|config| {
                     chat.device_id == self.inner.config.device_id
+                        && chat.created_at < before
                         && config.harness == zuse_protocol::HarnessId::ClaudeCode
                         && zuse_providers::claude::connection_options(&config.model_options)
                             .is_empty()
                 }) {
-                    config.model_options.insert(key.into(), connection.into());
+                    let proxy = zuse_providers::claude::PROXY_CONNECTION;
+                    config.model_options.insert(key.into(), proxy.into());
                     doc.set_chat_config(&chat.id, &config)?;
                 }
             }
             Ok(())
         })?;
-        Ok(())
+        self.flush_checked()
     }
 
     /// Replace the saved configuration; false when the chat does not exist.

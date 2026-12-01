@@ -1,0 +1,198 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use axum::{Router, http::HeaderMap, http::StatusCode, routing::get};
+use tokio::sync::watch;
+use zuse_engine::agent_accounts::SetClaudeConnection;
+use zuse_engine::{AgentAccounts, AgentAccountsConfig};
+use zuse_protocol::RunRequest;
+
+#[derive(Clone)]
+struct Proxy {
+    address: String,
+    held: Arc<Mutex<HashSet<String>>>,
+    waiting: watch::Sender<usize>,
+    open: watch::Sender<bool>,
+}
+
+impl Proxy {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = Self {
+            address: format!("http://{}", listener.local_addr().unwrap()),
+            held: Default::default(),
+            waiting: watch::channel(0).0,
+            open: watch::channel(true).0,
+        };
+        let state = proxy.clone();
+        let app = Router::new().route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let state = state.clone();
+                async move {
+                    let key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+                    if state.held.lock().unwrap().contains(key.unwrap_or_default()) {
+                        let mut open = state.open.subscribe();
+                        state.waiting.send_modify(|waiting| *waiting += 1);
+                        let _ = open.wait_for(|open| *open).await;
+                    }
+                    (StatusCode::OK, r#"{"data":[{"id":"claude-haiku-4-5"}]}"#)
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        proxy
+    }
+
+    fn hold(&self, key: &str) {
+        self.open.send_replace(false);
+        self.waiting.send_replace(0);
+        self.held.lock().unwrap().insert(key.into());
+    }
+
+    async fn checking(&self, count: usize) {
+        let mut waiting = self.waiting.subscribe();
+        let _ = waiting.wait_for(|waiting| *waiting >= count).await;
+    }
+
+    fn release(&self) {
+        self.held.lock().unwrap().clear();
+        self.open.send_replace(true);
+    }
+}
+
+fn save(proxy: &Proxy, key: Option<&str>) -> SetClaudeConnection {
+    SetClaudeConnection {
+        base_url: Some(proxy.address.clone()),
+        api_key: key.map(str::to_owned),
+        enabled: None,
+    }
+}
+
+async fn launches_on(accounts: &AgentAccounts) -> (String, String) {
+    let request: RunRequest = serde_json::from_value(serde_json::json!({"prompt":"hi",
+        "cwd":"/tmp","sandbox":"read-only","modelOptions":{"zuseClaudeConnection":"proxy"}}))
+    .unwrap();
+    let env = accounts.claude_launch_environment(Some(&request)).await;
+    let env = env.unwrap().expect("a proxy chat launches on its proxy");
+    let named = |name| env.get(name).unwrap().to_owned();
+    (named("ANTHROPIC_BASE_URL"), named("ANTHROPIC_AUTH_TOKEN"))
+}
+
+#[tokio::test]
+async fn a_proxy_saved_or_rotated_mid_check_wins_in_every_order() {
+    let home = tempfile::tempdir().unwrap();
+    let (found, saved) = (Proxy::start().await, Proxy::start().await);
+    let port = found.address.rsplit(':').next().unwrap();
+    let config = home.path().join(".cli-proxy-api");
+    std::fs::create_dir_all(&config).unwrap();
+    let keys = format!("port: {port}\napi-keys:\n  - found\n");
+    std::fs::write(config.join("config.yaml"), keys).unwrap();
+    unsafe {
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("USERPROFILE", home.path());
+    }
+    let on_found = (found.address.clone(), "found".to_owned());
+    let on_saved = (saved.address.clone(), "saved".to_owned());
+
+    for order in ["before discovery", "during discovery", "after discovery"] {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+        if order == "before discovery" {
+            accounts
+                .set_claude_connection(save(&saved, Some("saved")))
+                .await
+                .unwrap();
+        }
+        if order == "during discovery" {
+            found.hold("found");
+        }
+        let (launched, view, ()) = tokio::join!(
+            launches_on(&accounts),
+            accounts.get_claude_connection(),
+            async {
+                if order == "during discovery" {
+                    found.checking(2).await;
+                    accounts
+                        .set_claude_connection(save(&saved, Some("saved")))
+                        .await
+                        .unwrap();
+                    found.release();
+                }
+            }
+        );
+        let expected = if order == "after discovery" {
+            &on_found
+        } else {
+            &on_saved
+        };
+        assert_eq!(&launched, expected, "a launch with a save {order}");
+        assert_eq!(view.base_url.as_ref(), Some(&expected.0), "{order}");
+        assert_eq!(view.saved, order != "after discovery", "{order}");
+        if order == "after discovery" {
+            accounts
+                .set_claude_connection(save(&saved, Some("saved")))
+                .await
+                .unwrap();
+        }
+        assert_eq!(launches_on(&accounts).await, on_saved, "{order}");
+    }
+
+    for order in [
+        "rotated first",
+        "rotated mid-check",
+        "toggled mid-check",
+        "rotated last",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+        accounts
+            .set_claude_connection(save(&saved, Some("retired")))
+            .await
+            .unwrap();
+        let rotate = || accounts.set_claude_connection(save(&saved, Some("current")));
+        if order == "rotated first" {
+            rotate().await.unwrap();
+        }
+        if order.ends_with("mid-check") {
+            saved.hold("retired");
+        }
+        let (kept, ()) = tokio::join!(accounts.set_claude_connection(save(&saved, None)), async {
+            if order.ends_with("mid-check") {
+                saved.checking(1).await;
+                if order == "rotated mid-check" {
+                    rotate().await.unwrap();
+                    saved.release();
+                } else {
+                    let off = SetClaudeConnection {
+                        enabled: Some(false),
+                        ..Default::default()
+                    };
+                    let (toggled, ()) = tokio::join!(accounts.set_claude_connection(off), async {
+                        saved.checking(2).await;
+                        saved.release();
+                    });
+                    assert!(!toggled.unwrap().enabled);
+                }
+            }
+        });
+        assert_eq!(
+            kept.is_err(),
+            order == "rotated mid-check",
+            "{order}: {kept:?}"
+        );
+        if order == "rotated last" {
+            rotate().await.unwrap();
+        }
+        let key = if order == "toggled mid-check" {
+            "retired"
+        } else {
+            "current"
+        };
+        assert_eq!(
+            launches_on(&accounts).await.1,
+            key,
+            "a save {order} never brings back a retired key"
+        );
+    }
+}

@@ -1640,9 +1640,7 @@ impl EngineRpc {
                         let model = zuse_protocol::zappers::ZapperModel {
                             harness,
                             model: config.model.clone(),
-                            model_options: zuse_providers::claude::connection_options(
-                                &config.model_options,
-                            ),
+                            model_options: config.model_options.clone(),
                         };
                         if zapper.config.coordinator_model != model {
                             zapper.config.coordinator_model = model;
@@ -2583,7 +2581,11 @@ impl RpcService for EngineRpc {
         }
         if !matches!(
             method,
-            methods::LIST_MODELS | methods::SET_HARNESS_ENABLED | methods::SET_TITLE_SETTINGS
+            methods::LIST_MODELS
+                | methods::LIST_PROVIDER_MODELS
+                | methods::SET_PROVIDER_MODELS
+                | methods::SET_HARNESS_ENABLED
+                | methods::SET_TITLE_SETTINGS
         ) && let Some(harness) = params.get_mut("harness")
             && *harness == serde_json::json!(HarnessId::ClaudeProxy)
         {
@@ -4335,7 +4337,8 @@ impl EngineRpc {
                 let p: ListModelsParams = parse_params(params)?;
                 if p.harness == HarnessId::ClaudeProxy {
                     let models = self.agent_accounts.claude_proxy_models().await;
-                    return RpcReply::value(&models.map_err(|e| RpcError::Failed(e.to_string()))?);
+                    let models = models.map_err(|e| RpcError::Failed(e.to_string()))?;
+                    return RpcReply::value(&self.registry.apply_model_prefs(p.harness, models));
                 }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self
@@ -4382,6 +4385,11 @@ impl EngineRpc {
                     prefs
                         .set(p.harness, next)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
+                }
+                if p.harness == HarnessId::ClaudeProxy {
+                    let catalog = self.agent_accounts.claude_proxy_models().await;
+                    let entries = prefs.entries(p.harness, &catalog.unwrap_or_default());
+                    return RpcReply::value(&entries);
                 }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self

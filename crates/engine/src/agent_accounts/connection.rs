@@ -64,6 +64,8 @@ pub(super) struct ConnectionStore {
     migrated: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     found: Option<Endpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upgraded: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl ConnectionStore {
@@ -76,6 +78,11 @@ impl ConnectionStore {
 
     fn endpoint(&self) -> Option<&Endpoint> {
         self.proxy.as_ref().or(self.found.as_ref())
+    }
+
+    fn key_for(&self, base_url: &str) -> Option<String> {
+        let endpoint = self.endpoint().filter(|p| p.base_url == base_url)?;
+        endpoint.api_key.clone()
     }
 }
 
@@ -183,17 +190,22 @@ impl AgentAccounts {
         Ok(())
     }
 
-    pub fn adopt_legacy_proxy_chats(
-        &self,
-        workspace: &crate::WorkspaceHost,
-        key: &str,
-    ) -> Result<(), EngineError> {
+    pub fn adopt_legacy_proxy_chats(&self, workspace: &crate::WorkspaceHost, key: String) {
         let store = lock(&self.inner.connection).clone();
-        if store.mode != ClaudeConnectionMode::Proxy || store.migrated.iter().any(|k| k == key) {
-            return Ok(());
+        if store.mode != ClaudeConnectionMode::Proxy || store.migrated.contains(&key) {
+            return;
         }
-        workspace.name_claude_connection(PROXY)?;
-        self.update_connection(|store| store.migrated.push(key.to_owned()))
+        let upgraded = store.upgraded.unwrap_or_else(chrono::Utc::now);
+        let recorded = self.update_connection(|store| store.upgraded = Some(upgraded));
+        let accounts = self.clone();
+        workspace.once_synced(move |workspace| {
+            if let Err(error) = recorded
+                .and_then(|()| workspace.name_claude_connection(upgraded))
+                .and_then(|()| accounts.update_connection(|store| store.migrated.push(key)))
+            {
+                tracing::warn!(%error, "Claude chats could not keep their proxy");
+            }
+        });
     }
 
     /// The stamp a Claude run carries: `direct`, or its proxy's.
@@ -206,15 +218,17 @@ impl AgentAccounts {
             .map_or_else(|| PROXY.into(), Endpoint::stamp)
     }
 
-    async fn claude_proxy(&self) -> Option<Endpoint> {
-        if let Some(saved) = lock(&self.inner.connection).proxy.clone() {
-            return Some(saved);
+    async fn claude_proxy(&self) -> (Option<Endpoint>, ConnectionStore) {
+        let store = lock(&self.inner.connection).clone();
+        if store.proxy.is_some() {
+            return (store.proxy.clone(), store);
         }
         let found = self.detect_local_proxy().await;
         if found.is_some() && found != lock(&self.inner.connection).found {
             let _ = self.update_connection(|store| store.found = found.clone());
         }
-        found.or_else(|| lock(&self.inner.connection).found.clone())
+        let store = lock(&self.inner.connection).clone();
+        (store.proxy.clone().or(found).or(store.found.clone()), store)
     }
 
     /// The environment of one Claude process: its proxy's for a proxy run,
@@ -226,7 +240,7 @@ impl AgentAccounts {
         if !request.is_some_and(proxied) {
             return Ok(None);
         }
-        let proxy = self.claude_proxy().await.ok_or(NO_PROXY)?;
+        let proxy = self.claude_proxy().await.0.ok_or(NO_PROXY)?;
         if !accepts_connections(&proxy).await {
             return Err(format!(
                 "CLIProxyAPI isn't answering at {}. Start it, or pick Claude Code.",
@@ -238,8 +252,7 @@ impl AgentAccounts {
 
     /// The proxy in use, with its health checked.
     pub async fn get_claude_connection(&self) -> ClaudeConnection {
-        let proxy = self.claude_proxy().await;
-        let store = lock(&self.inner.connection).clone();
+        let (proxy, store) = self.claude_proxy().await;
         let mut view = ClaudeConnection {
             mode: store.mode,
             base_url: proxy.as_ref().map(|p| p.base_url.clone()),
@@ -266,6 +279,7 @@ impl AgentAccounts {
         request: SetClaudeConnection,
     ) -> Result<ClaudeConnection, EngineError> {
         let mut proxy = None;
+        let mut inherited = None;
         if let Some(address) = request
             .base_url
             .as_deref()
@@ -278,10 +292,8 @@ impl AgentAccounts {
                 Some(key) => endpoint.api_key = Some(key.to_owned()),
                 // Same address, no new key: keep the one in use.
                 None if endpoint.api_key.is_none() => {
-                    endpoint.api_key = lock(&self.inner.connection)
-                        .endpoint()
-                        .filter(|p| p.base_url == endpoint.base_url)
-                        .and_then(|p| p.api_key.clone());
+                    endpoint.api_key = lock(&self.inner.connection).key_for(&endpoint.base_url);
+                    inherited = Some(endpoint.clone());
                 }
                 None => {}
             }
@@ -290,7 +302,12 @@ impl AgentAccounts {
                 .map_err(|c| EngineError::Other(c.message()))?;
             proxy = Some(endpoint);
         }
+        let mut stale = false;
         self.update_connection(|store| {
+            stale = inherited.is_some_and(|p| store.key_for(&p.base_url) != p.api_key);
+            if stale {
+                return;
+            }
             if let Some(enabled) = request.enabled {
                 store.hidden = !enabled;
             }
@@ -298,6 +315,9 @@ impl AgentAccounts {
                 store.proxy = proxy;
             }
         })?;
+        if stale {
+            return Err(EngineError::Other("CLIProxyAPI changed. Try again.".into()));
+        }
         Ok(self.get_claude_connection().await)
     }
 
@@ -307,6 +327,7 @@ impl AgentAccounts {
             *store = ConnectionStore {
                 mode: store.mode,
                 migrated: store.migrated.clone(),
+                upgraded: store.upgraded,
                 ..Default::default()
             }
         })?;
@@ -317,9 +338,8 @@ impl AgentAccounts {
         &self,
         claude: &HarnessDescriptor,
     ) -> Option<HarnessDescriptor> {
-        let proxy = self.claude_proxy().await?;
-        let working = self.check_endpoint(&proxy).await.is_ok();
-        let store = lock(&self.inner.connection);
+        let (proxy, store) = self.claude_proxy().await;
+        let working = self.check_endpoint(proxy.as_ref()?).await.is_ok();
         Some(HarnessDescriptor {
             id: HarnessId::ClaudeProxy,
             name: "CLIProxyAPI".into(),
@@ -332,10 +352,8 @@ impl AgentAccounts {
     }
 
     pub async fn claude_proxy_models(&self) -> Result<Vec<Model>, EngineError> {
-        let proxy = self
-            .claude_proxy()
-            .await
-            .ok_or_else(|| EngineError::Other(NO_PROXY.into()))?;
+        let (proxy, _) = self.claude_proxy().await;
+        let proxy = proxy.ok_or_else(|| EngineError::Other(NO_PROXY.into()))?;
         let listing = self
             .check_endpoint(&proxy)
             .await
@@ -394,7 +412,12 @@ impl AgentAccounts {
             })
         })?;
         match response.status().as_u16() {
-            200..=299 => Ok(response.json().await.unwrap_or_default()),
+            200..=299 => match response.json::<Value>().await {
+                Ok(listing) if listing["data"].is_array() => Ok(listing),
+                _ => Err(Check::Rejected(
+                    "The proxy's reply isn't a model list.".into(),
+                )),
+            },
             401 | 403 => Err(Check::Rejected(match endpoint.api_key {
                 Some(_) => "The proxy rejected that key.".into(),
                 None => "The proxy wants an access key.".into(),
@@ -638,6 +661,11 @@ mod tests {
         let app = Router::new().route(
             "/v1/models",
             get(|headers: HeaderMap| async move {
+                match headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+                    Some("html") => return (StatusCode::OK, "<html>Sign in</html>"),
+                    Some("empty") => return (StatusCode::OK, r#"{"data":[]}"#),
+                    _ => {}
+                }
                 if headers.get("x-api-key").is_some_and(|v| v == "slow") {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }
@@ -675,6 +703,13 @@ mod tests {
             refused.to_string().contains("rejected that key"),
             "{refused}"
         );
+        let page = accounts
+            .set_claude_connection(set("html"))
+            .await
+            .expect_err("a page that isn't a model list counts as a working proxy");
+        assert!(page.to_string().contains("isn't a model list"), "{page}");
+        let empty = accounts.set_claude_connection(set("empty")).await.unwrap();
+        assert_eq!(empty.health, Some(ProxyHealth::Connected));
         let view = accounts.set_claude_connection(set("good")).await.unwrap();
         assert_eq!(view.health, Some(ProxyHealth::Connected));
         assert!(view.saved && view.has_key && view.enabled);
@@ -824,6 +859,7 @@ mod tests {
         assert_eq!(launch(&upgraded, None).await.0, DIRECT);
     }
 
+    #[cfg(unix)]
     async fn fake_claude_behind_a_proxy(
         dir: &std::path::Path,
     ) -> (crate::EngineCore, String, tokio::task::JoinHandle<()>) {
@@ -878,6 +914,7 @@ mod tests {
         (core, address, server)
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_chat_keeps_its_connection_whatever_the_client_sends() {
         use zuse_rpc::RpcService;
@@ -938,6 +975,51 @@ mod tests {
         )
         .await;
         assert_eq!(stored(&core), (HarnessId::ClaudeCode, Some(PROXY.into())));
+        let models = async |method: &'static str, params: Value| {
+            let zuse_rpc::RpcReply::Value(listed) = call(method, params).await else {
+                panic!("{method} streamed");
+            };
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| (m["id"].as_str().unwrap().to_owned(), m["hidden"] == true))
+                .collect::<Vec<_>>()
+        };
+        let hide = serde_json::json!({"harness":"cliproxyapi",
+            "prefs":{"hidden":["claude-haiku-4-5"],"custom":[{"id":"claude-next"}]}});
+        assert_eq!(
+            models("SetProviderModels", hide).await,
+            [
+                ("claude-haiku-4-5".to_owned(), true),
+                ("claude-next".to_owned(), false)
+            ],
+            "CLIProxyAPI lists and keeps its own models"
+        );
+        let claude = models(
+            "ListProviderModels",
+            serde_json::json!({"harness":"claude-code"}),
+        );
+        let claude = claude.await;
+        assert!(
+            !claude.is_empty() && claude.iter().all(|(_, hidden)| !hidden),
+            "hiding a CLIProxyAPI model leaves Claude Code's alone: {claude:?}"
+        );
+        let picker = serde_json::json!({"harness":"cliproxyapi"});
+        let call_models = call("ListModels", picker).await;
+        let zuse_rpc::RpcReply::Value(picker) = call_models else {
+            panic!("ListModels streamed");
+        };
+        assert_eq!(
+            picker
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| &m["id"])
+                .collect::<Vec<_>>(),
+            ["claude-next"],
+            "the picker lists CLIProxyAPI's own models"
+        );
         for method in ["ListCommands", "ListSkills"] {
             let listed = async |harness: &str| match call(
                 method,
@@ -980,6 +1062,7 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_chat_runs_on_its_account_or_its_proxy_never_both() {
         use zuse_rpc::RpcService;
@@ -1104,6 +1187,7 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_title_runs_on_the_connection_of_the_turn_that_asked_for_it() {
         use zuse_rpc::RpcService;
@@ -1273,6 +1357,22 @@ mod tests {
         drop(core);
 
         let core = synced();
+        let store = zuse_sync::DocsStore::open(
+            crate::EngineProfile::synced(dir.path(), "org", "user").store_root(),
+        )
+        .unwrap();
+        let saved = store.load_snapshot(zuse_doc::REGISTRY_DOC_ID).unwrap();
+        let saved = zuse_doc::RegistryDoc::from_bytes(&saved.unwrap(), "reader").unwrap();
+        let elsewhere = saved
+            .read_chats()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == "elsewhere");
+        assert_eq!(
+            elsewhere.unwrap().config.unwrap().model_options[CONNECTION_OPTION],
+            PROXY,
+            "the moved chats are on disk before the move is marked done"
+        );
         assert_eq!(
             connection(&core, "elsewhere").as_deref(),
             Some(PROXY),
@@ -1295,6 +1395,95 @@ mod tests {
         assert!(
             !matches!(env, Ok(None)),
             "a forgotten proxy's chat never runs on the account"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_synced_workspace_moves_the_chats_its_first_sync_brings() {
+        let server = zuse_sync::registry::mock_server::MockRegistryServer::start().await;
+        let registry = std::sync::Arc::new(crate::registry::HarnessRegistry::new());
+        let (elsewhere, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let boot = |dir: &std::path::Path, edge: Option<crate::EdgeConfig>| {
+            std::fs::write(dir.join("device-id"), "laptop").unwrap();
+            crate::EngineCore::assemble_with_identity(
+                dir,
+                registry.clone(),
+                HarnessId::Mock,
+                edge,
+                "org",
+                "user",
+            )
+            .unwrap()
+        };
+        let create = |core: &crate::EngineCore, chat: &str| {
+            let config = serde_json::json!({"harness":"claude-code","model":null,
+                "reasoning":null,"modelOptions":{},"sandbox":"read-only"});
+            core.workspace
+                .create_chat_with_parent(
+                    chat,
+                    None,
+                    Some(&core.device_id),
+                    Some(serde_json::from_value(config).unwrap()),
+                    None,
+                    None,
+                )
+                .unwrap();
+        };
+        let connection = |core: &crate::EngineCore, chat: &str| {
+            let config = core.workspace.chat_config(chat)?;
+            let named = config.model_options.get(CONNECTION_OPTION)?;
+            named.as_str().map(str::to_owned)
+        };
+
+        let old = boot(elsewhere.path(), None);
+        old.workspace.connect_registry_url(&server.url());
+        create(&old, "legacy");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while server.row(zuse_doc::KIND_CHATS, "legacy").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the chat never synced"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        old.shutdown().await;
+        drop(old);
+
+        let offline = || {
+            Some(crate::EdgeConfig::with_static_token(
+                "http://127.0.0.1:1",
+                "test",
+            ))
+        };
+        let core = boot(here.path(), offline());
+        let file = core.agent_accounts.connection_file();
+        core.shutdown().await;
+        drop(core);
+        let legacy = serde_json::json!({"mode":"proxy","proxy":{"baseUrl":"http://127.0.0.1:9"}});
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, legacy.to_string()).unwrap();
+        let core = boot(here.path(), offline());
+        create(&core, "new");
+        core.agent_accounts.forget_claude_proxy().await.unwrap();
+        core.shutdown().await;
+        drop(core);
+
+        let core = boot(here.path(), offline());
+        core.workspace.connect_registry_url(&server.url());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while connection(&core, "legacy").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a chat from before the upgrade arrived in the first sync and lost its proxy"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(connection(&core, "legacy").as_deref(), Some(PROXY));
+        assert_eq!(
+            connection(&core, "new"),
+            None,
+            "a chat made after the upgrade stays on the account"
         );
         core.shutdown().await;
     }

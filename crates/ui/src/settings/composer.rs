@@ -181,6 +181,10 @@ impl ComposerDefaults {
         carry(&mut self.model_by_harness);
         carry(&mut self.reasoning_by_model);
         carry(&mut self.model_options_by_model);
+        let proxy = self.model_options_by_model.entry(HarnessId::ClaudeProxy);
+        for options in proxy.or_default().values_mut() {
+            options.remove(zuse_protocol::AGENT_ACCOUNT_OPTION);
+        }
     }
 
     /// The remembered option picks for one model, if any.

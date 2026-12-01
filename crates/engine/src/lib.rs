@@ -435,9 +435,7 @@ impl EngineCore {
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
         let workspace_key = format!("{}/{}", profile.org_id(), profile.user_id());
-        if let Err(error) = agent_accounts.adopt_legacy_proxy_chats(&workspace, &workspace_key) {
-            tracing::warn!(%error, "Claude chats could not keep their proxy");
-        }
+        agent_accounts.adopt_legacy_proxy_chats(&workspace, workspace_key);
         // Claude runs launch against the connection their chat names: the
         // CLI's own login, or the CLIProxyAPI (see `agent_accounts::connection`).
         let connections: Arc<dyn zuse_providers::credentials::CredentialResolver> =

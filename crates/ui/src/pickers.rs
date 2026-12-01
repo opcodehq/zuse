@@ -1118,6 +1118,7 @@ impl Pickers {
         }
         let settings_observe =
             cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Self, cx| {
+                this.reload_defaults();
                 this.catalog_rev += 1;
                 cx.notify();
             });
@@ -1311,13 +1312,16 @@ impl Pickers {
             return;
         }
         self.defaults.adopt_claude_proxy();
-        self.persist_defaults();
+        let Some(Ok(())) = self.data_dir.as_deref().map(|dir| self.defaults.save(dir)) else {
+            return;
+        };
         crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
             settings.claude_proxy_adopted = true;
             if let Some(selection) = settings
                 .default_model
                 .as_mut()
                 .filter(|selection| selection.provider == HarnessId::ClaudeCode)
+                && zuse_providers::claude::connection_options(&selection.model_options).is_empty()
             {
                 to_wire(&mut HarnessId::ClaudeProxy, &mut selection.model_options);
             }
@@ -6409,6 +6413,7 @@ pub(crate) fn to_wire(
     match harness {
         HarnessId::ClaudeProxy => {
             *harness = HarnessId::ClaudeCode;
+            options.remove(accounts::OPTION);
             options.insert(CONNECTION_OPTION.into(), PROXY_CONNECTION.into());
         }
         HarnessId::ClaudeCode if options.contains_key(accounts::OPTION) => {
@@ -11126,6 +11131,193 @@ mod tests {
         assert_eq!(saved.provider, HarnessId::ClaudeCode);
         assert_eq!(saved.model_options[connection], "proxy");
         resolves(cx, "claude-haiku-4-5", Some("proxy"));
+    }
+
+    #[gpui::test]
+    fn an_upgraded_computer_moves_to_cliproxyapi_once_its_defaults_are_saved(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let connection = zuse_providers::claude::CONNECTION_OPTION;
+        let direct = serde_json::json!({ connection: "direct" });
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            let mut settings = crate::settings::UiSettings::default();
+            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
+                provider: HarnessId::ClaudeCode,
+                model: "claude-opus-5-5".into(),
+                label: "Opus 5.5".into(),
+                model_options: direct.as_object().unwrap().clone(),
+            });
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let before = ComposerDefaults {
+            harness: Some(HarnessId::ClaudeCode),
+            model_by_harness: [(
+                HarnessId::ClaudeCode,
+                crate::settings::composer::RememberedModel {
+                    id: "claude-opus-5-5".into(),
+                    label: "Opus 5.5".into(),
+                },
+            )]
+            .into(),
+            model_options_by_model: [(
+                HarnessId::ClaudeCode,
+                [(
+                    "claude-opus-5-5".to_owned(),
+                    serde_json::from_value(
+                        serde_json::json!({ accounts::OPTION: "work", "thinking": "on" }),
+                    )
+                    .unwrap(),
+                )]
+                .into(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        before.save(dir.path()).unwrap();
+        let saved = serde_json::from_value::<ChatConfig>(serde_json::json!({"harness":"claude-code",
+            "model":"claude-opus-5-5","reasoning":null,"sandbox":"workspace-write","modelOptions":{}}))
+        .unwrap();
+        let host = std::sync::Arc::new(ProxyHost {
+            legacy: false.into(),
+            config: std::sync::Mutex::new(saved.clone()),
+            snapshots: tokio::sync::watch::channel(ProxyHost::snapshot(&saved)).0,
+            accounts: serde_json::json!({"accounts":[],"warnings":[]}),
+        });
+        let picker = |cx: &mut gpui::TestAppContext| {
+            cx.add_window(|_, cx| {
+                let state = cx.new(|_| AppState::new());
+                state.update(cx, |state, _| {
+                    state.data_dir = Some(dir.path().into());
+                    state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
+                        host.clone(),
+                    )));
+                });
+                Pickers::new(state, cx)
+            })
+        };
+        let (first, second) = (picker(cx), picker(cx));
+        let settle = |cx: &mut gpui::TestAppContext, at: u32, done: &dyn Fn(&App) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                runtime.block_on(tokio::task::yield_now());
+                for window in [first, second] {
+                    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
+                        .unwrap();
+                }
+                if cx.update(|cx| done(cx)) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "pickers did not settle at line {at}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let ready = |cx: &App, handle: &gpui::WindowHandle<Pickers>| {
+            handle
+                .read_with(cx, |p, _| {
+                    p.harnesses.ready().is_some_and(|list| list.len() == 2)
+                })
+                .unwrap()
+        };
+        settle(cx, line!(), &|cx| ready(cx, &first) && ready(cx, &second));
+        host.legacy.store(true, std::sync::atomic::Ordering::SeqCst);
+        let adopt = |cx: &mut gpui::TestAppContext| {
+            first
+                .update(cx, |p, _, cx| {
+                    if let Loadable::Ready(list) = &mut p.harnesses {
+                        list[1].claude_default = true;
+                    }
+                    p.adopt_legacy_proxy(cx);
+                })
+                .unwrap();
+        };
+        let adopted = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| crate::settings::current(cx).claude_proxy_adopted)
+        };
+        let file = ComposerDefaults::path(dir.path());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        adopt(cx);
+        settle(cx, line!(), &|_| true);
+        assert!(
+            !adopted(cx),
+            "the move is marked done although composer defaults never saved"
+        );
+        std::fs::remove_dir(&file).unwrap();
+        before.save(dir.path()).unwrap();
+
+        adopt(cx);
+        second
+            .update(cx, |p, _, cx| p.pick_reasoning(ReasoningLevel::High, cx))
+            .unwrap();
+        settle(cx, line!(), &|cx| ready(cx, &first) && ready(cx, &second));
+        assert!(adopted(cx), "a save that works marks the move done");
+        let after = ComposerDefaults::load(dir.path());
+        assert_eq!(
+            after.harness,
+            Some(HarnessId::ClaudeProxy),
+            "a picker opened before the move never writes its old choice back"
+        );
+        let carried = after.model_options_for(HarnessId::ClaudeProxy, "claude-opus-5-5");
+        assert_eq!(
+            carried.map(|options| serde_json::Value::Object(options.clone())),
+            Some(serde_json::json!({ "thinking": "on" })),
+            "the CLIProxyAPI entry never carries a saved account"
+        );
+        let default = cx.update(|cx| crate::settings::default_model(cx).cloned().unwrap());
+        assert_eq!(
+            serde_json::Value::Object(default.model_options),
+            direct,
+            "an explicit Claude Code default stays on the account"
+        );
+
+        first
+            .update(cx, |p, window, cx| {
+                p.defaults
+                    .model_options_mut(HarnessId::ClaudeProxy, "claude-haiku-4-5")
+                    .insert(accounts::OPTION.into(), "work".into());
+                p.open_model_menu(window, cx);
+            })
+            .unwrap();
+        settle(cx, line!(), &|cx| {
+            first
+                .read_with(cx, |p, _| {
+                    [HarnessId::ClaudeCode, HarnessId::ClaudeProxy]
+                        .iter()
+                        .all(|h| p.models.get(h).is_some_and(|m| m.ready().is_some()))
+                })
+                .unwrap()
+        });
+        let mut visual = gpui::VisualTestContext::from_window(first.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear());
+        let row = visual
+            .debug_bounds("model-row-CLIProxyAPI-claude-haiku-4-5")
+            .expect("CLIProxyAPI is in the model picker");
+        visual.simulate_click(row.center(), gpui::Modifiers::default());
+        settle(cx, line!(), &|cx| {
+            first
+                .read_with(cx, |p, cx| {
+                    p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+                })
+                .unwrap()
+        });
+        let resolved = first.read_with(cx, |p, cx| p.resolved(cx)).unwrap();
+        assert_eq!(resolved.model_options[connection], "proxy");
+        assert!(
+            !resolved.model_options.contains_key(accounts::OPTION),
+            "a stale account never rides along on a CLIProxyAPI pick"
+        );
     }
 
     #[gpui::test]

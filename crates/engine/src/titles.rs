@@ -31,7 +31,7 @@ struct Inner {
     repos: Repos,
     /// Chats being named, each with whether a completed-turn retry arrived
     /// meanwhile (it runs, with the fallback, once the current run ends).
-    in_flight: Mutex<HashMap<String, bool>>,
+    in_flight: Mutex<HashMap<String, Option<(HarnessId, RunRequest)>>>,
 }
 
 /// What asked for a name.
@@ -91,14 +91,16 @@ impl TitleGenerator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(retry) = in_flight.get_mut(chat_id) {
-                *retry |= trigger.fallback();
+                if trigger.fallback() {
+                    *retry = Some((harness, turn.clone()));
+                }
                 return;
             }
-            in_flight.insert(chat_id.to_string(), false);
+            in_flight.insert(chat_id.to_string(), None);
         }
         let this = self.clone();
         let chat_id = chat_id.to_string();
-        let turn = turn.clone();
+        let (mut harness, mut turn) = (harness, turn.clone());
         tokio::spawn(async move {
             let mut fallback = trigger.fallback();
             loop {
@@ -112,7 +114,9 @@ impl TitleGenerator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 // A completed turn arrived while a launch-time run was live:
                 // retry now with the fallback (a no-op once the chat is named).
-                if !fallback && in_flight.get(&chat_id) == Some(&true) {
+                if !fallback && let Some(retry) = in_flight.get_mut(&chat_id).and_then(Option::take)
+                {
+                    (harness, turn) = retry;
                     fallback = true;
                     continue;
                 }
@@ -686,7 +690,12 @@ mod tests {
                 account.clone(),
                 "claude-haiku-4-5-20251001",
             ),
-            ("chat-2", account, proxied, "claude-haiku-4-5"),
+            (
+                "chat-2",
+                account.clone(),
+                proxied.clone(),
+                "claude-haiku-4-5",
+            ),
         ] {
             let config = serde_json::json!({"harness":"claude-code","model":"claude-haiku-4-5-20251001",
                 "reasoning":null,"modelOptions":row,"sandbox":"read-only"});
@@ -715,6 +724,59 @@ mod tests {
                 "every attempt runs on its turn's proxy or account, never the CLI's login"
             );
         }
+
+        let config = serde_json::json!({"harness":"claude-code","model":"claude-haiku-4-5-20251001",
+            "reasoning":null,"modelOptions":{},"sandbox":"read-only"});
+        core.workspace
+            .create_chat(
+                "chat-3",
+                None,
+                Some(&core.device_id),
+                Some(serde_json::from_value(config).unwrap()),
+                None,
+            )
+            .unwrap();
+        let (started, completed) = (
+            turn("fix the login flow", proxied),
+            turn("rename the billing page", account),
+        );
+        let trigger = TitleTrigger::TurnStarted;
+        generator.maybe_generate("chat-3", HarnessId::ClaudeCode, &started, trigger);
+        let trigger = TitleTrigger::TurnCompleted;
+        generator.maybe_generate("chat-3", HarnessId::ClaudeCode, &completed, trigger);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while core
+            .workspace
+            .chat("chat-3")
+            .unwrap()
+            .unwrap()
+            .title
+            .is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "chat-3 was never named"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let ran: Vec<_> = std::mem::take(&mut *proxy.0.lock().unwrap())
+            .into_iter()
+            .map(|(connection, _)| connection.unwrap())
+            .collect();
+        let attempts = RETRY_DELAYS_MS.len() + 1;
+        assert_eq!(
+            ran,
+            [
+                vec![serde_json::Value::Object(started.model_options.clone()); attempts],
+                vec![serde_json::Value::Object(completed.model_options.clone()); attempts]
+            ]
+            .concat(),
+            "the queued retry runs on the turn that queued it"
+        );
+        assert_eq!(
+            core.workspace.chat("chat-3").unwrap().unwrap().title,
+            Some(first_words(&completed.prompt))
+        );
         core.shutdown().await;
     }
 

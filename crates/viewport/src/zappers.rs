@@ -561,8 +561,11 @@ impl WorkspaceView {
                                 .as_ref()
                                 .map(|c| c.provider.clone())
                                 .unwrap_or_else(|| "claude-code".into()),
+                            model_options: composer
+                                .as_ref()
+                                .map(|c| zuse_protocol::claude_connection_options(&c.model_options))
+                                .unwrap_or_default(),
                             model: composer.and_then(|c| c.model),
-                            model_options: Default::default(),
                         },
                         worker_device_id: form.worker_device.clone(),
                         max_concurrent_workers: 4,
@@ -2290,4 +2293,65 @@ fn list_row(
         .when_some(trailing, |d, t| {
             d.child(div().text_size(px(11.5)).text_color(rgb(FAINT)).child(t))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FormKind;
+    use crate::{Transport, WorkspaceView, initialize};
+    use serde_json::{Value, json};
+
+    fn claude() -> Value {
+        json!({"id":"claude-code","name":"Claude Code","installed":true,"enabled":true})
+    }
+
+    fn proxy() -> Value {
+        json!({ zuse_protocol::CLAUDE_CONNECTION_OPTION: "proxy" })
+    }
+
+    fn coordinator() -> Value {
+        json!({"harness":"claude-code","model":"claude-haiku-4-5","modelOptions":proxy()})
+    }
+
+    #[gpui::test]
+    fn a_zapper_made_from_a_cliproxyapi_composer_keeps_the_proxy(cx: &mut gpui::TestAppContext) {
+        cx.update(initialize);
+        let (requests, mut sent) = futures::channel::mpsc::unbounded();
+        let (_events, frames) = futures::channel::mpsc::unbounded();
+        let window = cx.add_window(|window, cx| {
+            WorkspaceView::new(
+                Transport {
+                    requests,
+                    events: frames,
+                },
+                window,
+                cx,
+            )
+        });
+        let name = window
+            .update(cx, |view, window, cx| {
+                view.connected = true;
+                view.connection_epoch = 1;
+                view.device_id = Some("local".into());
+                view.workspace_synced = true;
+                view.providers = vec![claude()];
+                view.model = Some("claude-haiku-4-5".into());
+                view.model_options = proxy().as_object().unwrap().clone();
+                view.open_zapper_form(None, FormKind::Config, window, cx);
+                view.zappers.form.as_ref().unwrap().inputs[0].1.clone()
+            })
+            .unwrap();
+        name.update(cx, |input, cx| input.set_value("Release".into(), cx));
+        window
+            .update(cx, |view, _, cx| view.save_zapper(cx))
+            .unwrap();
+        let create = std::iter::from_fn(|| sent.try_recv().ok())
+            .find(|request| request["params"]["action"]["type"] == "create")
+            .expect("the Zapper was created");
+        assert_eq!(
+            create["params"]["action"]["config"]["coordinatorModel"],
+            coordinator(),
+            "the coordinator starts on the composer's CLIProxyAPI connection"
+        );
+    }
 }
