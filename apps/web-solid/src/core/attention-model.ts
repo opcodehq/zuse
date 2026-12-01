@@ -16,12 +16,45 @@ export type AttentionTarget =
   | { kind: "zapper"; homeDeviceId: string; zapperId: string }
   | { kind: "cloudWorkspace"; workspaceId: string };
 export type AttentionRequest = { mode: "active" } | { mode: "settled" } | { mode: "snoozed"; until: string };
-/** `since` (snoozes only): when it was chosen; a newer question, approval or failure wakes it. */
-export type AttentionPolicy = AttentionRequest & { changeId: string; since?: string | null };
+/**
+ * Snoozes only. `seenUrgent`: per session host, the latest urgent marker the chooser had seen there
+ * (`null`: that host's rows, no marker); an unseen marker wakes the snooze. `since`: legacy client-clock
+ * choice time, consulted only when `seenUrgent` is absent.
+ */
+export type AttentionPolicy = AttentionRequest & { changeId: string; since?: string | null; seenUrgent?: Record<string, string | null> | null };
 
-/** The stored policy for a request chosen at `now` (crates/protocol AttentionRequest::into_policy). */
-export const toPolicy = (request: AttentionRequest, changeId: string, now: number): AttentionPolicy =>
-  request.mode === "snoozed" ? { ...request, since: new Date(now).toISOString(), changeId } : { ...request, changeId };
+/** Upper bound on `seenUrgent` hosts (crates/protocol MAX_SEEN_URGENT_HOSTS). */
+export const MAX_SEEN_URGENT_HOSTS = 256;
+const validId = (id: string) => /^[A-Za-z0-9_.:@/-]{1,256}$/.test(id);
+
+/**
+ * The urgent markers a snooze chosen now records (crates/protocol seen_urgent): per host the latest
+ * `lastUrgentAt` seen there at millisecond precision, `null` for a host without one. Invalid host ids
+ * and, over the cap, the hosts with the oldest (or no) marker are left out; a left-out host is unseen.
+ */
+export function seenUrgent(sessions: Record<string, UrgentSession | undefined>): Record<string, string | null> {
+  const seen = new Map<string, number | null>();
+  for (const session of Object.values(sessions)) {
+    const host = session?.deviceId;
+    if (typeof host !== "string" || !validId(host)) continue;
+    const at = session?.lastUrgentAt ? Date.parse(session.lastUrgentAt) : NaN;
+    const marker = Number.isFinite(at) ? at : null;
+    const prev = seen.get(host) ?? null;
+    seen.set(host, prev === null ? marker : marker === null ? prev : Math.max(prev, marker));
+  }
+  let hosts = [...seen];
+  if (hosts.length > MAX_SEEN_URGENT_HOSTS)
+    hosts = hosts.sort((a, b) => (b[1] ?? -Infinity) - (a[1] ?? -Infinity) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(0, MAX_SEEN_URGENT_HOSTS);
+  return Object.fromEntries(hosts.map(([host, at]) => [host, at === null ? null : new Date(at).toISOString()]));
+}
+
+/**
+ * The stored policy for a request chosen with `sessions` in view (crates/protocol
+ * AttentionRequest::into_policy). Every new choice, including an Undo restoring a snooze, captures the
+ * markers anew; the change queue then carries the policy unchanged.
+ */
+export const toPolicy = (request: AttentionRequest, changeId: string, sessions: Record<string, UrgentSession | undefined>): AttentionPolicy =>
+  request.mode === "snoozed" ? { ...request, seenUrgent: seenUrgent(sessions), changeId } : { ...request, changeId };
 export interface AttentionEntry { target: AttentionTarget; policy: AttentionPolicy }
 export type AttentionState = { mode: "active" } | { mode: "settled" } | { mode: "snoozed"; until: number };
 /** Trusted conversation→Zapper link synced by the engines holding the authoritative records. */
@@ -113,8 +146,8 @@ export function storedCaptainTarget(root: Chat, entries: AttentionEntry[]): Atte
   return null;
 }
 
-/** The session fields wake decisions read (crates/protocol Session.last_urgent_at). */
-export interface UrgentSession { lastUrgentAt?: string | null }
+/** The session fields wake decisions read (crates/protocol Session.last_urgent_at, device_id). */
+export interface UrgentSession { lastUrgentAt?: string | null; deviceId?: string }
 
 export interface AttentionView {
   chats: Record<string, Chat>;
@@ -175,22 +208,38 @@ function memberOf(view: AttentionView, id: string, target: AttentionTarget): boo
   return (!!own && targetKey(own) === key) || (!!worker && targetKey(worker) === key);
 }
 
-/** When a question, approval or failure newer than `since` first reached `target`, if one did. */
-export function woken(view: AttentionView, target: AttentionTarget, since: number): number | null {
+/**
+ * When the first question, approval or failure `policy` (a snooze for `target`) had not seen reached
+ * one of `target`'s conversations (crates/protocol AttentionView::woken). With `seenUrgent`, each marker
+ * is compared only with the chooser's marker for its own host (ms precision), and a host absent from it
+ * is unseen; only a legacy snooze without it compares with its client-clock `since`. A session keeps
+ * only its latest marker, so a later event on it replaces the earlier wake time returned here.
+ */
+export function woken(view: AttentionView, target: AttentionTarget, policy: AttentionPolicy): number | null {
+  if (policy.mode !== "snoozed") return null;
+  const seen = policy.seenUrgent ?? null;
+  const since = policy.since ? Date.parse(policy.since) : NaN;
+  if (seen === null && !Number.isFinite(since)) return null;
   let first: number | null = null;
   for (const [id, session] of Object.entries(view.sessions ?? {})) {
     const at = session?.lastUrgentAt ? Date.parse(session.lastUrgentAt) : NaN;
-    if (!(at > since) || !memberOf(view, id, target)) continue;
+    if (!Number.isFinite(at)) continue;
+    let unseen: boolean;
+    if (seen !== null) {
+      const host = session?.deviceId;
+      const mark = typeof host === "string" && Object.hasOwn(seen, host) ? seen[host] : undefined;
+      unseen = mark === undefined || mark === null || at > Date.parse(mark);
+    } else unseen = at > since;
+    if (!unseen || !memberOf(view, id, target)) continue;
     if (first === null || at < first) first = at;
   }
   return first;
 }
 
-/** A policy's displayed state: the clock's, except a snooze woken by a newer urgent event is Active. */
+/** A policy's displayed state: the clock's, except a snooze woken by an unseen urgent event is Active. */
 export function policyState(view: AttentionView, target: AttentionTarget, policy: AttentionPolicy, now: number): AttentionState {
   const state = stateOf(policy, now);
-  if (state.mode === "snoozed" && policy.mode === "snoozed" && policy.since && woken(view, target, Date.parse(policy.since)) !== null)
-    return { mode: "active" };
+  if (state.mode === "snoozed" && woken(view, target, policy) !== null) return { mode: "active" };
   return state;
 }
 
@@ -238,8 +287,9 @@ export function alerts(view: AttentionView, id: string, now: number): boolean {
 
 /**
  * `policies`: consulted targets' policy identities and membership (no clock).
- * `generation`: the same plus each policy's time-derived quiet state. `since`: the latest passed
- * snooze deadline, a boundary only for a pure expiry (unchanged `policies`).
+ * `generation`: the same plus each policy's time-derived quiet state. `since`: when the consulted
+ * snoozes stopped silencing the chat (each one's earlier of just-before-its-wake and passed deadline;
+ * the latest across them), a boundary only for a pure expiry or wake (unchanged `policies`).
  */
 export interface AlertGate { allowed: boolean; generation: string; policies: string; since: number | null }
 
@@ -255,9 +305,12 @@ export function alertGate(view: AttentionView, id: string, now: number): AlertGa
     flags.push(state.mode !== "active");
     if (policy.mode === "snoozed") {
       const until = Date.parse(policy.until);
-      // A passed deadline, or (woken early) just before the waking event, may bound the cutoff.
-      const woke = until > now && state.mode === "active" && policy.since ? woken(view, target, Date.parse(policy.since)) : null;
-      const bound = until <= now ? until : woke !== null ? woke - 1 : null;
+      // Per snooze, the earlier of just before its wake (the waking event itself may cue) and its passed
+      // deadline; an urgent event after the deadline is not a wake.
+      const wake = woken(view, target, policy);
+      const woke = wake !== null && wake < until ? wake - 1 : null;
+      const expired = until <= now ? until : null;
+      const bound = woke !== null && expired !== null ? Math.min(woke, expired) : woke ?? expired;
       if (bound !== null && (since === null || bound > since)) since = bound;
     }
   }
@@ -277,6 +330,8 @@ export interface Baseline {
   automatic: boolean;
   /** When the marker's turn completed (host clock), if the engine says. */
   completedAt: number | null;
+  /** When the session last entered a question or failure (host clock), if the engine says. */
+  urgentAt: number | null;
   /** Upper bound for when every field of the row was last set. */
   updatedAt: number;
 }
@@ -288,11 +343,13 @@ export function cueSince(next: Baseline, prev: Baseline, sendPending = false): C
   return null;
 }
 
+/** A completion by its turn's time, a question/failure by its urgent-event time; else (older engines) the row time. */
 const happenedBefore = (row: Baseline, cue: Cue, barrier: number) =>
-  (cue === "done" ? row.completedAt ?? row.updatedAt : row.updatedAt) < barrier;
+  ((cue === "done" ? row.completedAt : row.urgentAt) ?? row.updatedAt) < barrier;
 
+/** Same decision from the same inputs. `since` is left out: a later urgent event moves it under an open gate. */
 const sameGate = (a: AlertGate, b: AlertGate) =>
-  a.allowed === b.allowed && a.generation === b.generation && a.policies === b.policies && a.since === b.since;
+  a.allowed === b.allowed && a.generation === b.generation && a.policies === b.policies;
 
 /**
  * Per-conversation baselines. Always advance; a first sighting, a suppressed observation or a gate

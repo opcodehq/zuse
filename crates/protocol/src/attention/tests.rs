@@ -50,6 +50,7 @@ fn expiry_is_derived_from_time_and_never_rewrites_policy() {
         change_id: "c".into(),
         until: now,
         since: None,
+        seen_urgent: None,
     };
     assert_eq!(
         snoozed.state(now - chrono::Duration::seconds(1)),
@@ -64,6 +65,7 @@ fn expiry_is_derived_from_time_and_never_rewrites_policy() {
         change_id: "c".into(),
         until: now + chrono::Duration::days(5 * 366),
         since: None,
+        seen_urgent: None,
     };
     assert!(validate_policy(&far, now).is_ok());
     assert!(far.quiet(now + chrono::Duration::days(4 * 366)));
@@ -76,6 +78,7 @@ fn wire_is_one_strict_atomic_value() {
         change_id: "c1".into(),
         until: ts(5_000),
         since: None,
+        seen_urgent: None,
     };
     let wire = serde_json::to_value(&policy).unwrap();
     assert_eq!(
@@ -276,6 +279,7 @@ fn next_deadline_ignores_settled_and_expired_entries() {
                 change_id: "b".into(),
                 until: ts(50),
                 since: None,
+                seen_urgent: None,
             },
         ),
         entry(
@@ -284,6 +288,7 @@ fn next_deadline_ignores_settled_and_expired_entries() {
                 change_id: "c".into(),
                 until: ts(500),
                 since: None,
+                seen_urgent: None,
             },
         ),
         entry(
@@ -294,6 +299,7 @@ fn next_deadline_ignores_settled_and_expired_entries() {
                 change_id: "w".into(),
                 until: ts(300),
                 since: None,
+                seen_urgent: None,
             },
         ),
     ];
@@ -535,6 +541,7 @@ fn alert_gate_generation_tracks_every_policy_that_can_silence_a_chat() {
             change_id: "s".into(),
             until: ts(200),
             since: None,
+            seen_urgent: None,
         },
     )]));
     let reopened = view(leak(vec![entry(
@@ -575,6 +582,7 @@ fn an_old_expired_worker_snooze_never_backdates_the_cutoff_when_its_captain_reop
             change_id: "w".into(),
             until: ts(100),
             since: None,
+            seen_urgent: None,
         },
     );
     let settled_entries = vec![old_snooze.clone(), entry(captain.clone(), settled("c"))];
@@ -690,6 +698,7 @@ fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
         change_id: "s".into(),
         until: ts(10_000),
         since,
+        seen_urgent: None,
     };
     let captain = AttentionTarget::Zapper {
         home_device_id: "home".into(),
@@ -744,7 +753,8 @@ fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
             &AttentionPolicy::Snoozed {
                 change_id: "x".into(),
                 until: ts(1),
-                since: Some(ts(2))
+                since: Some(ts(2)),
+                seen_urgent: None,
             },
             ts(0)
         )
@@ -755,4 +765,392 @@ fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
     )
     .unwrap();
     assert!(matches!(old, AttentionPolicy::Snoozed { since: None, .. }));
+}
+
+/// The public schema must agree with Serde: `expectedChangeId` is present
+/// (omission is refused) and may be null (the first change to a target) or
+/// a string.
+#[test]
+fn change_schema_requires_a_nullable_expected_change_id() {
+    let schema = change_schema();
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("required list")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(required.contains(&"expectedChangeId"), "{schema}");
+    assert_eq!(
+        schema["properties"]["expectedChangeId"],
+        json!({"type": ["string", "null"]}),
+        "{schema}"
+    );
+    // Serde accepts exactly what the schema states.
+    let base = json!({"target": {"kind":"thread","threadId":"t"}, "policy": {"mode":"settled","changeId":"c"}});
+    for (value, ok) in [
+        (Some(json!(null)), true),
+        (Some(json!("a")), true),
+        (Some(json!(1)), false),
+        (None, false),
+    ] {
+        let mut change = base.clone();
+        if let Some(value) = value {
+            change["expectedChangeId"] = value;
+        }
+        assert_eq!(
+            serde_json::from_value::<AttentionChange>(change.clone()).is_ok(),
+            ok,
+            "{change}"
+        );
+    }
+}
+
+fn host_session(chat_id: &str, host: &str, urgent_at: Option<DateTime<Utc>>) -> Session {
+    Session {
+        device_id: host.into(),
+        ..session(chat_id, urgent_at)
+    }
+}
+
+fn seen(
+    hosts: &[(&str, Option<DateTime<Utc>>)],
+) -> Option<BTreeMap<String, Option<DateTime<Utc>>>> {
+    Some(hosts.iter().map(|(h, at)| ((*h).to_owned(), *at)).collect())
+}
+
+fn snooze_seen(
+    until: DateTime<Utc>,
+    since: Option<DateTime<Utc>>,
+    seen_urgent: Option<BTreeMap<String, Option<DateTime<Utc>>>>,
+) -> AttentionPolicy {
+    AttentionPolicy::Snoozed {
+        change_id: "s".into(),
+        until,
+        since,
+        seen_urgent,
+    }
+}
+
+fn leak<T>(list: Vec<T>) -> &'static [T] {
+    Box::leak(list.into_boxed_slice())
+}
+
+/// The choosing client's clock never orders a host's urgent events: each
+/// host's marker is compared with the chooser's watermark for that host.
+#[test]
+fn snooze_wakes_by_per_host_watermarks_whatever_the_client_clock() {
+    let chats = leak(vec![
+        chat("root", None, None),
+        chat("tab", Some("root"), None),
+    ]);
+    let view = |policy: AttentionPolicy, sessions: Vec<Session>| AttentionView {
+        chats,
+        zappers: &[],
+        entries: leak(vec![entry(AttentionTarget::thread("root"), policy)]),
+        bindings: &[],
+        sessions: leak(sessions),
+    };
+    let now = ts(50);
+    let until = ts(10_000);
+    // Client clock 60 s ahead of the host: chosen at host time 100, stamped
+    // 160. A question at host time 110 is new and wakes the snooze.
+    let ahead = snooze_seen(until, Some(ts(160)), seen(&[("h", Some(ts(90)))]));
+    let asked = vec![host_session("tab", "h", Some(ts(110)))];
+    assert!(!view(ahead.clone(), asked.clone()).quiet("root", now));
+    // (Comparing the client stamp, as before, kept it parked.)
+    let clock_only = snooze_seen(until, Some(ts(160)), None);
+    assert!(view(clock_only, asked).quiet("root", now));
+    // Client clock behind: a question pending at host time 100 that the
+    // chooser had seen (stamped 40) stays parked.
+    let behind = snooze_seen(until, Some(ts(40)), seen(&[("h", Some(ts(100)))]));
+    let pending = vec![host_session("tab", "h", Some(ts(100)))];
+    assert!(view(behind.clone(), pending.clone()).quiet("root", now));
+    let clock_only = snooze_seen(until, Some(ts(40)), None);
+    assert!(!view(clock_only, pending).quiet("root", now));
+    // The same marker at a finer precision is the same event.
+    let fine = ts(100) + chrono::TimeDelta::nanoseconds(400_000);
+    assert!(view(behind.clone(), vec![host_session("tab", "h", Some(fine))]).quiet("root", now));
+    // A host the chooser saw without any marker: any marker there is new.
+    let unmarked = snooze_seen(until, Some(ts(9_000)), seen(&[("h", None)]));
+    assert!(!view(unmarked, vec![host_session("tab", "h", Some(ts(5)))]).quiet("root", now));
+    // A host the chooser had seen nothing from (newly attached, its clock far
+    // behind the chooser's) is unseen: its question wakes the snooze, whatever
+    // a client-clock stamp on the policy says.
+    let unfamiliar = snooze_seen(until, Some(ts(9_000)), seen(&[("h", Some(ts(90)))]));
+    assert!(!view(unfamiliar, vec![host_session("tab", "x", Some(ts(3)))]).quiet("root", now));
+    // An empty record (the chooser saw no host) is still the new contract.
+    let nothing_seen = snooze_seen(until, Some(ts(9_000)), seen(&[]));
+    assert!(!view(nothing_seen, vec![host_session("tab", "x", Some(ts(3)))]).quiet("root", now));
+    // Neither ordering input: the snooze ends only at its deadline.
+    assert!(
+        view(
+            snooze_seen(until, None, None),
+            vec![host_session("tab", "h", Some(ts(110)))]
+        )
+        .quiet("root", now)
+    );
+}
+
+/// A captain's members can live on several hosts (and a cloud host); each
+/// member is ordered against its own host's watermark.
+#[test]
+fn captain_wake_orders_each_member_by_its_own_host() {
+    let chats = leak(vec![
+        chat("zapper-z-1", None, None),
+        chat("zapper-worker-a", None, None),
+        chat("zapper-worker-b", None, None),
+    ]);
+    let zappers = leak(vec![zapper(
+        "z",
+        "zapper-z-1",
+        &[],
+        &["zapper-worker-a", "zapper-worker-b"],
+    )]);
+    let captain = AttentionTarget::zapper(&zappers[0]);
+    // Home's clock reads ~1000, the worker host's ~10 when the choice is made.
+    let policy = snooze_seen(
+        ts(100_000),
+        Some(ts(1_000)),
+        seen(&[("home", Some(ts(990))), ("w", Some(ts(8)))]),
+    );
+    let view = |sessions: Vec<Session>| AttentionView {
+        chats,
+        zappers,
+        entries: leak(vec![entry(captain.clone(), policy.clone())]),
+        bindings: &[],
+        sessions: leak(sessions),
+    };
+    let now = ts(2_000);
+    let parked = view(vec![
+        host_session("zapper-z-1", "home", Some(ts(990))),
+        host_session("zapper-worker-a", "w", Some(ts(8))),
+    ]);
+    assert!(parked.quiet("zapper-worker-b", now));
+    // A new worker question on the slow host wakes the captain.
+    let woke = view(vec![
+        host_session("zapper-z-1", "home", Some(ts(990))),
+        host_session("zapper-worker-b", "w", Some(ts(12))),
+    ]);
+    assert!(!woke.quiet("zapper-z-1", now));
+    assert_eq!(woke.woken(&captain, &policy), Some(ts(12)));
+}
+
+#[test]
+fn choices_capture_per_host_watermarks_once() {
+    let fine = ts(100) + chrono::TimeDelta::nanoseconds(400_000);
+    let sessions = vec![
+        host_session("a", "h", Some(ts(50))),
+        host_session("b", "h", Some(fine)),
+        host_session("c", "quiet-host", None),
+        host_session("d", "bad host!", Some(ts(70))),
+    ];
+    let policy = AttentionRequest::Snoozed(ts(500)).into_policy("s".into(), &sessions);
+    // The exact deadline, the observed markers, and no client-clock stamp.
+    assert_eq!(
+        policy,
+        snooze_seen(
+            ts(500),
+            None,
+            seen(&[("h", Some(ts(100))), ("quiet-host", None)])
+        )
+    );
+    assert!(validate_policy(&policy, ts(10)).is_ok());
+    // It round-trips exactly, so a retry is the identical value.
+    let wire = serde_json::to_value(&policy).unwrap();
+    assert_eq!(
+        wire["seenUrgent"],
+        json!({"h": "1970-01-01T00:01:40Z", "quiet-host": null})
+    );
+    assert_eq!(
+        serde_json::from_value::<AttentionPolicy>(wire).unwrap(),
+        policy
+    );
+    assert_eq!(
+        AttentionRequest::Settled.into_policy("t".into(), &sessions),
+        settled("t")
+    );
+    // Only the shape of other hosts' markers is validated.
+    let bad = snooze_seen(ts(500), None, seen(&[("bad host!", None)]));
+    assert!(validate_policy(&bad, ts(10)).is_err());
+    let many: Vec<Session> = (0..MAX_SEEN_URGENT_HOSTS + 5)
+        .map(|i| host_session("x", &format!("h{i}"), (i > 4).then(|| ts(i as i64))))
+        .collect();
+    let capped = seen_urgent(&many);
+    assert_eq!(capped.len(), MAX_SEEN_URGENT_HOSTS);
+    assert!(
+        capped.values().all(Option::is_some),
+        "unmarked hosts drop first"
+    );
+    let too_many = snooze_seen(
+        ts(500),
+        None,
+        Some(
+            (0..=MAX_SEEN_URGENT_HOSTS)
+                .map(|i| (format!("h{i}"), None))
+                .collect(),
+        ),
+    );
+    assert!(validate_policy(&too_many, ts(10)).is_err());
+}
+
+/// A wake before the deadline stays the cutoff when the gate is first
+/// observed after the deadline; the latest boundary wins across policies.
+#[test]
+fn alert_gate_keeps_an_early_wake_after_the_deadline_passes() {
+    use crate::notifications::{
+        NotificationBaselines, NotificationSound, SessionNotificationState,
+    };
+    let chats = leak(vec![chat("root", None, None)]);
+    let woke_at = ts(100);
+    let snooze = snooze_seen(ts(200), Some(ts(10)), seen(&[("d", None)]));
+    let entries = leak(vec![entry(AttentionTarget::thread("root"), snooze)]);
+    let view = |sessions: Vec<Session>| AttentionView {
+        chats,
+        zappers: &[],
+        entries,
+        bindings: &[],
+        sessions: leak(sessions),
+    };
+    let row = |status: &str,
+               urgent: Option<i64>,
+               turn: Option<&str>,
+               completed: Option<i64>,
+               updated: i64| {
+        let mut s: Session = serde_json::from_value(json!({
+            "chatId": "root", "deviceId": "d", "status": status,
+            "startedAt": null, "updatedAt": ts(updated),
+        }))
+        .unwrap();
+        s.last_urgent_at = urgent.map(ts);
+        s.last_completed_turn = turn.map(str::to_owned);
+        s.last_completed_turn_at = completed.map(ts);
+        s
+    };
+    let before = woke_at - chrono::TimeDelta::milliseconds(1);
+    // Woken at 100, deadline 200: the boundary is the wake, before and after expiry.
+    let woken = view(vec![row("idle", Some(100), None, None, 150)]);
+    assert_eq!(woken.alert_gate("root", ts(150)).since, Some(before));
+    assert_eq!(woken.alert_gate("root", ts(210)).since, Some(before));
+    // An urgent event after the deadline is not a wake: the deadline bounds.
+    let late = view(vec![row("idle", Some(250), None, None, 250)]);
+    assert_eq!(late.alert_gate("root", ts(260)).since, Some(ts(200)));
+    // First observation after expiry: the completion at 150 (after the wake,
+    // before the deadline) still cues.
+    let mut b = NotificationBaselines::default();
+    let quiet_row = row("working", None, None, None, 50);
+    let parked = view(vec![quiet_row.clone()]);
+    b.observe(
+        "root",
+        SessionNotificationState::new(&quiet_row, ts(50)),
+        parked.alert_gate("root", ts(50)),
+        false,
+        ts(50),
+    );
+    let done = row("idle", Some(100), Some("t"), Some(150), 205);
+    assert_eq!(
+        b.observe(
+            "root",
+            SessionNotificationState::new(&done, ts(210)),
+            view(vec![done.clone()]).alert_gate("root", ts(210)),
+            false,
+            ts(210)
+        ),
+        Some(NotificationSound::Done)
+    );
+}
+
+/// Several consulted policies: each contributes its own earlier boundary,
+/// and the latest of them is the cutoff (the chat was silent until then).
+#[test]
+fn inherited_policies_combine_to_the_latest_boundary() {
+    let chats = leak(vec![
+        chat("zapper-z-1", None, None),
+        chat("zapper-worker-a", None, None),
+    ]);
+    let zappers = leak(vec![zapper("z", "zapper-z-1", &[], &["zapper-worker-a"])]);
+    let captain = AttentionTarget::zapper(&zappers[0]);
+    let worker = AttentionTarget::thread("zapper-worker-a");
+    let view = |captain_policy: AttentionPolicy| AttentionView {
+        chats,
+        zappers,
+        entries: leak(vec![
+            // The worker's own snooze woke at 100 (deadline 200).
+            entry(
+                worker.clone(),
+                snooze_seen(ts(200), None, seen(&[("d", None)])),
+            ),
+            entry(captain.clone(), captain_policy),
+        ]),
+        bindings: &[],
+        sessions: leak(vec![session("zapper-worker-a", Some(ts(100)))]),
+    };
+    // The captain's snooze had seen that question and expired at 150.
+    let gate = view(snooze_seen(ts(150), None, seen(&[("d", Some(ts(100)))])))
+        .alert_gate("zapper-worker-a", ts(300));
+    assert!(gate.allowed);
+    assert_eq!(gate.since, Some(ts(150)));
+    // Had the captain expired at 50, the worker's wake is the latest.
+    let gate = view(snooze_seen(ts(50), None, seen(&[("d", Some(ts(100)))])))
+        .alert_gate("zapper-worker-a", ts(300));
+    assert_eq!(
+        gate.since,
+        Some(ts(100) - chrono::TimeDelta::milliseconds(1))
+    );
+}
+
+/// A second question after a wake (the gate stays open, only its wake time
+/// moves) still requests input.
+#[test]
+fn repeated_urgent_events_under_an_open_gate_keep_cueing() {
+    use crate::notifications::{
+        NotificationBaselines, NotificationSound, SessionNotificationState,
+    };
+    let chats = leak(vec![chat("root", None, None)]);
+    let entries = leak(vec![entry(
+        AttentionTarget::thread("root"),
+        snooze_seen(ts(10_000), Some(ts(10)), seen(&[("d", Some(ts(5)))])),
+    )]);
+    let row = |status: &str, urgent: i64, updated: i64| {
+        let mut s: Session = serde_json::from_value(json!({
+            "chatId": "root", "deviceId": "d", "status": status,
+            "startedAt": null, "updatedAt": ts(updated),
+        }))
+        .unwrap();
+        s.last_urgent_at = Some(ts(urgent));
+        s
+    };
+    let mut b = NotificationBaselines::default();
+    let mut see = |s: Session, now: i64| {
+        let view = AttentionView {
+            chats,
+            zappers: &[],
+            entries,
+            bindings: &[],
+            sessions: leak(vec![s.clone()]),
+        };
+        b.observe(
+            "root",
+            SessionNotificationState::new(&s, ts(now)),
+            view.alert_gate("root", ts(now)),
+            false,
+            ts(now),
+        )
+    };
+    assert_eq!(see(row("working", 5, 50), 50), None);
+    // The first new question wakes the snooze and cues.
+    assert_eq!(
+        see(row("awaitingInput", 100, 100), 101),
+        Some(NotificationSound::Request)
+    );
+    assert_eq!(see(row("working", 100, 110), 111), None);
+    // The second one moves the gate's wake time only: it cues too.
+    assert_eq!(
+        see(row("awaitingInput", 120, 120), 121),
+        Some(NotificationSound::Request)
+    );
+    assert_eq!(see(row("working", 120, 130), 131), None);
+    assert_eq!(
+        see(row("errored", 140, 140), 141),
+        Some(NotificationSound::Attention)
+    );
 }

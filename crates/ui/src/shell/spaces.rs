@@ -1037,7 +1037,7 @@ mod pinned_session_tests {
                 state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
                     initialized: true,
                     attention: vec![
-                        AttentionEntry { target: AttentionTarget::thread("later"), policy: AttentionPolicy::Snoozed { change_id: "s".into(), until: now + chrono::Duration::hours(1), since: Some(now) } },
+                        AttentionEntry { target: AttentionTarget::thread("later"), policy: AttentionPolicy::Snoozed { change_id: "s".into(), until: now + chrono::Duration::hours(1), since: Some(now), seen_urgent: None } },
                         AttentionEntry { target: AttentionTarget::thread("settled"), policy: AttentionPolicy::Settled { change_id: "q".into() } },
                     ], ..Default::default()
                 });

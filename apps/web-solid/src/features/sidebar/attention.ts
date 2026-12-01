@@ -68,12 +68,13 @@ export function attentionEntries(): AttentionEntry[] {
 }
 export const policyFor = (target: AttentionTarget): AttentionPolicy | undefined => policyIn(attentionEntries(), target);
 
+const sessionsInView = () => state.sessions as NonNullable<AttentionView["sessions"]>;
 export const attentionView = (): AttentionView => ({
   chats: state.chats,
   zappers: state.zappers,
   entries: attentionEntries(),
   bindings: attentionPreferences()?.zapperBindings ?? [],
-  sessions: state.sessions as AttentionView["sessions"],
+  sessions: sessionsInView(),
 });
 export const chatTarget = (id: string) => targetFor(attentionView(), id);
 export const chatQuiet = (id: string, at = now()) => quietSource(attentionView(), id, at) !== null;
@@ -134,7 +135,7 @@ export function changeAttention(target: AttentionTarget, request: AttentionReque
   const previous: AttentionRequest = !current || stateOf(current, Date.now()).mode === "active"
     ? { mode: "active" }
     : current.mode === "snoozed" ? { mode: "snoozed", until: current.until } : { mode: "settled" };
-  const change = queue.begin(target, toPolicy(request, newId(), Date.now()), { previous, undo: false }, storedEntries());
+  const change = queue.begin(target, toPolicy(request, newId(), sessionsInView()), { previous, undo: false }, storedEntries());
   bump();
   if (change) send(change);
 }
@@ -207,7 +208,8 @@ export function undoAttention(target: AttentionTarget, previous: AttentionReques
   if (reason) { toast(reason, "danger"); return; }
   // A snooze that expired meanwhile restores as Active.
   const request = previous.mode === "snoozed" && Date.parse(previous.until) <= Date.now() ? { mode: "active" as const } : previous;
-  const result = queue.beginUndo(target, toPolicy(request, newId(), Date.now()), { previous: request, undo: true }, written, storedEntries());
+  // A fresh choice: it records the urgent events seen now, not the ones the replaced snooze had seen.
+  const result = queue.beginUndo(target, toPolicy(request, newId(), sessionsInView()), { previous: request, undo: true }, written, storedEntries());
   if (result === "pending") { toast("A newer change to this thread is still being saved, so Undo was skipped."); return; }
   if (result === "superseded") { toast("This thread changed since, so Undo was skipped."); return; }
   bump();

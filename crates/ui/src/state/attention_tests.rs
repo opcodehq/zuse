@@ -64,6 +64,7 @@ fn quiet_threads_leave_the_sidebar_until_their_deadline_and_keep_pins() {
         change_id: "s".into(),
         until: now + TimeDelta::hours(1),
         since: None,
+        seen_urgent: None,
     };
     state.apply_sidebar_preferences(prefs(
         1,
@@ -120,6 +121,7 @@ fn optimistic_changes_show_at_once_and_stale_replies_never_undo_newer_intent() {
         change_id: "second".into(),
         until: now + TimeDelta::hours(2),
         since: None,
+        seen_urgent: None,
     };
     assert_eq!(
         state.begin_attention_change(&target, snooze.clone(), meta()),
@@ -307,6 +309,7 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
                 change_id: "s".into(),
                 until: snooze_until,
                 since: None,
+                seen_urgent: None,
             },
         )],
     ));
@@ -402,6 +405,7 @@ fn activity_entries_list_regular_roots_including_quiet_threads() {
         change_id: "s".into(),
         until: now + TimeDelta::hours(1),
         since: Some(now - TimeDelta::minutes(5)),
+        seen_urgent: None,
     };
     state.apply_sidebar_preferences(prefs(
         1,
@@ -454,4 +458,138 @@ fn activity_entries_list_regular_roots_including_quiet_threads() {
         zuse_protocol::AttentionState::Active
     );
     assert!(state.attention_alerts("other", now));
+}
+
+/// Each choice records the urgent markers in view when it is made (the
+/// shell builds it with `into_policy(id, &state.sessions)`), and the queue
+/// then carries it unchanged: a queued snooze sent after an earlier change
+/// resolves, a lost one re-sent, and an Undo that restores a snooze (with
+/// its exact deadline) records the markers in view at Undo time, once.
+#[test]
+fn marked_snoozes_freeze_their_markers_through_the_queue_and_undo_recaptures_once() {
+    use zuse_protocol::attention::changes::{Next, Outcome};
+    let now = Utc::now();
+    let urgent_session = |at: DateTime<Utc>| Session {
+        last_completed_turn_automatic: false,
+        last_completed_turn_at: None,
+        last_urgent_at: Some(at),
+        last_completed_turn: None,
+        running_subagents: 0,
+        awaiting_input: None,
+        background_tasks: Vec::new(),
+        notice: None,
+        chat_id: "root".into(),
+        device_id: "dev".into(),
+        status: SessionStatus::AwaitingInput,
+        started_at: None,
+        updated_at: at,
+    };
+    let marker = |policy: &AttentionPolicy| match policy {
+        AttentionPolicy::Snoozed { seen_urgent, .. } => seen_urgent.clone(),
+        _ => None,
+    };
+    let t = |minutes: i64| {
+        DateTime::from_timestamp_millis((now - TimeDelta::minutes(minutes)).timestamp_millis())
+            .unwrap()
+    };
+    let mut state = AppState::new();
+    state.apply_chats(vec![chat("root", None, None)]);
+    state.apply_sidebar_preferences(prefs(1, vec![]));
+    let target = AttentionTarget::thread("root");
+    state.apply_sessions(vec![urgent_session(t(30))]);
+    state.begin_attention_change(&target, settled("a"), meta());
+    assert_eq!(
+        state.resolve_attention_change("a", Outcome::Lost, None),
+        Next::Idle
+    );
+    // Chosen while `a` is unresolved, after a question at t(20) was seen.
+    state.apply_sessions(vec![urgent_session(t(20))]);
+    let until = now + TimeDelta::hours(3);
+    let snooze =
+        zuse_protocol::AttentionRequest::Snoozed(until).into_policy("b".into(), &state.sessions);
+    assert_eq!(
+        marker(&snooze),
+        Some([("dev".to_owned(), Some(t(20)))].into())
+    );
+    assert_eq!(
+        state.begin_attention_change(&target, snooze.clone(), meta()),
+        None
+    );
+    // A newer question arrives before the queued choice goes out: it is not
+    // folded into the choice (and it wakes the snooze once shown).
+    state.apply_sessions(vec![urgent_session(t(10))]);
+    state.apply_sidebar_preferences(prefs(2, vec![entry(target.clone(), settled("a"))]));
+    let decided = state.take_attention_decisions();
+    let [
+        Next::Resolved {
+            send: Some((sent, _)),
+            ..
+        },
+    ] = decided.as_slice()
+    else {
+        panic!("{decided:?}")
+    };
+    assert_eq!(sent.policy, snooze, "sent exactly as chosen");
+    assert_eq!(sent.expected_change_id.as_deref(), Some("a"));
+    assert!(
+        !state.attention_quiet("root", now),
+        "the unseen question wakes it"
+    );
+    // Its reply is lost; a snapshot that lacks it re-sends it unchanged.
+    state.resolve_attention_change("b", Outcome::Lost, None);
+    state.apply_sidebar_preferences(prefs(3, vec![entry(target.clone(), settled("a"))]));
+    let decided = state.take_attention_decisions();
+    let [Next::Resend(again)] = decided.as_slice() else {
+        panic!("{decided:?}")
+    };
+    assert_eq!(again, sent);
+    state.resolve_attention_change(
+        "b",
+        Outcome::Applied,
+        Some(prefs(4, vec![entry(target.clone(), snooze.clone())])),
+    );
+    // Reopen lands; Undo restores the snooze shown before it: the exact
+    // deadline, conditional on the Reopen it replaces, with the markers in
+    // view now (t(5)), not those the replaced snooze had seen.
+    let reopen = AttentionPolicy::Active {
+        change_id: "r".into(),
+    };
+    state.apply_sidebar_preferences(prefs(5, vec![entry(target.clone(), reopen)]));
+    state.apply_sessions(vec![urgent_session(t(5))]);
+    let previous = snooze.request();
+    let restored = previous.into_policy("u".into(), &state.sessions);
+    let undo = state
+        .begin_attention_undo(&target, restored.clone(), "r")
+        .unwrap();
+    assert_eq!(undo.expected_change_id.as_deref(), Some("r"));
+    let AttentionPolicy::Snoozed {
+        until: restored_until,
+        since,
+        ..
+    } = &undo.policy
+    else {
+        panic!("{undo:?}")
+    };
+    assert_eq!((*restored_until, *since), (until, None));
+    assert_eq!(
+        marker(&undo.policy),
+        Some([("dev".to_owned(), Some(t(5)))].into())
+    );
+    // Frozen from here on: later markers never change the resend.
+    state.apply_sessions(vec![urgent_session(t(1))]);
+    state.resolve_attention_change("u", Outcome::Lost, None);
+    state.apply_sidebar_preferences(prefs(
+        6,
+        vec![entry(
+            target.clone(),
+            AttentionPolicy::Active {
+                change_id: "r".into(),
+            },
+        )],
+    ));
+    let decided = state.take_attention_decisions();
+    let [Next::Resend(again)] = decided.as_slice() else {
+        panic!("{decided:?}")
+    };
+    assert_eq!(again, &undo);
 }

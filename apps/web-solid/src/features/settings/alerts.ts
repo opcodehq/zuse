@@ -31,6 +31,7 @@ export function baseline(session: Record<string, unknown>, now: number): Baselin
     lastCompletedTurn: (session.lastCompletedTurn as string | null | undefined) ?? null,
     fresh: age <= STALE_MS,
     completedAt: millis(session.lastCompletedTurnAt),
+    urgentAt: millis(session.lastUrgentAt),
     updatedAt: updated ?? 0,
   };
 }

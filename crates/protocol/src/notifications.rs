@@ -25,6 +25,9 @@ pub struct SessionNotificationState {
     last_completed_turn_automatic: bool,
     /// When the marker's turn completed (host clock), if the engine says.
     completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the session last entered a question or failure (host clock), if
+    /// the engine says. Heartbeats never move it.
+    urgent_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Upper bound for when every field of this row was last set.
     updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -34,6 +37,7 @@ impl SessionNotificationState {
         Self {
             last_completed_turn_automatic: session.last_completed_turn_automatic,
             completed_at: session.last_completed_turn_at,
+            urgent_at: session.last_urgent_at,
             updated_at: session.updated_at,
             indicator: effective_indicator(Some(session), now),
             last_completed_turn: session.last_completed_turn.clone(),
@@ -66,18 +70,20 @@ impl SessionNotificationState {
     }
 
     /// Whether the event behind `sound` provably happened before `barrier`:
-    /// a completion by its own timestamp, otherwise by the row's `updated_at`
-    /// (an upper bound for every transition it carries; a heartbeat can only
-    /// move it later, which errs toward cueing a genuinely new event).
+    /// a completion by its turn's timestamp, a question or failure by the
+    /// session's urgent-event timestamp, otherwise (older engines) by the
+    /// row's `updated_at` (an upper bound for every transition it carries; a
+    /// heartbeat can only move it later, which errs toward cueing).
     fn happened_before(
         &self,
         sound: NotificationSound,
         barrier: chrono::DateTime<chrono::Utc>,
     ) -> bool {
         let at = match sound {
-            NotificationSound::Done => self.completed_at.unwrap_or(self.updated_at),
-            NotificationSound::Request | NotificationSound::Attention => self.updated_at,
-        };
+            NotificationSound::Done => self.completed_at,
+            NotificationSound::Request | NotificationSound::Attention => self.urgent_at,
+        }
+        .unwrap_or(self.updated_at);
         at < barrier
     }
 }
@@ -92,13 +98,23 @@ pub struct AlertGate {
     pub generation: u64,
     /// Policy identities and membership only (no clock).
     pub policies: u64,
-    /// The latest snooze deadline that has passed among the consulted
-    /// policies. Used as a boundary only for a pure expiry (see
-    /// [`NotificationBaselines`]).
+    /// When the consulted snoozes stopped silencing the chat (each one's
+    /// earlier of wake and passed deadline; the latest across them). Used as
+    /// a boundary only for a pure expiry or wake (see
+    /// [`NotificationBaselines`]); not part of [`Self::same_inputs`].
     pub since: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl AlertGate {
+    /// Same decision from the same attention inputs. `since` is left out: an
+    /// urgent event after a wake moves it while the gate stays open, and
+    /// that must not reseed the baseline (dropping the event's cue).
+    pub fn same_inputs(&self, other: &Self) -> bool {
+        self.allowed == other.allowed
+            && self.generation == other.generation
+            && self.policies == other.policies
+    }
+
     /// A gate with no attention inputs (older engines, side surfaces).
     pub fn plain(allowed: bool) -> Self {
         Self {
@@ -157,7 +173,7 @@ impl NotificationBaselines {
             return None;
         }
         let barrier = match gate.since {
-            _ if prev.gate == gate => prev.barrier,
+            _ if prev.gate.same_inputs(&gate) => prev.barrier,
             // A pure expiry nobody observed at the moment: the same policies
             // were quiet at the last observation, so the deadline that passed
             // since then is exactly when this became audible, and only what
@@ -206,6 +222,7 @@ mod tests {
             fresh: true,
             last_completed_turn_automatic: false,
             completed_at: None,
+            urgent_at: None,
             updated_at: chrono::DateTime::UNIX_EPOCH,
         }
     }
@@ -541,6 +558,98 @@ mod tests {
                 expired,
                 false,
                 at(105)
+            ),
+            None
+        );
+    }
+
+    /// A question or failure is dated by the session's urgent-event time, not
+    /// by a heartbeat that later refreshed its row.
+    #[test]
+    fn urgent_cues_after_reopen_use_the_urgent_event_time() {
+        use Indicator::{AwaitingInput, Errored, Working};
+        let quiet = AlertGate {
+            allowed: false,
+            generation: 1,
+            policies: 1,
+            since: None,
+        };
+        let reopened = AlertGate {
+            allowed: true,
+            generation: 2,
+            policies: 2,
+            since: None,
+        };
+        let urgent = |indicator, urgent: Option<i64>, updated| SessionNotificationState {
+            urgent_at: urgent.map(at),
+            ..row(indicator, None, None, updated)
+        };
+        let reopen = |b: &mut NotificationBaselines| {
+            b.observe("c", urgent(Working, None, 50), quiet, false, at(50));
+            // Reopen observed at 100.
+            b.observe("c", urgent(Working, None, 90), reopened, false, at(100));
+        };
+        // Asked at 95 while quiet; first delivered with a heartbeat time of 105.
+        let mut b = NotificationBaselines::default();
+        reopen(&mut b);
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(AwaitingInput, Some(95), 105),
+                reopened,
+                false,
+                at(106)
+            ),
+            None
+        );
+        // Asked at 102, after the Reopen: it cues.
+        let mut b = NotificationBaselines::default();
+        reopen(&mut b);
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(AwaitingInput, Some(102), 105),
+                reopened,
+                false,
+                at(106)
+            ),
+            Some(Sound::Request)
+        );
+        // A failure is dated the same way.
+        let mut b = NotificationBaselines::default();
+        reopen(&mut b);
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(Errored, Some(97), 108),
+                reopened,
+                false,
+                at(109)
+            ),
+            None
+        );
+        // Older engines without the marker fall back to the row time.
+        let mut b = NotificationBaselines::default();
+        reopen(&mut b);
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(AwaitingInput, None, 105),
+                reopened,
+                false,
+                at(106)
+            ),
+            Some(Sound::Request)
+        );
+        let mut b = NotificationBaselines::default();
+        reopen(&mut b);
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(AwaitingInput, None, 99),
+                reopened,
+                false,
+                at(106)
             ),
             None
         );

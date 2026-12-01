@@ -2317,6 +2317,7 @@ mod attention {
             change_id: id.into(),
             until: ts(until),
             since: None,
+            seen_urgent: None,
         }
     }
     fn active(id: &str) -> AttentionPolicy {
@@ -2384,6 +2385,55 @@ mod attention {
         .unwrap();
         assert!(doc.attention_policy(&t).unwrap().quiet(ts(89_999)));
         assert!(!doc.attention_policy(&t).unwrap().quiet(ts(90_000)));
+    }
+
+    /// The observed urgent markers are part of the immutable request: a
+    /// retry after a lost reply (or after expiry) is the identical no-op, and
+    /// the same id with different markers is a different intent.
+    #[test]
+    fn observed_urgency_markers_are_immutable_request_identity() {
+        let mut doc = RegistryDoc::new("desktop");
+        let t = AttentionTarget::thread("root");
+        let marked = |id: &str, seen: Option<i64>| AttentionPolicy::Snoozed {
+            change_id: id.into(),
+            until: ts(20_000),
+            since: None,
+            seen_urgent: Some([("host".to_owned(), seen.map(ts))].into()),
+        };
+        let first = change(&t, marked("first", Some(5)), None);
+        assert_eq!(
+            doc.change_attention(&first, ts(10_000)),
+            Ok(AttentionOutcome::Written)
+        );
+        // Stored exactly as submitted: the deadline and markers are not
+        // restamped by the accepting engine.
+        assert_eq!(doc.attention_policy(&t), Some(marked("first", Some(5))));
+        assert_eq!(
+            doc.change_attention(&first, ts(30_000)),
+            Ok(AttentionOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            doc.change_attention(&change(&t, marked("first", Some(9)), None), ts(10_500)),
+            Err(AttentionError::Conflict)
+        );
+        assert_eq!(
+            doc.change_attention(
+                &change(&t, marked("first", Some(9)), Some("first")),
+                ts(10_500)
+            ),
+            Err(AttentionError::Conflict)
+        );
+        let bad = AttentionPolicy::Snoozed {
+            change_id: "bad".into(),
+            until: ts(20_000),
+            since: None,
+            seen_urgent: Some([("bad host!".to_owned(), None)].into()),
+        };
+        assert!(matches!(
+            doc.change_attention(&change(&t, bad, Some("first")), ts(10_500)),
+            Err(AttentionError::Invalid(_))
+        ));
+        assert_eq!(doc.attention_policy(&t), Some(marked("first", Some(5))));
     }
 
     #[test]

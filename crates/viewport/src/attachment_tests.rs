@@ -115,6 +115,7 @@ fn attention_gate_uses_live_urgency_and_retains_wake_cutoff(cx: &mut TestAppCont
                         change_id: "s".into(),
                         until: now + chrono::TimeDelta::hours(1),
                         since: Some(since),
+                        seen_urgent: None,
                     },
                 }],
                 ..Default::default()
@@ -130,4 +131,74 @@ fn attention_gate_uses_live_urgency_and_retains_wake_cutoff(cx: &mut TestAppCont
             assert_eq!(view.attention_gate(&chats, &sessions, "root", now), gate);
         })
         .unwrap();
+}
+
+/// The sidebar-preferences watch is stamped with the live link epoch (the
+/// browser link admits nothing else), on first connect and after every
+/// reconnect, and only when the capability first appears on a link.
+#[gpui::test]
+fn sidebar_preferences_watch_carries_the_live_epoch_on_every_connection(cx: &mut TestAppContext) {
+    let (window, mut requests, _events) = fixture(cx);
+    let identity = json!({
+        "deviceId": "00000000-0000-4000-8000-000000000001",
+        "capabilities": [zuse_protocol::capabilities::THREAD_ATTENTION_V1],
+    });
+    let watches = |requests: &mut UnboundedReceiver<Value>| {
+        let mut epochs = vec![];
+        while let Ok(frame) = requests.try_recv() {
+            if frame["method"] == methods::WATCH_SIDEBAR_PREFERENCES {
+                epochs.push(frame["epoch"].clone());
+            }
+        }
+        epochs
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.receive_connection(&json!({"connection":"connected","epoch":5}), cx);
+            view.verify_engine(&identity, cx);
+            assert!(view.connected && view.attention_supported);
+        })
+        .unwrap();
+    assert_eq!(watches(&mut requests), [json!(5)]);
+    // The same link verified again: the capability did not newly appear.
+    window
+        .update(cx, |view, _, cx| view.verify_engine(&identity, cx))
+        .unwrap();
+    assert!(watches(&mut requests).is_empty());
+    // A reconnect opens a new link (new epoch): the watch goes out again on it.
+    window
+        .update(cx, |view, _, cx| {
+            view.receive_connection(&json!({"connection":"disconnected"}), cx);
+            assert!(!view.attention_supported);
+            view.receive_connection(&json!({"connection":"connected","epoch":6}), cx);
+            view.verify_engine(&identity, cx);
+        })
+        .unwrap();
+    assert_eq!(watches(&mut requests), [json!(6)]);
+    // An engine without the capability is not watched.
+    window
+        .update(cx, |view, _, cx| {
+            view.receive_connection(&json!({"connection":"disconnected"}), cx);
+            view.receive_connection(&json!({"connection":"connected","epoch":7}), cx);
+            view.verify_engine(
+                &json!({"deviceId": "00000000-0000-4000-8000-000000000001", "capabilities": []}),
+                cx,
+            );
+            assert!(!view.attention_supported);
+        })
+        .unwrap();
+    assert!(watches(&mut requests).is_empty());
+    // The same link (epoch 7) then reports the capability: exactly one watch,
+    // stamped with that link's epoch, and none while it stays supported.
+    window
+        .update(cx, |view, _, cx| {
+            view.verify_engine(&identity, cx);
+            assert!(view.connected && view.attention_supported);
+        })
+        .unwrap();
+    assert_eq!(watches(&mut requests), [json!(7)]);
+    window
+        .update(cx, |view, _, cx| view.verify_engine(&identity, cx))
+        .unwrap();
+    assert!(watches(&mut requests).is_empty());
 }

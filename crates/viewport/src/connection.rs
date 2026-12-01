@@ -236,9 +236,9 @@ impl WorkspaceView {
             caps.iter()
                 .any(|v| v == zuse_protocol::capabilities::THREAD_ATTENTION_V1)
         });
-        if attention && !self.attention_supported {
-            self.call(methods::WATCH_SIDEBAR_PREFERENCES, json!({}));
-        }
+        // Sent below, once connected: `call` stamps the live link epoch only
+        // then, and the browser link refuses any other epoch.
+        let watch_preferences = attention && !self.attention_supported;
         self.attention_supported = attention;
         if cloud_controller {
             self.cloud.mode = true;
@@ -263,6 +263,9 @@ impl WorkspaceView {
             "Local engine connected"
         }
         .into();
+        if watch_preferences {
+            self.call(methods::WATCH_SIDEBAR_PREFERENCES, json!({}));
+        }
         self.zappers.watches.clear();
         self.watch_zapper_home(device.to_owned());
         self.call(methods::ENGINE_INFO, json!({}));

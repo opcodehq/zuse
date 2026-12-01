@@ -724,3 +724,51 @@ async fn cloud_catalog_evidence_is_scoped_and_unavailable_is_actionable() {
             .is_err()
     );
 }
+
+/// A snooze with the chooser's observed urgent markers (the browser's wire
+/// shape) is stored exactly as submitted, without any acceptance-time stamp;
+/// the identical resend after a lost reply is acknowledged as a no-op, and
+/// the same id with different markers conflicts.
+#[tokio::test]
+async fn observed_urgency_markers_pass_through_unchanged_and_identify_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    let service = core.rpc_service();
+    call(
+        &service,
+        "Mutate",
+        json!({"op":"createChat","chatId":"root","deviceId":core.device_id,"spaceId":"repo"}),
+    )
+    .await
+    .unwrap();
+    let thread = json!({"kind":"thread","threadId":"root"});
+    let target = AttentionTarget::thread("root");
+    let until = "2999-01-01T00:00:00Z";
+    let snooze = |seen: serde_json::Value| json!({"mode":"snoozed","changeId":"n1","until":until,"seenUrgent":seen});
+    let seen = json!({"host-a":"2026-12-01T00:01:40.000Z","host-b":null});
+    let request = change(thread.clone(), snooze(seen.clone()), None);
+    call(&service, "Mutate", request.clone()).await.unwrap();
+    let stored = policy(&core, &target).unwrap();
+    assert_eq!(
+        serde_json::to_value(&stored).unwrap()["seenUrgent"],
+        json!({"host-a":"2026-12-01T00:01:40Z","host-b":null})
+    );
+    assert!(matches!(
+        stored,
+        AttentionPolicy::Snoozed { since: None, .. }
+    ));
+    // The reply was lost; the request is resent unchanged (after-expiry
+    // retries are covered with an injected clock in the registry tests).
+    call(&service, "Mutate", request).await.unwrap();
+    assert_eq!(policy(&core, &target), Some(stored));
+    let reused = change(
+        thread,
+        snooze(json!({"host-a":"2026-12-01T00:02:00.000Z"})),
+        Some("n1"),
+    );
+    let error = call(&service, "Mutate", reused).await.unwrap_err();
+    assert!(
+        matches!(&error, RpcError::Capability(code) if code == ATTENTION_CONFLICT),
+        "{error:?}"
+    );
+}

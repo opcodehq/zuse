@@ -113,7 +113,10 @@ impl Shell {
             return;
         };
         let now = Utc::now();
-        let policy = request.into_policy(uuid::Uuid::new_v4().simple().to_string(), Utc::now());
+        let policy = request.into_policy(
+            uuid::Uuid::new_v4().simple().to_string(),
+            &self.state.read(cx).sessions,
+        );
         if let Err(reason) = zuse_protocol::attention::validate_policy(&policy, now) {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
@@ -351,11 +354,15 @@ impl Shell {
         if self.state.read(cx).runtime_generation != generation {
             return;
         }
-        let policy = previous.into_policy(uuid::Uuid::new_v4().simple().to_string(), Utc::now());
+        // A fresh choice: it records the urgent events seen now, not the
+        // ones the replaced snooze had seen.
+        let policy = previous.into_policy(
+            uuid::Uuid::new_v4().simple().to_string(),
+            &self.state.read(cx).sessions,
+        );
         if zuse_protocol::attention::validate_policy(&policy, Utc::now()).is_err() {
             // The snooze Undo would restore has expired meanwhile.
-            let policy =
-                AttentionRequest::Active.into_policy(policy.change_id().to_owned(), Utc::now());
+            let policy = AttentionRequest::Active.into_policy(policy.change_id().to_owned(), &[]);
             return self.send_undo(target, policy, written, generation, cx);
         }
         self.send_undo(target, policy, written, generation, cx);
