@@ -128,6 +128,11 @@ impl Wizard {
         self.visible
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_for_test(&mut self) {
+        self.visible = true;
+    }
+
     /// Show onboarding only on a fresh workspace. Anyone who already has chats
     /// (or an interrupted import to resume) is marked done without seeing it.
     fn decide(&mut self, cx: &mut Context<Self>) {

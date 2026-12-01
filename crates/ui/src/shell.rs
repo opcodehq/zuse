@@ -2910,7 +2910,8 @@ impl Shell {
                     .read(cx)
                     .selected_space_row()
                     .map(remote_workspaces::shared_project_key);
-                this.open_computer_canvas(event.0.clone(), project, cx);
+                let from = this.composer.clone();
+                this.open_computer_canvas(event.0.clone(), project, from, cx);
             },
         );
         // Every send glides the prompt to the viewport top and reserves the

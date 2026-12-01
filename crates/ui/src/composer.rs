@@ -2730,6 +2730,7 @@ impl ComposerInput {
         self.selection_reversed = false;
         self.caret_affinity = CaretAffinity::Downstream;
         self.preferred_column = None;
+        self.marked_range = None;
         self.refresh_projection();
         self.follow_cursor = true;
         self.reset_blink();
@@ -2770,6 +2771,14 @@ impl ComposerInput {
 
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chips_for_test(&self) -> Vec<String> {
+        self.projection
+            .atomic_mentions()
+            .map(|chip| self.content[chip.range.clone()].to_owned())
+            .collect()
     }
 
     /// Set (or clear) the inline completion preview. Only paints while the
@@ -7078,6 +7087,85 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_text(text, cx));
         self.focus_pending = true;
         cx.notify();
+    }
+
+    pub(crate) fn take_prompt(&mut self, cx: &mut Context<Self>) -> String {
+        self.leave_history(cx);
+        let input = self.input.read(cx);
+        let text = input.text().to_owned();
+        let chips: Vec<Range<usize>> = input
+            .projection
+            .atomic_mentions()
+            .map(|chip| chip.range.clone())
+            .collect();
+        let mut prose = String::new();
+        let mut at = 0;
+        for link in TextProjection::new(&text).atomic_mentions() {
+            prose.push_str(&text[at..link.range.start]);
+            if !chips.contains(&link.range) {
+                prose.push_str(&link.basename);
+            }
+            at = link.range.end;
+        }
+        prose.push_str(&text[at..]);
+        if prose.trim().is_empty() {
+            return String::new();
+        }
+        let keep = |paragraphs: bool| {
+            let mut kept = String::new();
+            for (ix, chip) in chips.iter().enumerate() {
+                if ix > 0 {
+                    let breaks: String = text[chips[ix - 1].end..chip.start]
+                        .chars()
+                        .filter(|c| matches!(c, '\n' | '\r'))
+                        .collect();
+                    kept.push_str(if paragraphs {
+                        "\n\n"
+                    } else if breaks.is_empty() {
+                        " "
+                    } else {
+                        &breaks
+                    });
+                }
+                kept.push_str(&text[chip.clone()]);
+            }
+            kept
+        };
+        let Some(kept) = [false, true].into_iter().map(keep).find(|kept| {
+            TextProjection::new(kept)
+                .atomic_mentions()
+                .map(|chip| &kept[chip.range.clone()])
+                .eq(chips.iter().map(|chip| &text[chip.clone()]))
+        }) else {
+            return String::new();
+        };
+        self.input.update(cx, |input, cx| {
+            input.replace_completion_text(0..text.len(), &kept, 0, cx)
+        });
+        prose
+    }
+
+    pub(crate) fn receive_prompt(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.leave_history(cx);
+        self.input.update(cx, |input, cx| {
+            let end = input.content.len();
+            let text = if end == 0 {
+                text.to_owned()
+            } else {
+                format!("\n{text}")
+            };
+            input.replace_completion_text(end..end, &text, 0, cx);
+        });
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    fn leave_history(&mut self, cx: &mut Context<Self>) {
+        self.close_list(true, cx);
+        if let Some(draft) = self.recall.unsent_draft().map(str::to_owned) {
+            self.recall.reset();
+            self.input.update(cx, |input, cx| input.set_text(draft, cx));
+        }
     }
 
     /// Review fixtures: type `text` into the prompt.

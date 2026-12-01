@@ -85,16 +85,19 @@ impl Shell {
         &mut self,
         key: String,
         project: Option<String>,
+        from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) {
         if let Some(owner) = self.sidebar_owner.clone() {
             cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.open_computer_canvas(key, project, cx));
+                let _ = owner.update(cx, |owner, cx| {
+                    owner.open_computer_canvas(key, project, from, cx)
+                });
             });
             return;
         }
         if key == "local" {
-            if self.start_computer_canvas(project, cx) {
+            if self.start_computer_canvas(project, from, cx) {
                 self.active_remote_workspace = None;
             }
         } else if let Some(index) = self
@@ -103,14 +106,21 @@ impl Shell {
             .position(|w| w.key == key && !w.removed)
         {
             let shell = self.remote_workspaces[index].shell.clone();
-            if shell.update(cx, |shell, cx| shell.start_computer_canvas(project, cx)) {
+            if shell.update(cx, |shell, cx| {
+                shell.start_computer_canvas(project, from, cx)
+            }) {
                 self.active_remote_workspace = Some(index);
             }
         }
         cx.notify();
     }
 
-    fn start_computer_canvas(&mut self, project: Option<String>, cx: &mut Context<Self>) -> bool {
+    fn start_computer_canvas(
+        &mut self,
+        project: Option<String>,
+        from: Entity<crate::composer::Composer>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.cloud_tab_navigation_ready(cx) {
             return false;
         }
@@ -131,6 +141,22 @@ impl Shell {
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(space.clone(), cx);
         pickers.update(cx, |pickers, cx| pickers.select_computer_canvas(space, cx));
+        let composer_on_screen = {
+            let state = self.state.read(cx);
+            self.debug_gate.clone().unwrap_or_else(|| state.gate()) == GatePhase::Ready
+                && sync_flow_after_auth(self.sync_flow, state.workspace_scope, state.auth.as_ref())
+                    != SyncFlow::SignedOutRestartRequired
+                && !self.onboarding.read(cx).visible()
+        };
+        if composer_on_screen {
+            let to = self.composer.clone();
+            cx.defer(move |cx| {
+                let prompt = from.update(cx, |from, cx| from.take_prompt(cx));
+                if !prompt.is_empty() {
+                    to.update(cx, |to, cx| to.receive_prompt(&prompt, cx));
+                }
+            });
+        }
         true
     }
 
@@ -1371,8 +1397,9 @@ mod tests {
         window
             .update(cx, |root, _, cx| {
                 assert_eq!(root.active_remote_workspace, Some(0));
-                assert!(root.composer.read(cx).has_draft(cx));
+                assert!(!root.composer.read(cx).has_draft(cx));
                 let remote = root.remote_workspaces[0].shell.clone();
+                assert!(remote.read(cx).composer.read(cx).has_draft(cx));
                 remote.read_with(cx, |remote, cx| {
                     let state = remote.state.read(cx);
                     assert!(
@@ -1393,9 +1420,11 @@ mod tests {
                         cx.notify();
                     });
                 });
+                let from = remote.read(cx).composer.clone();
                 root.open_computer_canvas(
                     "paired-studio".into(),
                     Some("remote:github.com/example/project".into()),
+                    from,
                     cx,
                 );
                 remote.read_with(cx, |remote, cx| {
@@ -1896,5 +1925,718 @@ mod tests {
             assert_eq!(root.active_remote_workspace, Some(1));
             assert!(original_server.read(cx).composer.read(cx).has_draft(cx));
         });
+    }
+
+    fn menu_redraw(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        let exit = crate::motion::MENU_OUT
+            .total()
+            .mul_f32(crate::motion::speed_scale());
+        std::thread::sleep(exit);
+        cx.executor().advance_clock(exit);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        })
+    }
+
+    fn menu_click(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        menu_redraw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing {selector}"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        menu_redraw(cx);
+    }
+
+    fn prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> String {
+        shell.read_with(cx, |shell, cx| {
+            shell.composer.read(cx).input.read(cx).text().to_owned()
+        })
+    }
+
+    fn rendered_chips(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        shell.read_with(cx, |shell, cx| {
+            shell.composer.read(cx).input.read(cx).chips_for_test()
+        })
+    }
+
+    fn focus_prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        let input = shell.read_with(cx, |shell, cx| {
+            shell.composer.read(cx).input.read(cx).focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&input, cx));
+    }
+
+    fn composer_menu_fixture(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Shell>,
+        Entity<Shell>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::shell::apply_keymap(
+                cx,
+                &settings::KeymapConfig::default(),
+                settings::ComposerSendBehavior::default(),
+            );
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let seed = |shell: &mut Shell, name: &str, device: &str, cx: &mut Context<Shell>| {
+            seed_computer(shell, name, cx);
+            shell.state.update(cx, |state, _| {
+                state.devices = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id": name, "name": device, "platform": "linux", "lastSeenAt": null
+                    }))
+                    .unwrap(),
+                ];
+            });
+        };
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot.clone(), cx);
+                seed(&mut shell, "local", "Laptop", cx);
+                shell
+            });
+            root.update(cx, |root, cx| {
+                for (name, device) in [("macbook", "MacBook"), ("server", "Server")] {
+                    let owner = cx.entity().downgrade();
+                    let sidebar = root.sidebar_pane.clone();
+                    let scroll = root.sidebar_scroll.clone();
+                    let shell = cx.new(|cx| {
+                        let state = cx.new(|_| AppState::new());
+                        let mut shell = Shell::new(state, boot.clone(), cx);
+                        shell.sidebar_owner = Some(owner);
+                        shell.sidebar_pane = sidebar;
+                        shell.sidebar_scroll = scroll;
+                        seed(&mut shell, name, device, cx);
+                        shell
+                    });
+                    let observation = cx.observe(&shell, |_, _, cx| cx.notify());
+                    root.remote_workspaces.push(Workspace {
+                        key: name.into(),
+                        label: format!("http://{name}:27657"),
+                        collapsed: false,
+                        removed: false,
+                        shell,
+                        _observation: observation,
+                    });
+                }
+            });
+            SidebarHost(root, true)
+        });
+        let root = host.read_with(cx, |host, _| host.0.clone());
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        menu_redraw(cx);
+        focus_prompt(&root, cx);
+        cx.simulate_input("Carry this prompt");
+        (dir, root, server, cx)
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_carries_the_typed_prompt(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        server.update(cx, |server, cx| {
+            server.route = Route::Settings(SettingsSection::Devices);
+            server.composer.update(cx, |composer, cx| {
+                composer.suggest_prompt("Server draft", cx)
+            })
+        });
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        server.read_with(cx, |server, _| assert_eq!(server.route, Route::Chat));
+        assert_eq!(prompt(&server, cx), "Server draft\nCarry this prompt");
+        assert_eq!(prompt(&root, cx), "");
+
+        root.update(cx, |root, cx| {
+            root.state.update(cx, |state, _| {
+                state.cloud_project = Some(serde_json::json!({"projectId": "p", "accountId": "a"}))
+            })
+        });
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-local", cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.active_remote_workspace, None);
+            assert!(root.state.read(cx).cloud_project.is_none());
+        });
+        assert_eq!(prompt(&root, cx), "Server draft\nCarry this prompt");
+        assert_eq!(prompt(&server, cx), "");
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_keeps_the_prompt_until_that_computer_shows_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let pick_server_keeps_the_prompt = |cx: &mut gpui::VisualTestContext| {
+            menu_click("picker-device", cx);
+            menu_click("creation-computer-server", cx);
+            root.read_with(cx, |root, _| {
+                assert_eq!(root.active_remote_workspace, Some(1))
+            });
+            assert_eq!(prompt(&root, cx), "Carry this prompt");
+            assert_eq!(prompt(&server, cx), "");
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = None;
+                cx.notify();
+            });
+        };
+        let user = zuse_protocol::UserProfile {
+            id: "u".into(),
+            email: "u@example.com".into(),
+            name: None,
+        };
+        for (flow, scope, auth, connection) in [
+            (
+                SyncFlow::Idle,
+                WorkspaceScope::Local,
+                None,
+                ConnectionStatus::Failed("Disconnected".into()),
+            ),
+            (
+                SyncFlow::Idle,
+                WorkspaceScope::Synced,
+                Some(AuthState::SignedOut),
+                ConnectionStatus::Ready,
+            ),
+            (
+                SyncFlow::SignedOutRestartRequired,
+                WorkspaceScope::Synced,
+                Some(AuthState::SignedIn { user, org_id: None }),
+                ConnectionStatus::Ready,
+            ),
+        ] {
+            server.update(cx, |server, cx| {
+                server.sync_flow = flow;
+                server.state.update(cx, |state, cx| {
+                    state.workspace_scope = Some(scope);
+                    state.auth = auth;
+                    state.connection = connection;
+                    cx.notify();
+                })
+            });
+            pick_server_keeps_the_prompt(cx);
+        }
+        server.update(cx, |server, cx| {
+            server.sync_flow = SyncFlow::Idle;
+            server.state.update(cx, |state, cx| {
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                state.auth = None;
+                cx.notify();
+            });
+            server
+                .onboarding
+                .update(cx, |onboarding, _| onboarding.show_for_test());
+        });
+        pick_server_keeps_the_prompt(cx);
+
+        let macbook = root.read_with(cx, |root, _| root.remote_workspaces[0].shell.clone());
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-macbook", cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(0))
+        });
+        assert_eq!(prompt(&macbook, cx), "Carry this prompt");
+        assert_eq!(prompt(&root, cx), "");
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_leaves_attachments_and_chips_behind(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        server.update(cx, |server, cx| {
+            server.composer.update(cx, |composer, cx| {
+                composer.suggest_prompt("Server draft", cx)
+            })
+        });
+        let staged = |shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                let composer = shell.composer.read(cx);
+                composer
+                    .staged()
+                    .iter()
+                    .map(|att| att.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png.into_inner(),
+        )));
+        cx.dispatch_action(crate::composer::Paste);
+        menu_redraw(cx);
+        assert_eq!(staged(&root, cx), ["Image 1.png"]);
+        let chips = [
+            zuse_protocol::attachment_mentions::attachment_mention_link(1, None),
+            zuse_protocol::file_mentions::local_file_link("src/main.rs", false),
+            zuse_protocol::chat_mentions::chat_mention_link("local-chat", "local thread").unwrap(),
+            zuse_protocol::plugin_mentions::plugin_mention_link("github", "GitHub").unwrap(),
+        ];
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |composer, cx| {
+                composer.input.update(cx, |input, cx| {
+                    for chip in &chips {
+                        assert!(input.insert_reference(chip, cx));
+                    }
+                })
+            })
+        });
+        cx.simulate_input("please");
+        let source_chips = rendered_chips(&root, cx);
+        assert_eq!(source_chips, chips);
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        assert_eq!(
+            prompt(&server, cx),
+            format!("Server draft\nCarry this prompt{}please", " ".repeat(5))
+        );
+        assert!(staged(&server, cx).is_empty());
+        assert_eq!(prompt(&root, cx), chips.join(" "));
+        assert_eq!(rendered_chips(&root, cx), source_chips);
+        assert_eq!(staged(&root, cx), ["Image 1.png"]);
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_carries_the_typed_text_exactly(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("", cx))
+            })
+        });
+        cx.simulate_input("    /skills");
+        assert_eq!(prompt(&root, cx), "    /skills");
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "    /skills");
+        assert_eq!(prompt(&root, cx), "");
+
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            root.composer.update(cx, |composer, cx| {
+                composer.suggest_prompt("    if ready:\n        run()  \n", cx)
+            });
+            cx.notify();
+        });
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(
+            prompt(&server, cx),
+            "    /skills\n    if ready:\n        run()  \n"
+        );
+
+        let restart = |write: &dyn Fn(
+            &mut crate::composer::Composer,
+            &mut Context<crate::composer::Composer>,
+        ),
+                       cx: &mut gpui::VisualTestContext| {
+            server.update(cx, |server, cx| {
+                server.composer.update(cx, |composer, cx| {
+                    composer
+                        .input
+                        .update(cx, |input, cx| input.set_text("", cx))
+                })
+            });
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = None;
+                root.composer.update(cx, |composer, cx| write(composer, cx));
+                cx.notify();
+            });
+            menu_click("picker-device", cx);
+            menu_click("creation-computer-server", cx);
+        };
+        let file = |path: &str| zuse_protocol::file_mentions::local_file_link(path, false);
+        restart(
+            &|composer, cx| {
+                composer.input.update(cx, |input, cx| {
+                    input.set_text("@main    /skills", cx);
+                    input.replace_mention(0..5, "src/main.rs", false, cx);
+                })
+            },
+            cx,
+        );
+        assert_eq!(prompt(&server, cx), "    /skills");
+        assert_eq!(prompt(&root, cx), file("src/main.rs"));
+
+        let (a, b, c) = (file("src/a.rs"), file("src/b.rs"), file("src/c.rs"));
+        let mixed = format!("{a} Fix {b} now\n{c}\n    indented()  \nend {a}");
+        restart(&|composer, cx| composer.suggest_prompt(&mixed, cx), cx);
+        assert_eq!(prompt(&server, cx), " Fix  now\n\n    indented()  \nend ");
+        assert_eq!(prompt(&root, cx), format!("{a} {b}\n{c}\n\n{a}"));
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_carries_the_draft_set_aside_by_history(cx: &mut TestAppContext) {
+        use crate::settings::keybindings::Command;
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let search = settings::platform_combo(
+            settings::ShortcutId::Desktop(Command::ComposerSearchHistory).default_combo(),
+        );
+        let select_all = settings::platform_combo("mod-a");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(prompt(&root, cx), "");
+        cx.simulate_input("Unsent draft");
+        cx.simulate_keystrokes("home up");
+        assert_eq!(prompt(&root, cx), "Carry this prompt");
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "Unsent draft");
+        assert_eq!(prompt(&root, cx), "");
+
+        focus_prompt(&server, cx);
+        cx.simulate_keystrokes(&search);
+        cx.simulate_keystrokes(&select_all);
+        cx.simulate_input("server query");
+        assert_eq!(prompt(&server, cx), "server query");
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            cx.notify();
+        });
+        menu_redraw(cx);
+        focus_prompt(&root, cx);
+        cx.simulate_input("Second prompt");
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "Unsent draft\nSecond prompt");
+        assert_eq!(prompt(&root, cx), "");
+        focus_prompt(&server, cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(prompt(&server, cx), "Unsent draft\nSecond prompt");
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_hand_off_is_one_undo_step(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let undo = settings::platform_combo("mod-z");
+        let show = |index: Option<usize>, cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = index;
+                cx.notify();
+            });
+            menu_redraw(cx);
+        };
+        show(Some(1), cx);
+        focus_prompt(&server, cx);
+        cx.simulate_input("Server draft");
+        show(None, cx);
+        focus_prompt(&root, cx);
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "Server draft\nCarry this prompt");
+        focus_prompt(&server, cx);
+        cx.simulate_keystrokes(&undo);
+        assert_eq!(prompt(&server, cx), "Server draft");
+        cx.simulate_keystrokes(&undo);
+        assert_eq!(prompt(&server, cx), "Server");
+
+        show(None, cx);
+        focus_prompt(&root, cx);
+        assert_eq!(prompt(&root, cx), "");
+        cx.simulate_keystrokes(&undo);
+        assert_eq!(prompt(&root, cx), "Carry this prompt");
+
+        let compose = |text: &str, cx: &mut gpui::VisualTestContext| {
+            let input = root.read_with(cx, |root, cx| root.composer.read(cx).input.clone());
+            cx.update(|window, cx| {
+                input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, text, None, window, cx)
+                })
+            });
+        };
+        compose("か", cx);
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "Server\nCarry this promptか");
+        show(None, cx);
+        focus_prompt(&root, cx);
+        compose("かな", cx);
+        assert_eq!(prompt(&root, cx), "かな");
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_carries_plain_label_text_and_keeps_real_chips(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let select_all = settings::platform_combo("mod-a");
+        cx.simulate_keystrokes(&select_all);
+        cx.simulate_keystrokes("backspace");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png.into_inner(),
+        )));
+        cx.dispatch_action(crate::composer::Paste);
+        menu_redraw(cx);
+        let image = zuse_protocol::attachment_mentions::attachment_mention_link(1, None);
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| assert!(input.insert_reference(&image, cx)))
+            })
+        });
+        let root_text = prompt(&root, cx);
+        cx.simulate_keystrokes(&select_all);
+        cx.dispatch_action(crate::composer::Copy);
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "");
+        assert_eq!(prompt(&root, cx), root_text);
+        focus_prompt(&server, cx);
+        cx.simulate_input("See ");
+        cx.dispatch_action(crate::composer::Paste);
+        menu_redraw(cx);
+        let file = zuse_protocol::file_mentions::local_file_link("src/main.rs", false);
+        server.update(cx, |server, cx| {
+            server.composer.update(cx, |composer, cx| {
+                assert!(composer.staged().is_empty());
+                composer
+                    .input
+                    .update(cx, |input, cx| assert!(input.insert_reference(&file, cx)))
+            })
+        });
+        cx.simulate_input("now");
+        let typed = prompt(&server, cx);
+        assert!(typed.contains(&image) && typed.contains(&file));
+
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-macbook", cx);
+        let macbook = root.read_with(cx, |root, _| root.remote_workspaces[0].shell.clone());
+        assert_eq!(
+            prompt(&macbook, cx),
+            typed.replacen(&file, "", 1).replace(&image, "Image 1")
+        );
+        assert_eq!(prompt(&server, cx), file);
+    }
+
+    fn clear_prompt(cx: &mut gpui::VisualTestContext) {
+        cx.simulate_keystrokes(&settings::platform_combo("mod-a"));
+        cx.simulate_keystrokes("backspace");
+        menu_redraw(cx);
+    }
+
+    fn stage_image(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png.into_inner(),
+        )));
+        cx.dispatch_action(crate::composer::Paste);
+        menu_redraw(cx);
+        let image = zuse_protocol::attachment_mentions::attachment_mention_link(1, None);
+        shell.update(cx, |shell, cx| {
+            shell.composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| assert!(input.insert_reference(&image, cx)))
+            })
+        });
+    }
+
+    fn staged_count(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> usize {
+        shell.read_with(cx, |shell, cx| shell.composer.read(cx).staged().len())
+    }
+
+    fn plain_labels_fixture(
+        cx: &mut TestAppContext,
+        write_target: impl FnOnce(&Entity<Shell>, &mut gpui::VisualTestContext),
+    ) -> (
+        tempfile::TempDir,
+        Entity<Shell>,
+        String,
+        String,
+        &mut gpui::VisualTestContext,
+    ) {
+        let (dir, root, server, cx) = composer_menu_fixture(cx);
+        let macbook = root.read_with(cx, |root, _| root.remote_workspaces[0].shell.clone());
+        clear_prompt(cx);
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = Some(0);
+            cx.notify();
+        });
+        menu_redraw(cx);
+        focus_prompt(&macbook, cx);
+        stage_image(&macbook, cx);
+        clear_prompt(cx);
+        assert_eq!(staged_count(&macbook, cx), 0);
+        write_target(&macbook, cx);
+        let before = prompt(&macbook, cx);
+
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            cx.notify();
+        });
+        menu_redraw(cx);
+        focus_prompt(&root, cx);
+        stage_image(&root, cx);
+        cx.simulate_keystrokes(&settings::platform_combo("mod-a"));
+        cx.dispatch_action(crate::composer::Copy);
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        focus_prompt(&server, cx);
+        cx.simulate_input("See ");
+        cx.dispatch_action(crate::composer::Paste);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            zuse_protocol::attachment_mentions::attachment_mention_link(2, Some("notes.md")),
+        ));
+        cx.dispatch_action(crate::composer::Paste);
+        menu_redraw(cx);
+        let typed = prompt(&server, cx);
+        assert_eq!(staged_count(&server, cx), 0);
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-macbook", cx);
+        assert_eq!(prompt(&server, cx), "");
+        let plain = typed
+            .replace(
+                &zuse_protocol::attachment_mentions::attachment_mention_link(1, None),
+                "Image 1",
+            )
+            .replace(
+                &zuse_protocol::attachment_mentions::attachment_mention_link(2, Some("notes.md")),
+                "notes.md",
+            );
+        assert_ne!(plain, typed);
+        (dir, macbook, before, plain, cx)
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_keeps_carried_labels_plain(cx: &mut TestAppContext) {
+        let lib = zuse_protocol::file_mentions::local_file_link("src/lib.rs", false);
+        let (_dir, macbook, before, plain, cx) = plain_labels_fixture(cx, |macbook, cx| {
+            cx.simulate_input("MacBook draft");
+            macbook.update(cx, |macbook, cx| {
+                macbook.composer.update(cx, |composer, cx| {
+                    composer
+                        .input
+                        .update(cx, |input, cx| assert!(input.insert_reference(&lib, cx)))
+                })
+            });
+        });
+        assert_eq!(staged_count(&macbook, cx), 0);
+        assert!(before.contains(&lib));
+        assert_eq!(prompt(&macbook, cx), format!("{before}\n{plain}"));
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_keeps_carried_labels_plain_under_a_code_fence(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, macbook, before, plain, cx) =
+            plain_labels_fixture(cx, |_, cx| cx.simulate_input("```"));
+        assert_eq!(prompt(&macbook, cx), format!("{before}\n{plain}"));
+        focus_prompt(&macbook, cx);
+        cx.simulate_keystrokes("home up home delete delete delete");
+        menu_redraw(cx);
+        assert_eq!(prompt(&macbook, cx), format!("\n{plain}"));
+        assert_eq!(staged_count(&macbook, cx), 0);
+    }
+
+    #[gpui::test]
+    fn composer_computer_menu_keeps_the_source_chips_apart(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        clear_prompt(cx);
+        stage_image(&root, cx);
+        let legacy = |name: &str| {
+            zuse_protocol::file_mentions::local_file_link(name, false).replace("\\`", "`")
+        };
+        let (a, b) = (legacy("a`.txt"), legacy("b`.txt"));
+        let image = zuse_protocol::attachment_mentions::attachment_mention_link(1, None);
+        let mut carried = Vec::new();
+        for (draft, kept, prose) in [
+            (
+                format!("{a}\n\n{image}\n\nLook at this {b}"),
+                format!("{a}\n\n{image}\n\n{b}"),
+                "\n\n\n\nLook at this ",
+            ),
+            (
+                format!("- {a} one\n- {image} two\n- {b} three"),
+                format!("{a}\n\n{image}\n\n{b}"),
+                "-  one\n-  two\n-  three",
+            ),
+            (
+                format!("{a}\r\r{image}\r\rLook at this {b}"),
+                format!("{a}\r\r{image}\r\r{b}"),
+                "\r\r\r\rLook at this ",
+            ),
+        ] {
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = None;
+                cx.notify();
+            });
+            menu_redraw(cx);
+            focus_prompt(&root, cx);
+            cx.simulate_keystrokes(&settings::platform_combo("mod-a"));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(draft.clone()));
+            cx.dispatch_action(crate::composer::Paste);
+            menu_redraw(cx);
+            assert_eq!(prompt(&root, cx), draft);
+            let chips = rendered_chips(&root, cx);
+            assert_eq!(chips, [a.clone(), image.clone(), b.clone()]);
+            assert_eq!(staged_count(&root, cx), 1);
+
+            menu_click("picker-device", cx);
+            menu_click("creation-computer-server", cx);
+            carried.push(prose);
+            assert_eq!(prompt(&server, cx), carried.join("\n"));
+            assert_eq!(rendered_chips(&root, cx), chips);
+            assert_eq!(staged_count(&root, cx), 1);
+            assert_eq!(prompt(&root, cx), kept);
+        }
     }
 }
