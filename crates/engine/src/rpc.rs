@@ -2562,11 +2562,7 @@ fn feature_rpc_refused(method: &str, reply: &RpcReply) -> bool {
 
 #[async_trait]
 impl RpcService for EngineRpc {
-    async fn handle(
-        &self,
-        method: &str,
-        mut params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         // Legacy, remove after one release: clients and peer engines from
         // before the rename call Zapper methods by their old names and fields.
         // Serve them as current calls, answering in the shape they read.
@@ -2579,6 +2575,7 @@ impl RpcService for EngineRpc {
                 reply => Ok(reply),
             };
         }
+        let mut params = params;
         if !matches!(
             method,
             methods::LIST_MODELS
@@ -4526,19 +4523,12 @@ impl EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let mut p: QueueCommandParams = parse_params(params)?;
-                if let SessionCommandPayload::Run { request, .. } = &mut p.command {
+                if let SessionCommandPayload::Run { request, .. } = &mut p.command
+                    && let Some(harness) = request.harness.as_mut()
+                {
                     let chat = self.workspace.chat_config(&p.chat_id);
-                    let mut harness = request.harness.or(chat.as_ref().map(|c| c.harness));
-                    if let Some(harness) = harness.as_mut() {
-                        crate::agent_accounts::claude_chat_config(
-                            harness,
-                            &mut request.model_options,
-                            chat.as_ref(),
-                        );
-                    }
-                    if request.harness.is_some() {
-                        request.harness = harness;
-                    }
+                    let options = &mut request.model_options;
+                    crate::agent_accounts::claude_chat_config(harness, options, chat.as_ref());
                 }
                 if let SessionCommandPayload::RespondInput { answers, .. } = &p.command {
                     if answers
