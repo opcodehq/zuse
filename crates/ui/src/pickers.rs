@@ -822,6 +822,8 @@ pub struct Pickers {
     /// Sticky last-used picks (zuse `zuse.composer.defaults:v1`): seeds the
     /// new-chat chips and is rewritten on every new-chat pick.
     defaults: ComposerDefaults,
+    /// A failed reload blocks writes until a fresh snapshot is available.
+    defaults_writable: bool,
     _settings_observe: Subscription,
     /// Where [`Self::defaults`] persists (`{data_dir}/composer-defaults.json`);
     /// `None` before bootstrap stamps the state (writes are skipped).
@@ -1159,6 +1161,7 @@ impl Pickers {
             title,
             settings_model: settings_models::State::new(default_settings, cx),
             defaults,
+            defaults_writable: true,
             _settings_observe: settings_observe,
             data_dir,
             draft_owner,
@@ -1231,14 +1234,19 @@ impl Pickers {
             Ok(defaults) => self.defaults = defaults,
             Err(error) => {
                 tracing::warn!(%error, "composer-defaults unreadable; keeping the last read");
+                self.defaults_writable = false;
                 return false;
             }
         }
+        self.defaults_writable = true;
         self.catalog_rev += 1;
         true
     }
 
     fn persist_defaults(&self) {
+        if !self.defaults_writable {
+            return;
+        }
         if let Some(dir) = self.data_dir.as_deref()
             && let Err(err) = self.defaults.save(dir)
         {
@@ -2964,7 +2972,9 @@ impl Pickers {
 
     /// Star/unstar a model and persist it with the sticky defaults.
     fn toggle_model_favorite(&mut self, harness: HarnessId, model: &str, cx: &mut Context<Self>) {
-        self.reload_defaults();
+        if !self.reload_defaults() {
+            return;
+        }
         let keyboard_row = (self.compact_model_picker(cx) && self.compact_keyboard)
             .then(|| self.model_rows(cx).get(self.active).cloned())
             .flatten();
@@ -9828,6 +9838,64 @@ mod tests {
         let after = ComposerDefaults::read(dir.path()).unwrap();
         assert_eq!(after.project.as_deref(), Some("new-project"));
         assert!(after.favorites.iter().any(|f| f.model == "opus"));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn failed_defaults_reload_blocks_saves_until_a_fresh_read(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let make_picker = |cx: &mut gpui::TestAppContext| {
+            cx.add_window(|_, cx| {
+                let state = cx.new(|_| AppState::new());
+                state.update(cx, |state, _| state.data_dir = Some(dir.path().into()));
+                Pickers::new(state, cx)
+            })
+        };
+        let composer = make_picker(cx);
+        let other = make_picker(cx);
+        other
+            .update(cx, |p, _, cx| {
+                p.defaults.project = Some("new-project".into());
+                p.persist_defaults();
+                p.toggle_model_favorite(HarnessId::ClaudeCode, "opus", cx);
+            })
+            .unwrap();
+        let file = ComposerDefaults::path(dir.path());
+        let saved = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(file.file_name().unwrap(), &file).unwrap();
+        composer
+            .update(cx, |p, _, cx| {
+                let before = p.defaults.clone();
+                p.toggle_model_favorite(HarnessId::ClaudeCode, "sonnet", cx);
+                assert_eq!(p.defaults, before);
+                p.toggle_detail_favorite(HarnessId::ClaudeCode, "sonnet", cx);
+                assert_eq!(p.defaults, before);
+            })
+            .unwrap();
+        // The read error clears before a model/catalog update tries to save.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, &saved).unwrap();
+        composer
+            .update(cx, |p, _, _| {
+                p.defaults.project = Some("stale-project".into());
+                p.save_defaults();
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+        composer
+            .update(cx, |p, _, cx| {
+                p.toggle_model_favorite(HarnessId::ClaudeCode, "sonnet", cx);
+            })
+            .unwrap();
+        let after = ComposerDefaults::read(dir.path()).unwrap();
+        assert_eq!(after.project.as_deref(), Some("new-project"));
+        assert!(after.favorites.iter().any(|f| f.model == "opus"));
+        assert!(after.favorites.iter().any(|f| f.model == "sonnet"));
     }
 
     #[gpui::test]

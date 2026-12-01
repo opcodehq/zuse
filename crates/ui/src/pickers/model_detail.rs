@@ -437,7 +437,9 @@ impl Pickers {
             .get(self.active)
             .filter(|row| row.harness == harness && row.model.id == model)
             .and_then(|row| row.account_id.clone());
-        self.reload_defaults();
+        if !self.reload_defaults() {
+            return;
+        }
         self.defaults.toggle_favorite(harness, model);
         self.persist_defaults();
         self.catalog_rev += 1;
