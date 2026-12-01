@@ -25,8 +25,9 @@ def configure(home=None, assets=None):
         css.write_text(import_style + existing)
     bookmarks = gtk / "bookmarks"
     existing_bookmarks = bookmarks.read_text() if bookmarks.exists() else ""
-    workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace"))
-    if workspace.is_dir() and workspace.as_uri() not in existing_bookmarks:
+    workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace")).absolute()
+    bookmark_uris = {line.split(maxsplit=1)[0] for line in existing_bookmarks.splitlines() if line.strip()}
+    if workspace.is_dir() and workspace.as_uri() not in bookmark_uris:
         bookmarks.write_text(existing_bookmarks.rstrip("\n") + ("\n" if existing_bookmarks else "") + workspace.as_uri() + " Workspace\n")
     settings = configparser.ConfigParser()
     settings.optionxform = str
@@ -46,7 +47,16 @@ def configure(home=None, assets=None):
     install("themerc", home / ".themes/Poof/openbox-3/themerc", overwrite=True)
     for icon in assets.glob("*.xbm"):
         install(icon.name, home / ".themes/Poof/openbox-3" / icon.name, overwrite=True)
-    install("openbox.xml", config / "openbox/rc.xml")
+    openbox = config / "openbox/rc.xml"
+    install("openbox.xml", openbox)
+    # Upgrade the original generated defaults without rewriting user bindings.
+    updated = (assets / "openbox.xml").read_text()
+    previous = updated
+    for current, old in [("BRCorner", "BottomRight"), ("BLCorner", "BottomLeft"),
+                         ("TRCorner", "TopRight"), ("TLCorner", "TopLeft")]:
+        previous = previous.replace(f'name="{current}"', f'name="{old}"')
+    if openbox.read_text() == previous:
+        openbox.write_text(updated)
     install("editor.xml", data / "gtksourceview-4/styles/poof-dark.xml", overwrite=True)
     install("editor.xml", data / "gtksourceview-3.0/styles/poof-dark.xml", overwrite=True)
     resources = config / "poof/Xresources"

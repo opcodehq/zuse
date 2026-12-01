@@ -33,10 +33,10 @@
     <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
     <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximizeFull"/></mousebind></context>
     <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
-    <context name="BottomRight"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
-    <context name="BottomLeft"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
-    <context name="TopRight"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
-    <context name="TopLeft"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
+    <context name="BRCorner"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
+    <context name="BLCorner"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
+    <context name="TRCorner"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
+    <context name="TLCorner"><mousebind button="Left" action="Drag"><action name="Resize"/></mousebind></context>
   </mouse>
   <applications>
     <application class="Thunar"><size><width>1040</width><height>700</height></size></application>

@@ -37,6 +37,21 @@ def packet(pipe):
     return flags, length
 
 
+def packet_kind(flags):
+    if flags & 0x80000000:
+        return "recovery" if flags & 0x40000000 else "idr"
+    return "raster" if flags & 0x40000000 else "delta"
+
+
+def validate_sample(counts, total, seconds):
+    fps = sum(counts.values()) / seconds
+    mbps = total * 8 / seconds / 1_000_000
+    print(f"1080p mixed motion: {fps:.1f} packets/s, {mbps:.2f} Mbps, {dict(counts)}")
+    assert fps >= 45, "Capture did not sustain motion"
+    assert (counts["idr"] + counts["recovery"]) / seconds < 5, "Repeated recovery flooded the stream"
+    assert mbps < 5, "Mixed motion exceeded the 5 Mbps test link"
+
+
 def check(capture_path):
     processes = []
     try:
@@ -72,16 +87,11 @@ def check(capture_path):
             start = time.monotonic()
             while time.monotonic() - start < 4:
                 flags, length = packet(capture.stdout)
-                kind = "raster" if flags & 0x40000000 else "idr" if flags & 0x80000000 else "delta"
+                kind = packet_kind(flags)
                 counts[kind] += 1
                 total += length
             seconds = time.monotonic() - start
-            fps = sum(counts.values()) / seconds
-            mbps = total * 8 / seconds / 1_000_000
-            print(f"1080p mixed motion: {fps:.1f} packets/s, {mbps:.2f} Mbps, {dict(counts)}")
-            assert fps >= 45, "Capture did not sustain motion"
-            assert counts["idr"] / seconds < 5, "Repeated recovery flooded the stream"
-            assert mbps < 5, "Mixed motion exceeded the 5 Mbps test link"
+            validate_sample(counts, total, seconds)
     finally:
         for process in reversed(processes):
             process.terminate()

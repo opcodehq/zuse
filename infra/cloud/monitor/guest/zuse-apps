@@ -20,7 +20,7 @@ from Xlib.ext import shape
 home = Path.home()
 documents = home / "Documents"
 documents.mkdir(exist_ok=True)
-workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace"))
+workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace")).absolute()
 if not workspace.is_dir():
     workspace = documents
 browser = shutil.which("chromium") or shutil.which("google-chrome")
@@ -228,16 +228,20 @@ def update_windows():
 
 
 def desktop_events(source, condition):
-    refresh = False
-    while x11.pending_events():
-        event = x11.next_event()
-        if event.type == X.PropertyNotify and event.atom in (clients_atom, active_atom):
-            refresh = True
-    if refresh:
+    while True:
+        refresh = False
+        while x11.pending_events():
+            event = x11.next_event()
+            if event.type == X.PropertyNotify and event.atom in (clients_atom, active_atom):
+                refresh = True
+        if not refresh:
+            return True
         update_windows()
-    return True
+        # Synchronous property replies can also fill Xlib's internal event
+        # queue without leaving the socket readable. Drain those events too.
 
 
 GLib.io_add_watch(x11.fileno(), GLib.IO_IN, desktop_events)
 update_windows()
+desktop_events(None, None)
 Gtk.main()

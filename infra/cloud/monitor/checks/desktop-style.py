@@ -4,6 +4,7 @@
 Run with the guest's system Python (python3-gi installed).
 """
 import configparser
+from contextlib import chdir
 import importlib.util
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ class DesktopStyleTests(unittest.TestCase):
         self.data = self.home / ".local/share"
         self.env = patch.dict(os.environ, {
             "XDG_CONFIG_HOME": str(self.config), "XDG_DATA_HOME": str(self.data),
+            "ZUSE_WORKSPACE_DIR": str(self.home / "workspace"),
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -57,6 +59,45 @@ class DesktopStyleTests(unittest.TestCase):
         first = (css.read_bytes(), bookmarks.read_bytes())
         self.configure()
         self.assertEqual(first, (css.read_bytes(), bookmarks.read_bytes()))
+
+    def test_similar_bookmark_uri_does_not_hide_the_workspace(self):
+        workspace = self.home / "workspace"
+        workspace.mkdir()
+        gtk = self.config / "gtk-3.0"
+        gtk.mkdir(parents=True)
+        previous = workspace.as_uri() + "-old Old workspace\n"
+        (gtk / "bookmarks").write_text(previous)
+        self.configure()
+        self.assertEqual((gtk / "bookmarks").read_text(), previous + workspace.as_uri() + " Workspace\n")
+
+    def test_exact_bookmark_keeps_its_custom_label_and_formatting(self):
+        workspace = self.home / "workspace"
+        workspace.mkdir()
+        gtk = self.config / "gtk-3.0"
+        gtk.mkdir(parents=True)
+        previous = workspace.as_uri() + " My project"
+        (gtk / "bookmarks").write_text(previous)
+        self.configure()
+        self.assertEqual((gtk / "bookmarks").read_text(), previous)
+
+    def test_relative_workspace_path_is_bookmarked_without_breaking_startup(self):
+        workspace = self.home / "project with spaces"
+        workspace.mkdir()
+        with chdir(self.home), patch.dict(os.environ, {"ZUSE_WORKSPACE_DIR": "project with spaces"}):
+            self.configure()
+        self.assertEqual((self.config / "gtk-3.0/bookmarks").read_text(), workspace.as_uri() + " Workspace\n")
+
+    def test_upgrades_only_the_original_generated_corner_bindings(self):
+        target = self.config / "openbox/rc.xml"
+        target.parent.mkdir(parents=True)
+        updated = (ROOT / "guest/desktop/openbox.xml").read_text()
+        previous = updated
+        for current, old in [("BRCorner", "BottomRight"), ("BLCorner", "BottomLeft"),
+                             ("TRCorner", "TopRight"), ("TLCorner", "TopLeft")]:
+            previous = previous.replace(f'name="{current}"', f'name="{old}"')
+        target.write_text(previous)
+        self.configure()
+        self.assertEqual(target.read_text(), updated)
 
     def test_keeps_custom_settings_window_bindings_and_file_manager_preferences(self):
         gtk = self.config / "gtk-3.0"

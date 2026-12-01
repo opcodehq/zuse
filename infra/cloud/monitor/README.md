@@ -52,7 +52,7 @@ The desktop uses a coordinated slate theme, Inter UI text, folder and file icons
 
 GTK, editor, file-manager and window-manager defaults are installed when the desktop starts. Existing explicit settings and window-manager configuration are preserved. The terminal uses the shared palette through X resources. The dock uses X11 shape clipping and event driven running indicators; the clock updates once a minute.
 
-New images include the UI font, icon theme and session bus. The monitor archive includes all theme assets. Run the guest system Python with `python3 checks/desktop-style.py` to verify repeatable setup and preference preservation.
+New images include the UI font, icon theme and session bus. The monitor archive includes all theme assets. Run the guest system Python with `python3 checks/desktop-style.py` to verify repeatable setup and preference preservation. `python3 checks/desktop-runtime.py` checks session-bus inheritance, window-event draining, and recovery-rate limits.
 
 ## Streaming implementation
 
