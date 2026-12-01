@@ -154,9 +154,9 @@ pub struct ZapperRepository {
 pub struct ZapperModel {
     pub harness: String,
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
-    #[ts(as = "Option<serde_json::Map<String, serde_json::Value>>", optional)]
-    pub model_options: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_options: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

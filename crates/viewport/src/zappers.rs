@@ -562,9 +562,9 @@ impl WorkspaceView {
                                 .map(|c| c.provider.clone())
                                 .unwrap_or_else(|| "claude-code".into()),
                             model: composer.and_then(|c| c.model),
-                            model_options: zuse_protocol::claude_connection_options(
+                            model_options: Some(zuse_protocol::claude_connection_options(
                                 &self.model_options,
-                            ),
+                            )),
                         },
                         worker_device_id: form.worker_device.clone(),
                         max_concurrent_workers: 4,
@@ -641,8 +641,7 @@ impl WorkspaceView {
                                 model: c["config"]["model"].as_str().map(str::to_owned),
                                 model_options: c["config"]["modelOptions"]
                                     .as_object()
-                                    .map(zuse_protocol::claude_connection_options)
-                                    .unwrap_or_default(),
+                                    .map(zuse_protocol::claude_connection_options),
                             })
                         })
                         .or_else(|| {
@@ -1368,8 +1367,7 @@ impl WorkspaceView {
                                         model: config["model"].as_str().map(str::to_owned),
                                         model_options: config["modelOptions"]
                                             .as_object()
-                                            .map(zuse_protocol::claude_connection_options)
-                                            .unwrap_or_default(),
+                                            .map(zuse_protocol::claude_connection_options),
                                     };
                                 }
                             }

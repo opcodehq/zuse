@@ -1640,7 +1640,7 @@ impl EngineRpc {
                         let model = zuse_protocol::zappers::ZapperModel {
                             harness,
                             model: config.model.clone(),
-                            model_options: config.model_options.clone(),
+                            model_options: Some(config.model_options.clone()),
                         };
                         if zapper.config.coordinator_model != model {
                             zapper.config.coordinator_model = model;

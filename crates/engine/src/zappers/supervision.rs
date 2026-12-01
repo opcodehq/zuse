@@ -80,7 +80,7 @@ fn config(model: &ZapperModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
         harness: serde_json::from_value(serde_json::json!(model.harness))?,
         model: model.model.clone(),
         reasoning: None,
-        model_options: model.model_options.clone(),
+        model_options: model.model_options.clone().unwrap_or_default(),
         plan: false,
         sandbox: sandbox.unwrap_or(SandboxLevel::Auto),
     })

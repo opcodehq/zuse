@@ -583,7 +583,7 @@ impl Shell {
         let chosen = crate::settings::default_model(cx).map(|preferred| ZapperModel {
             harness: String::from(preferred.provider.clone()),
             model: Some(preferred.model.clone()),
-            model_options: preferred.model_options.clone(),
+            model_options: Some(preferred.model_options.clone()),
         });
         chosen
             .or_else(|| {
@@ -591,9 +591,9 @@ impl Shell {
                 Some(ZapperModel {
                     harness: String::from(config.harness),
                     model: config.model,
-                    model_options: zuse_providers::claude::connection_options(
+                    model_options: Some(zuse_providers::claude::connection_options(
                         &config.model_options,
-                    ),
+                    )),
                 })
             })
             .unwrap_or_else(|| ZapperModel {
@@ -613,7 +613,9 @@ impl Shell {
             .map(|config| ZapperModel {
                 harness: String::from(config.harness),
                 model: config.model,
-                model_options: zuse_providers::claude::connection_options(&config.model_options),
+                model_options: Some(zuse_providers::claude::connection_options(
+                    &config.model_options,
+                )),
             })
             .unwrap_or_else(|| zapper.config.coordinator_model.clone())
     }
@@ -1569,8 +1571,8 @@ impl Shell {
         };
         let harness = zuse_protocol::HarnessId::try_from(model.harness.clone())
             .map(|h| {
-                crate::pickers::harness_display_name(crate::pickers::entry(h, &model.model_options))
-                    .to_owned()
+                let options = model.model_options.clone().unwrap_or_default();
+                crate::pickers::harness_display_name(crate::pickers::entry(h, &options)).to_owned()
             })
             .unwrap_or(model.harness);
         match model.model {
