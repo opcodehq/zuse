@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   portable:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +43,7 @@ jobs:
 
   apple-builds:
     # Keep the existing PR check fast; full SDK builds run after merge.
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
