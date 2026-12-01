@@ -192,13 +192,26 @@ impl RuntimeControl {
             .filter(|_| request.chat_id.is_none())
         {
             // Rates are applied during settlement. Compute never shares the model estimate.
-            let compute: Option<(i64, i64, i64)> = sqlx::query_as("SELECT p.period_start,p.period_end,COALESCE((SELECT SUM(l.amount_micros)::bigint FROM api_cloud_billing_usage u JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id WHERE u.period_id=p.period_id AND u.resource_kind='workspace' AND u.resource_id=$3 AND l.kind='machine-time' AND u.status IN ('confirmed','corrected')),0) FROM api_cloud_billing_periods p WHERE p.account_id=$1 AND p.period_start<=$2 AND p.period_end>$2 AND p.price_catalog_version=$4 ORDER BY p.period_start DESC LIMIT 1")
+            let compute: Option<(Value, i64)> = sqlx::query_as("SELECT to_jsonb(p),COALESCE((SELECT SUM(l.amount_micros)::bigint FROM api_cloud_billing_usage u JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id WHERE u.period_id=p.period_id AND u.resource_kind='workspace' AND u.resource_id=$3 AND l.kind='machine-time' AND u.status IN ('confirmed','corrected')),0) FROM api_cloud_billing_periods p WHERE p.account_id=$1 AND p.period_start<=$2 AND p.period_end>$2 AND p.price_catalog_version=$4 ORDER BY p.period_start DESC LIMIT 1")
                 .bind(&access.owner_id).bind(now.timestamp_millis()).bind(machine).bind(crate::billing::plans::CATALOG_VERSION).fetch_optional(&mut *tx).await?;
-            report.compute = compute.map(|(period_start, period_end, micros)| MachineMinutes {
-                minutes: zuse_protocol::cloud_billing::plans::credit_machine_minutes(micros),
-                period_start,
-                period_end,
-            });
+            if let Some((period, micros)) = compute {
+                // Billing settles whole days; until a day settles, its time is estimated.
+                let unsettled = crate::billing::unsettled::unsettled(
+                    &mut tx,
+                    &period,
+                    Some(machine),
+                    now.timestamp_millis(),
+                )
+                .await?
+                .unwrap_or_default();
+                report.compute = Some(MachineMinutes {
+                    minutes: zuse_protocol::cloud_billing::plans::credit_machine_minutes(micros),
+                    period_start: period["period_start"].as_i64().unwrap_or_default(),
+                    period_end: period["period_end"].as_i64().unwrap_or_default(),
+                    estimated_minutes: unsettled.minutes(),
+                    settled_through: unsettled.settled_through,
+                });
+            }
         }
         tx.commit().await?;
         Ok(report)
