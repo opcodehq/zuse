@@ -262,87 +262,96 @@ fn is_default_diamond(tag: &str, palette: &Palette) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const CORPUS: &[(&str, &str)] = &[
-        (
-            "flowchart",
-            include_str!("../../../../scripts/fixtures/markdown-preview/flowchart.mmd"),
-        ),
-        (
-            "sequence",
-            include_str!("../../../../scripts/fixtures/markdown-preview/sequence.mmd"),
-        ),
-        (
-            "class",
-            include_str!("../../../../scripts/fixtures/markdown-preview/class.mmd"),
-        ),
-        (
-            "state",
-            include_str!("../../../../scripts/fixtures/markdown-preview/state.mmd"),
-        ),
-        (
-            "er",
-            include_str!("../../../../scripts/fixtures/markdown-preview/er.mmd"),
-        ),
-        (
-            "gantt",
-            include_str!("../../../../scripts/fixtures/markdown-preview/gantt.mmd"),
-        ),
-    ];
-    #[test]
-    fn corpus_renders_through_gpui_in_both_themes() {
+    fn mono(mut theme: Theme) -> Theme {
+        theme.font_sans = "Geist Mono".into();
+        theme
+    }
+
+    /// Renders one corpus fixture in one theme variant and checks the raw GPUI
+    /// raster, the prepared-media raster, its bounds, and deterministic output.
+    fn assert_corpus_variant(name: &str, source: &str, mode: &str, theme: Theme) {
         let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(crate::icons::Assets));
-        let mut light_mono = Theme::light();
-        light_mono.font_sans = "Geist Mono".into();
-        let mut dark_mono = Theme::dark();
-        dark_mono.font_sans = "Geist Mono".into();
-        for (mode, theme) in [
-            ("light", Theme::light()),
-            ("dark", Theme::dark()),
-            ("light-mono", light_mono),
-            ("dark-mono", dark_mono),
-        ] {
-            let palette = Palette::from_theme(&theme);
-            for (name, source) in CORPUS {
-                let svg = render(source, &palette).unwrap_or_else(|e| panic!("{mode}/{name}: {e}"));
-                assert!(!svg.contains("<foreignObject"));
-                let raster = renderer.render_single_frame(svg.as_bytes(), 1.0).unwrap();
-                assert!(raster.size(0).width.0 > 0);
-                let prepared =
-                    crate::image_media::decode_image("image/svg+xml", svg.as_bytes().to_vec())
-                        .unwrap();
-                let prepared_raster = prepared
-                    .image
-                    .to_image_data(gpui::SvgRenderer::new(std::sync::Arc::new(
-                        crate::icons::Assets,
-                    )))
-                    .unwrap();
-                let size = prepared_raster.size(0);
-                assert!(size.width.0 > 0 && size.height.0 > 0);
-                assert!(size.width.0 <= 4096 && size.height.0 <= 4096);
-                assert!(size.width.0 as usize * size.height.0 as usize <= 1024 * 1024);
-                let ratio = size.width.0 as f32 / size.height.0 as f32;
-                assert!((ratio / (prepared.width / prepared.height) - 1.0).abs() < 0.02);
-                assert_eq!(svg, render(source, &palette).unwrap());
-                if let Ok(dir) = std::env::var("ZUSE_MERMAID_ARTIFACTS") {
-                    std::fs::create_dir_all(&dir).unwrap();
-                    std::fs::write(format!("{dir}/{name}-{mode}.svg"), svg).unwrap();
-                    let size = prepared_raster.size(0);
-                    let mut rgba = prepared_raster.as_bytes(0).unwrap().to_vec();
-                    for pixel in rgba.chunks_exact_mut(4) {
-                        pixel.swap(0, 2);
-                    }
-                    image::save_buffer(
-                        format!("{dir}/{name}-{mode}.png"),
-                        &rgba,
-                        size.width.0 as u32,
-                        size.height.0 as u32,
-                        image::ColorType::Rgba8,
-                    )
-                    .unwrap();
-                }
+        let palette = Palette::from_theme(&theme);
+        let svg = render(source, &palette).unwrap_or_else(|e| panic!("{mode}/{name}: {e}"));
+        assert!(!svg.contains("<foreignObject"));
+        let raster = renderer.render_single_frame(svg.as_bytes(), 1.0).unwrap();
+        assert!(raster.size(0).width.0 > 0);
+        let prepared =
+            crate::image_media::decode_image("image/svg+xml", svg.as_bytes().to_vec()).unwrap();
+        let prepared_raster = prepared
+            .image
+            .to_image_data(gpui::SvgRenderer::new(std::sync::Arc::new(
+                crate::icons::Assets,
+            )))
+            .unwrap();
+        let size = prepared_raster.size(0);
+        assert!(size.width.0 > 0 && size.height.0 > 0);
+        assert!(size.width.0 <= 4096 && size.height.0 <= 4096);
+        assert!(size.width.0 as usize * size.height.0 as usize <= 1024 * 1024);
+        let ratio = size.width.0 as f32 / size.height.0 as f32;
+        assert!((ratio / (prepared.width / prepared.height) - 1.0).abs() < 0.02);
+        assert_eq!(svg, render(source, &palette).unwrap());
+        if let Ok(dir) = std::env::var("ZUSE_MERMAID_ARTIFACTS") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(format!("{dir}/{name}-{mode}.svg"), svg).unwrap();
+            let size = prepared_raster.size(0);
+            let mut rgba = prepared_raster.as_bytes(0).unwrap().to_vec();
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
             }
+            image::save_buffer(
+                format!("{dir}/{name}-{mode}.png"),
+                &rgba,
+                size.width.0 as u32,
+                size.height.0 as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
         }
     }
+
+    /// One named test per fixture and theme variant, so a slow or failing
+    /// combination is reported on its own as
+    /// `corpus_renders_through_gpui::<fixture>::<variant>`.
+    macro_rules! corpus_renders_through_gpui {
+        ($($fixture:ident),+ $(,)?) => {
+            mod corpus_renders_through_gpui {
+                $(
+                    mod $fixture {
+                        use super::super::*;
+                        const NAME: &str = stringify!($fixture);
+                        const SOURCE: &str = include_str!(concat!(
+                            "../../../../scripts/fixtures/markdown-preview/",
+                            stringify!($fixture),
+                            ".mmd"
+                        ));
+                        #[test]
+                        fn light() {
+                            let theme = Theme::light();
+                            assert_corpus_variant(NAME, SOURCE, "light", theme);
+                        }
+                        #[test]
+                        fn dark() {
+                            let theme = Theme::dark();
+                            assert_corpus_variant(NAME, SOURCE, "dark", theme);
+                        }
+                        #[test]
+                        fn light_mono() {
+                            let theme = mono(Theme::light());
+                            assert_corpus_variant(NAME, SOURCE, "light-mono", theme);
+                        }
+                        #[test]
+                        fn dark_mono() {
+                            let theme = mono(Theme::dark());
+                            assert_corpus_variant(NAME, SOURCE, "dark-mono", theme);
+                        }
+                    }
+                )+
+            }
+        };
+    }
+    corpus_renders_through_gpui!(flowchart, sequence, class, state, er, gantt);
+
     #[test]
     fn malformed_and_oversized_diagrams_are_recoverable() {
         let palette = Palette::from_theme(&Theme::dark());
