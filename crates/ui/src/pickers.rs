@@ -4129,7 +4129,8 @@ impl Pickers {
                 &theme,
                 cx,
             )
-            .when(offline, |el| el.text_color(theme.warning.opacity(0.8)));
+            .when(offline, |el| el.text_color(theme.warning.opacity(0.8)))
+            .debug_selector(|| "picker-device".into());
         let show_device_chip =
             self.shows_device_chip(zuse_viewport::cloud_gate::remote_enabled(), cx);
         let project_chip = self.tray_chip(
