@@ -726,6 +726,7 @@ pub struct PullRequestDetailPage {
     /// The last merge or ready-for-review outcome, kept until the next one.
     update_notice: Option<String>,
     feedback_collapsed: bool,
+    feedback_expanded: std::collections::HashMap<(String, bool), bool>,
     diff: Option<Arc<ParsedDiff>>,
     review: CodeReview,
     diff_error: Option<String>,
@@ -837,6 +838,7 @@ impl PullRequestDetailPage {
             description_expanded: false,
             update_notice: None,
             feedback_collapsed: false,
+            feedback_expanded: Default::default(),
             diff: None,
             review: CodeReview::default(),
             diff_error: None,
