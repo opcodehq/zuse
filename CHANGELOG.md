@@ -14,22 +14,53 @@
 - Zapper characters keep their retro pixel art on desktop and web, and their pixel faces now show what the Zapper is doing: idle, working, threads working, needs you, a failed turn, done, paused or offline. Every expression changes whole pixels, idle faces hold still between blinks and glances, and reduced motion shows a still face for each state. The web app now draws the same characters as desktop instead of its older sprites.
 - The desktop transcript's agent activity is back to the live layout: the group header names and shimmers the step running now ("Running command…") instead of a static "Ran 1 command", and the "Working for…" / "Worked for…" line above replies is gone. Thoughts show a brain icon; commands read "Running" / "Ran".
 - Desktop read, edit and write rows show the file in a soft pill with its file-type icon and `+N −N`; patches across several files read "Edited N files". File types the tree icon set lacks (`.toml`, `.env`, …) use the full theme's icon instead of a blank page.
-- Sign-in and integration pages in the browser now show an animated Zapper mascot that smiles when it worked and looks worried when it didn't, following your pointer. Every callback page drops the dithered background for a plain one.
 - The web app's working line rotates through a refreshed set of anime loading phrases.
 - Steering a running Devin turn sends your message straight into it instead of cancelling and re-prompting, and an idle Devin chat stays warm for 30 minutes so the next message skips a full conversation reload.
 
 ### Fixed
 
-- Devin Fusion's lead and sidekick choices are readable in the model detail card: long option lists open as a list you can actually read instead of squeezing into one row of segments truncated to dots.
-- Racing command drains can no longer apply an input answer twice and then mark the successful answer as rejected.
-- New worktrees start from the freshly fetched remote default branch instead of the project folder's current branch. Failed fetches stop creation, and retries keep the worktree requirement across restarts so later messages cannot run in the original checkout.
-- A chat's Files tab stays open when you switch away and come back (for example between cloud chats). Before, the pane could fall back to its launcher with no Files entry, leaving no way back to the tree.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.
 - Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+
+## 0.27.14 - 2026-12-01
+
+### Added
+
+- The PR view shows which review feedback is resolved. Feedback counts unresolved and resolved threads, and each comment is marked Resolved, Unresolved or Outdated. Unresolved comments open with the full text and the diff lines they're on; resolved ones start folded into one row. Any card can be opened or closed.
+- Picking another computer in the composer carries what you typed into that computer's new chat, below anything already drafted there. Attachments and chips stay with their own computer, and the move is one undo step.
+- When a model says it's at capacity, the chat retries up to three times a minute apart and shows that it's waiting. Stop cancels the wait.
+- Cloud projects show their GitHub owner's avatar in the sidebar instead of a "HO" monogram.
+- Settings → Remote access lists your saved computers, shows which are offline, and lets you remove one. Remove waits while that computer still has unsent work, such as a draft, a pending send or unsaved files, and says what's holding it.
+
+### Changed
+
+- Cloud Desktop has a refreshed dark look with a dock and workspace bar, and scrolling and redraws stream with fewer stalls. New cloud images include it.
+- Cloud usage names chats by their title instead of their branch, with "Untitled chat" when there is none.
+- The chat cost popover counts today's cloud machine minutes as a labelled estimate until billing settles them, instead of showing 0.
+- Clicking a cloud chat in the sidebar reopens the tab you last had open in it.
+- When a computer goes offline, the open chat stays on screen from the local copy with an offline notice above the composer, instead of a full-page retry screen.
+- Desktop is offered only in cloud chats.
+- Connected computers always show in the new-chat computer picker, even without a checkout of the current project.
+- Long conversations handed to a fresh session send a bounded summary of the history; the agent can still read older messages when it needs them.
+- Connected plugin calls that fail in the cloud say why (bad input, sign-in, tool policy or the call itself) instead of a generic rejection.
+- Empty cloud projects no longer get a sidebar heading.
+- Sign-in and integration pages in the browser now show an animated Zapper mascot that smiles when it worked and looks worried when it didn't, following your pointer. Every callback page drops the dithered background for a plain one.
+
+### Fixed
+
+- The chat cost popover's bar shows every model's share; a chat that used two models no longer shows only one.
+- Connecting a computer no longer hides Zappers and the sidebar view and order controls, resets your view and filter, or shows projects without chats.
+- Dragging a chat in the sidebar and releasing it outside a drop target no longer leaves a blank slot.
+- The model picker keeps the account you chose for a chat after accounts load, and starring a model keeps the hovered account.
+- Tailscale shows as connected when Zuse is opened from Finder on macOS.
+- Devin Fusion's lead and sidekick choices are readable in the model detail card: long option lists open as a list you can actually read instead of squeezing into one row of segments truncated to dots.
+- Racing command drains can no longer apply an input answer twice and then mark the successful answer as rejected.
+- New worktrees start from the freshly fetched remote default branch instead of the project folder's current branch. Failed fetches stop creation, and retries keep the worktree requirement across restarts so later messages cannot run in the original checkout.
+- A chat's Files tab stays open when you switch away and come back (for example between cloud chats). Before, the pane could fall back to its launcher with no Files entry, leaving no way back to the tree.
 
 ## 0.27.13 - 2026-11-30
 
