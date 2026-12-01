@@ -434,8 +434,12 @@ impl EngineCore {
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
-        // Claude runs launch against the connection picked in Accounts — the
-        // CLI's own login, or a local proxy (see `agent_accounts::connection`).
+        let workspace_key = format!("{}/{}", profile.org_id(), profile.user_id());
+        if let Err(error) = agent_accounts.adopt_legacy_proxy_chats(&workspace, &workspace_key) {
+            tracing::warn!(%error, "Claude chats could not keep their proxy");
+        }
+        // Claude runs launch against the connection their chat names: the
+        // CLI's own login, or the CLIProxyAPI (see `agent_accounts::connection`).
         let connections: Arc<dyn zuse_providers::credentials::CredentialResolver> =
             Arc::new(agent_accounts::ClaudeConnections(agent_accounts.clone()));
         registry.set_factory(
@@ -465,9 +469,10 @@ impl EngineCore {
                     .model_options
                     .contains_key(zuse_providers::credentials::ACCOUNT_OPTION)
             {
+                let connection = stamp_accounts.claude_connection(request);
                 request.model_options.insert(
                     zuse_providers::claude::CONNECTION_OPTION.into(),
-                    stamp_accounts.claude_connection().into(),
+                    connection.into(),
                 );
             }
         }));

@@ -545,6 +545,7 @@ fn apply_preferences(state: &Entity<AppState>, prefs: &Value, cx: &mut App) -> R
                 provider: harness,
                 model: model.id.clone(),
                 label: model.label.clone(),
+                model_options: Default::default(),
             });
         }
     }

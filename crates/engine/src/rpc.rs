@@ -1471,11 +1471,18 @@ impl EngineRpc {
                 chat_id,
                 space_id,
                 device_id,
-                config,
+                mut config,
                 branch,
                 cwd,
                 parent_chat_id,
             } => {
+                if let Some(config) = config.as_mut() {
+                    crate::agent_accounts::claude_chat_config(
+                        &mut config.harness,
+                        &mut config.model_options,
+                        None,
+                    );
+                }
                 // A voice orchestrator is hidden, so the chats it creates are
                 // the user's top-level sessions rather than its side chats.
                 let parent_chat_id = parent_chat_id
@@ -1583,6 +1590,11 @@ impl EngineRpc {
                 mut config,
                 expected_config,
             } => {
+                crate::agent_accounts::claude_chat_config(
+                    &mut config.harness,
+                    &mut config.model_options,
+                    self.workspace.chat_config(&chat_id).as_ref(),
+                );
                 if self
                     .zappers
                     .as_ref()
@@ -1625,13 +1637,15 @@ impl EngineRpc {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned();
-                        if zapper.config.coordinator_model.harness != harness
-                            || zapper.config.coordinator_model.model != config.model
-                        {
-                            zapper.config.coordinator_model = zuse_protocol::zappers::ZapperModel {
-                                harness,
-                                model: config.model.clone(),
-                            };
+                        let model = zuse_protocol::zappers::ZapperModel {
+                            harness,
+                            model: config.model.clone(),
+                            model_options: zuse_providers::claude::connection_options(
+                                &config.model_options,
+                            ),
+                        };
+                        if zapper.config.coordinator_model != model {
+                            zapper.config.coordinator_model = model;
                             zappers
                                 .command(zuse_protocol::zappers::ZapperCommand {
                                     command_id: uuid::Uuid::new_v4().to_string(),
@@ -2550,7 +2564,11 @@ fn feature_rpc_refused(method: &str, reply: &RpcReply) -> bool {
 
 #[async_trait]
 impl RpcService for EngineRpc {
-    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    async fn handle(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         // Legacy, remove after one release: clients and peer engines from
         // before the rename call Zapper methods by their old names and fields.
         // Serve them as current calls, answering in the shape they read.
@@ -2562,6 +2580,14 @@ impl RpcService for EngineRpc {
                 ),
                 reply => Ok(reply),
             };
+        }
+        if !matches!(
+            method,
+            methods::LIST_MODELS | methods::SET_HARNESS_ENABLED | methods::SET_TITLE_SETTINGS
+        ) && let Some(harness) = params.get_mut("harness")
+            && *harness == serde_json::json!(HarnessId::ClaudeProxy)
+        {
+            *harness = serde_json::json!(HarnessId::ClaudeCode);
         }
         if let Some(analytics) = &self.analytics {
             let id = self
@@ -4286,6 +4312,17 @@ impl EngineRpc {
             }
             methods::SET_HARNESS_ENABLED => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
+                if p.harness == HarnessId::ClaudeProxy {
+                    let enabled = crate::agent_accounts::SetClaudeConnection {
+                        enabled: Some(p.enabled),
+                        ..Default::default()
+                    };
+                    self.agent_accounts
+                        .set_claude_connection(enabled)
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    return RpcReply::value(&self.descriptors_with_logins().await);
+                }
                 update_harness_enabled(&self.registry, p.harness, p.enabled).await?;
                 if let Some(coordinator) = &self.harness_updates {
                     coordinator.refresh_enabled();
@@ -4296,6 +4333,10 @@ impl EngineRpc {
             }
             methods::LIST_MODELS => {
                 let p: ListModelsParams = parse_params(params)?;
+                if p.harness == HarnessId::ClaudeProxy {
+                    let models = self.agent_accounts.claude_proxy_models().await;
+                    return RpcReply::value(&models.map_err(|e| RpcError::Failed(e.to_string()))?);
+                }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self
                     .registry
@@ -4392,7 +4433,7 @@ impl EngineRpc {
                 }
                 let p: Params = parse_params(params)?;
                 let view = if p.forget {
-                    self.agent_accounts.forget_claude_proxy()
+                    self.agent_accounts.forget_claude_proxy().await
                 } else {
                     self.agent_accounts.set_claude_connection(p.set).await
                 }
@@ -4476,7 +4517,21 @@ impl EngineRpc {
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
-                let p: QueueCommandParams = parse_params(params)?;
+                let mut p: QueueCommandParams = parse_params(params)?;
+                if let SessionCommandPayload::Run { request, .. } = &mut p.command {
+                    let chat = self.workspace.chat_config(&p.chat_id);
+                    let mut harness = request.harness.or(chat.as_ref().map(|c| c.harness));
+                    if let Some(harness) = harness.as_mut() {
+                        crate::agent_accounts::claude_chat_config(
+                            harness,
+                            &mut request.model_options,
+                            chat.as_ref(),
+                        );
+                    }
+                    if request.harness.is_some() {
+                        request.harness = harness;
+                    }
+                }
                 if let SessionCommandPayload::RespondInput { answers, .. } = &p.command {
                     if answers
                         .iter()
@@ -8142,6 +8197,16 @@ impl EngineRpc {
             if descriptor.installed {
                 descriptor.signed_in = status.get(&descriptor.id).copied();
             }
+        }
+        if let Some(claude) = descriptors
+            .iter()
+            .position(|d| d.id == HarnessId::ClaudeCode)
+            && let Some(proxy) = self
+                .agent_accounts
+                .claude_proxy_descriptor(&descriptors[claude])
+                .await
+        {
+            descriptors.insert(claude + 1, proxy);
         }
         descriptors
     }

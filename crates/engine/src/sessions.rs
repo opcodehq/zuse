@@ -1515,8 +1515,7 @@ impl SessionsEngine {
             titles.maybe_generate(
                 chat_id,
                 harness_id,
-                &request.prompt,
-                &request.cwd,
+                &request,
                 crate::titles::TitleTrigger::TurnStarted,
             );
         }
@@ -3919,7 +3918,7 @@ async fn drive_run(
     let mut usage_blocked = false;
     let mut usage_resets_at: Option<i64> = None;
     let mut usage_reset_unknown = false;
-    let user_prompt = request.prompt.clone();
+    let title_request = request.clone();
     let mut source_message_id = resume_state.user_message_id.clone();
     let mut consumed_request: Option<RunRequest> = None;
     let run_cwd = request.cwd.clone();
@@ -5495,8 +5494,7 @@ async fn drive_run(
                 titles.maybe_generate(
                     &chat_id,
                     harness_id,
-                    &user_prompt,
-                    &run_cwd,
+                    &title_request,
                     crate::titles::TitleTrigger::TurnCompleted,
                 );
             }

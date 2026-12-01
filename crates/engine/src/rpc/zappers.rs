@@ -8,7 +8,8 @@ impl EngineRpc {
     ) -> Result<RpcReply, RpcError> {
         let actor = params["_zapperActor"].as_str().map(str::to_owned);
         let worker = params["_zapperWorkerChatId"].as_str().map(str::to_owned);
-        let command = zuse_protocol::zappers::parse_command(params).map_err(RpcError::BadParams)?;
+        let mut command =
+            zuse_protocol::zappers::parse_command(params).map_err(RpcError::BadParams)?;
         let zappers = self
             .zappers
             .as_ref()
@@ -35,12 +36,14 @@ impl EngineRpc {
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
             return RpcReply::value(&result);
         }
+        let coordinator = zappers
+            .get(&command.zapper_id)
+            .ok()
+            .and_then(|zapper| self.workspace.chat_config(&zapper.coordinator_chat_id));
         if let ZapperAction::Create { config } | ZapperAction::Configure { config } =
-            &command.action
+            &mut command.action
         {
-            let _: HarnessId =
-                serde_json::from_value(serde_json::json!(config.coordinator_model.harness))
-                    .map_err(|e| RpcError::BadParams(e.to_string()))?;
+            claude_model(&mut config.coordinator_model, coordinator.as_ref())?;
             for repository in &config.repositories {
                 let space = self
                     .workspace
@@ -73,7 +76,7 @@ impl EngineRpc {
             model,
             base,
             ..
-        } = &command.action
+        } = &mut command.action
         {
             if self
                 .workspace
@@ -93,8 +96,7 @@ impl EngineRpc {
                         .into(),
                 ));
             }
-            let _: HarnessId = serde_json::from_value(serde_json::json!(model.harness))
-                .map_err(|e| RpcError::BadParams(e.to_string()))?;
+            claude_model(model, None)?;
         }
         let old = zappers.get(&command.zapper_id).ok();
         if matches!(
@@ -137,7 +139,10 @@ impl EngineRpc {
                             |c| c.model.clone(),
                         ),
                         reasoning: None,
-                        model_options: Default::default(),
+                        model_options: previous.as_ref().map_or_else(
+                            || zapper.config.coordinator_model.model_options.clone(),
+                            |c| c.model_options.clone(),
+                        ),
                         sandbox: zuse_protocol::SandboxLevel::Auto,
                         plan: false,
                     }),
@@ -155,7 +160,7 @@ impl EngineRpc {
                     harness,
                     model: None,
                     reasoning: None,
-                    model_options: Default::default(),
+                    model_options: zapper.config.coordinator_model.model_options.clone(),
                     sandbox: zuse_protocol::SandboxLevel::Auto,
                     plan: false,
                 });
@@ -168,6 +173,7 @@ impl EngineRpc {
                 {
                     config.harness = harness;
                     config.model = zapper.config.coordinator_model.model.clone();
+                    config.model_options = zapper.config.coordinator_model.model_options.clone();
                 }
             }
             config.sandbox = zuse_protocol::SandboxLevel::Auto;
@@ -178,6 +184,22 @@ impl EngineRpc {
         }
         RpcReply::value(&result)
     }
+}
+
+fn claude_model(
+    model: &mut zuse_protocol::zappers::ZapperModel,
+    chat: Option<&zuse_protocol::ChatConfig>,
+) -> Result<(), RpcError> {
+    let bad = |e: serde_json::Error| RpcError::BadParams(e.to_string());
+    let mut harness: HarnessId =
+        serde_json::from_value(serde_json::json!(model.harness)).map_err(bad)?;
+    crate::agent_accounts::claude_chat_config(&mut harness, &mut model.model_options, chat);
+    model.harness = serde_json::to_value(harness)
+        .map_err(bad)?
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -410,6 +432,7 @@ mod tests {
             coordinator_model: ZapperModel {
                 harness: "mock".into(),
                 model: None,
+                model_options: Default::default(),
             },
             worker_device_id: core.device_id.clone(),
             max_concurrent_workers: 1,
@@ -468,6 +491,77 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn a_zapper_on_the_proxy_keeps_its_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        let proxy = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "proxy" });
+        let config = serde_json::json!({"name":"Release","purpose":"Coordinate",
+            "homeDeviceId":core.device_id,"repositories":[],"workerDeviceId":core.device_id,
+            "maxConcurrentWorkers":1,"maxFollowups":1,
+            "coordinatorModel":{"harness":"claude-code","model":"claude-haiku-4-5","modelOptions":proxy}});
+        let created = value(&service,"ZapperCommand",serde_json::json!({"commandId":"create","zapperId":"release","expectedRevision":null,"action":{"type":"create","config":config}})).await;
+        let coordinator = created["coordinatorChatId"].as_str().unwrap().to_owned();
+        let stored = core.workspace.chat_config(&coordinator).unwrap();
+        assert_eq!(stored.harness, HarnessId::ClaudeCode);
+        assert_eq!(
+            serde_json::Value::Object(stored.model_options.clone()),
+            proxy
+        );
+        let account = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "direct" });
+        for options in [account, proxy.clone()] {
+            let mut config = stored.clone();
+            config.model_options = options.as_object().unwrap().clone();
+            value(
+                &service,
+                "Mutate",
+                serde_json::json!({"op":"setChatConfig","chatId":coordinator,"config":config}),
+            )
+            .await;
+            let model = core
+                .zappers
+                .get("release")
+                .unwrap()
+                .config
+                .coordinator_model;
+            assert_eq!(serde_json::Value::Object(model.model_options), options);
+        }
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"fresh","zapperId":"release","action":{"type":"freshConversation"}})).await;
+        let fresh = core.zappers.get("release").unwrap().coordinator_chat_id;
+        assert_ne!(fresh, coordinator);
+        let config = core.workspace.chat_config(&fresh).unwrap();
+        assert_eq!(config.model_options, stored.model_options);
+
+        let picked = |harness: &str, model: &str| {
+            serde_json::json!({"name":"Web","purpose":"Coordinate","homeDeviceId":core.device_id,
+                "repositories":[],"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,
+                "maxFollowups":1,"coordinatorModel":{"harness":harness,"model":model}})
+        };
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"web","zapperId":"web","expectedRevision":null,"action":{"type":"create","config":picked("cliproxyapi","claude-haiku-4-5")}})).await;
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"web-model","zapperId":"web","expectedRevision":null,"action":{"type":"configure","config":picked("claude-code","claude-opus-5-5")}})).await;
+        let zapper = core.zappers.get("web").unwrap();
+        assert_eq!(zapper.config.coordinator_model.harness, "claude-code");
+        assert_eq!(
+            serde_json::Value::Object(zapper.config.coordinator_model.model_options),
+            proxy
+        );
+        let config = core
+            .workspace
+            .chat_config(&zapper.coordinator_chat_id)
+            .unwrap();
+        assert_eq!(config.harness, HarnessId::ClaudeCode);
+        assert_eq!(config.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(serde_json::Value::Object(config.model_options), proxy);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn zapper_api_receipts_files_and_auth_share_engine_authority() {
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::local(dir.path()).unwrap();
@@ -505,6 +599,7 @@ mod tests {
             coordinator_model: ZapperModel {
                 harness: "mock".into(),
                 model: None,
+                model_options: Default::default(),
             },
             worker_device_id: core.device_id.clone(),
             max_concurrent_workers: 4,

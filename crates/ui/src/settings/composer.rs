@@ -169,6 +169,20 @@ impl ComposerDefaults {
             .insert(harness, RememberedModel { id, label });
     }
 
+    pub fn adopt_claude_proxy(&mut self) {
+        fn carry<T: Clone>(memory: &mut HashMap<HarnessId, T>) {
+            if let Some(claude) = memory.get(&HarnessId::ClaudeCode).cloned() {
+                memory.entry(HarnessId::ClaudeProxy).or_insert(claude);
+            }
+        }
+        if matches!(self.harness, None | Some(HarnessId::ClaudeCode)) {
+            self.harness = Some(HarnessId::ClaudeProxy);
+        }
+        carry(&mut self.model_by_harness);
+        carry(&mut self.reasoning_by_model);
+        carry(&mut self.model_options_by_model);
+    }
+
     /// The remembered option picks for one model, if any.
     pub fn model_options_for(&self, harness: HarnessId, model: &str) -> Option<&ModelOptions> {
         self.model_options_by_model.get(&harness)?.get(model)

@@ -562,6 +562,7 @@ impl WorkspaceView {
                                 .map(|c| c.provider.clone())
                                 .unwrap_or_else(|| "claude-code".into()),
                             model: composer.and_then(|c| c.model),
+                            model_options: Default::default(),
                         },
                         worker_device_id: form.worker_device.clone(),
                         max_concurrent_workers: 4,
@@ -636,6 +637,10 @@ impl WorkspaceView {
                             Some(ZapperModel {
                                 harness: c["config"]["harness"].as_str()?.to_owned(),
                                 model: c["config"]["model"].as_str().map(str::to_owned),
+                                model_options: c["config"]["modelOptions"]
+                                    .as_object()
+                                    .map(zuse_protocol::claude_connection_options)
+                                    .unwrap_or_default(),
                             })
                         })
                         .or_else(|| {
@@ -646,6 +651,7 @@ impl WorkspaceView {
                         .unwrap_or(ZapperModel {
                             harness: "claude-code".into(),
                             model: None,
+                            model_options: Default::default(),
                         }),
                     base: {
                         let base = get("Base branch");
@@ -1358,6 +1364,10 @@ impl WorkspaceView {
                                     *model = ZapperModel {
                                         harness: harness.into(),
                                         model: config["model"].as_str().map(str::to_owned),
+                                        model_options: config["modelOptions"]
+                                            .as_object()
+                                            .map(zuse_protocol::claude_connection_options)
+                                            .unwrap_or_default(),
                                     };
                                 }
                             }

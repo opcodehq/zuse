@@ -1,7 +1,6 @@
 //! Ephemeral credentials supplied by the host, outside serialized run requests and history.
 
-/// Saved device account selected for this chat; never contains credentials.
-pub const ACCOUNT_OPTION: &str = "zuseAgentAccount";
+pub use zuse_protocol::AGENT_ACCOUNT_OPTION as ACCOUNT_OPTION;
 
 pub mod redaction;
 use crate::{HarnessError, process::Command};

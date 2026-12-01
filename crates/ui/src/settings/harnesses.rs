@@ -111,7 +111,7 @@ fn install_params(harness: HarnessId, target: &Option<String>) -> serde_json::Va
 /// The CLI named in the not-installed hint.
 pub fn cli_name(harness: HarnessId) -> &'static str {
     match harness {
-        HarnessId::ClaudeCode => "claude",
+        HarnessId::ClaudeCode | HarnessId::ClaudeProxy => "claude",
         HarnessId::Codex => "codex",
         HarnessId::Cursor => "cursor-agent",
         HarnessId::Devin => "devin",
@@ -1071,6 +1071,237 @@ impl Render for HarnessesPage {
 
 #[cfg(test)]
 mod tests {
+    #[derive(Default)]
+    struct ProxyHost {
+        down: std::sync::atomic::AtomicBool,
+        saved: std::sync::Mutex<Option<String>>,
+        calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for ProxyHost {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use zuse_rpc::methods;
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), params.clone()));
+            let mut saved = self.saved.lock().unwrap();
+            if method == methods::SET_CLAUDE_CONNECTION {
+                if params["forget"] == true {
+                    *saved = None;
+                } else if let Some(address) = params["baseUrl"].as_str() {
+                    *saved = Some(address.to_owned());
+                }
+            }
+            let entry = |id: &str, name: &str| {
+                serde_json::json!({"id":id,"name":name,"supportsSteering":true,
+                    "steeringMode":"step-boundary","reasoningLevels":[],"installed":true,"enabled":true})
+            };
+            let mut list = vec![entry("claude-code", "Claude Code")];
+            list.extend(saved.as_ref().map(|_| {
+                let mut proxy = entry("cliproxyapi", "CLIProxyAPI");
+                proxy["signedIn"] = (!self.down.load(std::sync::atomic::Ordering::SeqCst)).into();
+                proxy
+            }));
+            let reply = match method {
+                methods::LIST_HARNESSES | methods::SET_HARNESS_ENABLED => serde_json::json!(list),
+                methods::GET_CLAUDE_CONNECTION | methods::SET_CLAUDE_CONNECTION => {
+                    serde_json::json!({"mode":"account","baseUrl":*saved,"hasKey":true,
+                        "saved":saved.is_some(),"enabled":true,"health":"connected"})
+                }
+                _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+            };
+            Ok(zuse_rpc::RpcReply::Value(reply))
+        }
+    }
+
+    #[gpui::test]
+    fn cliproxyapi_has_its_own_place_in_providers(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use zuse_protocol::HarnessId;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::settings::init(Default::default(), dir.path(), cx);
+            gpui_base::init(cx);
+            cx.set_global(crate::theme::Theme::default());
+        });
+        let host = std::sync::Arc::new(ProxyHost::default());
+        *host.saved.lock().unwrap() = Some("http://127.0.0.1:8317".into());
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| crate::state::AppState::new());
+            state.update(cx, |state, _| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(host.clone()),
+                ))
+            });
+            super::HarnessesPage::new(state, cx)
+        });
+        let settle = |cx: &mut gpui::TestAppContext,
+                      done: &dyn Fn(&super::HarnessesPage) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                runtime.block_on(tokio::task::yield_now());
+                cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
+                    .unwrap();
+                if window.read_with(cx, |page, _| done(page)).unwrap() {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "settings did not settle"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds(selector)
+                .is_some()
+        };
+        let click = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            let bounds = visual
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is not on the page"));
+            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        };
+        let called = |method: &str| {
+            host.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, _)| m == method)
+                .map(|(_, params)| params.clone())
+                .collect::<Vec<_>>()
+        };
+
+        settle(cx, &|page| page.expanded_harness.is_some());
+        click(cx, "provider-item-ClaudeProxy");
+        settle(
+            cx,
+            &|page| matches!(&page.browser.connection, super::Loadable::Ready(c) if c.saved),
+        );
+        for action in [
+            "proxy-check",
+            "proxy-edit",
+            "proxy-forget",
+            "provider-detail-toggle",
+        ] {
+            assert!(shown(cx, action), "{action}");
+        }
+        click(cx, "provider-detail-toggle");
+        settle(cx, &|_| {
+            !called(zuse_rpc::methods::SET_HARNESS_ENABLED).is_empty()
+        });
+        assert_eq!(
+            called(zuse_rpc::methods::SET_HARNESS_ENABLED)[0],
+            serde_json::json!({"harness":"cliproxyapi","enabled":false})
+        );
+        click(cx, "provider-item-ClaudeCode");
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeCode)
+        });
+        assert!(!shown(cx, "proxy-add"));
+        assert!(!shown(cx, "proxy-forget"));
+
+        click(cx, "provider-item-ClaudeProxy");
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeProxy)
+        });
+        let key = |cx: &mut gpui::TestAppContext| {
+            window
+                .read_with(cx, |page, cx| {
+                    page.browser.proxy_url_input.read(cx).text().to_owned()
+                        + page.browser.proxy_key_input.read(cx).text()
+                })
+                .unwrap()
+        };
+        let add = |cx: &mut gpui::TestAppContext| {
+            click(cx, "proxy-add");
+            settle(cx, &|page| page.browser.proxy_editing);
+            window
+                .update(cx, |page, _, cx| {
+                    page.browser
+                        .proxy_url_input
+                        .update(cx, |input, cx| input.set_text("http://127.0.0.1:8317", cx));
+                    page.browser
+                        .proxy_key_input
+                        .update(cx, |input, cx| input.set_text("client-key", cx));
+                })
+                .unwrap();
+            settle(cx, &|_| true);
+            click(cx, "proxy-save");
+            settle(cx, &|page| {
+                page.expanded_harness == Some(HarnessId::ClaudeProxy)
+            });
+        };
+        click(cx, "proxy-forget");
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeCode)
+        });
+        assert!(!shown(cx, "provider-item-ClaudeProxy"));
+        assert!(shown(cx, "proxy-add"));
+
+        add(cx);
+        let saves = called(zuse_rpc::methods::SET_CLAUDE_CONNECTION);
+        assert_eq!(
+            saves.last().unwrap(),
+            &serde_json::json!({"baseUrl":"http://127.0.0.1:8317","apiKey":"client-key"})
+        );
+        assert_eq!(key(cx), "", "a saved key is never shown again");
+
+        host.down.store(true, std::sync::atomic::Ordering::SeqCst);
+        click(cx, "proxy-check");
+        settle(cx, &|page| {
+            matches!(&page.harnesses, super::Loadable::Ready(list)
+                if list.iter().any(|d| d.signed_in == Some(false)))
+        });
+        assert!(shown(cx, "provider-detail-toggle"));
+
+        click(cx, "proxy-forget");
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeCode)
+        });
+        click(cx, "proxy-add");
+        settle(cx, &|page| page.browser.proxy_editing);
+        assert_eq!(key(cx), "", "Forget then Add starts blank");
+
+        window
+            .update(cx, |page, _, cx| {
+                page.browser.proxy_url_input.update(cx, |input, cx| {
+                    input.set_text("http://127.0.0.1:8317 pasted-key", cx)
+                });
+            })
+            .unwrap();
+        settle(cx, &|_| true);
+        click(cx, "proxy-save");
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeProxy)
+        });
+        assert_eq!(
+            key(cx),
+            "",
+            "a key pasted with the address is never shown again"
+        );
+        click(cx, "proxy-forget");
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeCode)
+        });
+        click(cx, "proxy-add");
+        settle(cx, &|page| page.browser.proxy_editing);
+        assert_eq!(key(cx), "");
+    }
+
     #[gpui::test]
     fn expanded_agent_preferences_render_inside_the_agent_row(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
@@ -1094,6 +1325,7 @@ mod tests {
             can_install: false,
             enabled: Some(true),
             signed_in: None,
+            claude_default: false,
         };
         window
             .update(cx, |page, _, cx| {

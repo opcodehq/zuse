@@ -45,6 +45,8 @@ pub struct HarnessDescriptor {
     /// agent runs without one, or an older engine — never hides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_in: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude_default: bool,
 }
 
 impl HarnessDescriptor {
@@ -89,6 +91,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         can_install: false,
         enabled: None,
         signed_in: None,
+        claude_default: false,
     }
 }
 
@@ -712,6 +715,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::ClaudeHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::ClaudeHarness::new()) as Arc<dyn Harness>)),
@@ -741,6 +745,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::CodexHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::CodexHarness::new()) as Arc<dyn Harness>)),
@@ -759,6 +764,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::CursorHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::CursorHarness::new()) as Arc<dyn Harness>)),
@@ -778,6 +784,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::AcpHarness::devin().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::AcpHarness::devin()) as Arc<dyn Harness>)),
@@ -801,6 +808,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::AcpHarness::grok().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::AcpHarness::grok()) as Arc<dyn Harness>)),
@@ -820,6 +828,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::AcpHarness::hermes().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::AcpHarness::hermes()) as Arc<dyn Harness>)),
@@ -836,6 +845,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::PiHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::PiHarness::new()) as Arc<dyn Harness>)),
@@ -861,6 +871,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::AcpHarness::omp().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::AcpHarness::omp()) as Arc<dyn Harness>)),
@@ -878,6 +889,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::MuseHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::MuseHarness::new()) as Arc<dyn Harness>)),
@@ -904,6 +916,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::OpencodeHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::OpencodeHarness::new()) as Arc<dyn Harness>)),
@@ -923,6 +936,7 @@ pub fn default_registry() -> HarnessRegistry {
             can_install: false,
             enabled: None,
             signed_in: None,
+            claude_default: false,
         },
         Box::new(|| zuse_providers::AcpHarness::antigravity().installed()),
         Box::new(|| Ok(Arc::new(zuse_providers::AcpHarness::antigravity()) as Arc<dyn Harness>)),
@@ -943,6 +957,7 @@ pub fn default_registry() -> HarnessRegistry {
                 can_install: false,
                 enabled: None,
                 signed_in: None,
+                claude_default: false,
             },
             Box::new(move || build().installed()),
             Box::new(move || Ok(Arc::new(build()) as Arc<dyn Harness>)),
@@ -967,6 +982,7 @@ mod tests {
             can_install: false,
             enabled: Some(true),
             signed_in: None,
+            claude_default: false,
         };
         assert!(descriptor.steers_mid_turn());
 
@@ -995,6 +1011,7 @@ mod tests {
                 can_install: false,
                 enabled: None,
                 signed_in: None,
+                claude_default: false,
             },
             Box::new(|| false),
             Box::new(move || {
@@ -1062,6 +1079,7 @@ mod tests {
                 can_install: false,
                 enabled: None,
                 signed_in: None,
+                claude_default: false,
             },
             Box::new(move || installed),
             Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),
@@ -1146,6 +1164,7 @@ mod tests {
                 can_install: false,
                 enabled: None,
                 signed_in: None,
+                claude_default: false,
             },
             Box::new(move || probe.load(Ordering::SeqCst)),
             Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),

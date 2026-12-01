@@ -218,6 +218,7 @@ fn main() -> anyhow::Result<()> {
                 provider: zuse_protocol::HarnessId::Codex,
                 model: "gpt-5.4".into(),
                 label: "GPT-5.4".into(),
+                model_options: Default::default(),
             });
             settings::init(prefs.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);

@@ -1,90 +1,114 @@
-//! How Claude Code reaches Anthropic: the CLI's own login, or a local proxy.
+//! Claude Code through a CLIProxyAPI, beside the CLI's own login.
 //!
-//! Some people run a proxy that serves the Anthropic Messages API on
-//! loopback and pools several Claude subscriptions behind it (CLIProxyAPI
-//! is the common one: `http://127.0.0.1:8317`, access keys from its
-//! `api-keys` config). Zuse does not pool anything itself: it remembers one
-//! proxy endpoint and, while the connection is set to it, launches Claude
-//! with `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`.
+//! Some people run a proxy that serves the Anthropic Messages API and pools
+//! several Claude subscriptions behind it (CLIProxyAPI is the common one:
+//! `http://127.0.0.1:8317`, access keys from its `api-keys` config). Zuse does
+//! not pool anything itself: it uses the proxy saved in Settings, else one it
+//! finds running here (its config file's port and keys, else the default
+//! port). The proxy is its own picker entry ([`HarnessId::ClaudeProxy`]); a
+//! chat on it runs Claude Code with `ANTHROPIC_BASE_URL` and
+//! `ANTHROPIC_AUTH_TOKEN`.
 //!
-//! - **Choose**: `SetClaudeConnection {mode: "proxy"}` without an address
-//!   looks for a running CLIProxyAPI (its config file's port and keys, else
-//!   the default port); with one, it checks `GET /v1/models` before saving.
-//!   Switching back to the account keeps the proxy saved for next time.
-//! - **Launch**: the engine stamps every Claude run with the connection
-//!   ([`zuse_providers::claude::CONNECTION_OPTION`]); a run stamped
-//!   differently from its live process gets a new one. With `fallback` on,
-//!   a proxy that doesn't accept a connection at launch is skipped and the
-//!   run uses the account instead.
+//! - **Launch**: a Claude request names its connection in
+//!   [`zuse_providers::claude::CONNECTION_OPTION`] (`proxy`, else the
+//!   account). The engine stamps it with the proxy's identity, so a run
+//!   stamped differently from its live process gets a new one. A proxy run
+//!   whose proxy is missing or down fails; it never runs on the account.
 //! - **Store**: `{data_dir}/agent-accounts/claude-connection.json`,
-//!   owner-only. The key never leaves the engine.
+//!   owner-only. The key never leaves the engine. `mode: proxy` there is the
+//!   device-wide switch from before the proxy had its own entry: the chats
+//!   from then name the proxy, once.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use zuse_protocol::{ClaudeConnection, ClaudeConnectionMode, ProxyHealth, RunRequest};
+use zuse_protocol::{
+    ChatConfig, ClaudeConnection, ClaudeConnectionMode, HarnessId, Model, ProxyHealth, RunRequest,
+};
+use zuse_providers::claude::{
+    CONNECTION_OPTION, DIRECT_CONNECTION as DIRECT, PROXY_CONNECTION as PROXY, connection_options,
+};
+use zuse_providers::credentials::ACCOUNT_OPTION;
 
 use super::{AgentAccounts, lock, write_file_atomic};
 use crate::EngineError;
+use crate::registry::HarnessDescriptor;
 use crate::repos::home_dir;
 
 /// CLIProxyAPI's default listen address.
 const DEFAULT_PROXY_URL: &str = "http://127.0.0.1:8317";
-/// Stamped on runs that use the CLI's own login.
-const DIRECT: &str = "direct";
 /// What a key-less proxy receives, so the CLI never forwards its own OAuth
 /// token to a third-party endpoint.
 const NO_KEY: &str = "zuse-no-key";
 /// How long a launch waits to learn whether the proxy is up.
 const LAUNCH_PROBE: Duration = Duration::from_millis(400);
+const LIST_PROBE: Duration = Duration::from_secs(5);
+const NO_PROXY: &str =
+    "No CLIProxyAPI is set up on this computer. Add it in Settings, or pick Claude Code.";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ConnectionStore {
     #[serde(default)]
     mode: ClaudeConnectionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proxy: Option<Endpoint>,
-    #[serde(default = "yes")]
-    fallback: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-impl Default for ConnectionStore {
-    fn default() -> Self {
-        Self {
-            mode: ClaudeConnectionMode::Account,
-            proxy: None,
-            fallback: true,
-        }
-    }
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    migrated: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    found: Option<Endpoint>,
 }
 
 impl ConnectionStore {
     pub(super) fn load(file: &std::path::Path) -> Self {
-        let mut store: Self = std::fs::read_to_string(file)
+        std::fs::read_to_string(file)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        if store.proxy.is_none() {
-            store.mode = ClaudeConnectionMode::Account;
-        }
-        store
+            .unwrap_or_default()
     }
 
-    /// The proxy in force, if the connection is set to it.
-    fn active_proxy(&self) -> Option<&Endpoint> {
-        (self.mode == ClaudeConnectionMode::Proxy)
-            .then_some(self.proxy.as_ref())
-            .flatten()
+    fn endpoint(&self) -> Option<&Endpoint> {
+        self.proxy.as_ref().or(self.found.as_ref())
     }
+}
+
+fn proxied(request: &RunRequest) -> bool {
+    request
+        .model_options
+        .get(zuse_providers::claude::CONNECTION_OPTION)
+        .and_then(Value::as_str)
+        .is_some_and(|connection| connection.starts_with(PROXY))
+}
+
+pub fn claude_chat_config(
+    harness: &mut HarnessId,
+    options: &mut serde_json::Map<String, Value>,
+    chat: Option<&ChatConfig>,
+) {
+    if *harness == HarnessId::ClaudeProxy {
+        *harness = HarnessId::ClaudeCode;
+        options.remove(ACCOUNT_OPTION);
+        options.insert(CONNECTION_OPTION.into(), PROXY.into());
+    }
+    if *harness != HarnessId::ClaudeCode {
+        return;
+    }
+    let mut connection = connection_options(options);
+    if connection.is_empty()
+        && let Some(chat) = chat.filter(|chat| chat.harness == HarnessId::ClaudeCode)
+    {
+        connection = connection_options(&chat.model_options);
+    }
+    options.remove(ACCOUNT_OPTION);
+    options.remove(CONNECTION_OPTION);
+    options.extend(connection);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +132,7 @@ impl Endpoint {
             .as_bytes(),
         );
         let short: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-        format!("proxy-{short}")
+        format!("{PROXY}-{short}")
     }
 
     fn environment(&self) -> zuse_providers::credentials::ChildEnvironment {
@@ -130,14 +154,13 @@ impl Endpoint {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetClaudeConnection {
-    pub mode: ClaudeConnectionMode,
     #[serde(default)]
     pub base_url: Option<String>,
     /// `Some("")` clears a saved key; `None` keeps it for the same address.
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
-    pub fallback: Option<bool>,
+    pub enabled: Option<bool>,
 }
 
 impl AgentAccounts {
@@ -145,81 +168,90 @@ impl AgentAccounts {
         self.inner.config.root_dir().join("claude-connection.json")
     }
 
-    fn save_connection(&self, store: ConnectionStore) -> Result<(), EngineError> {
+    fn update_connection(
+        &self,
+        change: impl FnOnce(&mut ConnectionStore),
+    ) -> Result<(), EngineError> {
         self.inner.config.private_root()?;
-        let json = serde_json::to_string_pretty(&store)
+        let mut store = lock(&self.inner.connection);
+        let mut next = store.clone();
+        change(&mut next);
+        let json = serde_json::to_string_pretty(&next)
             .map_err(|e| EngineError::Other(format!("serialize connection: {e}")))?;
         write_file_atomic(&self.connection_file(), json.as_bytes(), true)?;
-        *lock(&self.inner.connection) = store;
+        *store = next;
         Ok(())
     }
 
-    pub fn claude_connection_mode(&self) -> ClaudeConnectionMode {
-        let store = lock(&self.inner.connection);
-        if store.active_proxy().is_some() {
-            ClaudeConnectionMode::Proxy
-        } else {
-            ClaudeConnectionMode::Account
-        }
-    }
-
-    /// The stamp a new Claude run carries: `direct`, or the proxy's.
-    pub fn claude_connection(&self) -> String {
-        lock(&self.inner.connection)
-            .active_proxy()
-            .map_or_else(|| DIRECT.into(), Endpoint::stamp)
-    }
-
-    /// The proxy a run should launch against. A run stamped `direct` stays
-    /// on the account; anything else (a proxy stamp, or no stamp at all for
-    /// titles and model discovery) follows the current setting.
-    fn proxy_for(&self, request: Option<&RunRequest>) -> Option<Endpoint> {
-        let stamped = request
-            .and_then(|r| {
-                r.model_options
-                    .get(zuse_providers::claude::CONNECTION_OPTION)
-            })
-            .and_then(|v| v.as_str());
-        if stamped == Some(DIRECT) {
-            return None;
-        }
-        lock(&self.inner.connection).active_proxy().cloned()
-    }
-
-    /// The environment for one Claude process, without probing the proxy.
-    pub fn claude_environment(
+    pub fn adopt_legacy_proxy_chats(
         &self,
-        request: Option<&RunRequest>,
-    ) -> Option<zuse_providers::credentials::ChildEnvironment> {
-        self.proxy_for(request).map(|proxy| proxy.environment())
+        workspace: &crate::WorkspaceHost,
+        key: &str,
+    ) -> Result<(), EngineError> {
+        let store = lock(&self.inner.connection).clone();
+        if store.mode != ClaudeConnectionMode::Proxy || store.migrated.iter().any(|k| k == key) {
+            return Ok(());
+        }
+        workspace.name_claude_connection(PROXY)?;
+        self.update_connection(|store| store.migrated.push(key.to_owned()))
     }
 
-    /// [`Self::claude_environment`], falling back to the account when the
-    /// proxy refuses a connection and fallback is on.
+    /// The stamp a Claude run carries: `direct`, or its proxy's.
+    pub fn claude_connection(&self, request: &RunRequest) -> String {
+        if !proxied(request) {
+            return DIRECT.into();
+        }
+        lock(&self.inner.connection)
+            .endpoint()
+            .map_or_else(|| PROXY.into(), Endpoint::stamp)
+    }
+
+    async fn claude_proxy(&self) -> Option<Endpoint> {
+        if let Some(saved) = lock(&self.inner.connection).proxy.clone() {
+            return Some(saved);
+        }
+        let found = self.detect_local_proxy().await;
+        if found.is_some() && found != lock(&self.inner.connection).found {
+            let _ = self.update_connection(|store| store.found = found.clone());
+        }
+        found.or_else(|| lock(&self.inner.connection).found.clone())
+    }
+
+    /// The environment of one Claude process: its proxy's for a proxy run,
+    /// none (the CLI's own login) otherwise.
     pub async fn claude_launch_environment(
         &self,
         request: Option<&RunRequest>,
-    ) -> Option<zuse_providers::credentials::ChildEnvironment> {
-        let proxy = self.proxy_for(request)?;
-        let fallback = lock(&self.inner.connection).fallback;
-        if fallback && !accepts_connections(&proxy).await {
-            tracing::warn!(
-                base_url = %proxy.base_url,
-                "Claude proxy is not answering; this run uses the account instead"
-            );
-            return None;
+    ) -> Result<Option<zuse_providers::credentials::ChildEnvironment>, String> {
+        if !request.is_some_and(proxied) {
+            return Ok(None);
         }
-        Some(proxy.environment())
+        let proxy = self.claude_proxy().await.ok_or(NO_PROXY)?;
+        if !accepts_connections(&proxy).await {
+            return Err(format!(
+                "CLIProxyAPI isn't answering at {}. Start it, or pick Claude Code.",
+                proxy.base_url
+            ));
+        }
+        Ok(Some(proxy.environment()))
     }
 
-    /// The current setting, with the proxy's health checked when it is the
-    /// connection in use.
+    /// The proxy in use, with its health checked.
     pub async fn get_claude_connection(&self) -> ClaudeConnection {
+        let proxy = self.claude_proxy().await;
         let store = lock(&self.inner.connection).clone();
-        let mut view = view(&store);
-        if let Some(proxy) = store.active_proxy() {
+        let mut view = ClaudeConnection {
+            mode: store.mode,
+            base_url: proxy.as_ref().map(|p| p.base_url.clone()),
+            has_key: proxy.as_ref().is_some_and(|p| p.api_key.is_some()),
+            saved: store.proxy.is_some(),
+            enabled: !store.hidden,
+            health: None,
+            message: None,
+        };
+        if let Some(proxy) = &proxy {
             let (health, message) = match self.check_endpoint(proxy).await {
-                Ok(()) => (ProxyHealth::Connected, None),
+                Ok(_) => (ProxyHealth::Connected, None),
                 Err(Check::Unreachable(m)) => (ProxyHealth::Unreachable, Some(m)),
                 Err(Check::Rejected(m)) => (ProxyHealth::Rejected, Some(m)),
             };
@@ -233,58 +265,82 @@ impl AgentAccounts {
         &self,
         request: SetClaudeConnection,
     ) -> Result<ClaudeConnection, EngineError> {
-        let mut store = lock(&self.inner.connection).clone();
-        if let Some(fallback) = request.fallback {
-            store.fallback = fallback;
-        }
-        if request.mode == ClaudeConnectionMode::Account {
-            store.mode = ClaudeConnectionMode::Account;
-            self.save_connection(store)?;
-            return Ok(self.get_claude_connection().await);
-        }
-        let endpoint = match request.base_url.as_deref().map(str::trim) {
-            Some(address) if !address.is_empty() => {
-                let mut endpoint = parse_endpoint(address)?;
-                match request.api_key.as_deref().map(str::trim) {
-                    Some("") => endpoint.api_key = None,
-                    Some(key) => endpoint.api_key = Some(key.to_owned()),
-                    // Same address, no new key: keep the saved one.
-                    None if endpoint.api_key.is_none() => {
-                        endpoint.api_key = store
-                            .proxy
-                            .as_ref()
-                            .filter(|p| p.base_url == endpoint.base_url)
-                            .and_then(|p| p.api_key.clone());
-                    }
-                    None => {}
+        let mut proxy = None;
+        if let Some(address) = request
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            let mut endpoint = parse_endpoint(address)?;
+            match request.api_key.as_deref().map(str::trim) {
+                Some("") => endpoint.api_key = None,
+                Some(key) => endpoint.api_key = Some(key.to_owned()),
+                // Same address, no new key: keep the one in use.
+                None if endpoint.api_key.is_none() => {
+                    endpoint.api_key = lock(&self.inner.connection)
+                        .endpoint()
+                        .filter(|p| p.base_url == endpoint.base_url)
+                        .and_then(|p| p.api_key.clone());
                 }
-                self.check_endpoint(&endpoint)
-                    .await
-                    .map_err(|c| EngineError::Other(c.message()))?;
-                endpoint
+                None => {}
             }
-            _ => match store.proxy.clone() {
-                Some(saved) => saved,
-                None => self.detect_local_proxy().await.ok_or_else(|| {
-                    EngineError::Other(
-                        "No CLI proxy found on this computer. Enter its address and key.".into(),
-                    )
-                })?,
-            },
-        };
-        store.proxy = Some(endpoint);
-        store.mode = ClaudeConnectionMode::Proxy;
-        self.save_connection(store)?;
+            self.check_endpoint(&endpoint)
+                .await
+                .map_err(|c| EngineError::Other(c.message()))?;
+            proxy = Some(endpoint);
+        }
+        self.update_connection(|store| {
+            if let Some(enabled) = request.enabled {
+                store.hidden = !enabled;
+            }
+            if proxy.is_some() {
+                store.proxy = proxy;
+            }
+        })?;
         Ok(self.get_claude_connection().await)
     }
 
-    /// Forget the saved proxy and go back to the account.
-    pub fn forget_claude_proxy(&self) -> Result<ClaudeConnection, EngineError> {
-        let mut store = lock(&self.inner.connection).clone();
-        store.proxy = None;
-        store.mode = ClaudeConnectionMode::Account;
-        self.save_connection(store.clone())?;
-        Ok(view(&store))
+    /// Forget the saved proxy and its On/Off. Chats on it keep naming it.
+    pub async fn forget_claude_proxy(&self) -> Result<ClaudeConnection, EngineError> {
+        self.update_connection(|store| {
+            *store = ConnectionStore {
+                mode: store.mode,
+                migrated: store.migrated.clone(),
+                ..Default::default()
+            }
+        })?;
+        Ok(self.get_claude_connection().await)
+    }
+
+    pub async fn claude_proxy_descriptor(
+        &self,
+        claude: &HarnessDescriptor,
+    ) -> Option<HarnessDescriptor> {
+        let proxy = self.claude_proxy().await?;
+        let working = self.check_endpoint(&proxy).await.is_ok();
+        let store = lock(&self.inner.connection);
+        Some(HarnessDescriptor {
+            id: HarnessId::ClaudeProxy,
+            name: "CLIProxyAPI".into(),
+            can_install: false,
+            enabled: Some(!store.hidden),
+            signed_in: Some(working),
+            claude_default: store.mode == ClaudeConnectionMode::Proxy,
+            ..claude.clone()
+        })
+    }
+
+    pub async fn claude_proxy_models(&self) -> Result<Vec<Model>, EngineError> {
+        let proxy = self
+            .claude_proxy()
+            .await
+            .ok_or_else(|| EngineError::Other(NO_PROXY.into()))?;
+        let listing = self
+            .check_endpoint(&proxy)
+            .await
+            .map_err(|c| EngineError::Other(c.message()))?;
+        Ok(zuse_providers::claude::proxy_models(&listing))
     }
 
     /// A CLIProxyAPI on this machine: its port and access keys from the
@@ -315,12 +371,14 @@ impl AgentAccounts {
         None
     }
 
-    /// `GET {base}/v1/models` with the key both ways proxies accept it.
-    async fn check_endpoint(&self, endpoint: &Endpoint) -> Result<(), Check> {
+    /// `GET {base}/v1/models` with the key both ways proxies accept it; the
+    /// listing on success.
+    async fn check_endpoint(&self, endpoint: &Endpoint) -> Result<Value, Check> {
         let mut request = self
             .inner
             .http
             .get(format!("{}/v1/models", endpoint.base_url))
+            .timeout(LIST_PROBE)
             .header("anthropic-version", "2023-06-01");
         if let Some(key) = &endpoint.api_key {
             request = request.header("x-api-key", key).bearer_auth(key);
@@ -336,7 +394,7 @@ impl AgentAccounts {
             })
         })?;
         match response.status().as_u16() {
-            200..=299 => Ok(()),
+            200..=299 => Ok(response.json().await.unwrap_or_default()),
             401 | 403 => Err(Check::Rejected(match endpoint.api_key {
                 Some(_) => "The proxy rejected that key.".into(),
                 None => "The proxy wants an access key.".into(),
@@ -366,17 +424,6 @@ impl Check {
     }
 }
 
-fn view(store: &ConnectionStore) -> ClaudeConnection {
-    ClaudeConnection {
-        mode: store.mode,
-        base_url: store.proxy.as_ref().map(|p| p.base_url.clone()),
-        has_key: store.proxy.as_ref().is_some_and(|p| p.api_key.is_some()),
-        fallback: store.fallback,
-        health: None,
-        message: None,
-    }
-}
-
 async fn accepts_connections(proxy: &Endpoint) -> bool {
     let Some((host, port)) = proxy.host_port() else {
         return false;
@@ -396,14 +443,13 @@ pub struct ClaudeConnections(pub AgentAccounts);
 
 #[async_trait::async_trait]
 impl zuse_providers::credentials::CredentialResolver for ClaudeConnections {
-    /// Unused by the Claude harness, which asks [`Self::environment_for`];
-    /// a caller without a run gets the current connection.
+    /// Unused by the Claude harness, which asks [`Self::environment_for`].
     async fn environment(
         &self,
     ) -> Result<zuse_providers::credentials::ChildEnvironment, zuse_providers::HarnessError> {
-        self.0.claude_launch_environment(None).await.ok_or_else(|| {
-            zuse_providers::HarnessError::Protocol("claude-connection-is-direct".into())
-        })
+        Err(zuse_providers::HarnessError::Protocol(
+            "claude-connection-is-direct".into(),
+        ))
     }
     async fn environment_for(
         &self,
@@ -417,10 +463,12 @@ impl zuse_providers::credentials::CredentialResolver for ClaudeConnections {
         {
             return Ok(Some(environment));
         }
-        Ok(self.0.claude_launch_environment(request).await)
+        self.0
+            .claude_launch_environment(request)
+            .await
+            .map_err(zuse_providers::HarnessError::Protocol)
     }
-    /// A switch restarts Claude through the run stamp, and a fallback launch
-    /// on the account must not be treated as a changed credential.
+    /// A changed proxy restarts Claude through the run stamp.
     fn revalidates(&self) -> bool {
         false
     }
@@ -585,13 +633,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switches_between_account_and_proxy() {
+    async fn each_chat_launches_on_its_own_connection() {
         use axum::{Router, http::HeaderMap, http::StatusCode, routing::get};
         let app = Router::new().route(
             "/v1/models",
             get(|headers: HeaderMap| async move {
-                if headers.get("x-api-key").is_some_and(|v| v == "good") {
-                    (StatusCode::OK, "{\"data\":[]}")
+                if headers.get("x-api-key").is_some_and(|v| v == "slow") {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                if headers
+                    .get("x-api-key")
+                    .is_some_and(|v| v == "good" || v == "slow")
+                {
+                    (
+                        StatusCode::OK,
+                        r#"{"data":[{"id":"gpt-5"},{"id":"claude-haiku-4-5-20251001","display_name":"Claude Haiku 4.5"},{"id":"claude-next","display_name":"Claude Next"}]}"#,
+                    )
                 } else {
                     (StatusCode::UNAUTHORIZED, "{}")
                 }
@@ -604,13 +661,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = AgentAccountsConfig::isolated(dir.path());
         let accounts = AgentAccounts::new(config.clone());
-        assert_eq!(accounts.claude_connection(), DIRECT);
         let address = format!("http://127.0.0.1:{port}");
         let set = |key: &str| SetClaudeConnection {
-            mode: ClaudeConnectionMode::Proxy,
             base_url: Some(address.clone()),
             api_key: Some(key.into()),
-            fallback: None,
+            enabled: None,
         };
         let refused = accounts
             .set_claude_connection(set("bad"))
@@ -620,55 +675,627 @@ mod tests {
             refused.to_string().contains("rejected that key"),
             "{refused}"
         );
-        assert_eq!(
-            accounts.claude_connection(),
-            DIRECT,
-            "a refused proxy is not saved"
-        );
-
         let view = accounts.set_claude_connection(set("good")).await.unwrap();
-        assert_eq!(view.mode, ClaudeConnectionMode::Proxy);
         assert_eq!(view.health, Some(ProxyHealth::Connected));
-        assert!(view.has_key && view.fallback);
-        let stamp = accounts.claude_connection();
-        assert!(stamp.starts_with("proxy-"));
-        let env = accounts.claude_launch_environment(None).await.unwrap();
+        assert!(view.saved && view.has_key && view.enabled);
+
+        let request = |connection: Option<&str>| {
+            let mut request: RunRequest = serde_json::from_value(
+                serde_json::json!({"prompt":"hi","cwd":"/tmp","sandbox":"read-only"}),
+            )
+            .unwrap();
+            if let Some(connection) = connection {
+                request.model_options.insert(
+                    zuse_providers::claude::CONNECTION_OPTION.into(),
+                    connection.into(),
+                );
+            }
+            request
+        };
+        let launch = |accounts: &AgentAccounts, connection: Option<&str>| {
+            let accounts = accounts.clone();
+            let mut request = request(connection);
+            async move {
+                let stamp = accounts.claude_connection(&request);
+                request.model_options.insert(
+                    zuse_providers::claude::CONNECTION_OPTION.into(),
+                    stamp.clone().into(),
+                );
+                let env = accounts.claude_launch_environment(Some(&request)).await;
+                (stamp, env)
+            }
+        };
+
+        let (stamp, env) = launch(&accounts, Some(PROXY)).await;
+        assert!(stamp.starts_with("proxy-"), "{stamp}");
+        let env = env.unwrap().unwrap();
         assert_eq!(env.get("ANTHROPIC_BASE_URL"), Some(address.as_str()));
         assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some("good"));
+        for connection in [Some(DIRECT), None] {
+            let (stamp, env) = launch(&accounts, connection).await;
+            assert_eq!(stamp, DIRECT);
+            assert!(env.unwrap().is_none());
+        }
+        assert!(
+            accounts
+                .claude_launch_environment(None)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
-        // A run keeps the account it was stamped with.
+        let claude = crate::registry::default_registry()
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == HarnessId::ClaudeCode)
+            .unwrap();
+        let entry = accounts.claude_proxy_descriptor(&claude).await.unwrap();
+        assert_eq!(entry.id, HarnessId::ClaudeProxy);
+        assert!(entry.enabled == Some(true) && entry.signed_in == Some(true));
+        assert!(entry.installed == claude.installed && !entry.claude_default);
+        let missing = HarnessDescriptor {
+            installed: false,
+            ..claude.clone()
+        };
+        let entry = accounts.claude_proxy_descriptor(&missing).await.unwrap();
+        assert!(!entry.installed, "the entry runs Claude Code");
+        let models = accounts.claude_proxy_models().await.unwrap();
+        let named: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+                ("gpt-5", "gpt-5"),
+                ("claude-next", "claude-next")
+            ]
+        );
+
+        let (saved, _) = tokio::join!(accounts.set_claude_connection(set("slow")), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let off = SetClaudeConnection {
+                enabled: Some(false),
+                ..Default::default()
+            };
+            accounts.set_claude_connection(off).await.unwrap()
+        });
+        assert!(!saved.unwrap().enabled);
+        let entry = accounts.claude_proxy_descriptor(&claude).await.unwrap();
+        assert_eq!(entry.enabled, Some(false));
+        let (_, env) = launch(&accounts, Some(PROXY)).await;
+        assert_eq!(
+            env.unwrap().unwrap().get("ANTHROPIC_AUTH_TOKEN"),
+            Some("slow")
+        );
+        accounts.forget_claude_proxy().await.unwrap();
+        let view = accounts.set_claude_connection(set("good")).await.unwrap();
+        assert!(view.enabled, "a proxy added after Forget starts On");
+
+        let file = config.root_dir().join("claude-connection.json");
+        let mut saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        saved["mode"] = "proxy".into();
+        saved["fallback"] = true.into();
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let upgraded = AgentAccounts::new(config.clone());
+        assert_eq!(
+            launch(&upgraded, None).await.0,
+            DIRECT,
+            "Claude Code is the account"
+        );
+        assert!(
+            upgraded
+                .claude_proxy_descriptor(&claude)
+                .await
+                .unwrap()
+                .claude_default
+        );
+
+        server.abort();
+        let _ = server.await;
+        let Err(error) = upgraded
+            .claude_launch_environment(Some(&request(Some(PROXY))))
+            .await
+        else {
+            panic!("a proxy chat launched without its proxy");
+        };
+        assert!(error.contains("isn't answering"), "{error}");
+        assert!(
+            upgraded
+                .claude_launch_environment(Some(&request(Some(DIRECT))))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let view = upgraded.get_claude_connection().await;
+        assert_eq!(view.health, Some(ProxyHealth::Unreachable));
+        let entry = upgraded.claude_proxy_descriptor(&claude).await.unwrap();
+        assert_eq!(entry.installed, claude.installed);
+        assert_eq!(
+            entry.signed_in,
+            Some(false),
+            "a proxy that doesn't answer can't run"
+        );
+
+        let view = upgraded.forget_claude_proxy().await.unwrap();
+        assert!(!view.saved);
+        assert_eq!(launch(&upgraded, None).await.0, DIRECT);
+    }
+
+    async fn fake_claude_behind_a_proxy(
+        dir: &std::path::Path,
+    ) -> (crate::EngineCore, String, tokio::task::JoinHandle<()>) {
+        use axum::{Router, routing::get};
+        let app = Router::new().route(
+            "/v1/models",
+            get(|| async { r#"{"data":[{"id":"claude-haiku-4-5"}]}"# }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let launches = dir.join("launches");
+        let claude = dir.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *--version*) echo 2.1.0; exit 0;; *titles*) echo \"${{ANTHROPIC_BASE_URL:-account}}|${{CLAUDE_CONFIG_DIR:-}}\" >> '{}';; *--permission-prompt-tool*) echo \"${{ANTHROPIC_BASE_URL:-account}}\" >> '{}'; echo \"${{CLAUDE_CONFIG_DIR:-}}\" >> '{}';; esac\nIFS= read -r line\ncase \"$line\" in *zuse-command-probe*) printf '%s\\n' '{}'; exit 0;; esac\nprintf '%s\\n' '{}' '{}'\n",
+                dir.join("titles").display(),
+                launches.display(),
+                dir.join("homes").display(),
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"zuse-command-probe","response":{"commands":[{"name":"compact","description":"Compact"}]}}}"#,
+                r#"{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}"#,
+                r#"{"type":"result","subtype":"success","session_id":"s","is_error":false,"result":"ok"}"#,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let registry = std::sync::Arc::new(crate::registry::HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir).unwrap(),
+            registry.clone(),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        registry.register(std::sync::Arc::new(
+            zuse_providers::ClaudeHarness::new()
+                .with_executable(&claude)
+                .with_credentials(std::sync::Arc::new(ClaudeConnections(
+                    core.agent_accounts.clone(),
+                ))),
+        ));
+        core.agent_accounts
+            .set_claude_connection(SetClaudeConnection {
+                base_url: Some(address.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        (core, address, server)
+    }
+
+    #[tokio::test]
+    async fn a_chat_keeps_its_connection_whatever_the_client_sends() {
+        use zuse_rpc::RpcService;
+        let dir = tempfile::tempdir().unwrap();
+        let launches = dir.path().join("launches");
+        let (core, address, server) = fake_claude_behind_a_proxy(dir.path()).await;
+        let rpc = core.rpc_service();
+        let call = |method: &'static str, params: Value| {
+            let rpc = rpc.clone();
+            async move { rpc.handle(method, params).await.unwrap() }
+        };
+        let stored = |core: &crate::EngineCore| {
+            let config = core.workspace.chat_config("chat").unwrap();
+            (
+                config.harness,
+                config
+                    .model_options
+                    .get(zuse_providers::claude::CONNECTION_OPTION)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+        };
+        let config = |harness: &str, options: Value| {
+            serde_json::json!({"harness":harness,"model":"claude-haiku-4-5","reasoning":null,
+                "modelOptions":options,"sandbox":"workspace-write","plan":false})
+        };
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let mut sent = 0;
+        let mut run = async |harness: &str| {
+            sent += 1;
+            call(
+                "QueueCommand",
+                serde_json::json!({"chatId":"chat","command":{"kind":"run",
+                "messageId":format!("m{sent}"),"request":{"prompt":"hi","harness":harness,
+                "model":"claude-haiku-4-5","reasoning":null,"modelOptions":{},"cwd":cwd,
+                "sandbox":"workspace-write","plan":false,"autoApprove":false,"resume":null,
+                "attachments":[]}}}),
+            )
+            .await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let lines = std::fs::read_to_string(&launches).unwrap_or_default();
+                if lines.lines().count() == sent && !core.sessions.turn_in_flight("chat") {
+                    return lines.lines().last().unwrap().to_owned();
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "run {sent} never launched"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+
+        call(
+            "Mutate",
+            serde_json::json!({"op":"createChat","chatId":"chat","deviceId":core.device_id,
+                "cwd":cwd,"config":config("cliproxyapi", serde_json::json!({}))}),
+        )
+        .await;
+        assert_eq!(stored(&core), (HarnessId::ClaudeCode, Some(PROXY.into())));
+        for method in ["ListCommands", "ListSkills"] {
+            let listed = async |harness: &str| match call(
+                method,
+                serde_json::json!({"harness":harness,"chatId":"chat"}),
+            )
+            .await
+            {
+                zuse_rpc::RpcReply::Value(listed) => listed,
+                _ => panic!("{method} streamed"),
+            };
+            let claude = listed("claude-code").await;
+            assert_eq!(listed("cliproxyapi").await, claude, "{method}");
+            if method == "ListCommands" {
+                assert_eq!(claude[0]["name"], "compact");
+            }
+        }
+        assert_eq!(run("cliproxyapi").await, address);
+        assert_eq!(
+            run("claude-code").await,
+            address,
+            "a follow-up stays on its proxy"
+        );
+        call(
+            "Mutate",
+            serde_json::json!({"op":"setChatConfig","chatId":"chat",
+                "config":config("claude-code", serde_json::json!({}))}),
+        )
+        .await;
+        assert_eq!(stored(&core), (HarnessId::ClaudeCode, Some(PROXY.into())));
+        call(
+            "Mutate",
+            serde_json::json!({"op":"setChatConfig","chatId":"chat",
+                "config":config("claude-code", serde_json::json!({zuse_providers::claude::CONNECTION_OPTION: DIRECT}))}),
+        )
+        .await;
+        assert_eq!(stored(&core), (HarnessId::ClaudeCode, Some(DIRECT.into())));
+        assert_eq!(run("claude-code").await, "account");
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_chat_runs_on_its_account_or_its_proxy_never_both() {
+        use zuse_rpc::RpcService;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, address, server) = fake_claude_behind_a_proxy(dir.path()).await;
+        let account = "aaaaaaaaaaaaaaaa";
+        core.agent_accounts
+            .write_slot(
+                &serde_json::from_value(serde_json::json!({"id":account,"harness":"claude-code",
+                    "accountKey":account,"profile":{"email":"work@example.test","authKind":"oauth"},
+                    "credentials":{"token":account},"savedAt":1}))
+                .unwrap(),
+            )
+            .unwrap();
+        let home = format!("chat-homes/claude-code/{account}");
+        let rpc = core.rpc_service();
+        let call = |method: &'static str, params: Value| {
+            let rpc = rpc.clone();
+            async move { rpc.handle(method, params).await.unwrap() }
+        };
+        let stored = || {
+            let options = core.workspace.chat_config("chat").unwrap().model_options;
+            let named = |key: &str| options.get(key).and_then(Value::as_str).map(str::to_owned);
+            (named(ACCOUNT_OPTION), named(CONNECTION_OPTION))
+        };
+        let config = |harness: &str, options: Value| {
+            serde_json::json!({"op":"setChatConfig","chatId":"chat","config":{"harness":harness,
+                "model":"claude-haiku-4-5","reasoning":null,"modelOptions":options,
+                "sandbox":"workspace-write","plan":false}})
+        };
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let last = |file: &str| {
+            let lines = std::fs::read_to_string(dir.path().join(file)).unwrap_or_default();
+            (
+                lines.lines().count(),
+                lines.lines().last().unwrap_or("").to_owned(),
+            )
+        };
+        let mut sent = 0;
+        let mut run = async |harness: &str, options: Value| {
+            sent += 1;
+            call(
+                "QueueCommand",
+                serde_json::json!({"chatId":"chat","command":{"kind":"run",
+                "messageId":format!("m{sent}"),"request":{"prompt":"hi","harness":harness,
+                "model":"claude-haiku-4-5","reasoning":null,"modelOptions":options,"cwd":cwd,
+                "sandbox":"workspace-write","plan":false,"autoApprove":false,"resume":null,
+                "attachments":[]}}}),
+            )
+            .await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while last("launches").0 < sent || core.sessions.turn_in_flight("chat") {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "run {sent} never launched"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            (last("launches").1, last("homes").1.ends_with(&home))
+        };
+        let on_account = ("account".to_owned(), true);
+        let on_proxy = (address.clone(), false);
+
+        call(
+            "Mutate",
+            serde_json::json!({"op":"createChat","chatId":"chat","deviceId":core.device_id,"cwd":cwd,
+                "config":{"harness":"claude-code","model":"claude-haiku-4-5","reasoning":null,
+                "modelOptions":{ACCOUNT_OPTION: account},"sandbox":"workspace-write","plan":false}}),
+        )
+        .await;
+        assert_eq!(
+            run("claude-code", serde_json::json!({})).await,
+            on_account,
+            "a follow-up that names neither keeps the chat's account"
+        );
+        assert_eq!(
+            run("cliproxyapi", serde_json::json!({ACCOUNT_OPTION: account})).await,
+            on_proxy,
+            "a run on CLIProxyAPI never uses the account"
+        );
+        call(
+            "Mutate",
+            config("cliproxyapi", serde_json::json!({ACCOUNT_OPTION: account})),
+        )
+        .await;
+        assert_eq!(
+            stored(),
+            (None, Some(PROXY.into())),
+            "picking CLIProxyAPI leaves the account"
+        );
+        assert_eq!(run("claude-code", serde_json::json!({})).await, on_proxy);
+        call(
+            "Mutate",
+            config(
+                "claude-code",
+                serde_json::json!({ACCOUNT_OPTION: account, CONNECTION_OPTION: PROXY}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            stored(),
+            (Some(account.into()), None),
+            "an account leaves the proxy"
+        );
+        assert_eq!(run("claude-code", serde_json::json!({})).await, on_account);
+        call(
+            "Mutate",
+            config(
+                "claude-code",
+                serde_json::json!({CONNECTION_OPTION: DIRECT}),
+            ),
+        )
+        .await;
+        assert_eq!(stored(), (None, Some(DIRECT.into())));
+        assert_eq!(
+            run("claude-code", serde_json::json!({})).await,
+            ("account".to_owned(), false),
+            "the CLI's own login uses neither"
+        );
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_title_runs_on_the_connection_of_the_turn_that_asked_for_it() {
+        use zuse_rpc::RpcService;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, address, server) = fake_claude_behind_a_proxy(dir.path()).await;
+        let account = "aaaaaaaaaaaaaaaa";
+        core.agent_accounts
+            .write_slot(
+                &serde_json::from_value(serde_json::json!({"id":account,"harness":"claude-code",
+                    "accountKey":account,"profile":{"email":"work@example.test","authKind":"oauth"},
+                    "credentials":{"token":account},"savedAt":1}))
+                .unwrap(),
+            )
+            .unwrap();
+        let rpc = core.rpc_service();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let titles = || {
+            std::fs::read_to_string(dir.path().join("titles"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let home = format!("chat-homes/claude-code/{account}");
+        let ran_on = |line: &str, proxied: bool| {
+            if proxied {
+                line == format!("{address}|")
+            } else {
+                line.starts_with("account|") && line.ends_with(&home)
+            }
+        };
+        for (chat, stored, harness, options, proxied) in [
+            (
+                "account-chat",
+                serde_json::json!({ ACCOUNT_OPTION: account }),
+                "cliproxyapi",
+                serde_json::json!({}),
+                true,
+            ),
+            (
+                "proxy-chat",
+                serde_json::json!({ CONNECTION_OPTION: PROXY }),
+                "claude-code",
+                serde_json::json!({ ACCOUNT_OPTION: account }),
+                false,
+            ),
+        ] {
+            let before = titles().len();
+            rpc.handle(
+                "Mutate",
+                serde_json::json!({"op":"createChat","chatId":chat,"deviceId":core.device_id,"cwd":cwd,
+                    "config":{"harness":"claude-code","model":"claude-haiku-4-5","reasoning":null,
+                    "modelOptions":stored,"sandbox":"workspace-write","plan":false}}),
+            )
+            .await
+            .unwrap();
+            rpc.handle(
+                "QueueCommand",
+                serde_json::json!({"chatId":chat,"command":{"kind":"run","messageId":chat,
+                "request":{"prompt":"hi","harness":harness,"model":"claude-haiku-4-5","reasoning":null,
+                "modelOptions":options,"cwd":cwd,"sandbox":"workspace-write","plan":false,
+                "autoApprove":false,"resume":null,"attachments":[]}}}),
+            )
+            .await
+            .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while core.workspace.chat(chat).unwrap().unwrap().title.is_none() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{chat} was never named"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let ran = titles().split_off(before);
+            assert!(
+                !ran.is_empty() && ran.iter().all(|line| ran_on(line, proxied)),
+                "{chat}'s title ran on {ran:?}, not on its turn's connection"
+            );
+        }
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn chats_from_before_the_proxy_entry_keep_their_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(crate::registry::HarnessRegistry::new());
+        let start = || {
+            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+                .unwrap()
+        };
+        let synced = || {
+            crate::EngineCore::assemble_with_identity(
+                dir.path(),
+                registry.clone(),
+                HarnessId::Mock,
+                None,
+                "org",
+                "user",
+            )
+            .unwrap()
+        };
+        let create = |core: &crate::EngineCore, chat: &str, options: Value| {
+            let config = serde_json::json!({"harness":"claude-code","model":null,
+                "reasoning":null,"modelOptions":options,"sandbox":"read-only"});
+            core.workspace
+                .create_chat_with_parent(
+                    chat,
+                    None,
+                    Some(&core.device_id),
+                    Some(serde_json::from_value(config).unwrap()),
+                    None,
+                    None,
+                )
+                .unwrap();
+        };
+        let connection = |core: &crate::EngineCore, chat: &str| {
+            let options = core.workspace.chat_config(chat).unwrap().model_options;
+            options
+                .get(zuse_providers::claude::CONNECTION_OPTION)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let core = start();
+        create(&core, "before", serde_json::json!({}));
+        create(
+            &core,
+            "account",
+            serde_json::json!({"zuseClaudeConnection": DIRECT}),
+        );
+        create(
+            &core,
+            "saved account",
+            serde_json::json!({ACCOUNT_OPTION: "aaaaaaaaaaaaaaaa"}),
+        );
+        let file = core.agent_accounts.connection_file();
+        core.shutdown().await;
+        drop(core);
+        let core = synced();
+        create(&core, "elsewhere", serde_json::json!({}));
+        core.shutdown().await;
+        drop(core);
+        let legacy = serde_json::json!({"mode":"proxy","proxy":{"baseUrl":"http://127.0.0.1:9"},"fallback":true});
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, legacy.to_string()).unwrap();
+
+        let core = start();
+        assert_eq!(connection(&core, "before").as_deref(), Some(PROXY));
+        assert_eq!(connection(&core, "account").as_deref(), Some(DIRECT));
+        assert_eq!(
+            connection(&core, "saved account"),
+            None,
+            "a chat on a saved account keeps it"
+        );
+        create(&core, "after", serde_json::json!({}));
+        core.shutdown().await;
+        drop(core);
+        let core = start();
+        assert_eq!(
+            connection(&core, "after"),
+            None,
+            "only chats from before move"
+        );
+        core.agent_accounts.forget_claude_proxy().await.unwrap();
+        core.shutdown().await;
+        drop(core);
+
+        let core = synced();
+        assert_eq!(
+            connection(&core, "elsewhere").as_deref(),
+            Some(PROXY),
+            "every workspace keeps its proxy chats"
+        );
+        core.shutdown().await;
+        drop(core);
+        let core = start();
+        assert_eq!(connection(&core, "before").as_deref(), Some(PROXY));
         let mut request: RunRequest = serde_json::from_value(
             serde_json::json!({"prompt":"hi","cwd":"/tmp","sandbox":"read-only"}),
         )
         .unwrap();
-        request.model_options.insert(
-            zuse_providers::claude::CONNECTION_OPTION.into(),
-            DIRECT.into(),
+        request.model_options = core.workspace.chat_config("before").unwrap().model_options;
+        assert_ne!(core.agent_accounts.claude_connection(&request), DIRECT);
+        let env = core
+            .agent_accounts
+            .claude_launch_environment(Some(&request))
+            .await;
+        assert!(
+            !matches!(env, Ok(None)),
+            "a forgotten proxy's chat never runs on the account"
         );
-        assert!(accounts.claude_environment(Some(&request)).is_none());
-
-        // Survives a restart.
-        assert_eq!(
-            AgentAccounts::new(config.clone()).claude_connection(),
-            stamp
-        );
-
-        // A dead proxy: the run falls back to the account; health says why.
-        server.abort();
-        let _ = server.await;
-        assert!(accounts.claude_launch_environment(None).await.is_none());
-        let view = accounts.get_claude_connection().await;
-        assert_eq!(view.health, Some(ProxyHealth::Unreachable));
-
-        // Back to the account keeps the proxy for next time.
-        let view = accounts
-            .set_claude_connection(SetClaudeConnection::default())
-            .await
-            .unwrap();
-        assert_eq!(view.mode, ClaudeConnectionMode::Account);
-        assert_eq!(view.base_url.as_deref(), Some(address.as_str()));
-        assert_eq!(accounts.claude_connection(), DIRECT);
-        let view = accounts.forget_claude_proxy().unwrap();
-        assert!(view.base_url.is_none());
+        core.shutdown().await;
     }
 }

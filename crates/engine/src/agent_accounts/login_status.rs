@@ -1,12 +1,12 @@
 //! Which agents can actually run here: the ones that only work signed in
-//! need a live login, an API key in the environment, or (Claude) a proxy.
+//! need a live login or an API key in the environment.
 //! The composer hides the rest; Settings still lists them with "Not signed
 //! in" so they can be set up.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use zuse_protocol::{ClaudeConnectionMode, HarnessId};
+use zuse_protocol::HarnessId;
 
 use super::{AgentAccounts, lock};
 
@@ -68,7 +68,6 @@ impl AgentAccounts {
             tracing::debug!(%error, "login status refresh failed");
         }
         let signed_in = lock(&self.inner.logins).signed_in.clone();
-        let proxied = self.claude_connection_mode() == ClaudeConnectionMode::Proxy;
         let all = [
             HarnessId::ClaudeCode,
             HarnessId::Codex,
@@ -81,9 +80,7 @@ impl AgentAccounts {
         all.into_iter()
             .filter_map(|harness| {
                 let keys = requirement(harness)?;
-                let usable = signed_in.contains(&harness)
-                    || keys.iter().any(|k| env_set(k))
-                    || (harness == HarnessId::ClaudeCode && proxied);
+                let usable = signed_in.contains(&harness) || keys.iter().any(|k| env_set(k));
                 Some((harness, usable))
             })
             .collect()

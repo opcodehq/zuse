@@ -2191,6 +2191,7 @@ mod tests {
             coordinator_model: ZapperModel {
                 harness: "mock".into(),
                 model: None,
+                model_options: Default::default(),
             },
             worker_device_id: "local".into(),
             max_concurrent_workers: 4,

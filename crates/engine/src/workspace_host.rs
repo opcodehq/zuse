@@ -1477,6 +1477,25 @@ impl WorkspaceHost {
         Ok(updated)
     }
 
+    pub fn name_claude_connection(&self, connection: &str) -> Result<(), EngineError> {
+        let key = zuse_providers::claude::CONNECTION_OPTION;
+        self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
+            for chat in doc.read_chats()? {
+                if let Some(mut config) = chat.config.filter(|config| {
+                    chat.device_id == self.inner.config.device_id
+                        && config.harness == zuse_protocol::HarnessId::ClaudeCode
+                        && zuse_providers::claude::connection_options(&config.model_options)
+                            .is_empty()
+                }) {
+                    config.model_options.insert(key.into(), connection.into());
+                    doc.set_chat_config(&chat.id, &config)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Replace the saved configuration; false when the chat does not exist.
     pub fn set_chat_config(&self, chat_id: &str, config: &ChatConfig) -> Result<bool, EngineError> {
         let (updated, previous) = self.mutate(|doc| -> Result<_, zuse_doc::DocError> {

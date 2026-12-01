@@ -2639,4 +2639,77 @@ mod tests {
             assert_eq!(prompt(&root, cx), kept);
         }
     }
+    #[gpui::test]
+    fn a_cliproxyapi_chat_shows_the_cliproxyapi_mark(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot, cx);
+                seed_computer(&mut shell, "local", cx);
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.state.update(cx, |state, _| {
+                    let chat = |id: &str, thread: Option<&str>, options: serde_json::Value| {
+                        serde_json::from_value(serde_json::json!({
+                            "id": id, "title": id, "spaceId": "project", "deviceId": "local",
+                            "threadId": thread, "archived": false, "createdAt": Utc::now(),
+                            "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                                "reasoning": null, "modelOptions": options, "sandbox": "read-only"}
+                        }))
+                        .unwrap()
+                    };
+                    let proxy = serde_json::json!({"zuseClaudeConnection": "proxy"});
+                    state.chats = vec![
+                        chat("proxy-chat", None, proxy),
+                        chat("account-chat", None, serde_json::json!({})),
+                        chat("account-sibling", Some("proxy-chat"), serde_json::json!({})),
+                    ];
+                });
+                shell
+            });
+            root.update(cx, |root, cx| {
+                root.open_chat("account-chat".into(), cx);
+                root.open_chat("proxy-chat".into(), cx);
+            });
+            SidebarHost(root, true)
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        }
+        for selector in [
+            "thread-mark-proxy-chat-CLIProxyAPI",
+            "thread-mark-account-sibling-Claude Code",
+            "chat-agent-proxy-chat-CLIProxyAPI",
+            "chat-agent-account-chat-Claude Code",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "Missing {selector}");
+        }
+    }
 }
