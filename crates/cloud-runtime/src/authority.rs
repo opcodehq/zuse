@@ -70,7 +70,7 @@ impl Authority {
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("runtime_plugins_unavailable"))?;
-        ensure!(response.status().is_success(), "runtime_plugins_rejected");
+        let status = response.status();
         let mut body = Vec::new();
         while let Some(part) = response
             .chunk()
@@ -82,6 +82,13 @@ impl Authority {
                 "runtime_plugins_response_too_large"
             );
             body.extend_from_slice(&part);
+        }
+        if !status.is_success() {
+            return Err(Failure {
+                code: plugin_failure_code(&body),
+                retryable: status.is_server_error() || status.as_u16() == 429,
+            }
+            .into());
         }
         serde_json::from_slice(&body)
             .map_err(|_| anyhow::anyhow!("runtime_plugins_invalid_response"))
@@ -683,5 +690,134 @@ impl Authority {
                 None
             },
         })
+    }
+}
+
+/// The authority returns safe codes, but an intermediary can return arbitrary bodies.
+/// Never expose a body, message, URL or unrecognized code to the agent.
+fn plugin_failure_code(body: &[u8]) -> &'static str {
+    const CODES: &[&str] = &[
+        "plugin_operation_failed",
+        "plugin_invalid_input",
+        "plugin_tool_not_found",
+        "plugin_tool_blocked",
+        "plugin_approval_required",
+        "plugin_tool_policy_failed",
+        "plugin_tool_execution_failed",
+        "plugin_app_evaluation_failed",
+        "plugin_protocol_failed",
+        "plugin_needs_auth",
+        "plugin_client_registration_unsupported",
+        "plugin_auth_unsupported",
+        "plugin_unreachable",
+        "plugin_url_rejected",
+        "plugin_credentials_rejected",
+        "plugin_limit_reached",
+        "plugins_busy",
+        "plugins_unavailable",
+        "plugin_operation_interrupted",
+        "executor_unavailable",
+        "executor_start_failed",
+        "executor_protocol_failed",
+        "cloud_database_unavailable",
+    ];
+    let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    CODES
+        .iter()
+        .copied()
+        .find(|code| value["error"].as_str() == Some(*code))
+        .unwrap_or("runtime_plugins_rejected")
+}
+
+#[cfg(test)]
+mod plugin_failure_tests {
+    use super::*;
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use zuse_protocol::plugins::PluginToolRequest;
+
+    #[test]
+    fn plugin_errors_do_not_expose_untrusted_responses() {
+        for body in [
+            br#"{"error":"private-token","message":"private"}"#.as_slice(),
+            br#"{"error":{"code":"plugin_invalid_input"}}"#,
+            b"<html>private upstream response</html>",
+            b"null",
+        ] {
+            assert_eq!(plugin_failure_code(body), "runtime_plugins_rejected");
+        }
+        assert_eq!(
+            plugin_failure_code(br#"{"error":"plugin_invalid_input","message":"private"}"#),
+            "plugin_invalid_input"
+        );
+    }
+
+    #[tokio::test]
+    async fn plugin_http_failures_preserve_safe_codes_without_replaying_calls() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        for (status, body, code, retryable) in [
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"error":"plugin_invalid_input"}),
+                "plugin_invalid_input",
+                false,
+            ),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"error":"plugin_needs_auth"}),
+                "plugin_needs_auth",
+                false,
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"plugins_busy"}),
+                "plugins_busy",
+                true,
+            ),
+            (
+                StatusCode::BAD_GATEWAY,
+                json!({"error":"private"}),
+                "runtime_plugins_rejected",
+                true,
+            ),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let server = Router::new().route(
+                "/v1/plugins/runtime/workspace/tools",
+                post(move || {
+                    let calls = seen.clone();
+                    let body = body.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        (status, Json(body))
+                    }
+                }),
+            );
+            let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+            let bootstrap: CloudRuntimeBootstrap = serde_json::from_value(json!({
+                "workspaceId":"workspace", "zuseAccountId":"owner", "chatId":"chat",
+                "initialSessionId":"session", "runtimeCredential":"fixture",
+                "runtimeGeneration":1, "gatewayEpoch":1,
+                "runtimeCredentialExpiresAt":now_ms()+60_000,
+                "gatewayUrl":"wss://api.test.example", "gatewayProtocol":"fixture",
+                "rpcProtocol":"zuse-rpc-v1", "sealedTranscriptKey":"fixture"
+            }))
+            .unwrap();
+            let error = Authority::new(&origin)
+                .unwrap()
+                .plugin_tools(&bootstrap, &PluginToolRequest::List)
+                .await
+                .unwrap_err();
+            let failure = error.downcast_ref::<Failure>().unwrap();
+            assert_eq!(failure.code, code);
+            assert_eq!(failure.retryable, retryable);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            task.abort();
+        }
     }
 }

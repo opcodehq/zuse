@@ -7309,15 +7309,15 @@ var require_content_type = __commonJS({
 });
 
 // adapter/host.ts
-import { createServer } from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  createHash,
-  randomBytes,
   createCipheriv,
   createDecipheriv,
+  createHash,
+  randomBytes,
   timingSafeEqual
 } from "node:crypto";
+import { createServer } from "node:http";
 
 // node_modules/zod/v4/core/util.js
 var util_exports = {};
@@ -17708,6 +17708,41 @@ data:
 // adapter/host.ts
 import { createPluginEngine } from "../vendor/runtime.mjs";
 
+// adapter/errors.ts
+function pluginErrorCode(error2) {
+  if (typeof error2 !== "object" || error2 === null) return "operation_failed";
+  const value = error2;
+  switch (value._tag) {
+    case "OAuthReconnectRequired":
+      return "needs_auth";
+    case "InputInvalid":
+      return "invalid_input";
+    case "ToolNotFound":
+      return "tool_not_found";
+    case "ToolBlocked":
+      return "tool_blocked";
+    case "ToolApprovalRequired":
+      return "approval_required";
+    case "ToolPolicyFailed":
+      return "tool_policy_failed";
+    case "ToolCallFailed":
+      return "tool_execution_failed";
+    case "AppEvaluationFailed":
+      return "app_evaluation_failed";
+    case "RuntimeProtocolFailed":
+      return "protocol_failed";
+  }
+  switch (value.code) {
+    case "client_registration_unsupported":
+    case "auth_unsupported":
+    case "unreachable":
+    case "approval_required":
+      return value.code;
+    default:
+      return "operation_failed";
+  }
+}
+
 // adapter/tools.ts
 var PLUGIN_MCP_TOOLS = [
   {
@@ -18053,12 +18088,7 @@ var server = createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(output);
   } catch (error2) {
-    const allowed = [
-      "client_registration_unsupported",
-      "auth_unsupported",
-      "unreachable"
-    ];
-    const code = error2?._tag === "OAuthReconnectRequired" ? "needs_auth" : allowed.includes(error2?.code) ? error2.code : "operation_failed";
+    const code = pluginErrorCode(error2);
     console.error(
       JSON.stringify({
         event: "executor_operation_failed",
