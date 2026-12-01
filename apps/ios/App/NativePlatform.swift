@@ -31,7 +31,7 @@ import ZuseCore
   }
 }
 
-@MainActor enum AppTheme {
+enum AppTheme {
   #if os(macOS)
     static let background = NSColor(name: nil) { appearance in
       appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -285,7 +285,7 @@ extension View {
   @ViewBuilder func floatingGlass(radius: CGFloat = 24, clear: Bool = false) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     if #available(iOS 26, macOS 26, *) {
-      glassEffect(clear ? .clear : .regular, in: shape)
+      glassEffect(clear ? .clear : .regular, in: shape).contentShape(.accessibility, shape)
     } else {
       background(clear ? .ultraThinMaterial : .regularMaterial, in: shape)
 
@@ -299,7 +299,7 @@ private struct ComposerGlass: ViewModifier {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     if #available(iOS 26, macOS 26, *) {
       // Regular glass keeps the transcript scrolling underneath from showing through the text.
-      content.glassEffect(.regular.interactive(), in: shape)
+      content.glassEffect(.regular.interactive(), in: shape).contentShape(.accessibility, shape)
     } else {
       content.background(.regularMaterial, in: shape)
     }

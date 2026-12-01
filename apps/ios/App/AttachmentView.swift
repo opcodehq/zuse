@@ -223,7 +223,6 @@ struct ChatFilePreviewPane: View {
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("file-preview-content")
       } else if let error {
         VStack(spacing: 14) {
           Image(systemName: "doc.badge.exclamationmark").font(.largeTitle).foregroundStyle(
