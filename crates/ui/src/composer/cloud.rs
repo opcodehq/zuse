@@ -1431,15 +1431,16 @@ impl Composer {
         )
     }
     pub(crate) fn cloud_has_draft(&self, cx: &App) -> bool {
-        self.cloud.request.is_some()
-            || self.has_draft(cx)
-            || self
-                .drafts
-                .iter()
-                .any(|(key, draft)| key != &self.current_key && !draft.trim().is_empty())
-            || self.attachments.values().any(|files| !files.is_empty())
-            || self.appshots.values().any(|captures| !captures.is_empty())
-            || self.queue_edit_draft.is_some()
+        self.unsent_input_key(cx).is_some()
+    }
+    pub(super) fn cloud_holds_unsent(&self) -> bool {
+        let cloud = &self.cloud;
+        cloud.request.is_some()
+            || cloud.pending_native.is_some()
+            || !cloud.rejected_drafts.is_empty()
+            || !cloud.outbox.later.is_empty()
+            || cloud.runtime.holds_messages()
+            || cloud.unknown.current.is_some()
     }
     pub(crate) fn pause_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cloud.native.is_some() {
@@ -2505,6 +2506,47 @@ fn set_computer_files(request: &mut Value, paths: Vec<String>) {
 #[cfg(test)]
 mod cached_tests {
     use super::*;
+
+    #[gpui::test]
+    fn cloud_messages_not_yet_sent_count_as_unsent_input(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| crate::state::AppState::new());
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        composer.update(cx, |composer, cx| {
+            assert_eq!(composer.unsent_input_key(cx), None);
+            composer.cloud.request = Some(json!({"firstMessage":"Create the chat"}));
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.request = None;
+            composer.parked_launches.insert(
+                "cloud-canvas:other".into(),
+                Launch {
+                    request: Some(json!({"firstMessage":"Another tab"})),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                composer.unsent_input_key(cx).as_deref(),
+                Some("cloud-canvas:other")
+            );
+            composer.parked_launches.clear();
+            composer.cloud.pending_native = Some(json!({"action":{"type":"submit"}}));
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.pending_native = None;
+            composer
+                .cloud
+                .rejected_drafts
+                .push(("Rejected draft".into(), Vec::new()));
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.rejected_drafts.clear();
+            composer.cloud.outbox.later.push_back(runtime_update::Held {
+                request: json!({}),
+                text: Some("Sent after it".into()),
+                staged: Vec::new(),
+            });
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.outbox.later.clear();
+            assert_eq!(composer.unsent_input_key(cx), None);
+        });
+    }
 
     struct AdmissionReceiptService;
     #[async_trait::async_trait]

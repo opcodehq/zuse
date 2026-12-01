@@ -81,6 +81,9 @@ impl CloudTabs {
             })
             .or_else(|| tabs.first().copied())
     }
+    pub(super) fn conversations(&self) -> &[Entity<CloudConversation>] {
+        &self.views
+    }
     pub(super) fn composer_for_session(&self, key: &str, cx: &App) -> Option<Entity<Composer>> {
         self.views.iter().find_map(|view| {
             let view = view.read(cx);

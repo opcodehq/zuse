@@ -1,6 +1,6 @@
 //! The device workspace's sync controls remain separate from the General account.
 use super::*;
-use settings::devices::{StorageEvent, WorkspaceStorage};
+use settings::devices::{RemoveAccountComputer, StorageEvent, WorkspaceStorage};
 
 impl Shell {
     pub(super) fn create_devices_page(&mut self, cx: &mut Context<Self>) -> Entity<DevicesPage> {
@@ -12,6 +12,10 @@ impl Shell {
                 this.account_computer_removed(&event.environment, &event.subject, cx);
             },
         )
+        .detach();
+        cx.subscribe(&page, |this, page, RemoveAccountComputer(computer), cx| {
+            this.request_remove_account_computer(page, computer.clone(), cx)
+        })
         .detach();
         cx.subscribe(&page, |this, _, event, cx| match event {
             StorageEvent::Action => {

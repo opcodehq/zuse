@@ -895,7 +895,7 @@ impl CloudConversation {
         if self.domain_sleeping() || self.status["state"] == "paused" {
             self.watch_environment(true, cx);
         } else if self.ready(cx) {
-            self.sleep(cx);
+            cx.emit(CloudConversationEvent::Sleep);
         } else {
             self.watch_environment(false, cx);
         }
@@ -1254,6 +1254,7 @@ impl CloudConversation {
                     .child(
                         div()
                             .id("computer-more")
+                            .debug_selector(|| "computer-more".into())
                             .flex_none()
                             .size(px(24.))
                             .flex()
@@ -1461,6 +1462,7 @@ impl CloudConversation {
         more_rows.push(
             popover::menu_row(&theme, false, "native-cloud-lifecycle")
                 .id("native-cloud-lifecycle")
+                .debug_selector(|| "native-cloud-lifecycle".into())
                 .opacity(if lifecycle_enabled { 1. } else { 0.45 })
                 .child(
                     icon(if summary.sleeping {

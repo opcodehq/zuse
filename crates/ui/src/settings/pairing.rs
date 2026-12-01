@@ -654,7 +654,7 @@ const TAILSCALE_LINUX_UP: &str = "sudo tailscale up --operator=$USER";
 /// The leading column of a Remote access row, wide enough for a glyph or the status dot.
 const ROW_GLYPH_WIDTH: f32 = 20.;
 
-fn row_glyph(theme: &Theme, glyph: &str) -> Div {
+pub(super) fn row_glyph(theme: &Theme, glyph: &str) -> Div {
     div()
         .w(px(ROW_GLYPH_WIDTH))
         .flex_none()

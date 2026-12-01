@@ -41,8 +41,21 @@ impl Shell {
         if self.sidebar_owner.is_some() {
             return;
         }
-        let computers: Vec<_> = self
-            .computer_sources(cx)
+        let computers = self.computer_choices(cx);
+        let pickers = std::iter::once(self.composer.read(cx).pickers().clone())
+            .chain(
+                self.remote_workspaces
+                    .iter()
+                    .map(|workspace| workspace.shell.read(cx).composer.read(cx).pickers().clone()),
+            )
+            .collect::<Vec<_>>();
+        for picker in pickers {
+            picker.update(cx, |picker, cx| picker.set_computers(computers.clone(), cx));
+        }
+    }
+
+    fn computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+        self.computer_sources(cx)
             .into_iter()
             .filter_map(|source| {
                 let state = source.state.read(cx);
@@ -68,17 +81,22 @@ impl Shell {
                     online: matches!(state.connection, ConnectionStatus::Ready),
                 })
             })
-            .collect();
-        let pickers = std::iter::once(self.composer.read(cx).pickers().clone())
-            .chain(
-                self.remote_workspaces
-                    .iter()
-                    .map(|workspace| workspace.shell.read(cx).composer.read(cx).pickers().clone()),
-            )
-            .collect::<Vec<_>>();
-        for picker in pickers {
-            picker.update(cx, |picker, cx| picker.set_computers(computers.clone(), cx));
-        }
+            .collect()
+    }
+
+    pub(crate) fn saved_computers(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+        self.computer_choices(cx)
+            .into_iter()
+            .filter(|computer| {
+                self.remote_workspaces.iter().any(|workspace| {
+                    workspace.key == computer.key
+                        && matches!(
+                            workspace.shell.read(cx).boot.target,
+                            Some(crate::state::RemoteTarget::Paired(_))
+                        )
+                })
+            })
+            .collect()
     }
 
     pub(super) fn open_computer_canvas(
@@ -2638,5 +2656,1368 @@ mod tests {
             assert_eq!(staged_count(&root, cx), 1);
             assert_eq!(prompt(&root, cx), kept);
         }
+    }
+
+    fn settings_redraw(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        })
+    }
+
+    fn settings_click(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        settings_redraw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing {selector}"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        settings_redraw(cx);
+    }
+
+    fn workspace_keys(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        root.read_with(cx, |root, _| {
+            root.remote_workspaces
+                .iter()
+                .map(|workspace| workspace.key.clone())
+                .collect()
+        })
+    }
+
+    fn saved_computers_fixture(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        EngineBootConfig,
+        Entity<Shell>,
+        gpui::VisualTestContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut shell = Shell::new(state, boot.clone(), cx);
+            seed_computer(&mut shell, "local", cx);
+            shell
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let cx_ref = &mut cx;
+        let root = window.root(cx_ref).unwrap();
+        settings_redraw(cx_ref);
+        root.update(cx_ref, |root, cx| {
+            for (name, device) in [("macbook", "MacBook"), ("server", "Server")] {
+                let (_, invitation) = authority.create(name).unwrap();
+                let target = crate::state::RemoteTarget::Paired(
+                    zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
+                );
+                root.open_remote_workspace(target, cx);
+                let remote = root.remote_workspaces.last().unwrap().shell.clone();
+                remote.update(cx, |remote, cx| {
+                    remote.state.update(cx, |state, cx| {
+                        state.local_device_id = Some(name.into());
+                        state.devices = vec![
+                            serde_json::from_value(serde_json::json!({
+                                "id": name, "name": device, "platform": "linux", "lastSeenAt": null
+                            }))
+                            .unwrap(),
+                        ];
+                        cx.notify();
+                    })
+                });
+            }
+            root.active_remote_workspace = None;
+            root.open_settings(SettingsSection::Devices, cx);
+        });
+        settings_redraw(cx_ref);
+        assert_eq!(workspace_keys(&root, cx_ref).len(), 2);
+        (dir, runtime, boot, root, cx)
+    }
+
+    fn seed_server_chat(server: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, cx| {
+                state.spaces = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id": "project", "deviceId": "server", "path": "/server/project",
+                        "createdAt": Utc::now()
+                    }))
+                    .unwrap(),
+                ];
+                state.chats = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id": "server-chat", "title": "Server thread", "spaceId": "project",
+                        "deviceId": "server", "archived": false, "createdAt": Utc::now()
+                    }))
+                    .unwrap(),
+                ];
+                cx.notify();
+            })
+        });
+        server.update(cx, |server, cx| server.open_chat("server-chat".into(), cx));
+        settings_redraw(cx);
+    }
+
+    fn set_prompt(
+        composer: &Entity<crate::composer::Composer>,
+        text: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        composer.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text(text, cx))
+        });
+        settings_redraw(cx);
+    }
+
+    fn removing_server_is_blocked(
+        root: &Entity<Shell>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<SharedString> {
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            root.open_settings(SettingsSection::Devices, cx);
+        });
+        settings_click("saved-computer-remove-Server", cx);
+        assert_eq!(workspace_keys(root, cx).len(), 2, "Server was removed");
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        cx.update(|_, cx| crate::toast::messages(cx))
+    }
+
+    fn removing_server_succeeds(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            root.open_settings(SettingsSection::Devices, cx);
+        });
+        settings_click("saved-computer-remove-Server", cx);
+        assert_eq!(workspace_keys(root, cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_prompt_carried_to_a_computer_blocks_removing_it(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let _entered = runtime.enter();
+        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(50)));
+        settings_redraw(cx);
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let _held = hold_server_engine(&server, cx);
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            root.open_new_session(None, cx);
+        });
+        menu_redraw(cx);
+        focus_prompt(&root, cx);
+        cx.simulate_input("Carry this prompt");
+        menu_click("picker-device", cx);
+        menu_click("creation-computer-server", cx);
+        assert_eq!(prompt(&server, cx), "Carry this prompt");
+        assert_eq!(prompt(&root, cx), "");
+
+        let toasts = removing_server_is_blocked(&root, cx);
+        assert!(
+            toasts
+                .last()
+                .is_some_and(|toast| toast.contains("unsent draft")),
+            "{toasts:?}"
+        );
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        set_prompt(&composer, "", cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn unfinished_forms_block_removing_their_computer(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        seed_server_chat(&server, cx);
+        let blocked_by = |form: &str, cx: &mut gpui::VisualTestContext| {
+            let toasts = removing_server_is_blocked(&root, cx);
+            assert!(
+                toasts.last().is_some_and(|toast| toast.starts_with(form)),
+                "{toasts:?}"
+            );
+        };
+
+        let comment = server.update_in(cx, |server, window, cx| {
+            let changes = cx.new(|cx| crate::changes::Changes::new(server.state.clone(), cx));
+            let input = changes.update(cx, |changes, cx| {
+                changes.open_comment_draft_for_test(window, cx)
+            });
+            server.diffs.insert(0, changes);
+            input
+        });
+        comment.update(cx, |input, cx| input.set_text("Rename this", cx));
+        blocked_by("A diff comment", cx);
+        comment.update(cx, |input, cx| input.set_text("", cx));
+
+        let page = server.update_in(cx, |server, window, cx| {
+            let url = "https://github.com/opcodehq/zuse/pull/1".to_owned();
+            let page = cx.new(|cx| {
+                crate::pull_request_detail::PullRequestDetailPage::new(
+                    server.state.clone(),
+                    url.clone(),
+                    None,
+                    server.pull_request_cache.clone(),
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            server.zapper_ui.pull_request_page = Some((url, page.clone()));
+            page
+        });
+        let review = page.read_with(cx, |page, _| page.comment_input_for_test());
+        review.update(cx, |input, cx| input.set_text("Looks good", cx));
+        blocked_by("A pull request form", cx);
+        review.update(cx, |input, cx| input.set_text("", cx));
+
+        server.update(cx, |server, cx| {
+            server.open_rename_space("project".into(), cx)
+        });
+        blocked_by("A rename", cx);
+        server.update(cx, |server, cx| {
+            server.rename_space_dialog = None;
+            cx.notify();
+        });
+
+        server.update(cx, |server, cx| server.open_new_zapper(cx));
+        blocked_by("A Zapper form", cx);
+        server.update(cx, |server, cx| server.leave_zapper_page(cx));
+
+        removing_server_succeeds(&root, cx);
+    }
+
+    struct AccountService(std::sync::Mutex<Vec<String>>, serde_json::Value);
+
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for AccountService {
+        async fn handle(
+            &self,
+            method: &str,
+            _params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use futures::StreamExt as _;
+            use zuse_rpc::methods;
+            self.0.lock().unwrap().push(method.to_owned());
+            let value = |value| Ok(zuse_rpc::RpcReply::Value(value));
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::once(async { serde_json::json!({"user": {"id": "owner"}}) })
+                        .chain(futures::stream::pending()),
+                ))),
+                methods::LIST_ACCOUNT_ROUTES => value(serde_json::json!({"computers": self.1})),
+                methods::LIST_ACCOUNT_ENVIRONMENTS => {
+                    value(serde_json::json!({"environments": []}))
+                }
+                methods::LIST_ACCOUNT_DEVICES => value(serde_json::json!({"devices": []})),
+                methods::REMOVE_ACCOUNT_COMPUTER => value(serde_json::json!({"computers": []})),
+                _ => Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::pending(),
+                ))),
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn account_computers_removed_from_another_computers_settings_check_their_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let _entered = runtime.enter();
+        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(50)));
+        settings_redraw(cx);
+        let (macbook, server) = root.read_with(cx, |root, _| {
+            (
+                root.remote_workspaces[0].shell.clone(),
+                root.remote_workspaces[1].shell.clone(),
+            )
+        });
+        seed_server_chat(&server, cx);
+        let service = std::sync::Arc::new(AccountService(
+            Default::default(),
+            serde_json::json!([
+                {"environmentId": "ghost", "label": "Ghost"},
+                {"environmentId": "server", "label": "Server"},
+                {"environmentId": "laptop", "label": "Laptop"},
+            ]),
+        ));
+        macbook.update(cx, |macbook, cx| {
+            macbook.state.update(cx, |state, cx| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(service.clone()),
+                ));
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                cx.notify();
+            })
+        });
+        root.update(cx, |root, cx| {
+            root.state.update(cx, |state, cx| {
+                state.local_device_id = Some("laptop".into());
+                cx.notify();
+            })
+        });
+        let unlinks = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(10)));
+                settings_redraw(cx);
+            }
+            service
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|method| *method == zuse_rpc::methods::REMOVE_ACCOUNT_COMPUTER)
+                .count()
+        };
+        let remove = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = Some(0);
+                cx.notify();
+            });
+            macbook.update(cx, |macbook, cx| {
+                macbook.open_settings(SettingsSection::Devices, cx)
+            });
+            unlinks(cx);
+            let point = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("Missing {selector}"))
+                .center();
+            cx.simulate_click(point, gpui::Modifiers::default());
+            unlinks(cx)
+        };
+        let last_toast =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| crate::toast::messages(cx)).pop();
+        unlinks(cx);
+
+        assert_eq!(remove("account-computer-remove-Ghost", cx), 1);
+
+        let server_composer = server.read_with(cx, |server, _| server.composer.clone());
+        set_prompt(&server_composer, "Keep this computer linked", cx);
+        assert_eq!(remove("account-computer-remove-Server", cx), 1);
+        assert_eq!(workspace_keys(&root, cx).len(), 2);
+        assert!(last_toast(cx).is_some_and(|toast| toast.contains("Server thread")));
+        set_prompt(&server_composer, "", cx);
+        assert_eq!(remove("account-computer-remove-Server", cx), 2);
+        assert_eq!(workspace_keys(&root, cx).len(), 1);
+
+        let root_composer = root.read_with(cx, |root, _| root.composer.clone());
+        set_prompt(&root_composer, "Draft on this computer", cx);
+        assert_eq!(remove("account-computer-remove-Laptop", cx), 2);
+        assert!(last_toast(cx).is_some_and(|toast| toast.contains("unsent draft")));
+        set_prompt(&root_composer, "", cx);
+        assert_eq!(remove("account-computer-remove-Laptop", cx), 3);
+    }
+
+    #[gpui::test]
+    fn a_draft_keeps_an_account_computer_linked(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let _entered = runtime.enter();
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let service = std::sync::Arc::new(AccountService(
+            Default::default(),
+            serde_json::json!([{"environmentId": "server", "label": "Server"}]),
+        ));
+        root.update(cx, |root, cx| {
+            root.state.update(cx, |state, cx| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(service.clone()),
+                ));
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                cx.notify();
+            })
+        });
+        let unlinks = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(10)));
+                settings_redraw(cx);
+            }
+            service
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|method| *method == zuse_rpc::methods::REMOVE_ACCOUNT_COMPUTER)
+                .count()
+        };
+        unlinks(cx);
+
+        let show_settings = |cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = None;
+                root.open_settings(SettingsSection::Devices, cx);
+            })
+        };
+        set_prompt(&composer, "Keep this computer linked", cx);
+        show_settings(cx);
+        settings_click("account-computer-remove-Server", cx);
+        assert_eq!(unlinks(cx), 0);
+        assert_eq!(workspace_keys(&root, cx).len(), 2);
+        assert!(
+            cx.update(|_, cx| crate::toast::messages(cx))
+                .last()
+                .is_some_and(|toast| toast.contains("Server thread")),
+        );
+
+        set_prompt(&composer, "", cx);
+        show_settings(cx);
+        settings_click("account-computer-remove-Server", cx);
+        assert_eq!(unlinks(cx), 1);
+        assert_eq!(workspace_keys(&root, cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_draft_behind_a_question_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        set_prompt(&composer, "Follow-up", cx);
+        let question = |resolved: bool| zuse_doc::SessionMessageEntry {
+            duration_ms: None,
+            id: "question-message".into(),
+            role: zuse_doc::MessageRole::Assistant,
+            created_at: 0,
+            device_id: "server".into(),
+            status: None,
+            continuation_of: None,
+            parts: vec![zuse_doc::MessagePart::Input {
+                id: "input".into(),
+                request_id: "request".into(),
+                resolved,
+                questions: vec![zuse_protocol::UserInputQuestion {
+                    approval_prompt: None,
+                    approval: None,
+                    id: "q".into(),
+                    header: "Choose".into(),
+                    question: "Continue?".into(),
+                    options: vec!["Yes".into()],
+                    multi_select: false,
+                    prefill: None,
+                    multiline: false,
+                }],
+            }],
+        };
+        let deliver = |entry, cx: &mut gpui::VisualTestContext| {
+            server.update(cx, |server, cx| {
+                server.state.update(cx, |state, cx| {
+                    state.transcript = vec![entry];
+                    cx.notify();
+                })
+            });
+            settings_redraw(cx);
+        };
+        deliver(question(false), cx);
+        assert_eq!(prompt(&server, cx), "");
+        let toasts = removing_server_is_blocked(&root, cx);
+        assert!(
+            toasts
+                .iter()
+                .any(|message| message.contains("\"Server thread\" has an unsent draft")),
+            "{toasts:?}"
+        );
+        deliver(question(true), cx);
+        assert_eq!(prompt(&server, cx), "Follow-up");
+        set_prompt(&composer, "", cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn a_draft_behind_a_queue_edit_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        set_prompt(&composer, "Follow-up", cx);
+        composer.update(cx, |composer, cx| {
+            composer.swap_in_queued_draft("Queued message".into(), Vec::new(), Vec::new(), cx)
+        });
+        set_prompt(&composer, "", cx);
+        composer.read_with(cx, |composer, _| {
+            assert_eq!(
+                composer
+                    .queue_edit_draft
+                    .as_ref()
+                    .map(|draft| draft.0.as_str()),
+                Some("Follow-up")
+            )
+        });
+        removing_server_is_blocked(&root, cx);
+        composer.update(cx, |composer, cx| composer.clear_queue_edit_local(cx));
+        settings_redraw(cx);
+        assert_eq!(prompt(&server, cx), "Follow-up");
+        set_prompt(&composer, "", cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn a_side_chat_draft_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        seed_server_chat(&server, cx);
+        let side = server.update(cx, |server, cx| {
+            server._state_observation = cx.observe(&server.state, |_, _, _| {});
+            let chat = serde_json::from_value(serde_json::json!({
+                "id": "server-side", "parentChatId": "server-chat", "deviceId": "server",
+                "archived": false, "createdAt": Utc::now()
+            }))
+            .unwrap();
+            server.open_side_chat(chat, server.panel_key(cx), cx);
+            server.side_chats[&server.side_chat_seq].composer.clone()
+        });
+        set_prompt(&side, "Side draft", cx);
+        assert_eq!(prompt(&server, cx), "");
+        let toasts = removing_server_is_blocked(&root, cx);
+        assert!(
+            toasts
+                .iter()
+                .any(|message| message.contains("has an unsent draft")),
+            "{toasts:?}"
+        );
+        set_prompt(&side, "", cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn unanswered_question_pages_block_removing_their_computer(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let page = |id: &str, header: &str| zuse_protocol::UserInputQuestion {
+            approval_prompt: None,
+            approval: None,
+            id: id.into(),
+            header: header.into(),
+            question: format!("{header}?"),
+            options: vec!["Yes".into(), "No".into()],
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+        };
+        let ask = |request: &str, resolved: bool, cx: &mut gpui::VisualTestContext| {
+            server.update(cx, |server, cx| {
+                server.state.update(cx, |state, cx| {
+                    state.transcript = vec![zuse_doc::SessionMessageEntry {
+                        duration_ms: None,
+                        id: format!("{request}-message"),
+                        role: zuse_doc::MessageRole::Assistant,
+                        created_at: 0,
+                        device_id: "server".into(),
+                        status: None,
+                        continuation_of: None,
+                        parts: vec![zuse_doc::MessagePart::Input {
+                            id: format!("{request}-input"),
+                            request_id: request.into(),
+                            resolved,
+                            questions: vec![page("first", "First"), page("second", "Second")],
+                        }],
+                    }];
+                    cx.notify();
+                })
+            });
+            settings_redraw(cx);
+        };
+        let show_server = |cx: &mut gpui::VisualTestContext| {
+            server.update(cx, |server, cx| {
+                server.state.update(cx, |state, cx| {
+                    state.connection = ConnectionStatus::Ready;
+                    state.workspace_scope = Some(WorkspaceScope::Local);
+                    cx.notify();
+                })
+            });
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = Some(1);
+                cx.notify();
+            });
+            settings_redraw(cx);
+        };
+
+        ask("typed", false, cx);
+        show_server(cx);
+        let input = composer.read_with(cx, |composer, cx| composer.input.read(cx).focus_handle(cx));
+        cx.update(|window, cx| window.focus(&input, cx));
+        cx.simulate_input("First answer");
+        assert_eq!(prompt(&server, cx), "First answer");
+        settings_click("question-send", cx);
+        assert_eq!(prompt(&server, cx), "");
+        removing_server_is_blocked(&root, cx);
+        ask("typed", true, cx);
+
+        ask("picked", false, cx);
+        show_server(cx);
+        settings_click("question-option-0", cx);
+        assert_eq!(prompt(&server, cx), "");
+        removing_server_is_blocked(&root, cx);
+        ask("picked", true, cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn parked_files_screenshots_and_notes_block_removing_their_computer(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        settings_redraw(cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner());
+        let blocked_by_parked = |cx: &mut gpui::VisualTestContext| {
+            composer.read_with(cx, |composer, cx| assert!(!composer.has_draft(cx)));
+            removing_server_is_blocked(&root, cx);
+        };
+
+        composer.update(cx, |composer, _| {
+            composer.attachments.insert(
+                "server-chat".into(),
+                vec![crate::attachments::stage_clipboard_image(image)],
+            );
+        });
+        blocked_by_parked(cx);
+        composer.update(cx, |composer, _| composer.attachments.clear());
+
+        composer.update(cx, |composer, _| {
+            composer
+                .appshots
+                .insert("server-chat".into(), vec![crate::appshots::tests::shot()]);
+        });
+        blocked_by_parked(cx);
+        composer.update(cx, |composer, _| composer.appshots.clear());
+
+        let comment = crate::comments::ReviewComment::new(
+            "src/lib.rs",
+            crate::comments::CommentSide::New,
+            1,
+            "Tighten this",
+        );
+        let comment_id = comment.id.clone();
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.add_review_comment("server-chat", comment)
+            })
+        });
+        blocked_by_parked(cx);
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.remove_review_comment("server-chat", &comment_id)
+            })
+        });
+
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.add_context_item(
+                    "server-chat",
+                    crate::context_items::ContextItem {
+                        id: "note".into(),
+                        source_key: "note".into(),
+                        label: "Note".into(),
+                        body: "Keep this in mind".into(),
+                        browser_annotation: None,
+                    },
+                )
+            })
+        });
+        blocked_by_parked(cx);
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.remove_context_item("server-chat", "note")
+            })
+        });
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn an_attachment_still_loading_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        let path = dir.path().join("attachment.bmp");
+        image::RgbImage::new(32, 32).save(&path).unwrap();
+        let remove = cx
+            .debug_bounds("saved-computer-remove-Server")
+            .expect("Remove button")
+            .center();
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.add_paths(vec![path], cx);
+                assert!(!composer.has_draft(cx));
+            });
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position: remove,
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position: remove,
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        settings_redraw(cx);
+        assert_eq!(
+            composer.read_with(cx, |composer, _| composer.staged().len()),
+            1
+        );
+        assert_eq!(workspace_keys(&root, cx).len(), 2, "Server was removed");
+        composer.update(cx, |composer, _| composer.attachments.clear());
+        removing_server_succeeds(&root, cx);
+    }
+
+    fn hold_server_engine(
+        server: &Entity<Shell>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        tokio::sync::mpsc::Receiver<String>,
+        tokio::sync::mpsc::Sender<String>,
+    ) {
+        let (send, requests) = tokio::sync::mpsc::channel(256);
+        let (reply, receive) = tokio::sync::mpsc::channel(256);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        server.update(cx, |server, cx| {
+            server._state_observation = cx.observe(&server.state, |_, _, _| {});
+            server.state.update(cx, |state, cx| {
+                state.set_test_engine(engine);
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                cx.notify();
+            });
+        });
+        (requests, reply)
+    }
+
+    fn ask_server(
+        server: &Entity<Shell>,
+        question: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        tokio::sync::mpsc::Receiver<String>,
+        tokio::sync::mpsc::Sender<String>,
+    ) {
+        let held = hold_server_engine(server, cx);
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, cx| {
+                state.transcript = vec![zuse_doc::SessionMessageEntry {
+                    duration_ms: None,
+                    id: "question-message".into(),
+                    role: zuse_doc::MessageRole::Assistant,
+                    created_at: 0,
+                    device_id: "server".into(),
+                    status: None,
+                    continuation_of: None,
+                    parts: vec![zuse_doc::MessagePart::Input {
+                        id: "question-input".into(),
+                        request_id: "question-request".into(),
+                        resolved: false,
+                        questions: vec![zuse_protocol::UserInputQuestion {
+                            approval_prompt: None,
+                            approval: None,
+                            id: question.into(),
+                            header: "Question".into(),
+                            question: "What should the agent do?".into(),
+                            options: vec![],
+                            multi_select: false,
+                            prefill: None,
+                            multiline: false,
+                        }],
+                    }],
+                }];
+                cx.notify();
+            });
+        });
+        settings_redraw(cx);
+        held
+    }
+
+    fn reply_to(
+        text: &str,
+        requests: &mut tokio::sync::mpsc::Receiver<String>,
+        reply: &tokio::sync::mpsc::Sender<String>,
+        runtime: &tokio::runtime::Runtime,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let request = std::iter::from_fn(|| requests.try_recv().ok())
+            .find(|request| request.contains(text))
+            .expect("answer sent to the computer");
+        acknowledge(&request, reply, runtime, cx);
+    }
+
+    fn acknowledge(
+        request: &str,
+        reply: &tokio::sync::mpsc::Sender<String>,
+        runtime: &tokio::runtime::Runtime,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let request: serde_json::Value = serde_json::from_str(request).unwrap();
+        runtime.block_on(async {
+            reply
+                .send(serde_json::json!({"id": request["id"], "ok": null}).to_string())
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        });
+        settings_redraw(cx);
+    }
+
+    #[gpui::test]
+    fn an_answer_awaiting_its_reply_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let _entered = runtime.enter();
+        let (mut requests, reply) = ask_server(&server, "question", cx);
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = Some(1);
+            cx.notify();
+        });
+        settings_redraw(cx);
+        let input = composer.read_with(cx, |composer, cx| composer.input.read(cx).focus_handle(cx));
+        cx.update(|window, cx| window.focus(&input, cx));
+        cx.simulate_input("Send this answer");
+        settings_click("question-send", cx);
+        assert_eq!(prompt(&server, cx), "");
+        let toasts = removing_server_is_blocked(&root, cx);
+        assert!(toasts.iter().any(|toast| toast.contains("Server thread")));
+        reply_to("Send this answer", &mut requests, &reply, &runtime, cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    fn two_answers_awaiting_replies(first_reply_lands_first: bool, cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let _entered = runtime.enter();
+        let (mut requests, reply) = ask_server(&server, "question", cx);
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = Some(1);
+            cx.notify();
+        });
+        settings_redraw(cx);
+        let input = composer.read_with(cx, |composer, cx| composer.input.read(cx).focus_handle(cx));
+        cx.update(|window, cx| window.focus(&input, cx));
+        cx.simulate_input("First answer");
+        settings_click("question-send", cx);
+        let mut question =
+            server.read_with(cx, |server, cx| server.state.read(cx).transcript[0].clone());
+        let zuse_doc::MessagePart::Input { request_id, .. } = &mut question.parts[0] else {
+            panic!("fixture needs a question");
+        };
+        *request_id = "second-request".into();
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, cx| {
+                let mut chat = state.chats[0].clone();
+                chat.id = "second-chat".into();
+                chat.title = Some("Second thread".into());
+                state.chats.push(chat);
+                cx.notify();
+            });
+            server.open_chat("second-chat".into(), cx);
+            server.state.update(cx, |state, cx| {
+                state.transcript = vec![question];
+                cx.notify();
+            });
+        });
+        settings_redraw(cx);
+        cx.update(|window, cx| window.focus(&input, cx));
+        cx.simulate_input("Second answer");
+        settings_click("question-send", cx);
+        assert_eq!(prompt(&server, cx), "");
+        let frames: Vec<String> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
+        let frame = |text: &str| {
+            frames
+                .iter()
+                .find(|frame| frame.contains(text))
+                .unwrap_or_else(|| panic!("{text} sent to the computer"))
+                .clone()
+        };
+        let (early, late) = if first_reply_lands_first {
+            (frame("First answer"), frame("Second answer"))
+        } else {
+            (frame("Second answer"), frame("First answer"))
+        };
+        acknowledge(&early, &reply, &runtime, cx);
+        removing_server_is_blocked(&root, cx);
+        acknowledge(&late, &reply, &runtime, cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn two_answers_block_removing_until_both_replies_land(cx: &mut TestAppContext) {
+        two_answers_awaiting_replies(true, cx);
+    }
+
+    #[gpui::test]
+    fn two_answers_block_removing_until_both_replies_land_in_reverse(cx: &mut TestAppContext) {
+        two_answers_awaiting_replies(false, cx);
+    }
+
+    #[gpui::test]
+    fn deleted_chats_take_their_unsent_input_with_them(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let _entered = runtime.enter();
+        let (mut requests, reply) = hold_server_engine(&server, cx);
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, cx| {
+                for (id, title) in [
+                    ("open-chat", "Open thread"),
+                    ("remote-chat", "Remote thread"),
+                ] {
+                    let mut chat = state.chats[0].clone();
+                    chat.id = id.into();
+                    chat.title = Some(title.into());
+                    state.chats.push(chat);
+                }
+                cx.notify();
+            })
+        });
+        let keep_chats = |ids: &[&str], cx: &mut gpui::VisualTestContext| {
+            server.update(cx, |server, cx| {
+                server.state.update(cx, |state, cx| {
+                    let chats = state
+                        .chats
+                        .iter()
+                        .filter(|chat| ids.contains(&chat.id.as_str()))
+                        .cloned()
+                        .collect();
+                    state.apply_chats(chats);
+                    cx.notify();
+                })
+            });
+            settings_redraw(cx);
+        };
+        let no_unsent_input = |cx: &mut gpui::VisualTestContext| {
+            server.read_with(cx, |server, cx| {
+                assert_eq!(server.unsent_input(cx).map(|(_, chat)| chat), None)
+            })
+        };
+
+        set_prompt(&composer, "Parked in a chat I delete", cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        settings_redraw(cx);
+        server.update(cx, |server, cx| {
+            server.delete_chat("server-chat".into(), cx)
+        });
+        settings_redraw(cx);
+        reply_to("forceDeleteChat", &mut requests, &reply, &runtime, cx);
+        no_unsent_input(cx);
+
+        server.update(cx, |server, cx| server.open_chat("open-chat".into(), cx));
+        settings_redraw(cx);
+        set_prompt(&composer, "On screen in a chat I delete", cx);
+        server.update(cx, |server, cx| server.delete_chat("open-chat".into(), cx));
+        settings_redraw(cx);
+        reply_to("forceDeleteChat", &mut requests, &reply, &runtime, cx);
+        keep_chats(&["remote-chat"], cx);
+        no_unsent_input(cx);
+
+        server.update(cx, |server, cx| server.open_chat("remote-chat".into(), cx));
+        settings_redraw(cx);
+        set_prompt(&composer, "Parked in a chat deleted elsewhere", cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        settings_redraw(cx);
+        composer.update(cx, |composer, _| {
+            composer
+                .appshots
+                .insert("remote-chat".into(), vec![crate::appshots::tests::shot()]);
+        });
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.add_review_comment(
+                    "remote-chat",
+                    crate::comments::ReviewComment::new(
+                        "src/lib.rs",
+                        crate::comments::CommentSide::New,
+                        1,
+                        "Tighten this",
+                    ),
+                );
+                state.add_context_item(
+                    "remote-chat",
+                    crate::context_items::ContextItem {
+                        id: "note".into(),
+                        source_key: "note".into(),
+                        label: "Note".into(),
+                        body: "Keep this in mind".into(),
+                        browser_annotation: None,
+                    },
+                );
+            })
+        });
+        removing_server_is_blocked(&root, cx);
+        keep_chats(&[], cx);
+        no_unsent_input(cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    fn delete_server_chats(server: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, cx| {
+                state.apply_chats(Vec::new());
+                cx.notify();
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn an_attachment_finishing_after_its_chat_is_deleted_is_dropped(cx: &mut TestAppContext) {
+        let (dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let path = dir.path().join("late.bmp");
+        image::RgbImage::new(32, 32).save(&path).unwrap();
+        composer.update(cx, |composer, cx| {
+            composer.add_paths(vec![path], cx);
+            assert!(composer.unsent_input_key(cx).is_some());
+        });
+        delete_server_chats(&server, cx);
+        settings_redraw(cx);
+        server.read_with(cx, |server, cx| {
+            assert!(server.state.read(cx).vanished_chats.contains("server-chat"));
+            assert!(!server.composer.read(cx).key_has_draft("server-chat", cx));
+            assert_eq!(server.unsent_input(cx).map(|(_, chat)| chat), None);
+        });
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn files_picked_after_their_chat_is_deleted_are_dropped(cx: &mut TestAppContext) {
+        let (dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let path = dir.path().join("picked.bmp");
+        image::RgbImage::new(32, 32).save(&path).unwrap();
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, cx| {
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                cx.notify();
+            })
+        });
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = Some(1);
+            cx.notify();
+        });
+        settings_click("composer-attach", cx);
+        let menu = cx.debug_bounds("composer-add-menu").expect("add menu");
+        cx.simulate_click(
+            gpui::point(menu.center().x, menu.top() + menu.size.height / 4.),
+            gpui::Modifiers::default(),
+        );
+        settings_redraw(cx);
+        assert!(cx.did_prompt_for_paths());
+        assert!(composer.read_with(cx, |composer, cx| composer.unsent_input_key(cx).is_some()));
+        delete_server_chats(&server, cx);
+        settings_redraw(cx);
+        cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+        settings_redraw(cx);
+        server.read_with(cx, |server, cx| {
+            assert!(!server.composer.read(cx).key_has_draft("server-chat", cx));
+            assert_eq!(server.unsent_input(cx).map(|(_, chat)| chat), None);
+        });
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn a_secret_awaiting_its_reply_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        let _entered = runtime.enter();
+        let (mut requests, reply) = ask_server(&server, "private-secret:token", cx);
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = Some(1);
+            cx.notify();
+        });
+        settings_redraw(cx);
+        composer.update(cx, |composer, cx| {
+            let (_, secret) = composer.private_input.clone().expect("secret field");
+            secret.update(cx, |secret, cx| secret.set_value("hunter2".into(), cx));
+        });
+        settings_click("question-send", cx);
+        composer.read_with(cx, |composer, _| assert!(composer.private_input.is_none()));
+        let toasts = removing_server_is_blocked(&root, cx);
+        assert!(toasts.iter().any(|toast| toast.contains("Server thread")));
+        reply_to("hunter2", &mut requests, &reply, &runtime, cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn a_saving_cloud_queue_edit_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let _entered = runtime.enter();
+        let view = server.update(cx, |server, cx| {
+            let target = crate::state::CloudTarget {
+                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                    std::sync::Arc::new(PendingCloud),
+                )),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            let boot = server.boot.clone();
+            let view = cx.new(|cx| {
+                crate::shell::cloud_conversation::CloudConversation::new(
+                    target,
+                    serde_json::json!({"workspaceId": "task", "state": "running"}),
+                    serde_json::Value::Null,
+                    boot,
+                    cx,
+                )
+            });
+            server.retain_cloud_tab(&view, cx);
+            view
+        });
+        let composer = view.read_with(cx, |view, _| view.composer.clone());
+        composer.update(cx, |composer, cx| {
+            composer.editing_queued = Some("row".into());
+            composer.queue_edit_lease_id = Some("lease".into());
+            composer.queue_edit_base_text_hash = Some("hash".into());
+            composer.queue_edit_revision = Some(3);
+            composer.queue_edit_chat_id = Some("session".into());
+            composer.queue_edit_host_device_id = Some("cloud:task".into());
+            composer.swap_in_queued_draft(
+                "Edited queued message".into(),
+                vec![crate::attachments::StagedAttachment::from_file(
+                    "note.txt",
+                    b"an added file".to_vec(),
+                )],
+                Vec::new(),
+                cx,
+            );
+            assert!(composer.commit_queue_edit(cx));
+            assert!(composer.queue_edit_saving.is_some());
+            assert!(!composer.has_draft(cx));
+        });
+        removing_server_is_blocked(&root, cx);
+        composer.update(cx, |composer, _| composer.queue_edit_saving = None);
+        removing_server_succeeds(&root, cx);
+    }
+
+    struct PendingCloud;
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for PendingCloud {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+
+    #[gpui::test]
+    fn a_cloud_chat_draft_blocks_removing_its_computer(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let _entered = runtime.enter();
+        let view = server.update(cx, |server, cx| {
+            let target = crate::state::CloudTarget {
+                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                    std::sync::Arc::new(PendingCloud),
+                )),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            let boot = server.boot.clone();
+            let view = cx.new(|cx| {
+                crate::shell::cloud_conversation::CloudConversation::new(
+                    target,
+                    serde_json::json!({"workspaceId": "task", "state": "running"}),
+                    serde_json::Value::Null,
+                    boot,
+                    cx,
+                )
+            });
+            server.retain_cloud_tab(&view, cx);
+            view
+        });
+        let cloud_composer = view.read_with(cx, |view, _| view.composer.clone());
+        set_prompt(&cloud_composer, "Cloud draft", cx);
+        assert_eq!(prompt(&server, cx), "");
+        removing_server_is_blocked(&root, cx);
+        set_prompt(&cloud_composer, "", cx);
+        removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn saved_computers_are_removed_from_settings(cx: &mut TestAppContext) {
+        let (_dir, _runtime, boot, root, mut cx) = saved_computers_fixture(cx);
+        let cx = &mut cx;
+        let redraw = settings_redraw;
+        let click = settings_click;
+        let keys = workspace_keys;
+        let saved = keys(&root, cx);
+        root.update(cx, |root, cx| {
+            root.remote_workspaces[0].shell.update(cx, |macbook, cx| {
+                macbook.state.update(cx, |state, cx| {
+                    state.connection = ConnectionStatus::Failed("Disconnected".into());
+                    cx.notify();
+                })
+            })
+        });
+        redraw(cx);
+        let offline = cx
+            .debug_bounds("saved-computer-offline-MacBook")
+            .expect("MacBook shows Offline");
+        assert!(offline.size.width > px(20.), "Offline is drawn");
+
+        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        seed_server_chat(&server, cx);
+        set_prompt(&composer, "Unsent", cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        redraw(cx);
+        composer.read_with(cx, |composer, cx| {
+            assert!(!composer.has_draft(cx));
+            assert!(composer.key_has_draft("server-chat", cx));
+        });
+        let toasts = removing_server_is_blocked(&root, cx);
+        assert!(
+            toasts
+                .iter()
+                .any(|message| message.contains("\"Server thread\" has an unsent draft")),
+            "{toasts:?}"
+        );
+        server.update(cx, |server, cx| server.open_chat("server-chat".into(), cx));
+        redraw(cx);
+        set_prompt(&composer, "", cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        root.update(cx, |root, cx| {
+            root.active_remote_workspace = None;
+            root.open_settings(SettingsSection::Devices, cx);
+        });
+
+        click("saved-computer-remove-Server", cx);
+        assert_eq!(keys(&root, cx), [saved[0].clone()]);
+        assert!(cx.debug_bounds("saved-computer-remove-Server").is_none());
+        assert!(cx.debug_bounds("saved-computer-remove-MacBook").is_some());
+
+        root.update(cx, |root, cx| {
+            root.remote_workspaces[0].shell.update(cx, |macbook, cx| {
+                macbook
+                    .composer
+                    .update(cx, |composer, cx| composer.suggest_prompt("Unsent", cx))
+            });
+        });
+        click("saved-computer-remove-MacBook", cx);
+        assert_eq!(keys(&root, cx), [saved[0].clone()]);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(0))
+        });
+
+        let reloaded = cx.update(|_, cx| {
+            cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot.clone(), cx);
+                shell.restore_computers(cx);
+                shell
+            })
+        });
+        assert_eq!(keys(&reloaded, cx), [saved[0].clone()]);
+
+        root.update(cx, |root, cx| {
+            let owner = cx.entity().downgrade();
+            let boot = root.boot.clone();
+            let linked = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot, cx);
+                shell.sidebar_owner = Some(owner);
+                seed_computer(&mut shell, "Linked", cx);
+                shell
+            });
+            let observation = cx.observe(&linked, |_, _, cx| cx.notify());
+            root.remote_workspaces.push(Workspace {
+                key: "account:linked".into(),
+                label: "Linked".into(),
+                collapsed: false,
+                removed: false,
+                shell: linked,
+                _observation: observation,
+            });
+            root.open_settings(SettingsSection::Devices, cx);
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("saved-computer-remove-MacBook").is_some());
+        assert!(cx.debug_bounds("saved-computer-remove-Linked").is_none());
     }
 }

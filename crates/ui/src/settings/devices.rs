@@ -20,9 +20,10 @@ use crate::settings::widgets;
 use crate::state::AppState;
 use crate::theme::Theme;
 mod workspace_storage;
-pub(crate) use super::managed_access::ComputerRemoved;
+pub(crate) use super::managed_access::{ComputerRemoved, RemoveAccountComputer};
 pub(crate) use workspace_storage::{StorageEvent, WorkspaceStorage};
 impl gpui::EventEmitter<ComputerRemoved> for DevicesPage {}
+impl gpui::EventEmitter<RemoveAccountComputer> for DevicesPage {}
 
 /// A device that pinged within this window shows a presence dot (engines
 /// heartbeat every 15s; 70s tolerates a couple of missed beats).
@@ -87,6 +88,15 @@ pub struct DevicesPage {
 }
 
 impl DevicesPage {
+    pub(crate) fn remove_account_computer(
+        &mut self,
+        computer: &ComputerRemoved,
+        cx: &mut Context<Self>,
+    ) {
+        self.managed
+            .update(cx, |card, cx| card.remove_computer(computer, cx));
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         let pairing = cx.new(|cx| crate::settings::pairing::PairingCard::new(state.clone(), cx));
@@ -95,6 +105,11 @@ impl DevicesPage {
         cx.subscribe(&managed, |_: &mut Self, _, event: &ComputerRemoved, cx| {
             cx.emit(event.clone())
         })
+        .detach();
+        cx.subscribe(
+            &managed,
+            |_: &mut Self, _, event: &RemoveAccountComputer, cx| cx.emit(event.clone()),
+        )
         .detach();
         let managed_events = cx.subscribe(
             &managed,
@@ -350,6 +365,62 @@ impl Render for DevicesPage {
             .managed
             .update(cx, |card, cx| card.computer_rows(paired, cx));
         let account_dialog = self.managed.update(cx, |card, cx| card.dialog(cx));
+        let saved_rows: Vec<AnyElement> = match window.root::<crate::shell::Shell>().flatten() {
+            None => Vec::new(),
+            Some(shell) => shell
+                .read(cx)
+                .saved_computers(cx)
+                .into_iter()
+                .enumerate()
+                .map(|(index, computer)| {
+                    let crate::pickers::ComputerChoice {
+                        key, label, online, ..
+                    } = computer;
+                    let shell = shell.clone();
+                    let selector = format!("saved-computer-remove-{label}");
+                    let remove = tr(cx, |l| {
+                        msg::providers::add_computer_dialog_remove(l, &label)
+                    });
+                    let offline = format!("saved-computer-offline-{label}");
+                    widgets::card_row(&theme, index == 0)
+                        .flex_nowrap()
+                        .child(super::pairing::row_glyph(&theme, "monitor"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(widgets::row_title(&theme, label))
+                                .when(!online, |copy| {
+                                    copy.child(widgets::meta_line(
+                                        &theme,
+                                        vec![
+                                            div()
+                                                .debug_selector(move || offline)
+                                                .child("Offline")
+                                                .into_any_element(),
+                                        ],
+                                    ))
+                                }),
+                        )
+                        .child(
+                            super::pairing::row_button(
+                                &theme,
+                                widgets::ActionTone::Quiet,
+                                ("saved-computer-remove", index),
+                            )
+                            .debug_selector(move || selector)
+                            .aria_label(remove)
+                            .text_color(theme.danger)
+                            .child(crate::localization::text("common-remove", cx))
+                            .on_click(move |_, _, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.request_remove_computer(&key, cx))
+                            }),
+                        )
+                        .into_any_element()
+                })
+                .collect(),
+        };
         let copied = self.copied.clone();
         let dialog = self.render_rename_dialog(window.viewport_size(), cx);
         // Split into this device and the rest; each renders as rows in one
@@ -550,6 +621,16 @@ impl Render for DevicesPage {
                                         )
                                         .when_some(pairing.tailnet, |v, tailnet| {
                                             v.child(widgets::group(&theme, "On your tailnet", "").child(tailnet))
+                                        })
+                                        .when(!saved_rows.is_empty(), |stack| {
+                                            stack.child(
+                                                widgets::group(
+                                                    &theme,
+                                                    tr(cx, msg::providers::add_computer_dialog_saved_computers),
+                                                    tr(cx, msg::providers::add_computer_dialog_removing_a_computer_only_forgets_it_here_its_projects_and_data_remain),
+                                                )
+                                                    .child(widgets::section_card(&theme).mt_0().children(saved_rows)),
+                                            )
                                         })
                                         .child(div().flex().flex_col().gap(px(12.))
                                             .child(pairing.advanced_toggle)
