@@ -49,6 +49,10 @@ pub(super) struct MenuState {
     pub(super) hover: popover::HoverIntent<usize>,
     pub(super) card_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub(super) card_left: bool,
+    /// The detail card's expanded option select, keyed by the list row it
+    /// was opened on (Fusion's lead/sidekick pickers): hovering to another
+    /// model's card closes it.
+    pub(super) open_option: Option<(String, String)>,
     /// Whether `card_left` has been decided for this opening of the menu.
     /// The side is chosen once, from the menu's measured frame, so the card
     /// never jumps sides while the pointer moves between rows.
@@ -76,6 +80,7 @@ impl MenuState {
         self.card_left = false;
         self.card_side_decided = false;
         self.frame_bounds = None;
+        self.open_option = None;
     }
 }
 impl Default for MenuState {
@@ -87,6 +92,7 @@ impl Default for MenuState {
             card_bounds: None,
             card_left: false,
             card_side_decided: false,
+            open_option: None,
             frame_bounds: None,
         }
     }

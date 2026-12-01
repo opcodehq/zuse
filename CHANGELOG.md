@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- Devin Fusion's lead and sidekick choices are readable in the model detail card: long option lists open as a list you can actually read instead of squeezing into one row of segments truncated to dots.
 - Racing command drains can no longer apply an input answer twice and then mark the successful answer as rejected.
 - New worktrees start from the freshly fetched remote default branch instead of the project folder's current branch. Failed fetches stop creation, and retries keep the worktree requirement across restarts so later messages cannot run in the original checkout.
 - A chat's Files tab stays open when you switch away and come back (for example between cloud chats). Before, the pane could fall back to its launcher with no Files entry, leaving no way back to the tree.

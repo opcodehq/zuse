@@ -5891,6 +5891,8 @@ impl Pickers {
                 {"id":"claude-code","name":"Claude Code","installed":true,"enabled":true,
                  "supportsSteering":true,"steeringMode":"step-boundary","reasoningLevels":[]},
                 {"id":"zuse","name":"Zuse","installed":true,"enabled":true,
+                 "supportsSteering":true,"steeringMode":"step-boundary","reasoningLevels":[]},
+                {"id":"devin","name":"Devin","installed":true,"enabled":true,
                  "supportsSteering":true,"steeringMode":"step-boundary","reasoningLevels":[]}
             ]))
             .unwrap(),
@@ -5953,6 +5955,51 @@ impl Pickers {
                 .unwrap(),
             ),
         );
+        self.models.insert(
+            HarnessId::Devin,
+            Loadable::Ready(
+                serde_json::from_value(serde_json::json!([
+                    {"id":"adaptive","label":"Adaptive",
+                     "description":"Automatically balances quality and cost"},
+                    {
+                        "id":"fusion",
+                        "label":"Fusion",
+                        "description":"A lead model with a sidekick for parallel work",
+                        "reasoningLevels":["low","medium","high","xhigh","max"],
+                        "options":[
+                            {"id":"lead","label":"Lead","defaultChoice":"claude-opus-5-5",
+                             "choices":[
+                                {"id":"claude-opus-5-5","label":"Claude Opus 5.5"},
+                                {"id":"claude-fable-5-2","label":"Claude Fable 5.2"},
+                                {"id":"claude-sonnet-5-5","label":"Claude Sonnet 5.5"},
+                                {"id":"gpt-6-2-astra","label":"GPT-6.2 Astra"},
+                                {"id":"gpt-6-2-sol","label":"GPT-6.2 Sol"},
+                                {"id":"gemini-4-neon","label":"Gemini 4 Neon"}
+                             ]},
+                            {"id":"sidekick","label":"Sidekick","defaultChoice":"swe-2-medium",
+                             "choices":[
+                                {"id":"swe-2-medium","label":"SWE-2 Medium"},
+                                {"id":"swe-2-1-medium","label":"SWE-2.1 Medium"},
+                                {"id":"gpt-6-luna-high","label":"GPT-6 Luna High"},
+                                {"id":"gpt-6-1-terra-high","label":"GPT-6.1 Terra High"},
+                                {"id":"glm-5-2-high","label":"GLM-5.2 High"},
+                                {"id":"gpt-5-6-sol-high","label":"GPT-5.6 Sol High"},
+                                {"id":"swe-2-high","label":"SWE-2 High"},
+                                {"id":"swe-2-flash-max","label":"SWE-2 Flash Max"},
+                                {"id":"claude-sonnet-5-5-medium","label":"Claude Sonnet 5.5 Medium"},
+                                {"id":"claude-haiku-5-5-medium","label":"Claude Haiku 5.5 Medium"}
+                             ]},
+                            {"id":"speed","label":"Fast Mode","defaultChoice":"standard",
+                             "choices":[
+                                {"id":"standard","label":"Standard"},
+                                {"id":"fast","label":"Fast"}
+                             ]}
+                        ]
+                    }
+                ]))
+                .unwrap(),
+            ),
+        );
         for (harness, model) in [
             (HarnessId::ClaudeCode, "opus"),
             (HarnessId::Codex, "gpt-5.3-codex"),
@@ -5972,6 +6019,16 @@ impl Pickers {
     pub fn fixture_highlight_model(&mut self, model: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.model_rows(cx).iter().position(|r| r.model.id == model) {
             self.active = ix;
+            cx.notify();
+        }
+    }
+
+    /// Open the detail card's inline choice list for `option` (screenshot
+    /// fixtures): the same state the select row's click toggles.
+    pub fn fixture_open_detail_option(&mut self, option: &str, cx: &mut Context<Self>) {
+        if let Some(row) = self.model_rows(cx).get(self.active) {
+            let model = row.model.id.to_string();
+            self.model_menu.open_option = Some((model, option.to_owned()));
             cx.notify();
         }
     }

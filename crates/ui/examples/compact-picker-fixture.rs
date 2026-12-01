@@ -139,6 +139,38 @@ async fn scene(
         &format!("model-picker-detail-{label}.png"),
     )
     .await?;
+    // Fusion: the detail card's lead/sidekick selects, collapsed and with
+    // the sidekick list expanded — every choice must read in full.
+    window.update(cx, |view, _, cx| {
+        view.composer.update(cx, |composer, cx| {
+            composer.pickers().update(cx, |pickers, cx| {
+                pickers.fixture_highlight_model("fusion", cx)
+            });
+        });
+    })?;
+    pause(cx).await;
+    capture(
+        window.into(),
+        cx,
+        output,
+        &format!("model-picker-fusion-{label}.png"),
+    )
+    .await?;
+    window.update(cx, |view, _, cx| {
+        view.composer.update(cx, |composer, cx| {
+            composer.pickers().update(cx, |pickers, cx| {
+                pickers.fixture_open_detail_option("sidekick", cx)
+            });
+        });
+    })?;
+    pause(cx).await;
+    capture(
+        window.into(),
+        cx,
+        output,
+        &format!("model-picker-fusion-open-{label}.png"),
+    )
+    .await?;
     press(window.into(), cx, "escape")?;
     pause(cx).await;
 
