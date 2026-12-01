@@ -90,6 +90,8 @@ pub(crate) fn summary_plan(summary: &Value) -> Option<PlanUsage> {
 /// included allowance is used (periods billed before machine minutes).
 pub(crate) fn minutes_from_summary(summary: &Value, included: i64) -> (i64, i64) {
     if let Some(plan) = summary_plan(summary) {
+        // Include today's time, estimated until billing settles it.
+        let plan = plan.with_estimate();
         let total = plan.included_machine_minutes.max(0);
         return (total, plan.used_machine_minutes.clamp(0, total));
     }

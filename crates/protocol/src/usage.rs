@@ -213,9 +213,29 @@ pub struct ScopedSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineMinutes {
+    /// Machine minutes billing has settled this period.
     pub minutes: i64,
     pub period_start: i64,
     pub period_end: i64,
+    /// Machine minutes since `settled_through`, estimated from the computer's
+    /// awake time. Billing settles whole days, so today's time shows here
+    /// until it does; never part of `minutes`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub estimated_minutes: i64,
+    /// End of the newest settled time; the estimate starts here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_through: Option<i64>,
+}
+
+impl MachineMinutes {
+    /// Settled and estimated minutes together, as shown.
+    pub fn shown_minutes(&self) -> i64 {
+        self.minutes.saturating_add(self.estimated_minutes.max(0))
+    }
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -225,4 +245,42 @@ pub struct ZapperSummaryRequest {
     pub cloud_only: bool,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
+}
+
+#[cfg(test)]
+mod machine_minutes_tests {
+    use super::*;
+
+    #[test]
+    fn machine_minutes_parse_across_versions() {
+        // A server without the estimate still parses, with nothing estimated.
+        let old: MachineMinutes =
+            serde_json::from_str(r#"{"minutes":12,"periodStart":1,"periodEnd":2}"#).unwrap();
+        assert_eq!(old.estimated_minutes, 0);
+        assert_eq!(old.settled_through, None);
+        assert_eq!(old.shown_minutes(), 12);
+        // An older desktop reads only the settled minutes it knows.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Before {
+            minutes: i64,
+            period_start: i64,
+            period_end: i64,
+        }
+        let new = MachineMinutes {
+            minutes: 12,
+            period_start: 1,
+            period_end: 2,
+            estimated_minutes: 35,
+            settled_through: Some(1),
+        };
+        let json = serde_json::to_value(&new).unwrap();
+        assert_eq!(json["estimatedMinutes"], 35);
+        let before: Before = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            (before.minutes, before.period_start, before.period_end),
+            (12, 1, 2)
+        );
+        assert_eq!(new.shown_minutes(), 47);
+    }
 }

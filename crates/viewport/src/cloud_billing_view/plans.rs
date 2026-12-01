@@ -262,9 +262,23 @@ pub(super) fn meter(id: &'static str, fraction: f32, height: f32, label: String)
             palette::rgb(MUTED).opacity(0.35).into(),
         ))
 }
+/// Shown beside machine minutes that include today's estimate.
+pub(super) const ESTIMATE_TIP: &str =
+    "Includes today's time, estimated until billing settles it (daily)";
+/// "~21,120" while `p` includes time billing has not settled, else "21,120".
+pub(super) fn estimated(p: &PlanUsage, minutes: i64) -> String {
+    format!(
+        "{}{}",
+        if p.estimated() { "~" } else { "" },
+        grouped(minutes)
+    )
+}
 /// The big number, the dithered meter and the used/left line, with an
 /// optional control at the line's end.
 pub(super) fn minutes_block(p: &PlanUsage, trailing: Option<AnyElement>) -> Div {
+    // Today's time is estimated until billing settles it.
+    let shown = p.with_estimate();
+    let p = &shown;
     let included = p.included_machine_minutes.max(1);
     let fraction = p.used_machine_minutes as f32 / included as f32;
     div()
@@ -284,11 +298,13 @@ pub(super) fn minutes_block(p: &PlanUsage, trailing: Option<AnyElement>) -> Div 
                         .gap(px(8.))
                         .child(
                             div()
+                                .id("cloud-minutes-left")
                                 .text_size(px(28.))
                                 .line_height(px(32.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette::rgb(TEXT))
-                                .child(grouped(p.remaining_machine_minutes)),
+                                .child(estimated(p, p.remaining_machine_minutes))
+                                .when(p.estimated(), |v| v.tip(ESTIMATE_TIP)),
                         )
                         .child(
                             div()
@@ -726,6 +742,8 @@ mod tests {
             default_machine_rate: 4,
             max_vcpus: 4,
             max_memory_mib: 16_384,
+            estimated_machine_minutes: 0,
+            settled_through: None,
         }
     }
     #[test]
@@ -757,6 +775,36 @@ mod tests {
         );
         p.trial_ends_at = Some(1_700_000_000_000);
         assert!(trial_line(&p).starts_with("Trial · ends "));
+    }
+    #[test]
+    fn todays_estimate_is_shown_with_settled_minutes() {
+        let mut p = usage(PlanId::Cloud);
+        p.extra_machine_minutes = 0;
+        // Settled only: shown as is, unmarked.
+        assert!(!p.estimated());
+        assert_eq!(p.with_estimate(), p);
+        assert_eq!(estimated(&p, p.remaining_machine_minutes), "21,120");
+        p.estimated_machine_minutes = 480;
+        let shown = p.with_estimate();
+        assert_eq!(shown.used_machine_minutes, 12_960);
+        assert_eq!(shown.remaining_machine_minutes, 20_640);
+        assert_eq!(shown.extra_machine_minutes, 0);
+        assert_eq!(
+            estimated(&shown, shown.remaining_machine_minutes),
+            "~20,640"
+        );
+        // Past the allowance the estimate shows as extra minutes too.
+        p.estimated_machine_minutes = 22_000;
+        let shown = p.with_estimate();
+        assert_eq!(shown.remaining_machine_minutes, 0);
+        assert_eq!(shown.extra_machine_minutes, 880);
+        // A summary from a server without the estimate still parses.
+        let mut json = serde_json::to_value(usage(PlanId::Cloud)).unwrap();
+        assert!(json.get("estimatedMachineMinutes").is_none());
+        json.as_object_mut().unwrap().remove("settledThrough");
+        let parsed: PlanUsage = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.estimated_machine_minutes, 0);
+        assert_eq!(parsed.settled_through, None);
     }
     #[test]
     fn holds_offer_the_way_out() {
