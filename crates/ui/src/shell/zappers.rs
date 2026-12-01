@@ -1457,7 +1457,7 @@ impl Shell {
                 super::tabs::tab_close_button(
                     SharedString::from(format!("zapper-page-close-{key}")),
                     "Close tab",
-                    active,
+                    false,
                     group,
                     theme,
                 )

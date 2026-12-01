@@ -38,12 +38,12 @@ pub(super) fn conversation_tab_chip(
         .when(!active, |d| d.text_color(theme.text_muted))
 }
 
-/// The × every closable tab shares: shown on the active tab, revealed on
-/// hover (of `group`) for the rest.
+/// The × every closable tab shares, revealing its space on hover.
+/// Dirty tabs keep the slot visible for their unsaved indicator.
 pub(super) fn tab_close_button(
     id: SharedString,
     label: &'static str,
-    active: bool,
+    dirty: bool,
     group: SharedString,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -51,14 +51,15 @@ pub(super) fn tab_close_button(
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label)
-        .size(px(16.))
+        .h(px(16.))
+        .w(px(if dirty { 16. } else { 0. }))
+        .overflow_hidden()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .when(!active, |d| d.invisible())
-        .group_hover(group, |d| d.visible())
+        .group_hover(group, |d| d.w(px(16.)))
         .hover(|d| d.bg(theme.muted_fill()))
         .child(
             icon(icons::CLOSE)
@@ -957,7 +958,7 @@ impl Shell {
                 let close = close_button(
                     SharedString::from(format!("main-tab-close-{key}")),
                     close_label,
-                    active || dirty,
+                    dirty,
                     group.clone(),
                 )
                 .relative()
@@ -1158,7 +1159,7 @@ impl Shell {
                             close_button(
                                 SharedString::from(format!("thread-conversation-close-{id}")),
                                 "Close chat",
-                                active,
+                                false,
                                 group,
                             )
                             .on_click(cx.listener(

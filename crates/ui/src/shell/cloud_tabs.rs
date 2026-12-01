@@ -781,11 +781,13 @@ impl Shell {
                 } else {
                     live.background
                 };
+                let group: SharedString = format!("cloud-conversation-tab-{index}").into();
                 crate::surface_chrome::workspace_tab(
                     ("cloud-conversation-tab", index),
                     active,
                     &theme,
                 )
+                .group(group.clone())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -832,18 +834,18 @@ impl Shell {
                 })
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(
-                    div()
-                        .id(("close-cloud-tab", index))
-                        .cursor_pointer()
-                        .child(
-                            icon(icons::CLOSE)
-                                .size(px(12.))
-                                .text_color(theme.text_muted),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_cloud_tab(index, cx);
-                        })),
+                    super::tabs::tab_close_button(
+                        SharedString::from(format!("close-cloud-tab-{index}")),
+                        "Close chat",
+                        false,
+                        group,
+                        &theme,
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_cloud_tab(index, cx);
+                    })),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if current && main_tab_active {

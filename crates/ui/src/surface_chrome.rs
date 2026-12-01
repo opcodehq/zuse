@@ -257,8 +257,8 @@ pub(crate) struct TabChip {
 }
 
 /// A pane tab (reference workspace-panel-tab: 24px tall, `px-1.5`, 11px
-/// label): the leading icon, the truncated title, and a trailing 16px slot
-/// whose ✕ fades in on hover over the unsaved dot (same slot, no width jump).
+/// label): the leading icon, truncated title, and a close slot revealed on
+/// hover. Dirty tabs retain the slot for their unsaved dot.
 /// Callers add activation, menus, tooltips and drag behaviour.
 pub(crate) fn tab_chip(
     chip: TabChip,
@@ -342,7 +342,10 @@ pub(crate) fn tab_chip(
                 .id((close_id, ix))
                 .debug_selector(move || format!("{close_id}-{ix}"))
                 .flex_none()
-                .size(px(16.0))
+                .h(px(16.0))
+                .w(px(if dirty { 16.0 } else { 0.0 }))
+                .overflow_hidden()
+                .group_hover(group.clone(), |s| s.w(px(16.0)))
                 .rounded(px(4.0))
                 .relative()
                 .role(gpui::Role::Button)
