@@ -1368,9 +1368,10 @@ mod tests {
             .unwrap()
             .into_iter()
             .find(|c| c.id == "elsewhere");
+        let options = elsewhere.unwrap().config.unwrap().model_options;
         assert_eq!(
-            elsewhere.unwrap().config.unwrap().model_options[CONNECTION_OPTION],
-            PROXY,
+            options.get(CONNECTION_OPTION).and_then(Value::as_str),
+            Some(PROXY),
             "the moved chats are on disk before the move is marked done"
         );
         assert_eq!(

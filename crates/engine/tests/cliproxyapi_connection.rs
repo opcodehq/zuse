@@ -126,9 +126,11 @@ async fn a_proxy_saved_or_rotated_mid_check_wins_in_every_order() {
         } else {
             &on_saved
         };
-        assert_eq!(&launched, expected, "a launch with a save {order}");
-        assert_eq!(view.base_url.as_ref(), Some(&expected.0), "{order}");
-        assert_eq!(view.saved, order != "after discovery", "{order}");
+        assert_eq!(
+            (&launched, view.base_url.as_ref(), view.saved),
+            (expected, Some(&expected.0), order != "after discovery"),
+            "the launch and the Settings view with a save {order}"
+        );
         if order == "after discovery" {
             accounts
                 .set_claude_connection(save(&saved, Some("saved")))
