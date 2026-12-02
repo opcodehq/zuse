@@ -4506,6 +4506,7 @@ impl Pickers {
             .child(
                 div()
                     .id(id)
+                    .debug_selector(move || id.into())
                     .px(px(Theme::SPACE_SM))
                     .py(px(3.0))
                     .rounded(px(Theme::CONTROL_RADIUS))
@@ -4790,6 +4791,7 @@ impl Pickers {
         //    (field report: the un-virtualized stack was the picker's lag).
         //    Keyboard nav scrolls via the UniformListScrollHandle.
         let effective_models = effective.and_then(|h| self.model_catalog(cx).get(&h));
+        let proxy_down = self.proxy_down_note(effective, &theme, cx);
         // The compact list interleaves its section label and provider
         // headings with the rows (`compact::CompactItem`).
         let items = self
@@ -4837,6 +4839,7 @@ impl Pickers {
             )]
         } else {
             match effective_models {
+                Some(Loadable::Error(_)) if proxy_down.is_some() => Vec::new(),
                 Some(Loadable::Error(message)) => {
                     let message = model_catalog_notice(message);
                     vec![self.retry_row(
@@ -4857,19 +4860,21 @@ impl Pickers {
             }
         };
 
-        let refresh_error = effective
-            .and_then(|harness| self.model_refresh_errors.get(&harness))
-            .filter(|_| !rows.is_empty())
-            .cloned()
-            .map(|message| {
-                self.retry_row(
-                    "model-refresh-retry",
-                    &model_catalog_notice(&message),
-                    PickerKind::HarnessModel,
-                    &theme,
-                    cx,
-                )
-            });
+        let refresh_error = proxy_down.or_else(|| {
+            effective
+                .and_then(|harness| self.model_refresh_errors.get(&harness))
+                .filter(|_| !rows.is_empty())
+                .cloned()
+                .map(|message| {
+                    self.retry_row(
+                        "model-refresh-retry",
+                        &model_catalog_notice(&message),
+                        PickerKind::HarnessModel,
+                        &theme,
+                        cx,
+                    )
+                })
+        });
 
         let model_scrollbar = popover::rail(self, "model-scrollbar", &theme, cx);
         let list_host = div()
@@ -11773,7 +11778,7 @@ mod tests {
             .unwrap();
     }
 
-    struct UpgradedHost(bool, bool, bool);
+    struct UpgradedHost(std::sync::atomic::AtomicBool, bool, bool);
     #[async_trait::async_trait]
     impl zuse_rpc::RpcService for UpgradedHost {
         async fn handle(
@@ -11781,7 +11786,7 @@ mod tests {
             method: &str,
             params: serde_json::Value,
         ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-            let down = self.0;
+            let down = self.0.load(std::sync::atomic::Ordering::SeqCst);
             let reply = match method {
                 methods::LIST_HARNESSES => {
                     let mut proxy = descriptor(HarnessId::ClaudeProxy, "CLIProxyAPI");
@@ -11791,7 +11796,8 @@ mod tests {
                 }
                 methods::LIST_MODELS if down && params["harness"] == "cliproxyapi" => {
                     return Err(zuse_rpc::RpcError::Failed(
-                        "Nothing answered at http://127.0.0.1:8317".into(),
+                        "CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model."
+                            .into(),
                     ));
                 }
                 methods::LIST_MODELS if self.1 && params["harness"] == "cliproxyapi" => {
@@ -11825,7 +11831,15 @@ mod tests {
             cx.set_global(Theme::dark());
         });
         let connection = zuse_providers::claude::CONNECTION_OPTION;
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let opened = opened.clone();
+            cx.on_action(move |open: &crate::shell::OpenProxySettings, _| {
+                opened.borrow_mut().push(open.0.clone())
+            });
+        });
         for (remembered, down) in [(true, false), (false, false), (true, true)] {
+            let host = std::sync::Arc::new(UpgradedHost(down.into(), false, true));
             let dir = tempfile::tempdir().unwrap();
             cx.update(|cx| {
                 crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx)
@@ -11851,10 +11865,9 @@ mod tests {
                         let state = cx.new(|_| AppState::new());
                         state.update(cx, |state, _| {
                             state.data_dir = Some(dir.path().into());
+                            state.local_device_id = Some("local".into());
                             state.set_test_engine(EngineHandle::from_test_client(
-                                zuse_rpc::memory_client(std::sync::Arc::new(UpgradedHost(
-                                    down, false, true,
-                                ))),
+                                zuse_rpc::memory_client(host.clone()),
                             ));
                         });
                         Pickers::new(state, cx)
@@ -11906,6 +11919,83 @@ mod tests {
                     })
                     .unwrap();
             }
+            if !remembered {
+                host.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if down || !remembered {
+                let picker = composers[0];
+                let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+                    cx.run_until_parked();
+                    runtime.block_on(tokio::task::yield_now());
+                    cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                        .unwrap();
+                    gpui::VisualTestContext::from_window(picker.into(), cx).debug_bounds(selector)
+                };
+                let wait = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    loop {
+                        if let Some(bounds) = shown(cx, selector) {
+                            return bounds;
+                        }
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "{selector}: a CLIProxyAPI that doesn't answer says so in the picker (down from the start: {down})"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                };
+                let click = |cx: &mut gpui::TestAppContext, bounds: gpui::Bounds<gpui::Pixels>| {
+                    gpui::VisualTestContext::from_window(picker.into(), cx)
+                        .simulate_click(bounds.center(), gpui::Modifiers::default())
+                };
+                picker
+                    .update(cx, |p, window, cx| p.open_model_menu(window, cx))
+                    .unwrap();
+                let settings = wait(cx, "model-menu-proxy-settings");
+                let address = shown(cx, "model-menu-proxy-address http://127.0.0.1:8317")
+                    .expect("the address stays whole on its own line");
+                assert!(
+                    address.size.height < gpui::px(24.),
+                    "the address never wraps: {address:?}"
+                );
+                assert!(
+                    settings.origin.x >= address.origin.x + address.size.width,
+                    "Settings sits beside the message: {settings:?} {address:?}"
+                );
+                let tab = wait(cx, "model-tab CLIProxyAPI");
+                click(cx, tab);
+                wait(cx, "model-menu-proxy-settings");
+                assert!(
+                    shown(cx, "model-menu-retry").is_none(),
+                    "the CLIProxyAPI tab shows one note, not a second retry banner"
+                );
+                let settings = wait(cx, "model-menu-proxy-settings");
+                click(cx, settings);
+                cx.run_until_parked();
+                assert_eq!(
+                    opened.borrow_mut().drain(..).collect::<Vec<_>>(),
+                    ["local"],
+                    "its Settings opens this computer's CLIProxyAPI settings"
+                );
+                cx.update(|cx| {
+                    crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |s| {
+                        s.compact_model_picker = false
+                    })
+                });
+                picker
+                    .update(cx, |p, window, cx| p.open_model_menu(window, cx))
+                    .unwrap();
+                let settings = wait(cx, "model-menu-proxy-settings");
+                for retry in ["model-retry", "model-refresh-retry"] {
+                    assert!(
+                        shown(cx, retry).is_none(),
+                        "the standard picker shows one note, not {retry}"
+                    );
+                }
+                click(cx, settings);
+                cx.run_until_parked();
+                assert_eq!(opened.borrow_mut().drain(..).collect::<Vec<_>>(), ["local"]);
+            }
         }
     }
 
@@ -11937,7 +12027,7 @@ mod tests {
             state.update(cx, |state, _| {
                 state.data_dir = Some(dir.path().into());
                 state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
-                    std::sync::Arc::new(UpgradedHost(false, false, false)),
+                    std::sync::Arc::new(UpgradedHost(false.into(), false, false)),
                 )));
             });
             Pickers::new(state, cx)
@@ -11995,11 +12085,11 @@ mod tests {
             ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
                 if method == methods::SET_HARNESS_ENABLED && params["harness"] == "cliproxyapi" {
                     self.0.store(params["enabled"].as_bool().unwrap(), SeqCst);
-                    return UpgradedHost(false, true, self.0.load(SeqCst))
+                    return UpgradedHost(false.into(), true, self.0.load(SeqCst))
                         .handle(methods::LIST_HARNESSES, serde_json::Value::Null)
                         .await;
                 }
-                UpgradedHost(false, true, self.0.load(SeqCst))
+                UpgradedHost(false.into(), true, self.0.load(SeqCst))
                     .handle(method, params)
                     .await
             }
@@ -12437,7 +12527,7 @@ mod tests {
                             state.selected_device = Some("studio".into());
                         }
                         state.set_test_engine(engine(zuse_rpc::memory_client(
-                            std::sync::Arc::new(UpgradedHost(false, true, true)),
+                            std::sync::Arc::new(UpgradedHost(false.into(), true, true)),
                         )));
                     });
                     Pickers::new(state, cx)
@@ -12527,6 +12617,77 @@ mod tests {
                     );
                 })
                 .unwrap();
+            if synced {
+                let noted = cx.add_window(|_, cx| {
+                    let state = cx.new(|_| AppState::new());
+                    state.update(cx, |state, _| {
+                        state.data_dir = Some(dir.path().into());
+                        state.local_device_id = Some("local".into());
+                        state.selected_device = Some("studio".into());
+                        state.set_test_engine(EngineHandle::from_test_client(
+                            zuse_rpc::memory_client(std::sync::Arc::new(UpgradedHost(
+                                true.into(),
+                                false,
+                                false,
+                            ))),
+                        ));
+                    });
+                    Pickers::new(state, cx)
+                });
+                settle(cx, noted, &|p, cx| {
+                    p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+                        && p.models
+                            .get(&HarnessId::ClaudeCode)
+                            .is_some_and(|m| m.ready().is_some())
+                });
+                let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+                    cx.update_window(noted.into(), |_, window, cx| window.draw(cx).clear())
+                        .unwrap();
+                    gpui::VisualTestContext::from_window(noted.into(), cx).debug_bounds(selector)
+                };
+                let wait = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    loop {
+                        settle(cx, noted, &|_, _| true);
+                        if let Some(bounds) = shown(cx, selector) {
+                            return bounds;
+                        }
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "{selector} never showed"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                };
+                let click = |cx: &mut gpui::TestAppContext, bounds: gpui::Bounds<gpui::Pixels>| {
+                    gpui::VisualTestContext::from_window(noted.into(), cx)
+                        .simulate_click(bounds.center(), gpui::Modifiers::default())
+                };
+                let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                cx.update(|cx| {
+                    let opened = opened.clone();
+                    cx.on_action(move |open: &crate::shell::OpenProxySettings, _| {
+                        opened.borrow_mut().push(open.0.clone())
+                    });
+                });
+                noted
+                    .update(cx, |p, window, cx| p.open_model_menu(window, cx))
+                    .unwrap();
+                let tab = wait(cx, "model-tab CLIProxyAPI");
+                click(cx, tab);
+                let settings = wait(cx, "model-menu-proxy-settings");
+                assert!(
+                    shown(cx, "model-menu-retry").is_none(),
+                    "the CLIProxyAPI tab shows one note while Claude Code is the pick"
+                );
+                click(cx, settings);
+                cx.run_until_parked();
+                assert_eq!(
+                    opened.borrow_mut().drain(..).collect::<Vec<_>>(),
+                    ["studio"],
+                    "the note opens the CLIProxyAPI settings of the computer the picker lists"
+                );
+            }
             let connection = |p: &Pickers, cx: &App| {
                 p.resolved(cx)
                     .model_options

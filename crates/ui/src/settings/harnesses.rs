@@ -294,6 +294,16 @@ impl HarnessesPage {
         self.load(cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn expanded_harness(&self) -> Option<HarnessId> {
+        self.expanded_harness
+    }
+
+    #[cfg(test)]
+    pub(crate) fn target_device(&self) -> Option<&str> {
+        self.target_device.as_deref()
+    }
+
     /// Sign in row for agents whose own CLI owns sign-in (no Accounts section):
     /// the login command to copy, and how to store an API key instead.
     fn render_cli_sign_in(

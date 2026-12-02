@@ -160,7 +160,7 @@ impl HarnessesPage {
     }
 
     /// Pick the provider shown on the right (never collapses).
-    pub(super) fn select_provider(&mut self, harness: HarnessId, cx: &mut Context<Self>) {
+    pub(crate) fn select_provider(&mut self, harness: HarnessId, cx: &mut Context<Self>) {
         self.acp.open = false;
         if self.expanded_harness != Some(harness) {
             self.expanded_harness = Some(harness);
@@ -210,12 +210,15 @@ impl HarnessesPage {
 
     /// The first provider worth showing when nothing is picked yet.
     pub(super) fn default_selection(&mut self, cx: &mut Context<Self>) {
-        if self.expanded_harness.is_some() {
-            return;
-        }
         let Loadable::Ready(list) = &self.harnesses else {
             return;
         };
+        if self.expanded_harness == Some(HarnessId::ClaudeProxy) && !self.proxy_listed() {
+            return self.select_provider(HarnessId::ClaudeCode, cx);
+        }
+        if self.expanded_harness.is_some() {
+            return;
+        }
         let first = visible_harnesses(list)
             .into_iter()
             .filter(|d| !matches!(d.id, HarnessId::CustomAcp(_)))
@@ -412,15 +415,10 @@ impl HarnessesPage {
                     serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
                 }) {
                     page.harnesses = Loadable::Ready(list);
-                    match page.expanded_harness {
-                        Some(HarnessId::ClaudeCode) if page.proxy_listed() => {
-                            page.select_provider(HarnessId::ClaudeProxy, cx)
-                        }
-                        Some(HarnessId::ClaudeProxy) if !page.proxy_listed() => {
-                            page.select_provider(HarnessId::ClaudeCode, cx)
-                        }
-                        _ => {}
+                    if page.expanded_harness == Some(HarnessId::ClaudeCode) && page.proxy_listed() {
+                        page.select_provider(HarnessId::ClaudeProxy, cx);
                     }
+                    page.default_selection(cx);
                 }
                 crate::pickers::bump_harness_catalog(cx);
             },
@@ -1105,12 +1103,22 @@ impl HarnessesPage {
         } else if !enabled {
             div()
                 .p(px(24.))
-                .text_size(px(12.))
-                .text_color(theme.text_muted)
-                .child(format!(
-                    "{} is turned off. Turn it on to use it in chats.",
-                    d.name
-                ))
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child(format!(
+                            "{} is turned off. Turn it on to use it in chats.",
+                            d.name
+                        )),
+                )
+                .when(
+                    harness == HarnessId::ClaudeCode && !self.proxy_listed(),
+                    |el| el.child(self.connection_block(false, theme, cx)),
+                )
                 .into_any_element()
         } else {
             match self.browser.tab {

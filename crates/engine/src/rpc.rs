@@ -1779,11 +1779,7 @@ async fn run_requested_install(
     zuse_providers::install::install_harness(harness, cancel).await
 }
 
-async fn install_harness_with<F, Fut>(
-    registry: &HarnessRegistry,
-    harness: HarnessId,
-    install: F,
-) -> Result<Vec<crate::registry::HarnessDescriptor>, RpcError>
+async fn install_harness_with<F, Fut>(harness: HarnessId, install: F) -> Result<(), RpcError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<(), zuse_providers::HarnessError>>,
@@ -1795,8 +1791,7 @@ where
     }
     install()
         .await
-        .map_err(|error| RpcError::Failed(error.to_string()))?;
-    Ok(registry.descriptors())
+        .map_err(|error| RpcError::Failed(error.to_string()))
 }
 
 fn forward_deadline(method: &str) -> std::time::Duration {
@@ -4166,11 +4161,11 @@ impl EngineRpc {
             methods::INSTALL_HARNESS => {
                 let p: ListModelsParams = parse_params(params)?;
                 let installing = self.registry.installs.begin(p.harness)?;
-                let descriptors = install_harness_with(&self.registry, p.harness, || {
+                install_harness_with(p.harness, || {
                     run_requested_install(p.harness, installing.cancel.clone())
                 })
                 .await?;
-                RpcReply::value(&descriptors)
+                RpcReply::value(&self.descriptors_with_logins().await)
             }
             methods::CANCEL_INSTALL => {
                 let p: ListModelsParams = parse_params(params)?;
@@ -7210,6 +7205,13 @@ mod tests {
             std::path::PathBuf::from(std::env::var_os("ZUSE_INSTALL_FIXTURE_CHILD").unwrap());
         let registry = Arc::new(HarnessRegistry::new());
         registry.register(Arc::new(zuse_providers::CodexHarness::new()));
+        registry.register(Arc::new(zuse_providers::ClaudeHarness::new()));
+        std::fs::create_dir_all(root.join("engine/agent-accounts")).unwrap();
+        std::fs::write(
+            root.join("engine/agent-accounts/claude-connection.json"),
+            r#"{"proxy":{"baseUrl":"http://127.0.0.1:9"}}"#,
+        )
+        .unwrap();
         let core = crate::EngineCore::assemble(
             &root.join("engine"),
             registry.clone(),
@@ -7255,8 +7257,20 @@ mod tests {
                 let RpcReply::Value(value) = result.unwrap() else {
                     panic!("expected descriptors");
                 };
+                let RpcReply::Value(listed) = rpc
+                    .handle(methods::LIST_HARNESSES, serde_json::json!({}))
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected descriptors");
+                };
+                assert_eq!(
+                    value, listed,
+                    "an install answers with the agents ListHarnesses lists"
+                );
                 let list: Vec<crate::registry::HarnessDescriptor> =
                     serde_json::from_value(value).unwrap();
+                assert!(list.iter().any(|d| d.id == HarnessId::ClaudeProxy));
                 assert!(list[0].installed);
                 assert_eq!(list[0].enabled, Some(true));
                 assert!(list[0].can_install);
@@ -7390,11 +7404,12 @@ mod tests {
             Box::new(|| panic!("installation must not spawn the harness")),
         );
         assert!(!registry.descriptors()[0].installed);
-        let result = install_harness_with(&registry, HarnessId::Antigravity, || async {
+        install_harness_with(HarnessId::Antigravity, || async {
             ensure_installed(pin, "Test adapter").await.map(|_| ())
         })
         .await
         .unwrap();
+        let result = registry.descriptors();
         assert!(result[0].installed);
         assert_eq!(result[0].enabled, Some(true));
         assert!(result[0].can_install);
@@ -7402,13 +7417,13 @@ mod tests {
         server.await.unwrap();
         // The verified marker makes another explicit install idempotent, even
         // after the archive server has stopped.
-        install_harness_with(&registry, HarnessId::Antigravity, || async {
+        install_harness_with(HarnessId::Antigravity, || async {
             ensure_installed(pin, "Test adapter").await.map(|_| ())
         })
         .await
         .unwrap();
         assert!(
-            install_harness_with(&registry, HarnessId::Mock, || async {
+            install_harness_with(HarnessId::Mock, || async {
                 panic!("unsupported harness must not invoke an installer")
             })
             .await

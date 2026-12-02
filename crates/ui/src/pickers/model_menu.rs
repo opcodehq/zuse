@@ -16,6 +16,18 @@ const RAIL_WIDTH: f32 = 44.;
 const ROW_HEIGHT: f32 = compact::COMPACT_ROW_HEIGHT;
 const HEADER_HEIGHT: f32 = 30.;
 
+fn split_address(message: &str) -> Option<(&str, &str, &str)> {
+    let start = message[..message.find("://")?].rfind(' ')? + 1;
+    let end = message[start..]
+        .find(' ')
+        .map_or(message.len(), |end| start + end);
+    let address = message[start..end].trim_end_matches('.');
+    let after = message[start + address.len()..]
+        .trim_start_matches('.')
+        .trim();
+    Some((message[..start].trim_end(), address, after))
+}
+
 fn picker_brand(harness: HarnessId, fallback: gpui::Hsla) -> (&'static str, gpui::Hsla) {
     let (path, tint) = harness_brand_icon(harness);
     (path, tint.unwrap_or(fallback))
@@ -114,6 +126,73 @@ impl Pickers {
             .then(|| self.model_refresh_errors.get(&scope))
             .flatten()
             .map(|error| super::model_catalog_notice(error))
+    }
+
+    pub(super) fn proxy_down_note(
+        &self,
+        in_view: Option<HarnessId>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if in_view != Some(HarnessId::ClaudeProxy) || self.cloud_models_active(cx) {
+            return None;
+        }
+        let message = self.model_refresh_errors.get(&HarnessId::ClaudeProxy)?;
+        let lines: Vec<AnyElement> = match split_address(message) {
+            Some((before, address, after)) => {
+                let selector = format!("model-menu-proxy-address {address}");
+                vec![
+                    div().child(before.to_owned()).into_any_element(),
+                    div()
+                        .id("model-menu-proxy-address")
+                        .debug_selector(move || selector)
+                        .truncate()
+                        .tip(address.to_owned())
+                        .child(address.to_owned())
+                        .into_any_element(),
+                    div().child(after.to_owned()).into_any_element(),
+                ]
+            }
+            None => vec![div().child(message.clone()).into_any_element()],
+        };
+        let device = self
+            .space_target(cx)
+            .or_else(|| self.state.read(cx).local_device_id.clone());
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .p(px(Theme::SPACE_SM))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.danger)
+                .child(div().flex_1().min_w_0().flex().flex_col().children(lines))
+                .child(
+                    div()
+                        .id("model-menu-proxy-settings")
+                        .debug_selector(|| "model-menu-proxy-settings".into())
+                        .flex_none()
+                        .px(px(Theme::SPACE_SM))
+                        .py(px(3.0))
+                        .rounded(px(Theme::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.element_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close(cx);
+                            if let Some(device) = device.clone() {
+                                window.dispatch_action(
+                                    Box::new(crate::shell::OpenProxySettings(device)),
+                                    cx,
+                                );
+                            }
+                        }))
+                        .child("Settings"),
+                )
+                .into_any_element(),
+        )
     }
 
     fn reference_key(&self, cx: &App) -> ModelRowsKey {
@@ -573,7 +652,9 @@ impl Pickers {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // The shared provider tab: "All" as text, providers as their marks.
+        let selector = format!("model-tab {label}");
         ui::provider_tab(id, label.clone(), active, false, glyph)
+            .debug_selector(move || selector)
             .cursor_pointer()
             .tip(label)
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
@@ -596,6 +677,12 @@ impl Pickers {
         let theme = Theme::of(cx).for_popup();
         let items = self.reference_items(cx);
         let empty = items.is_empty();
+        let proxy_down = self.proxy_down_note(
+            self.model_scope.or_else(|| self.effective_harness(cx)),
+            &theme,
+            cx,
+        );
+        let proxy_shown = proxy_down.is_some();
         let error = if self.cloud_models_active(cx) {
             self.cloud.model_error.clone()
         } else {
@@ -603,7 +690,7 @@ impl Pickers {
         }
         .or_else(|| match self.harness_catalog(cx) {
             Loadable::Error(message) => Some(message.clone()),
-            _ => (!self.cloud_models_active(cx))
+            _ => (!self.cloud_models_active(cx) && !proxy_shown)
                 .then(|| self.scoped_model_refresh_error(cx))
                 .flatten(),
         });
@@ -701,6 +788,7 @@ impl Pickers {
                     cx,
                 ))
             })
+            .children(proxy_down)
             .child(
                 div()
                     .flex_1()
@@ -709,7 +797,7 @@ impl Pickers {
                     .pt(px(4.))
                     .pb(px(6.))
                     .when(!empty, |v| v.child(list))
-                    .when(empty, |v| {
+                    .when(empty && !proxy_shown, |v| {
                         v.child(
                             div()
                                 .px(px(12.))
