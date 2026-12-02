@@ -11,6 +11,7 @@ use rsa::{Oaep, RsaPrivateKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
@@ -61,7 +62,15 @@ impl GitRecipient {
             generation: bootstrap.runtime_generation,
         })
     }
-    fn open(&self, response: &Value, request: &str, repository: &str) -> Result<Credential> {
+    /// `fork` is the contributor's fork a fork grant was asked for; the base
+    /// grant names none.
+    fn open(
+        &self,
+        response: &Value,
+        request: &str,
+        repository: &str,
+        fork: Option<&str>,
+    ) -> Result<Credential> {
         ensure!(
             response["protocolVersion"] == 1
                 && response["requestId"] == request
@@ -88,7 +97,8 @@ impl GitRecipient {
                 && value["actorId"] == self.actor
                 && value["runtimeGeneration"] == self.generation
                 && value["credentialKeyThumbprint"] == self.thumb
-                && value["repository"] == repository,
+                && value["repository"] == repository
+                && value.get("forkRepository").and_then(Value::as_str) == fork,
             "github_grant_binding_invalid"
         );
         let expiry = value["expiresAtMs"]
@@ -181,12 +191,40 @@ struct Broker {
     bootstrap: watch::Receiver<CloudRuntimeBootstrap>,
     repository: String,
     cached: Mutex<Option<Arc<Credential>>>,
-    forks: fork::ForkPolicy,
+    /// The user's token for each fork the server last allowed, by fork.
+    forks: Mutex<HashMap<String, Arc<Credential>>>,
     #[cfg(feature = "engine")]
     secret_filter: std::sync::OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
 }
+/// A cached grant is reused only briefly, so the server rechecks access (and,
+/// for a fork, its pull request) on the next push.
+fn fresh(credential: &Credential) -> bool {
+    credential.expiry > now_ms() + 60_000 && credential.admitted_at > now_ms() - 10_000
+}
 impl Broker {
     async fn credential(&self) -> Result<Arc<Credential>> {
+        let mut cache = self.cached.lock().await;
+        if let Some(known) = cache.as_ref().filter(|c| fresh(c)) {
+            return Ok(known.clone());
+        }
+        let credential = self.grant(None).await?;
+        *cache = Some(credential.clone());
+        Ok(credential)
+    }
+    /// The server hands out a token for a fork only while an open pull request
+    /// on the task's repository comes from it and allows maintainer edits.
+    async fn fork_credential(&self, fork: &str) -> Result<Arc<Credential>> {
+        let key = fork.to_ascii_lowercase();
+        let mut forks = self.forks.lock().await;
+        forks.retain(|_, credential| fresh(credential));
+        if let Some(known) = forks.get(&key) {
+            return Ok(known.clone());
+        }
+        let credential = self.grant(Some(fork)).await?;
+        forks.insert(key, credential.clone());
+        Ok(credential)
+    }
+    async fn grant(&self, fork: Option<&str>) -> Result<Arc<Credential>> {
         let bootstrap = self.bootstrap.borrow().clone();
         ensure!(
             bootstrap.workspace_id == self.recipient.workspace
@@ -200,21 +238,29 @@ impl Broker {
                     == self.recipient.actor,
             "github_runtime_fenced"
         );
-        let mut cache = self.cached.lock().await;
-        if let Some(known) = cache
-            .as_ref()
-            .filter(|c| c.expiry > now_ms() + 60_000 && c.admitted_at > now_ms() - 10_000)
-        {
-            return Ok(known.clone());
-        }
         let request = uuid::Uuid::new_v4().to_string();
-        let response=self.authority.post(&bootstrap.workspace_id,&["runtime","github","grant"],&bootstrap.runtime_credential,&json!({"protocolVersion":1,"requestId":request,"runtimeGeneration":self.recipient.generation,"credentialPublicJwk":self.recipient.public_jwk})).await?;
-        let credential = Arc::new(self.recipient.open(&response, &request, &self.repository)?);
+        let mut body = json!({"protocolVersion":1,"requestId":request,"runtimeGeneration":self.recipient.generation,"credentialPublicJwk":self.recipient.public_jwk});
+        if let Some(fork) = fork {
+            body["forkRepository"] = json!(fork);
+        }
+        let response = self
+            .authority
+            .post(
+                &bootstrap.workspace_id,
+                &["runtime", "github", "grant"],
+                &bootstrap.runtime_credential,
+                &body,
+            )
+            .await?;
+        let credential =
+            Arc::new(
+                self.recipient
+                    .open(&response, &request, &self.repository, fork)?,
+            );
         #[cfg(feature = "engine")]
         if let Some(filter) = self.secret_filter.get() {
             filter.record(&credential.token)?;
         }
-        *cache = Some(credential.clone());
         Ok(credential)
     }
     async fn respond(&self, input: &[u8], operation: &str) -> Result<Zeroizing<Vec<u8>>> {
@@ -233,21 +279,19 @@ impl Broker {
         let fork = path.filter(|path| !path.eq_ignore_ascii_case(&self.repository));
         match operation {
             "get" => {
-                let credential = self.credential().await?;
-                if let Some(fork) = fork {
-                    let reason = match self
-                        .forks
-                        .allows(&self.repository, fork, &credential.token)
-                        .await
-                    {
-                        Ok(true) => None,
-                        Ok(false) => Some(fork::Refusal::NotEditable),
-                        Err(_) => Some(fork::Refusal::Unavailable),
-                    };
-                    if let Some(reason) = reason {
-                        return Ok(fork::refusal(&self.repository, fork, reason));
-                    }
-                }
+                let credential = match fork {
+                    None => self.credential().await?,
+                    Some(fork) => match self.fork_credential(fork).await {
+                        Ok(credential) => credential,
+                        Err(error) => {
+                            return Ok(fork::refusal(
+                                &self.repository,
+                                fork,
+                                fork::Refusal::from_error(&error),
+                            ));
+                        }
+                    },
+                };
                 ensure!(
                     fields
                         .get("username")
@@ -265,6 +309,7 @@ impl Broker {
             }
             "erase" => {
                 *self.cached.lock().await = None;
+                self.forks.lock().await.clear();
                 Ok(Zeroizing::new(vec![]))
             }
             "store" => Ok(Zeroizing::new(vec![])),
@@ -300,6 +345,11 @@ impl GithubAuth {
                 filter.record(&credential.token)?;
             }
         }
+        if let Ok(forks) = self.broker.forks.try_lock() {
+            for credential in forks.values() {
+                filter.record(&credential.token)?;
+            }
+        }
         let _ = self.broker.secret_filter.set(filter);
         Ok(())
     }
@@ -326,7 +376,7 @@ impl GithubAuth {
             bootstrap,
             repository: repository.into(),
             cached: Mutex::new(None),
-            forks: fork::ForkPolicy::new()?,
+            forks: Mutex::new(HashMap::new()),
             #[cfg(feature = "engine")]
             secret_filter: std::sync::OnceLock::new(),
         });
@@ -567,7 +617,7 @@ mod tests {
         let valid = payload(&recipient);
         let response = |value: &Value| json!({"protocolVersion":1,"requestId":"request","runtimeGeneration":4,"expiresAtMs":value["expiresAtMs"],"sealedGrant":seal(&recipient.key,value)});
         let credential = recipient
-            .open(&response(&valid), "request", "team/project")
+            .open(&response(&valid), "request", "team/project", None)
             .unwrap();
         assert_eq!(credential.token.as_str(), "scoped-token");
         for (field, value) in [
@@ -582,7 +632,7 @@ mod tests {
             altered[field] = value;
             assert!(
                 recipient
-                    .open(&response(&altered), "request", "team/project")
+                    .open(&response(&altered), "request", "team/project", None)
                     .is_err()
             );
         }
@@ -592,7 +642,26 @@ mod tests {
         tampered["sealedGrant"] = json!(encoded);
         assert!(
             recipient
-                .open(&tampered, "request", "team/project")
+                .open(&tampered, "request", "team/project", None)
+                .is_err()
+        );
+        // A fork grant is bound to the fork it was asked for, and a task grant
+        // never carries a fork.
+        let mut fork = valid.clone();
+        fork["forkRepository"] = json!("contributor/project");
+        let opened =
+            |fork_name| recipient.open(&response(&fork), "request", "team/project", fork_name);
+        assert!(opened(Some("contributor/project")).is_ok());
+        assert!(opened(Some("other/project")).is_err());
+        assert!(opened(None).is_err());
+        assert!(
+            recipient
+                .open(
+                    &response(&valid),
+                    "request",
+                    "team/project",
+                    Some("contributor/project")
+                )
                 .is_err()
         );
     }
@@ -666,8 +735,7 @@ mod tests {
             bootstrap: updates,
             repository: "team/project".into(),
             cached: Mutex::new(Some(credential())),
-            // Nothing listens here: a fork lookup fails closed.
-            forks: fork::ForkPolicy::with_api("http://127.0.0.1:9/".parse().unwrap()).unwrap(),
+            forks: Mutex::new(HashMap::new()),
             #[cfg(feature = "engine")]
             secret_filter: std::sync::OnceLock::new(),
         };
@@ -690,8 +758,8 @@ mod tests {
         ] {
             assert!(broker.respond(input, "get").await.is_err());
         }
-        // Another repository is treated as a possible fork; an unconfirmed one
-        // gets a refusal that stops git, never the token.
+        // Another repository is treated as a possible fork; one the server
+        // cannot be asked about gets a refusal that stops git, never a token.
         let refused = broker
             .respond(
                 b"protocol=https\nhost=github.com\npath=team/other.git\n\n",
@@ -702,35 +770,6 @@ mod tests {
         let text = std::str::from_utf8(&refused).unwrap();
         assert!(text.starts_with("quit=1\n"));
         assert!(!text.contains("scoped-token"));
-        // The fork behind an editable pull request gets the same scoped token;
-        // GitHub only accepts the push on that pull request's head branch.
-        let (forks, _) = fork::tests::serve(vec![vec![
-            fork::tests::pull("contributor/project", true, true),
-            fork::tests::pull("locked/project", true, false),
-        ]])
-        .await;
-        let broker = Broker { forks, ..broker };
-        let granted = broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=contributor/project.git\n\n",
-                "get",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            granted.as_slice(),
-            b"username=actor\npassword=scoped-token\n\n"
-        );
-        let locked = broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=locked/project.git\n\n",
-                "get",
-            )
-            .await
-            .unwrap();
-        let text = std::str::from_utf8(&locked).unwrap();
-        assert!(text.starts_with("quit=1\n") && text.contains("allows edits by maintainers"));
-        assert!(!text.contains("scoped-token"));
         broker.respond(b"protocol=https\nhost=github.com\npath=team/project.git\npassword=DO-NOT-STORE\n\n","store").await.unwrap();
         broker
             .respond(
@@ -740,5 +779,126 @@ mod tests {
             .await
             .unwrap();
         assert!(broker.cached.lock().await.is_none());
+    }
+
+    /// A server that answers fork grants the way the real one does.
+    async fn fork_authority(
+        key: RsaPrivateKey,
+        thumb: String,
+    ) -> (Authority, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let app = Router::new().route(
+            "/v1/cloud/workspaces/task/runtime/github/grant",
+            post(move |Json(body): Json<Value>| {
+                let key = key.clone();
+                let thumb = thumb.clone();
+                let calls = counted.clone();
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let fork = body["forkRepository"].as_str().unwrap_or("").to_owned();
+                    let refuse = |code: &str| {
+                        (StatusCode::CONFLICT, Json(json!({"error": code})))
+                    };
+                    let named = match fork.as_str() {
+                        "contributor/project" => fork.clone(),
+                        // A server that answers for a different fork.
+                        "liar/project" => "contributor/project".to_owned(),
+                        "locked/project" => return refuse("github_fork_edits_not_allowed"),
+                        "stranger/project" => return refuse("github_fork_pull_request_missing"),
+                        "revoked/project" => return refuse("github_fork_reconnect_required"),
+                        _ => return refuse("workspace_runtime_fenced"),
+                    };
+                    let expiry = now_ms() + 600000;
+                    let grant = json!({"protocolVersion":1,"requestId":body["requestId"],"workspaceId":"task","ownerId":"organization:team","actorId":"actor","repository":"team/project","forkRepository":named,"runtimeGeneration":4,"credentialKeyThumbprint":thumb,"expiresAtMs":expiry,"token":"user-token","login":"actor","email":"42+actor@users.noreply.github.com"});
+                    (StatusCode::OK, Json(json!({"protocolVersion":1,"requestId":body["requestId"],"runtimeGeneration":4,"expiresAtMs":expiry,"sealedGrant":seal(&key, &grant)})))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (
+            Authority::new(&format!("http://{address}/")).unwrap(),
+            calls,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_fork_push_gets_the_user_token_only_when_the_server_allows_that_fork() {
+        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let public = json!({"kty":"RSA","n":B64.encode(key.n().to_bytes_be()),"e":B64.encode(key.e().to_bytes_be())});
+        let recipient = GitRecipient::new(&bootstrap(), key.clone(), public.to_string()).unwrap();
+        let (authority, calls) = fork_authority(key, recipient.thumb.clone()).await;
+        let (_, updates) = watch::channel(bootstrap());
+        let broker = Broker {
+            recipient,
+            authority,
+            bootstrap: updates,
+            repository: "team/project".into(),
+            cached: Mutex::new(Some(Arc::new(Credential {
+                token: Zeroizing::new("scoped-token".into()),
+                expiry: now_ms() + 600000,
+                admitted_at: now_ms(),
+                login: "actor".into(),
+                email: "42+actor@users.noreply.github.com".into(),
+            }))),
+            forks: Mutex::new(HashMap::new()),
+            #[cfg(feature = "engine")]
+            secret_filter: std::sync::OnceLock::new(),
+        };
+        let ask = |fork: &str| {
+            format!("protocol=https\nhost=github.com\npath={fork}.git\n\n").into_bytes()
+        };
+        // The fork gets the user's token, never the token narrowed to the
+        // task's repository, which GitHub refuses for a fork.
+        assert_eq!(
+            broker
+                .respond(&ask("contributor/project"), "get")
+                .await
+                .unwrap()
+                .as_slice(),
+            b"username=actor\npassword=user-token\n\n"
+        );
+        // One push makes several helper calls; a fresh grant is reused, and
+        // GitHub names are not case-sensitive.
+        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            broker
+                .respond(&ask("Contributor/Project"), "get")
+                .await
+                .unwrap()
+                .as_slice(),
+            b"username=actor\npassword=user-token\n\n"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
+        // The task's repository still gets the narrowed token.
+        assert_eq!(
+            broker
+                .respond(&ask("team/project"), "get")
+                .await
+                .unwrap()
+                .as_slice(),
+            b"username=actor\npassword=scoped-token\n\n"
+        );
+        for (fork, says) in [
+            ("locked/project", "hasn't allowed edits by maintainers"),
+            (
+                "stranger/project",
+                "no open pull request on team/project comes from stranger/project",
+            ),
+            ("revoked/project", "reconnect GitHub"),
+            ("liar/project", "could not check the open pull requests"),
+        ] {
+            let refused = broker.respond(&ask(fork), "get").await.unwrap();
+            let (git, message) = fork::split_message(&refused);
+            assert_eq!(git.as_slice(), b"quit=1\n\n", "{fork}");
+            let message = message.unwrap();
+            assert!(message.contains(says), "{fork}: {message}");
+            assert!(!message.contains("token"));
+        }
+        broker.respond(&ask("team/project"), "erase").await.unwrap();
+        assert!(broker.forks.lock().await.is_empty());
     }
 }
