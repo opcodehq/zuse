@@ -159,8 +159,15 @@ impl HarnessesPage {
         );
     }
 
-    /// Pick the provider shown on the right (never collapses).
+    /// Pick the provider shown on the right (never collapses). CLIProxyAPI
+    /// lives in Claude Code's accounts, so asking for it opens those.
     pub(crate) fn select_provider(&mut self, harness: HarnessId, cx: &mut Context<Self>) {
+        let harness = if harness == HarnessId::ClaudeProxy {
+            self.browser.tab = ProviderTab::Accounts;
+            HarnessId::ClaudeCode
+        } else {
+            harness
+        };
         self.acp.open = false;
         if self.expanded_harness != Some(harness) {
             self.expanded_harness = Some(harness);
@@ -183,9 +190,8 @@ impl HarnessesPage {
         let Some(harness) = self.expanded_harness else {
             return;
         };
-        if harness == HarnessId::ClaudeProxy {
+        if harness == HarnessId::ClaudeCode && self.browser.tab == ProviderTab::Accounts {
             self.load_connection(cx);
-            return;
         }
         if self.browser.tab == ProviderTab::Accounts
             && accounts::signs_in(harness)
@@ -213,9 +219,6 @@ impl HarnessesPage {
         let Loadable::Ready(list) = &self.harnesses else {
             return;
         };
-        if self.expanded_harness == Some(HarnessId::ClaudeProxy) && !self.proxy_listed() {
-            return self.select_provider(HarnessId::ClaudeCode, cx);
-        }
         if self.expanded_harness.is_some() {
             return;
         }
@@ -415,9 +418,6 @@ impl HarnessesPage {
                     serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
                 }) {
                     page.harnesses = Loadable::Ready(list);
-                    if page.expanded_harness == Some(HarnessId::ClaudeCode) && page.proxy_listed() {
-                        page.select_provider(HarnessId::ClaudeProxy, cx);
-                    }
                     page.default_selection(cx);
                 }
                 crate::pickers::bump_harness_catalog(cx);
@@ -431,8 +431,12 @@ impl HarnessesPage {
         }
     }
 
-    fn proxy_listed(&self) -> bool {
-        matches!(&self.harnesses, Loadable::Ready(list) if list.iter().any(|d| d.id == HarnessId::ClaudeProxy))
+    /// CLIProxyAPI's entry in the agent list, once its address is set up.
+    fn proxy_descriptor(&self) -> Option<&HarnessDescriptor> {
+        match &self.harnesses {
+            Loadable::Ready(list) => list.iter().find(|d| d.id == HarnessId::ClaudeProxy),
+            _ => None,
+        }
     }
 
     fn save_proxy(&mut self, cx: &mut Context<Self>) {
@@ -545,7 +549,11 @@ impl HarnessesPage {
         let Loadable::Ready(list) = &self.harnesses else {
             return div().into_any_element();
         };
-        let descriptors: Vec<HarnessDescriptor> = visible_harnesses(list);
+        // CLIProxyAPI has no entry of its own: it lives in Claude Code's.
+        let descriptors: Vec<HarnessDescriptor> = visible_harnesses(list)
+            .into_iter()
+            .filter(|d| d.id != HarnessId::ClaudeProxy)
+            .collect();
         let (acp, builtin): (Vec<_>, Vec<_>) = descriptors
             .iter()
             .partition(|d| matches!(d.id, HarnessId::CustomAcp(_)));
@@ -687,8 +695,6 @@ impl HarnessesPage {
             "Not installed".into()
         } else if !enabled {
             "Off".into()
-        } else if harness == HarnessId::ClaudeProxy && d.signed_in == Some(false) {
-            "Not answering".into()
         } else if let Some(account) = self.active_account(harness) {
             let who = account
                 .email
@@ -819,8 +825,6 @@ impl HarnessesPage {
         let custom_missing = matches!(harness, HarnessId::CustomAcp(_)) && !d.installed;
         let status = if installing {
             install_label(&d.name)
-        } else if harness == HarnessId::ClaudeProxy && d.installed && d.signed_in == Some(false) {
-            "Not answering".into()
         } else if custom_missing {
             "Its command isn't found on this computer".into()
         } else if d.installed && enabled && d.signed_in == Some(false) {
@@ -987,19 +991,6 @@ impl HarnessesPage {
                 )
             });
 
-        if harness == HarnessId::ClaudeProxy {
-            return div()
-                .flex()
-                .flex_col()
-                .child(header)
-                .child(
-                    div()
-                        .px(px(24.))
-                        .pb(px(24.))
-                        .child(self.connection_block(true, theme, cx)),
-                )
-                .into_any_element();
-        }
         let custom = matches!(harness, HarnessId::CustomAcp(_));
         if !d.installed && !custom {
             let command = zuse_providers::install::manual_command(harness);
@@ -1115,10 +1106,9 @@ impl HarnessesPage {
                             d.name
                         )),
                 )
-                .when(
-                    harness == HarnessId::ClaudeCode && !self.proxy_listed(),
-                    |el| el.child(self.connection_block(false, theme, cx)),
-                )
+                .when(harness == HarnessId::ClaudeCode, |el| {
+                    el.child(self.connection_block(theme, cx))
+                })
                 .into_any_element()
         } else {
             match self.browser.tab {
@@ -1178,10 +1168,9 @@ impl HarnessesPage {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .when(
-                harness == HarnessId::ClaudeCode && !self.proxy_listed(),
-                |el| el.child(self.connection_block(false, theme, cx)),
-            )
+            .when(harness == HarnessId::ClaudeCode, |el| {
+                el.child(self.connection_block(theme, cx))
+            })
             .when(harness == HarnessId::Zuse, |el| {
                 el.child(self.api_keys_block(theme, cx))
             })
@@ -1380,17 +1369,28 @@ impl HarnessesPage {
         block.into_any_element()
     }
 
-    fn connection_block(
-        &self,
-        own_entry: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// CLIProxyAPI, one more way to run Claude Code: its address, status,
+    /// Check/Edit/Forget and On/Off, beside Claude Code's accounts.
+    fn connection_block(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let connection = match &self.browser.connection {
-            Loadable::Ready(c) if own_entry && c.base_url.is_some() => Some(c.clone()),
+            Loadable::Ready(c) if c.base_url.is_some() => Some(c.clone()),
             _ => None,
         };
         let proxy = connection.is_some();
+        // On/Off is the proxy entry's own switch; it never counts as the
+        // agent that keeps Claude Code's switch free.
+        let switch = self.proxy_descriptor().filter(|_| proxy).map(|d| {
+            let on = descriptor_enabled(d);
+            widgets::toggle_switch(theme, on, "proxy-toggle")
+                .id("proxy-toggle")
+                .debug_selector(|| "proxy-toggle".into())
+                .role(gpui::Role::Switch)
+                .aria_label("CLIProxyAPI")
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |page, _, _, cx| page.toggle(HarnessId::ClaudeProxy, !on, cx)),
+                )
+        });
         let add = widgets::text_action(theme, widgets::ActionTone::Outlined, "Add")
             .id("proxy-add")
             .debug_selector(|| "proxy-add".into())
@@ -1400,18 +1400,25 @@ impl HarnessesPage {
                 cx.notify();
             }));
 
-        let mut block = div().flex().flex_col().gap(px(12.)).when(!own_entry, |el| el.child(
+        let mut block = div().flex().flex_col().gap(px(12.)).child(
             div()
+                .id("proxy-block")
+                .debug_selector(|| "proxy-block".into())
                 .flex()
                 .items_start()
                 .gap(px(16.))
-                .child(Self::block_title(
-                    theme,
-                    "CLIProxyAPI",
-                    "Run Claude Code through a CLIProxyAPI you run. It gets its own entry in the model picker; this account stays as it is.",
-                ).flex_1().min_w_0())
-                .when(!self.browser.proxy_editing, |el| el.child(add)),
-        ));
+                .child(
+                    Self::block_title(
+                        theme,
+                        "CLIProxyAPI",
+                        "Run Claude Code through a CLIProxyAPI you run. Pick it under Claude Code in the model picker; your accounts stay as they are.",
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .when(!proxy && !self.browser.proxy_editing, |el| el.child(add))
+                .children(switch),
+        );
 
         if proxy || self.browser.proxy_editing {
             let mut card = widgets::section_card(theme).mt_0();

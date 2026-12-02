@@ -8,7 +8,7 @@ export type Route =
   | { kind: "zappers"; zapperId: string }
   | { kind: "newZapper"; zapperId?: string }
   | { kind: "newProject" }
-  | { kind: "settings"; section?: string; device?: string }
+  | { kind: "settings"; section?: string; device?: string; focus?: string }
   | { kind: "plugins" }
   | { kind: "usage" }
   | { kind: "archive"; projectKey?: string };

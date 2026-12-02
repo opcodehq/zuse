@@ -302,6 +302,26 @@ fn main() -> anyhow::Result<()> {
                     pause(cx).await;
                     capture(window.into(), cx, &output, "composer-after-pick-dark.png").await?;
 
+                    // CLIProxyAPI as one of Claude Code's tabs, then its
+                    // setup tab on a computer without one.
+                    for (set_up, name) in [
+                        (true, "cliproxy-desktop-picker.png"),
+                        (false, "cliproxy-desktop-picker-add.png"),
+                    ] {
+                        window.update(cx, |view, window, cx| {
+                            view.title = "Model picker · CLIProxyAPI";
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.open_model_menu(window, cx);
+                                    pickers.fixture_cliproxyapi(set_up, cx);
+                                });
+                            });
+                        })?;
+                        pause(cx).await;
+                        pause(cx).await;
+                        capture(window.into(), cx, &output, name).await?;
+                    }
+
                     std::fs::write(
                         output.join("result.txt"),
                         "PASS: model picker with rail, favorites and detail card; access menu; dark and light.\n",

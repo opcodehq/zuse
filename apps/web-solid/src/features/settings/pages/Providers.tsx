@@ -46,6 +46,11 @@ export function Providers() {
     void loadCustomAgents();
   }, { defer: true });
 
+  // CLIProxyAPI lives in Claude Code's details: opening its settings (the picker, a refused chat) expands them.
+  createEffect(() => (view.route.kind === "settings" ? view.route.focus : undefined), (focus) => {
+    if (focus === "cliproxyapi") setExpanded("claude-code");
+  });
+
   // Custom agents have their own card.
   const rows = createMemo(() => visibleHarnesses().filter((d) => !isCustomAcp(d.id) && d.id !== "cliproxyapi"));
   const enabledCount = createMemo(() => visibleHarnesses().filter((d) => d.id !== "cliproxyapi" && effectiveEnabled(d)).length);
@@ -66,7 +71,6 @@ export function Providers() {
         )}
       />
       <div class="st-stack">
-        <CliProxyApi device={view.route.kind === "settings" ? view.route.device : undefined} />
         <Group
           title={t("settings-settings_page_agent_providers", "Agent providers")}
           description={t(
@@ -133,6 +137,8 @@ export function Providers() {
 }
 
 function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: number; expanded: boolean; onToggleDetails: () => void; onDisabled: () => void }) {
+  // Claude Code's details also hold CLIProxyAPI, which can be set up while Claude Code is off.
+  const claude = () => d().id === "claude-code";
   const d = () => props.descriptor;
   const name = () => d().name || d().id;
   const installed = () => d().installed !== false;
@@ -143,7 +149,7 @@ function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: numbe
   const update = () => updateFor(d().id);
   const version = () => (installed() ? update()?.installedVersion : undefined);
   const status = () => providerStatus(d(), enabled(), update());
-  const canExpand = () => enabled() || !installed();
+  const canExpand = () => enabled() || !installed() || claude();
   const open = () => canExpand() && props.expanded;
   const installing = () => providers.installing === d().id;
   const offersInstall = () => d().id !== "mock" && !installed() && !!d().canInstall;
@@ -239,10 +245,17 @@ function ProviderRow(props: { descriptor: HarnessDescriptor; enabledCount: numbe
       <Show when={open()}>
         <div class="st-provider-body" id={detailsId()}>
           <Show when={installed()} fallback={<InstallDetails harness={d().id} />}>
-            <Show when={signsIn(d().id)} fallback={<CliSignIn harness={d().id} />}>
-              <Accounts harness={d().id} />
+            <Show when={enabled()}>
+              <Show when={signsIn(d().id)} fallback={<CliSignIn harness={d().id} />}>
+                <Accounts harness={d().id} />
+              </Show>
             </Show>
-            <AgentOptions harness={d().id} />
+            <Show when={claude()}>
+              <CliProxyApi device={view.route.kind === "settings" ? view.route.device : undefined} />
+            </Show>
+            <Show when={enabled()}>
+              <AgentOptions harness={d().id} />
+            </Show>
           </Show>
         </div>
       </Show>
@@ -320,78 +333,81 @@ function CliProxyApi(props: { device?: string }) {
     }
     void call(M.GET_CLAUDE_CONNECTION);
   });
+  let place: HTMLElement | undefined;
+  // Opened from the picker or a refused chat: bring the proxy into view once it has loaded.
+  createEffect(() => [view.route.kind === "settings" && view.route.focus === "cliproxyapi", !!connection()] as const, ([focused, loaded]) => {
+    if (focused && loaded) requestAnimationFrame(() => place?.scrollIntoView({ block: "nearest" }));
+  });
   return (
-    <Show when={connection()?.baseUrl || error() || props.device}>
-      <Group
-        id="cliproxyapi"
-        title={target() ? `CLIProxyAPI on ${deviceLabel(target())}` : "CLIProxyAPI"}
-        description="Claude Code through a CLIProxyAPI you run, with its own entry in the model picker."
-        action={
-          <Show when={connection()?.baseUrl}>
-            <Switch
-              label="CLIProxyAPI"
-              checked={!!connection()?.enabled}
-              disabled={busy()}
-              onChange={(enabled) => void refresh(M.SET_CLAUDE_CONNECTION, { enabled })}
-            />
-          </Show>
-        }
-      >
-        <Show when={connection()}>
-          {(c) => (
-            <Card>
-              <Show
-                when={c().baseUrl}
-                fallback={
-                  <Row title="Not set up">
-                    <Show when={!editing()}>
-                      <ActionButton onClick={() => openForm("")}>Add</ActionButton>
-                    </Show>
-                  </Row>
-                }
-              >
-                <Row
-                  title={<span class="st-status"><span class="st-dot" data-tone={proxyStatus(c())[0]} aria-hidden="true" /><span>{proxyStatus(c())[1]}</span></span>}
-                  description={c().saved ? (c().hasKey ? "Access key saved" : "No access key") : "Found on this computer"}
-                >
-                  <ActionButton tone="quiet" disabled={busy()} onClick={() => void refresh(M.GET_CLAUDE_CONNECTION)}>Check</ActionButton>
-                  <Show when={c().saved || c().health !== "connected"}>
-                    <ActionButton tone="danger" disabled={busy()} onClick={() => void save({ forget: true })}>Forget</ActionButton>
-                  </Show>
+    <section class="st-proxy" id="cliproxyapi" aria-labelledby="cliproxyapi-title" ref={place} style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
+      <div style={{ display: "flex", "align-items": "center", gap: "4px" }}>
+        <span class="st-details-label" id="cliproxyapi-title" title="Run Claude Code through a CLIProxyAPI you run. Pick it under Claude Code in the model picker; your accounts stay as they are.">
+          {target() ? `CLIProxyAPI on ${deviceLabel(target())}` : "CLIProxyAPI"}
+        </span>
+        <span style={{ flex: 1 }} />
+        <Show when={connection()?.baseUrl}>
+          <Switch
+            label="CLIProxyAPI"
+            checked={!!connection()?.enabled}
+            disabled={busy()}
+            onChange={(enabled) => void refresh(M.SET_CLAUDE_CONNECTION, { enabled })}
+          />
+        </Show>
+      </div>
+      <Show when={connection()}>
+        {(c) => (
+          <Card>
+            <Show
+              when={c().baseUrl}
+              fallback={
+                <Row title="Not set up" description="Run Claude Code through a CLIProxyAPI you run.">
                   <Show when={!editing()}>
-                    <ActionButton onClick={() => openForm(c().baseUrl ?? "")}>Edit</ActionButton>
+                    <ActionButton onClick={() => openForm("")}>Add</ActionButton>
                   </Show>
                 </Row>
-              </Show>
-              <Show when={editing()}>
-                <form
-                  class="st-form st-row"
-                  style={{ "align-items": "stretch" }}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void save({ baseUrl: address().trim() || "http://127.0.0.1:8317", ...(key().trim() ? { apiKey: key().trim() } : {}) });
-                  }}
-                >
-                  <label>
-                    <span class="st-label">Address</span>
-                    <input class="st-field" data-mono="true" value={address()} placeholder="http://127.0.0.1:8317" onInput={(e) => setAddress(e.currentTarget.value)} spellcheck="false" />
-                  </label>
-                  <label>
-                    <span class="st-label">Access key</span>
-                    <input class="st-field" data-mono="true" type="password" autocomplete="off" value={key()} onInput={(e) => setKey(e.currentTarget.value)} spellcheck="false" />
-                  </label>
-                  <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
-                    <ActionButton tone="quiet" onClick={() => { closeForm(); setError(null); }}>Cancel</ActionButton>
-                    <ActionButton type="submit" tone="filled" disabled={busy()}>{busy() ? "Checking…" : "Save"}</ActionButton>
-                  </div>
-                </form>
-              </Show>
-            </Card>
-          )}
-        </Show>
-        <Show when={error()}>{(text) => <ErrorStrip>{text()}</ErrorStrip>}</Show>
-      </Group>
-    </Show>
+              }
+            >
+              <Row
+                title={<span class="st-status"><span class="st-dot" data-tone={proxyStatus(c())[0]} aria-hidden="true" /><span>{proxyStatus(c())[1]}</span></span>}
+                description={c().saved ? (c().hasKey ? "Access key saved" : "No access key") : "Found on this computer"}
+              >
+                <ActionButton tone="quiet" disabled={busy()} onClick={() => void refresh(M.GET_CLAUDE_CONNECTION)}>Check</ActionButton>
+                <Show when={c().saved || c().health !== "connected"}>
+                  <ActionButton tone="danger" disabled={busy()} onClick={() => void save({ forget: true })}>Forget</ActionButton>
+                </Show>
+                <Show when={!editing()}>
+                  <ActionButton onClick={() => openForm(c().baseUrl ?? "")}>Edit</ActionButton>
+                </Show>
+              </Row>
+            </Show>
+            <Show when={editing()}>
+              <form
+                class="st-form st-row"
+                style={{ "align-items": "stretch" }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void save({ baseUrl: address().trim() || "http://127.0.0.1:8317", ...(key().trim() ? { apiKey: key().trim() } : {}) });
+                }}
+              >
+                <label>
+                  <span class="st-label">Address</span>
+                  <input class="st-field" data-mono="true" value={address()} placeholder="http://127.0.0.1:8317" onInput={(e) => setAddress(e.currentTarget.value)} spellcheck="false" />
+                </label>
+                <label>
+                  <span class="st-label">Access key</span>
+                  <input class="st-field" data-mono="true" type="password" autocomplete="off" value={key()} onInput={(e) => setKey(e.currentTarget.value)} spellcheck="false" />
+                </label>
+                <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
+                  <ActionButton tone="quiet" onClick={() => { closeForm(); setError(null); }}>Cancel</ActionButton>
+                  <ActionButton type="submit" tone="filled" disabled={busy()}>{busy() ? "Checking…" : "Save"}</ActionButton>
+                </div>
+              </form>
+            </Show>
+          </Card>
+        )}
+      </Show>
+      <Show when={error()}>{(text) => <ErrorStrip>{text()}</ErrorStrip>}</Show>
+    </section>
   );
 }
 

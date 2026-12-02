@@ -492,6 +492,10 @@ impl HarnessesPage {
         self.policy_selects.clear();
         self.open_options.clear();
         self.target_device = target;
+        // CLIProxyAPI's address is the target computer's own.
+        self.browser.connection = Loadable::Idle;
+        self.browser.connection_error = None;
+        self.browser.proxy_editing = false;
         self.acp.snapshot = None;
         self.expanded_harness = None;
         self.error = None;
@@ -1131,7 +1135,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cliproxyapi_has_its_own_place_in_providers(cx: &mut gpui::TestAppContext) {
+    fn cliproxyapi_lives_in_claude_codes_accounts(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         use zuse_protocol::HarnessId;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1196,21 +1200,26 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        settle(cx, &|page| page.expanded_harness.is_some());
-        click(cx, "provider-item-ClaudeProxy");
-        settle(
-            cx,
-            &|page| matches!(&page.browser.connection, super::Loadable::Ready(c) if c.saved),
+        let saved = |page: &super::HarnessesPage| matches!(&page.browser.connection, super::Loadable::Ready(c) if c.saved);
+        let forgotten = |page: &super::HarnessesPage| matches!(&page.browser.connection, super::Loadable::Ready(c) if !c.saved);
+        settle(cx, &|page| {
+            page.expanded_harness == Some(HarnessId::ClaudeCode) && saved(page)
+        });
+        assert!(
+            !shown(cx, "provider-item-ClaudeProxy"),
+            "CLIProxyAPI has no entry of its own in the agent list"
         );
         for action in [
+            "proxy-block",
             "proxy-check",
             "proxy-edit",
             "proxy-forget",
-            "provider-detail-toggle",
+            "proxy-toggle",
         ] {
-            assert!(shown(cx, action), "{action}");
+            assert!(shown(cx, action), "{action} sits in Claude Code's accounts");
         }
-        click(cx, "provider-detail-toggle");
+        assert!(!shown(cx, "proxy-add"));
+        click(cx, "proxy-toggle");
         settle(cx, &|_| {
             !called(zuse_rpc::methods::SET_HARNESS_ENABLED).is_empty()
         });
@@ -1218,12 +1227,6 @@ mod tests {
             called(zuse_rpc::methods::SET_HARNESS_ENABLED)[0],
             serde_json::json!({"harness":"cliproxyapi","enabled":false})
         );
-        click(cx, "provider-item-ClaudeCode");
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeCode)
-        });
-        assert!(!shown(cx, "proxy-add"));
-        assert!(!shown(cx, "proxy-forget"));
         click(cx, "provider-detail-toggle");
         for _ in 0..20 {
             settle(cx, &|_| true);
@@ -1235,10 +1238,20 @@ mod tests {
             "CLIProxyAPI never counts as the agent that keeps Claude Code's switch free"
         );
 
-        click(cx, "provider-item-ClaudeProxy");
+        // Asking for the proxy's settings (the picker, a refused chat) opens
+        // Claude Code's accounts.
+        window
+            .update(cx, |page, _, cx| {
+                page.browser.tab = super::provider_browser::ProviderTab::Models;
+                page.select_provider(HarnessId::ClaudeProxy, cx);
+            })
+            .unwrap();
         settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeProxy)
+            page.expanded_harness == Some(HarnessId::ClaudeCode)
+                && page.browser.tab == super::provider_browser::ProviderTab::Accounts
         });
+        assert!(shown(cx, "proxy-check"));
+
         let key = |cx: &mut gpui::TestAppContext| {
             window
                 .read_with(cx, |page, cx| {
@@ -1262,16 +1275,13 @@ mod tests {
                 .unwrap();
             settle(cx, &|_| true);
             click(cx, "proxy-save");
-            settle(cx, &|page| {
-                page.expanded_harness == Some(HarnessId::ClaudeProxy)
-            });
+            settle(cx, &|page| saved(page) && !page.browser.proxy_editing);
         };
         click(cx, "proxy-forget");
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeCode)
-        });
-        assert!(!shown(cx, "provider-item-ClaudeProxy"));
+        settle(cx, &forgotten);
         assert!(shown(cx, "proxy-add"));
+        assert!(!shown(cx, "proxy-toggle"));
+        assert!(!shown(cx, "proxy-forget"));
 
         add(cx);
         let saves = called(zuse_rpc::methods::SET_CLAUDE_CONNECTION);
@@ -1287,12 +1297,10 @@ mod tests {
             matches!(&page.harnesses, super::Loadable::Ready(list)
                 if list.iter().any(|d| d.signed_in == Some(false)))
         });
-        assert!(shown(cx, "provider-detail-toggle"));
+        assert!(shown(cx, "proxy-toggle"));
 
         click(cx, "proxy-forget");
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeCode)
-        });
+        settle(cx, &forgotten);
         click(cx, "proxy-add");
         settle(cx, &|page| page.browser.proxy_editing);
         assert_eq!(key(cx), "", "Forget then Add starts blank");
@@ -1306,18 +1314,14 @@ mod tests {
             .unwrap();
         settle(cx, &|_| true);
         click(cx, "proxy-save");
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeProxy)
-        });
+        settle(cx, &|page| saved(page) && !page.browser.proxy_editing);
         assert_eq!(
             key(cx),
             "",
             "a key pasted with the address is never shown again"
         );
         click(cx, "proxy-forget");
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeCode)
-        });
+        settle(cx, &forgotten);
         click(cx, "proxy-add");
         settle(cx, &|page| page.browser.proxy_editing);
         assert_eq!(key(cx), "");

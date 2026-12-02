@@ -4218,7 +4218,8 @@ mod tests {
                 let page = root.harnesses_page.as_ref().unwrap().read(cx);
                 assert_eq!(
                     page.expanded_harness(),
-                    Some(zuse_protocol::HarnessId::ClaudeProxy)
+                    Some(zuse_protocol::HarnessId::ClaudeCode),
+                    "CLIProxyAPI's settings live in Claude Code's accounts"
                 );
                 assert_eq!(
                     page.target_device(),
@@ -4525,8 +4526,8 @@ mod tests {
         wait(cx, "proxy-forget");
         assert_eq!(
             providers(cx),
-            (Some(zuse_protocol::HarnessId::ClaudeProxy), None),
-            "Default models' note opens this computer's CLIProxyAPI"
+            (Some(zuse_protocol::HarnessId::ClaudeCode), None),
+            "Default models' note opens this computer's CLIProxyAPI, in Claude Code's accounts"
         );
     }
 }

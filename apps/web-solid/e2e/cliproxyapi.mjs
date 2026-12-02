@@ -108,6 +108,13 @@ const pressWhenShown = async (selector) => {
   await page.press(selector);
 };
 const status = (id) => `window.__zuse.state.sessions[${q(id)}]?.status`;
+// CLIProxyAPI lives in Claude Code's details in Settings > Providers.
+const expandClaude = async (tab) => {
+  const button = `document.querySelector('button[aria-label="Claude Code preferences"]')`;
+  await tab.waitFor(`!!${button}`);
+  await tab.eval(`(() => { const b = ${button}; if (b.getAttribute("aria-expanded") !== "true") b.click(); return true })()`);
+  await tab.waitFor(`!!document.querySelector("#provider-details-claude-code #cliproxyapi-title")`);
+};
 const ready = `window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.zappersReady`;
 const reload = async (tab) => {
   await tab.eval(`(window.__stale = true)`);
@@ -148,10 +155,10 @@ try {
     await page.key("Enter", "Enter", 13);
     await page.waitFor(`document.querySelector(".cmp-heading")?.textContent === "What should we build in demo?"`);
     await pressWhenShown(".cmp-model");
-    await pressWhenShown(`[aria-label="CLIProxyAPI models"]`);
-    await page.waitFor(`!!document.querySelector('[aria-label="CLIProxyAPI models"][aria-selected=true]')`);
+    await pressWhenShown(`[aria-label="Claude Code · CLIProxyAPI models"]`);
+    await page.waitFor(`!!document.querySelector('[aria-label="Claude Code · CLIProxyAPI models"][aria-selected=true]')`);
     expect((await tint(`[aria-label="Claude Code models"]`)) === claude, "the Claude Code rail mark carries its brand tint");
-    expect((await tint(`[aria-label="CLIProxyAPI models"]`)) !== claude, "the CLIProxyAPI rail mark stays neutral");
+    expect((await tint(`[aria-label="Claude Code · CLIProxyAPI models"]`)) !== claude, "the CLIProxyAPI rail mark stays neutral");
     await page.waitFor(`!!document.querySelector(".cmp-model-row .cmp-model-glyph")`);
     expect((await tint(".cmp-model-row .cmp-model-glyph")) !== claude, "CLIProxyAPI model rows stay neutral");
     await clickText(".cmp-model-row", "Haiku 4.5");
@@ -298,8 +305,8 @@ try {
     await pressWhenShown(".cmp-model");
     await page.waitFor(`document.querySelectorAll(".cmp-models-rail .cmp-account-badge").length === 2`);
     const rail = JSON.parse(await E(`JSON.stringify([...document.querySelectorAll(".cmp-models-rail .cmp-rail-tab")].slice(1, 4).map((tab) => [tab.getAttribute("aria-label"), tab.querySelector(".cmp-account-badge")?.textContent ?? null]))`));
-    expect(q(rail) === q([["Claude Code · personal models", "P"], ["Claude Code · work models", "W"], ["CLIProxyAPI models", null]]), `CLIProxyAPI sits beside the account tabs: ${q(rail)}`);
-    expect((await tint(`[aria-label="Claude Code · work models"]`)) === claude && (await tint(`[aria-label="CLIProxyAPI models"]`)) !== claude, "the account tabs keep Claude's tint and CLIProxyAPI stays neutral");
+    expect(q(rail) === q([["Claude Code · personal models", "P"], ["Claude Code · work models", "W"], ["Claude Code · CLIProxyAPI models", null]]), `CLIProxyAPI sits beside the account tabs: ${q(rail)}`);
+    expect((await tint(`[aria-label="Claude Code · work models"]`)) === claude && (await tint(`[aria-label="Claude Code · CLIProxyAPI models"]`)) !== claude, "the account tabs keep Claude's tint and CLIProxyAPI stays neutral");
     await pressWhenShown(`[aria-label="Claude Code · work models"]`);
     await page.waitFor(`!!document.querySelector('[aria-label="Claude Code · work models"][aria-selected=true]') && !!document.querySelector(".cmp-model-row .cmp-model-glyph")`);
     await shot("account-tabs");
@@ -327,7 +334,7 @@ try {
       await page.waitFor(`JSON.stringify(window.__zuse.state.chats[${q(chat)}]?.config?.modelOptions) === ${q(q(stored))}`);
       await page.waitFor(`!document.querySelector(".cmp-models")`);
     };
-    await pickTab("CLIProxyAPI", { zuseClaudeConnection: "proxy" });
+    await pickTab("Claude Code · CLIProxyAPI", { zuseClaudeConnection: "proxy" });
     await send("proxy one");
     await ran("proxy one", proxyUrl, false);
     await pickTab("Claude Code · work", onWork);
@@ -339,7 +346,7 @@ try {
     await ran("work refused", "account", true);
     const pill = (title) => `[...document.querySelectorAll(".cmp-pill-title")].some((e) => e.textContent === ${q(title)})`;
     await page.waitFor(pill("Signed out of Claude Code"));
-    await pickTab("CLIProxyAPI", { zuseClaudeConnection: "proxy" });
+    await pickTab("Claude Code · CLIProxyAPI", { zuseClaudeConnection: "proxy" });
     await send("proxy refused");
     await ran("proxy refused", proxyUrl, false);
     await page.waitFor(pill("CLIProxyAPI refused this chat"));
@@ -371,10 +378,11 @@ try {
     const device = await E(`window.__zuse.state.chats[${q(chat)}].deviceId`);
     await E(`[...[...document.querySelectorAll(".cmp-pill")].find((e) => e.innerText.includes("Usage limit reached")).querySelectorAll("button")].find((e) => e.textContent === "Settings").setAttribute("data-test-settings", "")`);
     await page.click("[data-test-settings]");
-    await page.waitFor(`window.__zuse.view.route.kind === "settings" && window.__zuse.view.route.device === ${q(device)} && document.querySelector("#cliproxyapi-title")?.closest("section")?.innerText.includes(${q(`Connected · ${proxyUrl}`)})`);
+    await page.waitFor(`window.__zuse.view.route.kind === "settings" && window.__zuse.view.route.device === ${q(device)} && document.querySelector("#provider-details-claude-code #cliproxyapi-title")?.closest("section")?.innerText.includes(${q(`Connected · ${proxyUrl}`)})`);
+    expect(!(await E(`[...document.querySelectorAll(".st-group h2")].some((e) => e.textContent.includes("CLIProxyAPI"))`)), "CLIProxyAPI has no section of its own in Settings");
   });
 
-  await step("CLIProxyAPI's own place in Settings shows its health and keeps its key hidden after Save", async () => {
+  await step("CLIProxyAPI in Claude Code's settings shows its health, keeps its key hidden after Save, and the picker offers its setup once it is gone", async () => {
     const place = `document.querySelector("#cliproxyapi-title")?.closest("section")`;
     const text = () => E(`${place}?.innerText ?? ""`);
     const action = (label) => `[...${place}.querySelectorAll("button")].find((e) => e.textContent === ${q(label)})`;
@@ -426,6 +434,16 @@ try {
     await press("Forget");
     await page.waitFor(`${place}?.innerText.includes("Not set up") && !window.__zuse.state.harnesses.some((h) => h.id === "cliproxyapi")`);
     proxyKey = null;
+    await clickText(".sb-nav-row", "New chat");
+    await pressWhenShown(".cmp-model");
+    const add = `document.querySelector('[aria-label="Claude Code · Add CLIProxyAPI address"]')`;
+    await page.waitFor(`!!${add}`);
+    const rail = JSON.parse(await E(`JSON.stringify([...document.querySelectorAll(".cmp-models-rail .cmp-rail-tab")].map((tab) => tab.getAttribute("aria-label")))`));
+    const at = rail.indexOf("Claude Code · Add CLIProxyAPI address");
+    expect(at > 0 && rail[at - 1].startsWith("Claude Code") && !rail[at + 1]?.startsWith("Claude Code"), `the proxy's setup sits right after Claude Code's tabs: ${q(rail)}`);
+    await shot("picker-add-proxy");
+    await E(`${add}.click()`);
+    await page.waitFor(`window.__zuse.view.route.kind === "settings" && window.__zuse.view.route.focus === "cliproxyapi" && ${place}?.innerText.includes("Not set up") && !!${action("Add")}`);
   });
 
   await step("installing an agent keeps CLIProxyAPI and a new chat on it, even when the agent list answers first", async () => {
@@ -503,7 +521,7 @@ try {
     await page.key("Enter", "Enter", 13);
     await page.waitFor(`document.querySelector(".cmp-heading")?.textContent === "What should we build in studio-demo?"`);
     await pressWhenShown(".cmp-model");
-    await pressWhenShown(`[aria-label="CLIProxyAPI models"]`);
+    await pressWhenShown(`[aria-label="Claude Code · CLIProxyAPI models"]`);
     const note = `[...document.querySelectorAll(".cmp-models-retry")].find((e) => e.innerText.includes("http://studio.invalid:8317"))`;
     await page.waitFor(`!!${note}`);
     await E(`[...${note}.querySelectorAll("button")].find((e) => e.textContent === "Settings").click()`);
@@ -543,6 +561,7 @@ try {
     await press("Edit");
     await fill("http://studio-other.invalid:8317", "studio-secret-two");
     await E(`document.querySelector("#settings-tab-providers").click()`);
+    await expandClaude(page);
     await page.waitFor(`window.__zuse.view.route.device === undefined && ${place}?.innerText.includes(${q(`Connected · ${proxyUrl}`)})`);
     expect(await E(`!${place}.querySelector("form") && !document.documentElement.outerHTML.includes("studio-secret-two")`), "the open form stays with the computer it was opened for");
     await sleep(300);
@@ -557,8 +576,8 @@ try {
     await page.waitFor(`document.querySelector(".cmp-heading")?.textContent === "What should we build in studio-demo?"`);
     await pressWhenShown(".cmp-model");
     const tab = (name) => `!!document.querySelector('[aria-label="${name} models"]')`;
-    await page.waitFor(`${tab("Claude Code")} || ${tab("CLIProxyAPI")}`);
-    expect((await E(tab("Claude Code"))) && !(await E(tab("CLIProxyAPI"))), "an older agent list that answers last never brings back what that computer changed since");
+    await page.waitFor(`${tab("Claude Code")} || ${tab("Claude Code · CLIProxyAPI")}`);
+    expect((await E(tab("Claude Code"))) && !(await E(tab("Claude Code · CLIProxyAPI"))), "an older agent list that answers last never brings back what that computer changed since");
     await page.key("Escape", "Escape", 27);
     await engine.rpc("SetClaudeConnection", { forget: true });
   });
@@ -605,7 +624,7 @@ try {
     };
     const sameAgent = await edit("Claude Code", "Sonnet 5");
     expect(sameAgent.harness === "claude-code" && sameAgent.model === sonnet.id && sameAgent.modelOptions?.zuseClaudeConnection === "computer", `a model change in a chat left to its computer keeps that: ${q(sameAgent)}`);
-    const switched = await edit("CLIProxyAPI", "Opus 5.5");
+    const switched = await edit("Claude Code · CLIProxyAPI", "Opus 5.5");
     expect(switched.harness === "claude-code" && switched.modelOptions?.zuseClaudeConnection === "proxy", `switching that chat to CLIProxyAPI sends CLIProxyAPI's own route: ${q(switched)}`);
     await E(`sessionStorage.setItem("studio-marker", "1")`);
     const marked = await studioChat("studio marks CLIProxyAPI", "Opus 5.5");
@@ -811,6 +830,7 @@ try {
     await F(`document.querySelector('button[aria-label="Settings"]').click()`);
     await finder.waitFor(`!!document.querySelector("#settings-tab-providers")`);
     await F(`document.querySelector("#settings-tab-providers").click()`);
+    await expandClaude(finder);
     await finder.waitFor(`${place}?.innerText.includes("Found on this computer")`);
     await press("Edit");
     await typeKey("found-key-saved");

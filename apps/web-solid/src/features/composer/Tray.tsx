@@ -276,7 +276,7 @@ function ProviderRows() {
                 )}
               </Show>
               <Show when={k() === "usage" || k() === "signIn" || proxy()}>
-                <button type="button" class="cmp-text-action" onClick={() => navigate({ kind: "settings", section: "providers", device: harness() === "cliproxyapi" ? selectedChat()?.deviceId : undefined })}>Settings</button>
+                <button type="button" class="cmp-text-action" onClick={() => navigate(harness() === "cliproxyapi" ? { kind: "settings", section: "providers", device: selectedChat()?.deviceId, focus: "cliproxyapi" } : { kind: "settings", section: "providers" })}>Settings</button>
               </Show>
               <CopyDismiss copy={e().message} onDismiss={() => {
                 if (k() === "usage" && pending()?.enabled) {

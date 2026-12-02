@@ -16,7 +16,14 @@ import { focusComposer } from "./drafts";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const harnessName = (h: HarnessInfo) => h.name || h.id;
+const CLAUDE = "claude-code";
+const PROXY = "cliproxyapi";
+/** CLIProxyAPI is one more way to run Claude Code's models, so the picker names it under Claude Code. */
+export const PROXY_ENTRY_NAME = "Claude Code · CLIProxyAPI";
+export const ADD_PROXY_LABEL = "Claude Code · Add CLIProxyAPI address";
+const harnessName = (h: HarnessInfo) => (h.id === PROXY ? PROXY_ENTRY_NAME : h.name || h.id);
+/** Settings → Providers on `device`, opened at Claude Code's CLIProxyAPI. */
+export const openProxySettings = (device?: string | null) => navigate({ kind: "settings", section: "providers", device: device ?? undefined, focus: PROXY });
 const accountName = (account: ChatAccount) => account.displayName?.trim() || account.email?.split("@")[0] || account.organization || "Account";
 const accountBadge = (account: ChatAccount) => accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join("");
 interface ProviderChoice { key: string; harness: HarnessInfo; account?: ChatAccount; name: string }
@@ -168,8 +175,19 @@ function PickerBody(props: { close: () => void }) {
     const current = r().harness;
     const own = current && !offered.some((h) => h.id === current) ? l.value.find((h) => h.id === current && h.installed !== false) : undefined;
     const all = own ? [own, ...offered] : offered;
-    return locked() ? all.filter((h) => h.id === current) : all;
+    const shown = locked() ? all.filter((h) => h.id === current) : all;
+    // CLIProxyAPI sits right after Claude Code's own tabs.
+    const proxy = shown.find((h) => h.id === PROXY);
+    if (!proxy || !shown.some((h) => h.id === CLAUDE)) return shown;
+    const rest = shown.filter((h) => h !== proxy);
+    rest.splice(rest.findIndex((h) => h.id === CLAUDE) + 1, 0, proxy);
+    return rest;
   });
+  // A computer without a CLIProxyAPI yet offers its setup beside Claude Code (one that is set up but off stays hidden).
+  const offersProxySetup = () => {
+    const l = list();
+    return l.status === "ready" && !locked() && providers().some((h) => h.id === CLAUDE) && !l.value.some((h) => h.id === PROXY);
+  };
   const choices = createMemo<ProviderChoice[]>(() => {
     const accounts = accountList(device());
     return providers().flatMap(harness => {
@@ -301,7 +319,7 @@ function PickerBody(props: { close: () => void }) {
               All
             </button>
             <For each={choices()}>
-              {(choice) => (
+              {(choice, index) => (<>
                 <button
                   type="button"
                   role="tab"
@@ -315,8 +333,23 @@ function PickerBody(props: { close: () => void }) {
                   <Show when={choice.account && choices().filter(other => other.harness.id === choice.harness.id).length > 1}>
                     <span class="cmp-account-badge">{accountBadge(choice.account!)}</span>
                   </Show>
+                  <Show when={choice.harness.id === PROXY}>
+                    <span class="cmp-proxy-badge" aria-hidden="true"><Icon name="link" size={8} /></span>
+                  </Show>
                 </button>
-              )}
+                <Show when={offersProxySetup() && choice.harness.id === CLAUDE && choices()[index() + 1]?.harness.id !== CLAUDE}>
+                  <button
+                    type="button"
+                    class="cmp-rail-tab cmp-add-proxy"
+                    aria-label={ADD_PROXY_LABEL}
+                    title={ADD_PROXY_LABEL}
+                    onClick={() => { props.close(); openProxySettings(device()); }}
+                  >
+                    <BrandMark harness={CLAUDE} size={16} />
+                    <span class="cmp-proxy-badge" aria-hidden="true">+</span>
+                  </button>
+                </Show>
+              </>)}
             </For>
           </div>
           <div class="cmp-models-body">
@@ -345,8 +378,8 @@ function PickerBody(props: { close: () => void }) {
             <Show when={failed()}>
               {(f) => (
                 <RetryNote message={catalogNotice(f().message)} onRetry={() => modelList(device(), f().harness.id, true)}>
-                  <Show when={f().harness.id === "cliproxyapi"}>
-                    <button type="button" class="cmp-text-action" onClick={() => { props.close(); navigate({ kind: "settings", section: "providers", device: device() ?? undefined }); }}>Settings</button>
+                  <Show when={f().harness.id === PROXY}>
+                    <button type="button" class="cmp-text-action" onClick={() => { props.close(); openProxySettings(device()); }}>Settings</button>
                   </Show>
                 </RetryNote>
               )}
