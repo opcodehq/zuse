@@ -78,6 +78,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - Pricing: ${siteConfig.url}/pricing
 - Compare cloud coding agents: ${siteConfig.url}/cloud-coding-agents
 - Journal: ${siteConfig.url}/blog
+- Jules alternative: ${siteConfig.url}/blog/jules-alternative
 - Changelog: ${siteConfig.url}/changelog
 - Download: ${siteConfig.url}/download
 - Developer resources: ${siteConfig.url}/developers
