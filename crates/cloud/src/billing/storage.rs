@@ -192,6 +192,7 @@ impl BillingControl {
                             execution: &event,
                             machine: None,
                             awake_ms: None,
+                            excluded: None,
                         },
                         &period,
                         start,
