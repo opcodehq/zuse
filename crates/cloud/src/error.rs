@@ -35,9 +35,16 @@ impl ApiError {
     }
 }
 
+/// A refusal's code, kept on its response so middleware can log why a
+/// request was refused without reading the body.
+#[derive(Debug, Clone, Copy)]
+pub struct ErrorCode(pub &'static str);
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.code }))).into_response()
+        let mut response = (self.status, Json(json!({ "error": self.code }))).into_response();
+        response.extensions_mut().insert(ErrorCode(self.code));
+        response
     }
 }
 

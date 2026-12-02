@@ -208,7 +208,9 @@ impl RepositoryPanel {
                     format!("{} · machine minutes", plan.label()),
                     plan.minutes_line(),
                     plan.fraction_left(),
-                    "",
+                    // Machine minutes aren't clock minutes (the default
+                    // computer uses 4 a minute): say what they last.
+                    plan.hours_line(),
                 ))),
             );
         }

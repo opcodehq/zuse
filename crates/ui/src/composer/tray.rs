@@ -50,6 +50,11 @@ fn is_configuration_notice(
 ) -> bool {
     notice.is_some_and(|(chat, text)| key == Some(chat.as_str()) && message == text)
 }
+/// A send Cloud refused for the account's plan (its machine minutes, plan or
+/// credit); the engine's text points to Settings → Billing.
+fn opens_billing(message: &str) -> bool {
+    message.contains("Settings → Billing")
+}
 /// `ContextPill` hover intent: open after a short dwell, close after a grace
 /// that carries the pointer across the gap to the preview card.
 const PREVIEW_OPEN_DELAY: Duration = Duration::from_millis(200);
@@ -1713,14 +1718,26 @@ impl Composer {
             } else if self.cloud_send_unsent() {
                 // The message is still in the chat: send it again as is, or
                 // take it back into the draft.
-                vec![
+                let mut actions = Vec::new();
+                if opens_billing(message.as_ref()) {
+                    // Cloud refused it for the plan: billing is where it's fixed.
+                    actions.push(
+                        tray_text_action("open-billing-cloud-send", "Open Billing", None, theme)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::shell::OpenBilling), cx)
+                            })
+                            .into_any_element(),
+                    );
+                }
+                actions.extend([
                     tray_text_action("retry-cloud-send", "Retry", None, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.retry_unsent_cloud_send(cx)))
                         .into_any_element(),
                     tray_text_action("edit-cloud-send", "Edit", None, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.edit_unsent_cloud_send(cx)))
                         .into_any_element(),
-                ]
+                ]);
+                actions
             } else if cloud_launch {
                 vec![
                     tray_text_action("retry-cloud-launch", "Retry", None, theme)
