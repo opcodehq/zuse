@@ -19,6 +19,8 @@ struct Source {
     pauses: AtomicUsize,
     /// What the guest reports about a launched capture helper.
     status: Mutex<CaptureStatus>,
+    /// Launching the capture helper fails (upload or exec error).
+    capture_fails: std::sync::atomic::AtomicBool,
 }
 impl Source {
     fn new(state: MachineState, wakes: Vec<bool>) -> Self {
@@ -29,6 +31,7 @@ impl Source {
             captures: AtomicUsize::new(0),
             pauses: AtomicUsize::new(0),
             status: Mutex::new(CaptureStatus::Running),
+            capture_fails: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -60,6 +63,9 @@ impl RecoveryProvider for Source {
     }
     async fn capture(&self, plan: &CapturePlan) -> Result<(), ProviderError> {
         assert_eq!(plan.source_machine_id, "machine-bob");
+        if self.capture_fails.load(Ordering::SeqCst) {
+            return Err(ProviderError::Unavailable);
+        }
         self.captures.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -403,7 +409,7 @@ async fn capture_is_launched_once_and_then_only_polled() {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_failed_capture_helper_needs_attention_and_retry_launches_a_fresh_attempt() {
     let f = Fixture::start(woken()).await;
-    let source = Source::new(MachineState::Running, vec![]);
+    let source = Source::new(MachineState::Running, vec![true]);
     f.pass(&source).await.unwrap();
     *source.status.lock().unwrap() = CaptureStatus::Failed;
     assert_eq!(
@@ -418,8 +424,15 @@ async fn a_failed_capture_helper_needs_attention_and_retry_launches_a_fresh_atte
     assert_eq!(f.status_code().await, "archive-capture-failed");
     assert_eq!(f.capture().await["state"], "ended");
     assert_eq!(source.captures.load(Ordering::SeqCst), 1);
+    // Nothing else would ever sleep the computer it woke (the database says
+    // archived): the stopped backup puts it back to sleep itself.
+    assert_eq!(source.pauses.load(Ordering::SeqCst), 1);
+    assert_eq!(*source.state.lock().unwrap(), MachineState::Paused);
     f.retry().await;
     *source.status.lock().unwrap() = CaptureStatus::Running;
+    // The retry wakes it afresh, then launches the capture.
+    f.pass(&source).await.unwrap();
+    assert_eq!(source.wake_calls.load(Ordering::SeqCst), 1);
     f.pass(&source).await.unwrap();
     assert_eq!(source.captures.load(Ordering::SeqCst), 2);
     let capture = f.capture().await;
@@ -432,7 +445,7 @@ async fn a_failed_capture_helper_needs_attention_and_retry_launches_a_fresh_atte
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_helper_that_never_starts_or_never_finishes_is_bounded() {
     let f = Fixture::start(woken()).await;
-    let source = Source::new(MachineState::Running, vec![]);
+    let source = Source::new(MachineState::Running, vec![true]);
     f.pass(&source).await.unwrap();
     *source.status.lock().unwrap() = CaptureStatus::Idle;
     f.launched_ago(CAPTURE_START_GRACE_MS + 1).await;
@@ -442,6 +455,7 @@ async fn a_helper_that_never_starts_or_never_finishes_is_bounded() {
     );
     f.retry().await;
     *source.status.lock().unwrap() = CaptureStatus::Running;
+    f.pass(&source).await.unwrap();
     f.pass(&source).await.unwrap();
     assert_eq!(source.captures.load(Ordering::SeqCst), 2);
     f.launched_ago(CAPTURE_LIMIT_MS + 1).await;
@@ -455,6 +469,54 @@ async fn a_helper_that_never_starts_or_never_finishes_is_bounded() {
     );
     assert_eq!(f.status_code().await, "archive-capture-timeout");
     assert_eq!(source.captures.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        source.pauses.load(Ordering::SeqCst),
+        2,
+        "each stop parks the source"
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_capture_launch_that_keeps_failing_parks_the_source_on_its_last_attempt() {
+    let f = Fixture::start(woken()).await;
+    sqlx::query("UPDATE zuse_rust_jobs SET max_attempts=2")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let source = Source::new(MachineState::Running, vec![]);
+    source.capture_fails.store(true, Ordering::SeqCst);
+    assert_eq!(
+        f.pass(&source).await.unwrap_err().code,
+        "archive-capture-failed"
+    );
+    assert_eq!(
+        source.pauses.load(Ordering::SeqCst),
+        0,
+        "an attempt that will be retried keeps the source awake"
+    );
+    assert_eq!(
+        f.pass(&source).await.unwrap_err().code,
+        "archive-capture-failed"
+    );
+    assert_eq!(source.pauses.load(Ordering::SeqCst), 1);
+    assert_eq!(*source.state.lock().unwrap(), MachineState::Paused);
+    f.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_source_slept_after_its_capture_wake_is_woken_again() {
+    // The provider reconciler (or a stopped backup) slept the source after
+    // its wake completed; the backup must not fail on it forever.
+    let f = Fixture::start(woken()).await;
+    let source = Source::new(MachineState::Paused, vec![true]);
+    f.pass(&source).await.unwrap();
+    assert_eq!(source.wake_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.wake().await["state"], "accepted");
+    f.pass(&source).await.unwrap();
+    assert_eq!(source.captures.load(Ordering::SeqCst), 1);
     f.finish().await;
 }
 
