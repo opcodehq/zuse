@@ -68,6 +68,15 @@ pub(super) fn leases_blocked(row: &Value) -> bool {
         .as_str()
         .is_some_and(|phase| phase != "ready")
 }
+/// A restart still running by itself (not waiting on the user's review of
+/// interrupted work, and not failed).
+pub(super) fn restarting(row: &Value) -> bool {
+    leases_blocked(row)
+        && !matches!(
+            row["request_config"]["rustRuntimeRepair"]["phase"].as_str(),
+            Some("attention-required" | "failed")
+        )
+}
 pub(crate) fn workspace_metadata(row: &Value) -> Value {
     let config = &row["request_config"];
     let lifecycle_pending = config["rustLifecycleOperation"]["phase"]
@@ -146,36 +155,68 @@ impl RuntimeControl {
         if let Some(previous) = previous {
             return Ok(public(&previous));
         }
+        let op = self
+            .start_runtime_repair_tx(
+                &mut tx,
+                &row,
+                generation,
+                &access.actor.account_id,
+                &input.idempotency_key,
+                now,
+            )
+            .await?;
+        tx.commit().await?;
+        let _ = self.mailbox_changes.send(());
+        Ok(public(&op))
+    }
+    /// Whether a send to this computer should restart its setup by itself:
+    /// its first setup failed only because GitHub was unreachable, which a
+    /// fresh attempt usually gets past, and Retry would be offered for it.
+    pub(in crate::runtime) fn setup_network_failure(row: &Value) -> bool {
+        row["status_code"] == zuse_protocol::cloud_computers::REPOSITORY_NETWORK_UNAVAILABLE
+            && workspace_metadata(row)["runtimeRepairAvailable"] == true
+    }
+    /// Start a runtime repair (Restart / setup Retry) in the caller's
+    /// transaction, which holds the workspace lock and has checked the actor.
+    pub(in crate::runtime) async fn start_runtime_repair_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        generation: i64,
+        actor: &str,
+        idempotency_key: &str,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        let id = required(row, "workspace_id")?;
         let config = &row["request_config"];
         if config["rustRuntimeRepairVersion"] != 1
             || config["rustRuntimeSupervisorVersion"] != 1
-            || !storage_enrolled(&row)
+            || !storage_enrolled(row)
         {
             return Err(ApiError::conflict("runtime_repair_managed_base_required"));
         }
-        if blocked(&row)
-            || (row["state"] != "ready" && !preparation::failed_preparation_ingress(&row))
+        if blocked(row)
+            || (row["state"] != "ready" && !preparation::failed_preparation_ingress(row))
             || row["desired_state"] != "ready"
         {
             return Err(ApiError::conflict(
                 "runtime_repair_requires_running_computer",
             ));
         }
-        let memory_attention = lifecycle::valid_memory_recovery(&row)
+        let memory_attention = lifecycle::valid_memory_recovery(row)
             && config["rustMemoryTransportRecovery"]["operationId"]
                 == config["rustLifecycleOperation"]["id"];
         if (config["rustLifecycleOperation"]["phase"]
             .as_str()
             .is_some_and(|phase| !matches!(phase, "ready" | "paused"))
             && !memory_attention)
-            || leases_blocked(&row)
-            || super::recreation::leases_blocked(&row)
+            || leases_blocked(row)
+            || super::recreation::leases_blocked(row)
         {
             return Err(ApiError::conflict("runtime_repair_in_progress"));
         }
-        lifecycle::require_resume_capacity(self.staging_candidate.as_deref(), &mut tx, &row, now)
-            .await?;
-        let commands:Vec<String>=sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown') ORDER BY workspace_sequence LIMIT 129").bind(id).fetch_all(&mut *tx).await?;
+        lifecycle::require_resume_capacity(self.staging_candidate.as_deref(), tx, row, now).await?;
+        let commands:Vec<String>=sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown') ORDER BY workspace_sequence LIMIT 129").bind(id).fetch_all(&mut **tx).await?;
         if commands.len() > 128 {
             return Err(ApiError::conflict(
                 "runtime_repair_command_inventory_too_large",
@@ -184,19 +225,19 @@ impl RuntimeControl {
         let operation = uuid::Uuid::new_v4().to_string();
         let pause = uuid::Uuid::new_v4().to_string();
         let resume = uuid::Uuid::new_v4().to_string();
-        let source = required(&row, "provider_sandbox_id")?;
+        let source = required(row, "provider_sandbox_id")?;
         let incarnation = required(&config["rustRuntimeStorage"], "storageIncarnationId")?;
-        sqlx::query("INSERT INTO zuse_rust_runtime_repairs(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,actor_id,idempotency_key,pause_operation_id,resume_operation_id,phase,command_ids,created_at,updated_at,run_started_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'quiescing',$10,$11,$11,$11)").bind(&operation).bind(id).bind(generation).bind(source).bind(incarnation).bind(&access.actor.account_id).bind(&input.idempotency_key).bind(&pause).bind(&resume).bind(json!(commands)).bind(now).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'pause','quiescing',$7,$7)").bind(&pause).bind(id).bind(format!("repair-quiesce:{operation}")).bind(generation).bind(source).bind(incarnation).bind(now).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO zuse_rust_runtime_repairs(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,actor_id,idempotency_key,pause_operation_id,resume_operation_id,phase,command_ids,created_at,updated_at,run_started_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'quiescing',$10,$11,$11,$11)").bind(&operation).bind(id).bind(generation).bind(source).bind(incarnation).bind(actor).bind(idempotency_key).bind(&pause).bind(&resume).bind(json!(commands)).bind(now).execute(&mut **tx).await?;
+        sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'pause','quiescing',$7,$7)").bind(&pause).bind(id).bind(format!("repair-quiesce:{operation}")).bind(generation).bind(source).bind(incarnation).bind(now).execute(&mut **tx).await?;
         let mut config = config.clone();
         if memory_attention {
             config["rustMemoryTransportRecovery"]["repairOperationId"] = json!(operation);
         }
         config["rustLifecycleOperation"] = json!({"id":pause,"action":"pause","phase":"quiescing"});
         config["rustRuntimeRepair"] = json!({"operationId":operation,"pauseOperationId":pause,"resumeOperationId":resume,"phase":"quiescing","updatedAt":now});
-        sqlx::query("UPDATE api_cloud_workspaces SET state='pausing',desired_state='paused',status_code='runtime-repair-quiescing',request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
+        sqlx::query("UPDATE api_cloud_workspaces SET state='pausing',desired_state='paused',status_code='runtime-repair-quiescing',request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut **tx).await?;
         jobs::enqueue(
-            &mut tx,
+            tx,
             &format!("runtime-repair:{operation}"),
             JOB_KIND,
             id,
@@ -209,11 +250,9 @@ impl RuntimeControl {
             "SELECT to_jsonb(r) FROM zuse_rust_runtime_repairs r WHERE operation_id=$1",
         )
         .bind(&operation)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
-        tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
-        Ok(public(&op))
+        Ok(op)
     }
     pub async fn runtime_repair_status(
         &self,

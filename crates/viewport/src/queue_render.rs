@@ -41,6 +41,7 @@ fn queue_error_label(code: Option<&str>) -> Option<&'static str> {
         "cloud_task_session_config_invalid" => "Check agent and model · message kept",
         zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING
         | zuse_protocol::cloud_runtime_updates::RECREATING => "Updating computer · message kept",
+        zuse_protocol::cloud_runtime_updates::RESTARTING => "Restarting computer · message kept",
         zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE => {
             "Needs Update computer · message kept"
         }
@@ -322,6 +323,10 @@ mod error_tests {
         assert_eq!(
             queue_error_label(Some(zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING)),
             Some("Updating computer · message kept")
+        );
+        assert_eq!(
+            queue_error_label(Some(zuse_protocol::cloud_runtime_updates::RESTARTING)),
+            Some("Restarting computer · message kept")
         );
         assert_eq!(
             queue_error_label(Some(
