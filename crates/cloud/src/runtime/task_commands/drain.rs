@@ -3,7 +3,13 @@
 use super::*;
 // Live message-bearing Steer inference uses the control transport lane;
 // its lifetime, rather than its delivery ACK, governs conversation controls.
+use zuse_protocol::cloud_task_commands::{
+    QUEUE_COMPUTER_ASLEEP, QUEUE_PAUSED, QUEUE_REVIEW_REQUIRED,
+};
 use zuse_protocol::session_commands::SessionCommandPayload;
+/// Why a queue holds, as written to its drain's `last_error`; cleared once
+/// none applies.
+const QUEUE_HELD: [&str; 3] = [QUEUE_PAUSED, QUEUE_REVIEW_REQUIRED, QUEUE_COMPUTER_ASLEEP];
 impl RuntimeControl {
     pub(in crate::runtime) async fn enqueue_task_drain_tx(
         &self,
@@ -251,7 +257,18 @@ impl RuntimeControl {
             || !item["edit_lease_hash"].is_null()
             || workspace["desired_state"] != "ready"
         {
-            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).execute(&mut *tx).await?;
+            // Say why the queue holds, so every app shows it next to the
+            // queued messages instead of leaving them silently waiting.
+            let held = if paused {
+                Some(QUEUE_PAUSED)
+            } else if busy && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)").bind(id).bind(session).fetch_one(&mut *tx).await? {
+                Some(QUEUE_REVIEW_REQUIRED)
+            } else if workspace["desired_state"] != "ready" {
+                Some(QUEUE_COMPUTER_ASLEEP)
+            } else {
+                None
+            };
+            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=CASE WHEN $5::text IS NOT NULL THEN $5 WHEN last_error=ANY($6) THEN NULL ELSE last_error END WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(held).bind(&QUEUE_HELD[..]).execute(&mut *tx).await?;
             tx.commit().await?;
             return Ok(());
         }

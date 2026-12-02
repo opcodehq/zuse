@@ -47,6 +47,54 @@ pub fn refusal_message(code: &str) -> Option<&'static str> {
     super::task_rejection(code)
 }
 
+/// How a turn that failed or ended without a known outcome reads, by its
+/// `failureClass` (see `zuse_protocol::cloud_task_commands::failure_class`):
+/// a short title and what to do next. `None` for `unknown` or no class, which
+/// keep the generic wording.
+pub fn failure_message(class: Option<&str>) -> Option<(&'static str, &'static str)> {
+    Some(match class? {
+        "model_capacity" => (
+            "Model at capacity",
+            "The model's provider is busy right now. Retry in a minute, or pick another model.",
+        ),
+        "auth_failed" => (
+            "Agent sign-in failed",
+            "The agent's account was refused or expired. Reconnect it, then Retry.",
+        ),
+        "harness_crash" => (
+            "Agent stopped unexpectedly",
+            "The agent exited before finishing. Retry to send your message again.",
+        ),
+        "runtime_lost" => (
+            "Computer lost this turn",
+            "The computer restarted while the agent worked. Retry to send your message again.",
+        ),
+        "network" => (
+            "Agent couldn't reach its provider",
+            "The connection to the model failed. Retry in a moment.",
+        ),
+        "timeout" => (
+            "Agent timed out",
+            "A request to the model took too long. Retry to send your message again.",
+        ),
+        "stalled" => (
+            "Agent stopped responding",
+            "It made no progress for a long time, so the turn was ended and your queue moved on. Retry to send it again.",
+        ),
+        _ => return None,
+    })
+}
+
+/// What the queue header says while the server holds a conversation's
+/// queued messages (its `queueError`). `None` for anything else.
+pub fn queue_hold_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        wire::QUEUE_REVIEW_REQUIRED => "Waiting: retry or discard the earlier message",
+        wire::QUEUE_COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
+        _ => return None,
+    })
+}
+
 pub const ASSET_PREFIX: &str = "cloud-asset://";
 pub fn asset_ref(asset: &Asset) -> Result<String> {
     let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(asset)?);

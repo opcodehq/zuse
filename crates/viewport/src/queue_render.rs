@@ -31,6 +31,13 @@ fn queue_error_label(code: Option<&str>) -> Option<&'static str> {
             "Check account access · message kept"
         }
         "cloud_task_queue_runtime_recovery_required" => "Review interrupted action to continue",
+        zuse_protocol::cloud_task_commands::QUEUE_REVIEW_REQUIRED => {
+            "Retry or discard the earlier message to continue"
+        }
+        zuse_protocol::cloud_task_commands::QUEUE_PAUSED => "Queue paused · Resume to send",
+        zuse_protocol::cloud_task_commands::QUEUE_COMPUTER_ASLEEP => {
+            "Sends when the computer wakes"
+        }
         "cloud_task_session_config_invalid" => "Check agent and model · message kept",
         zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING
         | zuse_protocol::cloud_runtime_updates::RECREATING => "Updating computer · message kept",
