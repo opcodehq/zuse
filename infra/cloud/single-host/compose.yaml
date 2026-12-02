@@ -71,6 +71,13 @@ services:
     environment:
       ZUSE_DEPLOYMENT_ENVIRONMENT: ${ZUSE_ENV:?}
       ZUSE_USER_IMAGE_REPOSITORY_DIR: /home/zuse/user-image-repos
+      # Archive backup verification downloads the whole backup before a
+      # computer is deleted. It runs on the disk-backed home volume, never the
+      # 16 MB /tmp, and one verification may use at most this many bytes. The
+      # worker removes each verification's files when it ends and sweeps any
+      # left by a crash at start.
+      ZUSE_RECOVERY_SCRATCH_DIR: /home/zuse/recovery-scratch
+      ZUSE_RECOVERY_SCRATCH_LIMIT_BYTES: ${WORKER_RECOVERY_SCRATCH_LIMIT_BYTES:-4294967296}
     # Machine-image builds stage each repository snapshot (repository + tar,
     # hundreds of MB for a large history) on disk. The read-only root and the
     # 16 MB /tmp cannot hold one. A named volume mounted on the image's own

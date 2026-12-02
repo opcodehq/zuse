@@ -746,3 +746,235 @@ async fn a_source_woken_after_its_pause_completed_is_paused_again() {
     assert_eq!(source.pauses.load(Ordering::SeqCst), 1);
     f.finish().await;
 }
+
+/// Cap scratch for this test's thread until the guard drops (tests share
+/// the process environment, so the cap is thread-local).
+fn with_scratch_cap(limit: u64) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            effects::TEST_SCRATCH_LIMIT.with(|cap| cap.set(None));
+        }
+    }
+    effects::TEST_SCRATCH_LIMIT.with(|cap| cap.set(Some(limit)));
+    Reset
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_backup_scratch_cannot_hold_never_wakes_the_computer() {
+    let f = Fixture::start(Value::Null).await;
+    let source = Source::new(MachineState::Paused, vec![true]);
+    let _cap = with_scratch_cap(1);
+    assert_eq!(
+        f.pass(&source).await.unwrap_err().code,
+        "archive-verification-scratch-full"
+    );
+    assert_eq!(source.wake_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(source.captures.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        source.pauses.load(Ordering::SeqCst),
+        0,
+        "it was never woken"
+    );
+    assert_eq!(
+        f.job().await,
+        (
+            "failed".into(),
+            Some("archive-verification-scratch-full".into())
+        )
+    );
+    assert_eq!(f.status_code().await, "archive-verification-scratch-full");
+    f.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_source_already_woken_is_put_back_to_sleep_when_scratch_is_too_small() {
+    let f = Fixture::start(woken()).await;
+    let source = Source::new(MachineState::Running, vec![]);
+    let _cap = with_scratch_cap(1);
+    assert_eq!(
+        f.pass(&source).await.unwrap_err().code,
+        "archive-verification-scratch-full"
+    );
+    assert_eq!(source.captures.load(Ordering::SeqCst), 0);
+    assert_eq!(source.pauses.load(Ordering::SeqCst), 1);
+    assert_eq!(*source.state.lock().unwrap(), MachineState::Paused);
+    f.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn scratch_with_room_lets_capture_proceed() {
+    let f = Fixture::start(woken()).await;
+    let source = Source::new(MachineState::Running, vec![]);
+    let _cap = with_scratch_cap(effects::SCRATCH_FLOOR + effects::SCRATCH_MARGIN);
+    f.pass(&source).await.unwrap();
+    assert_eq!(source.captures.load(Ordering::SeqCst), 1);
+    f.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn verification_refuses_a_backup_larger_than_scratch_before_downloading() {
+    let f = Fixture::start(woken()).await;
+    f.verifying(json!({"wake":woken()})).await;
+    // The manifest has one 4 MB chunk: a cap below chunk + margin refuses it.
+    let _cap = with_scratch_cap(effects::SCRATCH_MARGIN + effects::ARCHIVE_CHUNK - 1);
+    let job = f.claim().await;
+    let source = Source::new(MachineState::Paused, vec![]);
+    assert_eq!(
+        f.control
+            .recovery_step(&source, &job, clock_ms())
+            .await
+            .unwrap_err()
+            .code,
+        "archive-verification-scratch-full"
+    );
+    assert_eq!(
+        f.verification().await["lastReason"],
+        "recovery_scratch_insufficient"
+    );
+    assert_eq!(
+        f.job().await,
+        (
+            "failed".into(),
+            Some("archive-verification-scratch-full".into())
+        )
+    );
+    assert!(
+        !effects::scratch_root().join(hash("ws-bob")).exists(),
+        "nothing was written to scratch"
+    );
+    f.finish().await;
+}
+
+#[test]
+fn capture_stops_a_parked_runtime_before_launching_the_helper() {
+    let plan = CapturePlan {
+        operation_id: "archive-original".into(),
+        workspace_id: "ws-bob".into(),
+        source_machine_id: "machine-bob".into(),
+        config: Zeroizing::new("{}".into()),
+    };
+    let (_, command) = capture_command(&plan);
+    let stop = command
+        .find(STOP_PARKED_RUNTIME)
+        .expect("stop step present");
+    let launch = command
+        .find("launch-rust-recovery 'archive-original'")
+        .unwrap();
+    assert!(
+        stop < launch,
+        "the runtime is stopped before capture launches"
+    );
+    let checked = std::process::Command::new("sh")
+        .args(["-n", "-c", &command])
+        .status()
+        .unwrap();
+    assert!(checked.success(), "the capture command is valid shell");
+}
+
+/// Run the stop step against a fake supervisor (`ping` is its Python
+/// source), without sudo. Returns (exit code, stderr).
+fn run_stop_step(dir: &std::path::Path, ping: &str) -> (i32, String) {
+    let supervisor = dir.join("runtime-supervisor.py");
+    std::fs::write(&supervisor, ping).unwrap();
+    let script = STOP_PARKED_RUNTIME
+        .replace(
+            "/usr/local/lib/zuse/runtime-supervisor.py",
+            supervisor.to_str().unwrap(),
+        )
+        .replace("sudo -n -u zuse ", "");
+    let out = std::process::Command::new("sh")
+        .args(["-eu", "-c", &script])
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn the_stop_step_stops_a_live_runtime_and_waits_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // A parked runtime: exits on SIGINT like the real one.
+    let mut runtime = std::process::Command::new("sh")
+        .args(["-c", "trap 'exit 0' INT TERM; while :; do sleep 0.05; done"])
+        .spawn()
+        .unwrap();
+    let pid = runtime.id();
+    // Like the supervisor's ping: alive until it exits (a zombie is gone).
+    let ping = format!(
+        "import json\ntry:\n    state=open('/proc/{pid}/stat').read().rsplit(')',1)[1].split()[0]\nexcept OSError:\n    state='X'\nalive=state not in ('Z','X')\nprint(json.dumps(dict(childAlive=alive,childPid={pid} if alive else None)))\n"
+    );
+    let (code, stderr) = run_stop_step(dir.path(), &ping);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("recovery_parked_runtime_stopping"));
+    assert!(runtime.wait().unwrap().success(), "stopped gracefully");
+}
+
+#[test]
+fn the_stop_step_is_a_no_op_without_a_live_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stderr) = run_stop_step(
+        dir.path(),
+        "print('{\"childAlive\": false, \"childPid\": null}')",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("stopping"));
+    // A computer without a supervisor has no parked runtime to stop.
+    let script = STOP_PARKED_RUNTIME.replace(
+        "/usr/local/lib/zuse/runtime-supervisor.py",
+        dir.path().join("absent.py").to_str().unwrap(),
+    );
+    let out = std::process::Command::new("sh")
+        .args(["-eu", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+#[test]
+fn the_stop_step_refuses_to_capture_when_liveness_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    for (ping, reason) in [
+        // Alive but unnamed: it cannot be stopped.
+        (
+            "print('{\"childAlive\": true}')",
+            "recovery_runtime_pid_unknown",
+        ),
+        // An unanswered ping does not prove no runtime is alive.
+        (
+            "raise SystemExit('runtime_supervisor_handoff_failed')",
+            "recovery_supervisor_unreachable",
+        ),
+        ("print('not json')", "recovery_supervisor_unreachable"),
+    ] {
+        let (code, stderr) = run_stop_step(dir.path(), ping);
+        assert_eq!(code, 75, "{ping}: {stderr}");
+        assert_eq!(capture_launch_reason(stderr.as_bytes()), reason, "{ping}");
+    }
+}
+
+#[test]
+fn capture_launch_failures_log_only_short_codes() {
+    assert_eq!(
+        capture_launch_reason(
+            b"recovery_parked_runtime_stopping\nruntime_supervisor_handoff_failed\n"
+        ),
+        "runtime_supervisor_handoff_failed"
+    );
+    assert_eq!(
+        capture_launch_reason(b"archive-upload-failed\n\n"),
+        "archive-upload-failed"
+    );
+    assert_eq!(
+        capture_launch_reason(b"Traceback: secret token=abc /home/zuse\n"),
+        "unclassified"
+    );
+    assert_eq!(capture_launch_reason(b""), "unclassified");
+    assert_eq!(capture_launch_reason(&[0xff, 0xfe]), "unclassified");
+}
