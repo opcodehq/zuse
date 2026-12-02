@@ -650,6 +650,7 @@ struct ModelRowsKey {
     query: String,
     rail: ModelRail,
     scope: Option<HarnessId>,
+    account: Option<String>,
     effective: Option<HarnessId>,
     locked: bool,
     catalog_rev: u64,
@@ -855,6 +856,9 @@ pub struct Pickers {
     /// harness's list). Re-primed on every open.
     model_rail: ModelRail,
     model_scope: Option<HarnessId>,
+    /// The saved account a rail tab narrows `model_scope` to, when that
+    /// provider has more than one.
+    model_account: Option<String>,
     model_menu: model_menu::MenuState,
     setting_menu: Option<ModelSetting>,
     setting_active: usize,
@@ -1164,6 +1168,7 @@ impl Pickers {
             open,
             model_rail: ModelRail::default(),
             model_scope: None,
+            model_account: None,
             model_menu: Default::default(),
             setting_menu: None,
             setting_active: 0,
@@ -1547,14 +1552,7 @@ impl Pickers {
         if self.no_agents_available(cx) && self.effective_harness(cx).is_none() {
             return ModelName::None { no_agents: true };
         }
-        if let Some(mut label) = self.selected_model_label(cx) {
-            if !self.cloud_models_active(cx)
-                && !self.is_settings_model()
-                && let Some(harness) = self.effective_harness(cx)
-                && let Some(number) = self.account_number(harness, cx)
-            {
-                label = format!("{label} · {number}");
-            }
+        if let Some(label) = self.selected_model_label(cx) {
             return ModelName::Named(label.into());
         }
         // A list still from the previous device is loading for this one.
@@ -1848,6 +1846,7 @@ impl Pickers {
             self.model_scope = self
                 .effective_harness(cx)
                 .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id));
+            self.model_account = None;
             self.open_model_height = model_menu_height(self.tray_group_count(cx));
             self.compact_model_list = true;
             self.compact_strip_viewed = None;
@@ -2737,6 +2736,7 @@ impl Pickers {
             query: self.search.read(cx).text().trim().to_string(),
             rail: self.model_rail,
             scope: self.model_scope,
+            account: self.model_account.clone(),
             effective: self.effective_harness(cx),
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
@@ -2762,6 +2762,12 @@ impl Pickers {
                     rows[starred..].to_vec(),
                     &self.accounts.rows,
                 ));
+                // An account's rail tab lists only that account's models.
+                if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
+                    favorites.retain(|row| {
+                        row.harness != scope || row.account_id.as_ref() == Some(account)
+                    });
+                }
                 favorites
             },
         );
@@ -4830,7 +4836,7 @@ impl Pickers {
         let is_active = ix == self.active;
         let is_fav = self.defaults.is_favorite(row.harness, &row.model.id);
         let (icon_path, tint) = harness_brand_icon(row.harness);
-        let label: SharedString = self.account_model_label(row).into();
+        let label: SharedString = row.model.label.clone().into();
         let harness_name = row.harness_name.clone();
         let harness = row.harness;
         let star_model = row.model.id.clone();
@@ -4848,6 +4854,9 @@ impl Pickers {
             })
             .map(|d| SharedString::from(d.to_owned()));
         let compact = self.model_rail == ModelRail::Harness;
+        // Single-line rows drop the identity subline; the account's short
+        // name tells two accounts' copies of a model apart.
+        let attribution = attribution.or_else(|| compact.then(|| self.account_tag(row)).flatten());
         let mut el = div()
             .id(("model-row", ix))
             .min_h(px(32.0))

@@ -104,16 +104,18 @@ impl Pickers {
         let (icon, tint) = harness_brand_icon(row.harness);
         let harness = row.harness;
         let model = row.model.id.clone();
-        let label: SharedString = self.account_model_label(row).into();
+        let label: SharedString = row.model.label.clone().into();
         // The brand mark names the provider; a description appears only to
-        // tell identically named rows apart.
+        // tell identically named rows apart, as the account's short name
+        // does for a provider with several saved accounts.
         let attribution: Option<SharedString> = row
             .model
             .description
             .as_deref()
             .map(str::trim)
             .filter(|d| row.ambiguous && !d.is_empty())
-            .map(|d| SharedString::from(d.to_owned()));
+            .map(|d| SharedString::from(d.to_owned()))
+            .or_else(|| self.account_tag(row));
         let hovered = self.active == ix;
         let details: SharedString = match row.model.description.as_deref() {
             Some(description) => format!(

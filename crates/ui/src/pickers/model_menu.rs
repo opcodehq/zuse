@@ -21,6 +21,9 @@ fn picker_brand(harness: HarnessId, fallback: gpui::Hsla) -> (&'static str, gpui
     (path, tint.unwrap_or(fallback))
 }
 
+/// A rail tab's narrowing: a provider, and one of its saved accounts.
+type RailScope = (HarnessId, Option<String>);
+
 #[derive(Clone)]
 enum Item {
     /// The starred models' section label.
@@ -121,6 +124,7 @@ impl Pickers {
             query: self.search.read(cx).text().trim().to_lowercase(),
             rail: self.model_rail,
             scope: self.model_scope,
+            account: self.model_account.clone(),
             effective: self.effective_harness(cx),
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
@@ -234,6 +238,7 @@ impl Pickers {
         let signature = serde_json::json!([
             key.query,
             self.model_scope,
+            self.model_account,
             starred,
             rows.iter()
                 .map(|r| (
@@ -431,7 +436,13 @@ impl Pickers {
                 .to_owned()
                 .into()
         });
-        let label: SharedString = self.account_model_label(row).into();
+        let label: SharedString = row.model.label.clone().into();
+        // Favorites mix accounts under one heading; the account's short name
+        // says whose copy each row is. Provider groups name it in their heading.
+        let account = (self.model_account.is_none()
+            && self.defaults.is_favorite(row.harness, &row.model.id))
+        .then(|| self.account_tag(row))
+        .flatten();
         let item = div()
             .id(("model-row", index))
             .role(gpui::Role::ListBoxOption)
@@ -487,7 +498,7 @@ impl Pickers {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(px(6.))
                     .child(
                         div()
@@ -496,7 +507,20 @@ impl Pickers {
                             .truncate()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(label),
-                    ),
+                    )
+                    .when_some(account, |el, account| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .bg(theme.muted_fill().opacity(0.6))
+                                .truncate()
+                                .text_size(px(10.))
+                                .text_color(theme.text_muted)
+                                .child(account),
+                        )
+                    }),
             )
             .when(is_default, |el| {
                 el.child(
@@ -525,7 +549,18 @@ impl Pickers {
         }
         if !self.rail_descriptors(cx).iter().any(|p| p.id == scope) {
             self.model_scope = None;
+            self.model_account = None;
             self.model_rail = ModelRail::All;
+            self.model_menu.hover.reset();
+            self.active = self.selected_model_index(cx);
+            cx.notify();
+        } else if self
+            .model_account
+            .as_ref()
+            .is_some_and(|id| !self.account_choices(scope).iter().any(|a| a.id == *id))
+        {
+            // A signed-out account's tab falls back to its provider's.
+            self.model_account = None;
             self.model_menu.hover.reset();
             self.active = self.selected_model_index(cx);
             cx.notify();
@@ -534,7 +569,19 @@ impl Pickers {
 
     /// Narrow the list to one provider, or (`None`) list every model.
     pub(super) fn scope_model_menu(&mut self, scope: Option<HarnessId>, cx: &mut Context<Self>) {
+        self.scope_model_account(scope, None, cx);
+    }
+
+    /// Narrow the list to one provider, and to one of its saved accounts
+    /// when `account` names one.
+    pub(super) fn scope_model_account(
+        &mut self,
+        scope: Option<HarnessId>,
+        account: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.model_scope = scope;
+        self.model_account = account.filter(|_| scope.is_some());
         self.model_rail = if scope.is_none() {
             ModelRail::All
         } else {
@@ -552,33 +599,64 @@ impl Pickers {
         cx.notify();
     }
 
-    /// A rail click narrows the list to that provider; clicking the
-    /// highlighted provider again returns to every model.
-    fn toggle_model_scope(&mut self, scope: Option<HarnessId>, cx: &mut Context<Self>) {
-        let scope = scope.filter(|scope| self.model_scope != Some(*scope));
-        self.scope_model_menu(scope, cx);
+    /// A rail click narrows the list to that provider (or saved account);
+    /// clicking the highlighted tab again returns to every model.
+    fn toggle_model_scope(&mut self, scope: Option<RailScope>, cx: &mut Context<Self>) {
+        let current = self
+            .model_scope
+            .map(|harness| (harness, self.model_account.clone()));
+        match scope.filter(|scope| current.as_ref() != Some(scope)) {
+            Some((harness, account)) => self.scope_model_account(Some(harness), account, cx),
+            None => self.scope_model_menu(None, cx),
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rail_tab(
         &self,
         id: impl Into<gpui::ElementId>,
         label: SharedString,
         active: bool,
         glyph: Option<AnyElement>,
-        scope: Option<HarnessId>,
+        badge: Option<SharedString>,
+        scope: Option<RailScope>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // The shared provider tab: "All" as text, providers as their marks.
+        let theme = Theme::of(cx).for_popup();
+        let on_key = scope.clone();
+        // The shared provider tab: "All" as text, providers as their marks,
+        // a saved account as its provider's mark with the account's badge.
         ui::provider_tab(id, label.clone(), active, false, glyph)
+            .when_some(badge, |el, badge| {
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(3.))
+                        .bottom(px(3.))
+                        .size(px(11.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.border.opacity(0.8))
+                        .bg(theme.bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(7.))
+                        .line_height(px(9.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(badge),
+                )
+            })
             .cursor_pointer()
             .tip(label)
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
-                    this.toggle_model_scope(scope, cx);
+                    this.toggle_model_scope(on_key.clone(), cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_model_scope(scope, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_model_scope(scope.clone(), cx)))
             .into_any_element()
     }
 
@@ -636,18 +714,43 @@ impl Pickers {
                     self.model_scope.is_none(),
                     None,
                     None,
+                    None,
                     cx,
                 ));
             for (index, p) in providers.iter().enumerate() {
                 let (path, tint) = picker_brand(p.id, theme.text_muted);
-                rail = rail.child(self.rail_tab(
-                    ("harness-tab", index),
-                    p.name.clone().into(),
-                    self.model_scope == Some(p.id),
-                    Some(crate::icons::brand_icon(path, 16., tint)),
-                    Some(p.id),
-                    cx,
-                ));
+                let scoped = self.model_scope == Some(p.id);
+                // A provider with several saved accounts gets a tab per account.
+                let accounts: Vec<_> = self
+                    .account_choices(p.id)
+                    .into_iter()
+                    .map(|a| (a.id.clone(), accounts::tab_label(&p.name, a)))
+                    .collect();
+                if accounts.is_empty() {
+                    rail = rail.child(self.rail_tab(
+                        ("harness-tab", index),
+                        p.name.clone().into(),
+                        scoped,
+                        Some(crate::icons::brand_icon(path, 16., tint)),
+                        None,
+                        Some((p.id, None)),
+                        cx,
+                    ));
+                    continue;
+                }
+                let badges = accounts::badges(&self.account_choices(p.id));
+                for (n, ((id, label), badge)) in accounts.into_iter().zip(badges).enumerate() {
+                    let active = scoped && self.model_account.as_ref() == Some(&id);
+                    rail = rail.child(self.rail_tab(
+                        ("account-tab", index * 64 + n),
+                        label,
+                        active,
+                        Some(crate::icons::brand_icon(path, 16., tint)),
+                        Some(badge),
+                        Some((p.id, Some(id))),
+                        cx,
+                    ));
+                }
             }
             rail
         });

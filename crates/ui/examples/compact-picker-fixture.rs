@@ -301,6 +301,31 @@ fn main() -> anyhow::Result<()> {
                     pause(cx).await;
                     capture(window.into(), cx, &output, "composer-after-pick-dark.png").await?;
 
+                    // Two saved accounts on one provider: a rail tab per
+                    // account, then that account's tab narrowing the list.
+                    window.update(cx, |view, window, cx| {
+                        view.title = "Model picker · saved accounts";
+                        view.composer.update(cx, |composer, cx| {
+                            composer.pickers().update(cx, |pickers, cx| {
+                                pickers.fixture_saved_accounts(cx);
+                                pickers.open_model_menu(window, cx);
+                            });
+                        });
+                    })?;
+                    pause(cx).await;
+                    pause(cx).await;
+                    capture(window.into(), cx, &output, "model-picker-accounts-dark.png").await?;
+                    window.update(cx, |view, _, cx| {
+                        view.composer.update(cx, |composer, cx| {
+                            composer
+                                .pickers()
+                                .update(cx, |pickers, cx| pickers.fixture_scope_account(1, cx));
+                        });
+                    })?;
+                    pause(cx).await;
+                    capture(window.into(), cx, &output, "model-picker-account-tab-dark.png")
+                        .await?;
+
                     std::fs::write(
                         output.join("result.txt"),
                         "PASS: model picker with rail, favorites and detail card; access menu; dark and light.\n",
