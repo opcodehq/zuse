@@ -1,7 +1,8 @@
 //! Screenshots of image links in a cloud chat, through the real shell:
 //! the reply's image link (photo icon + link text), the tab that opens at
 //! once while the sleeping computer wakes, the inline error with a retry,
-//! and the image once the computer is up. Scripted data only.
+//! the image once the computer is up, and the reply's visual rendered after
+//! waiting for it. Scripted data only.
 //!
 //! `cargo run -p zuse-ui --example image-links-fixture --features
 //! image-links-fixture -- <output-dir>` (on Linux, under `xvfb-run`).
@@ -203,6 +204,12 @@ fn main() -> anyhow::Result<()> {
                     })?;
                     pause(cx, 2000).await;
                     capture(any, cx, &output, "c-image-loaded.png")?;
+
+                    // The reply's visual waited for the computer and is
+                    // rendered now.
+                    window.update(cx, |shell, _, cx| shell.fixture_show_conversation(cx))?;
+                    pause(cx, 1200).await;
+                    capture(any, cx, &output, "e-visual-rendered.png")?;
                     Ok(())
                 }
                 .await;
