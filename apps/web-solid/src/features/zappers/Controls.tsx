@@ -28,5 +28,5 @@ export function ZapperModelPicker(props: { deviceId: string; value: ZapperModel;
     if (!rows.some(row => row.key === key)) rows.push({key, label: props.value.model || "Agent default", provider: provider(), providerLabel: provider()});
     return rows;
   });
-  return <ModelSelect modal label={props.label} value={value()} options={options()} onChange={key => { const index = key.indexOf("|"); props.onChange({...toWire(key.slice(0,index), {}), model: key.slice(index+1) || null}); }} />;
+  return <ModelSelect modal label={props.label} value={value()} options={options()} onChange={key => { const index = key.indexOf("|"); const harness = key.slice(0,index); props.onChange({...toWire(harness, harness === provider() ? props.value.modelOptions ?? {} : {}), model: key.slice(index+1) || null}); }} />;
 }

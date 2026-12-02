@@ -684,6 +684,53 @@ try {
     expect(pinned.harness === "claude-code" && pinned.sent === "computer", `the Default models pin starts the next new chat over a later pick: ${q(pinned)}`);
     await E(`(["studio-marker", "studio-models-claude-code", "studio-models-cliproxyapi", "studio-models-codex", "studio-claude-off", "studio-proxy-off", "studio-codex"].forEach((key) => sessionStorage.removeItem(key)), true)`);
   });
+
+  await step("a delegated worker keeps the coordinator's saved account on its computer and leaves it behind on another", async () => {
+    await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const Real = window.WebSocket;
+      window.__delegated = [];
+      window.WebSocket = class extends Real {
+        send(data) {
+          const frame = typeof data === "string" ? JSON.parse(data) : null;
+          if (frame?.method !== "ZotCommand" || frame.params.action?.type !== "delegate" || frame.params.action.worker.deviceId !== "studio-device") return super.send(data);
+          window.__delegated.push(frame.params.action);
+          const zapper = window.__zuse.state.zappers.find((z) => z.id === frame.params.zotId);
+          setTimeout(() => this.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ id: frame.id, ok: zapper }) })), 5);
+        }
+      };
+    })();` });
+    await reload(page);
+    const zapper = JSON.parse(await E(`JSON.stringify(window.__zuse.state.zappers[0])`));
+    await engine.rpc("ZapperCommand", { commandId: crypto.randomUUID(), zapperId: zapper.id, expectedRevision: null, action: { type: "configure", config: { ...zapper.config, coordinatorModel: { harness: "claude-code", model: null, modelOptions: { zuseAgentAccount: work } }, repositories: [...zapper.config.repositories, { deviceId: "studio-device", spaceId: "studio-demo" }] } } });
+    await page.waitFor(`window.__zuse.state.zappers[0].config.repositories.length === 2 && window.__zuse.state.zappers[0].config.coordinatorModel.modelOptions?.zuseAgentAccount === ${q(work)}`);
+    await page.click(`button[aria-label="Open Zapper ${zapper.config.name}"]`);
+    await page.waitFor('!!document.querySelector(".zp-inspector")');
+    const delegate = async (objective) => {
+      await clickText(".zp-tabs button", "Threads");
+      await clickText(".zp-inspector button", "Delegate");
+      await page.waitFor(`!!document.querySelector("[role=dialog] textarea")`);
+      await E(`(() => { const e = document.querySelector("[role=dialog] textarea"); e.value = ${q(objective)}; e.dispatchEvent(new Event("input", { bubbles: true })); return true })()`);
+    };
+    await delegate("Keep the account");
+    await pressWhenShown('button[aria-label="Worker model"]');
+    await pressWhenShown('.model-select-provider[aria-label="Claude Code"]');
+    await clickText(".model-select-row", "Haiku 4.5");
+    await page.waitFor(`!document.querySelector(".model-select-popover") && document.querySelector('button[aria-label="Worker model"]')?.innerText.includes("Haiku 4.5")`);
+    await page.click("[role=dialog] button[type=submit]");
+    await page.waitFor(`window.__zuse.state.zappers[0].workers.some((w) => w.objective === "Keep the account")`);
+    const worker = await E(`window.__zuse.state.zappers[0].workers.find((w) => w.objective === "Keep the account").chatId`);
+    await page.waitFor(`!!window.__zuse.state.chats[${q(worker)}]?.cwd`);
+    const config = JSON.parse(await E(`JSON.stringify(window.__zuse.state.chats[${q(worker)}].config)`));
+    expect(config.model === "claude-haiku-4-5" && q(config.modelOptions) === q({ zuseAgentAccount: work }), `a model change on the same agent keeps the saved account: ${q(config)}`);
+    const run = await runIn(await E(`window.__zuse.state.chats[${q(worker)}].cwd`));
+    expect(run.url === "account" && run.home.endsWith(`chat-homes/claude-code/${work}`), `the worker ran on the work account: ${q(run)}`);
+    await delegate("Elsewhere");
+    await E(`(() => { const e = document.querySelector("[role=dialog] select"); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); return true })()`);
+    await page.click("[role=dialog] button[type=submit]");
+    await page.waitFor(`window.__delegated.length === 1 && !document.querySelector("[role=dialog] textarea")`);
+    const sent = JSON.parse(await E(`JSON.stringify(window.__delegated[0].model)`));
+    expect(sent.harness === "claude-code" && q(sent.modelOptions) === q({ zuseClaudeConnection: "computer" }), `a worker on another computer leaves this computer's saved account behind and runs on that computer's own Claude default: ${q(sent)}`);
+  });
   expect(page.errors.length === 0, `page errors: ${page.errors.join("\n")}`);
   await page.close();
   await engine.close();
