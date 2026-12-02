@@ -1511,7 +1511,7 @@ impl WorkspaceHost {
                     && zuse_providers::claude::connection_options(&config.model_options).is_empty()
                 {
                     config.model_options.insert(KEY.into(), PROXY.into());
-                    doc.set_chat_config(&chat.id, &config)?;
+                    doc.settle_chat_config(&chat.id, &config)?;
                 }
             }
             Ok(())

@@ -274,4 +274,67 @@ async fn a_proxy_saved_or_rotated_mid_check_wins_in_every_order() {
         (true, Some(elsewhere.address.clone())),
         "a save started after Forget still takes"
     );
+
+    elsewhere.hold("explicit");
+    let (keyed, ()) = tokio::join!(
+        accounts.set_claude_connection(save(&elsewhere, Some("explicit"))),
+        async {
+            elsewhere.checking(1).await;
+            accounts.forget_claude_proxy().await.unwrap();
+            elsewhere.release();
+        }
+    );
+    assert!(keyed.is_err(), "{keyed:?}");
+    assert!(
+        !accounts.get_claude_connection().await.saved,
+        "a save with its own key never undoes Forget either"
+    );
+}
+
+async fn answering(reply: &'static [u8]) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request).await;
+                let _ = socket.write_all(reply).await;
+            });
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn a_reply_that_breaks_off_is_a_connection_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+    let check = async |reply: &'static [u8]| {
+        let address = answering(reply).await;
+        let saved = accounts
+            .set_claude_connection(SetClaudeConnection {
+                base_url: Some(address.clone()),
+                api_key: Some("key".into()),
+                enabled: None,
+            })
+            .await;
+        (address, saved.unwrap_err().to_string())
+    };
+    let (address, broken) = check(
+        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 400\r\n\r\n{\"data\":[",
+    )
+    .await;
+    assert!(
+        broken.contains(&address) && !broken.contains("isn't a model list"),
+        "{broken}"
+    );
+    let (_, unlisted) =
+        check(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+            .await;
+    assert!(
+        unlisted.contains("The reply isn't a model list."),
+        "{unlisted}"
+    );
 }

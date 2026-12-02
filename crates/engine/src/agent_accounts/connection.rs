@@ -308,6 +308,7 @@ impl AgentAccounts {
         request: SetClaudeConnection,
     ) -> Result<ClaudeConnection, EngineError> {
         let (mut proxy, mut inherited, mut stale) = (None, None, false);
+        let forgets = lock(&self.inner.connection).forgets;
         if let Some(address) = request
             .base_url
             .as_deref()
@@ -320,10 +321,9 @@ impl AgentAccounts {
                 Some(key) => endpoint.api_key = Some(key.to_owned()),
                 // Same address, no new key: keep the one in use.
                 None if endpoint.api_key.is_none() => {
-                    let store = lock(&self.inner.connection);
-                    let current = store.at(&endpoint.base_url);
+                    let current = lock(&self.inner.connection).at(&endpoint.base_url);
                     endpoint.api_key = current.as_ref().and_then(|p| p.api_key.clone());
-                    inherited = Some((endpoint.base_url.clone(), current, store.forgets));
+                    inherited = Some((endpoint.base_url.clone(), current));
                 }
                 None => {}
             }
@@ -333,9 +333,8 @@ impl AgentAccounts {
             proxy = Some(endpoint);
         }
         self.update_connection(|store| {
-            stale = inherited.is_some_and(|(base_url, from, forgets)| {
-                store.at(&base_url) != from || store.forgets != forgets
-            });
+            stale = proxy.is_some() && store.forgets != forgets
+                || inherited.is_some_and(|(base_url, from)| store.at(&base_url) != from);
             if let Some(enabled) = request.enabled.filter(|_| !stale) {
                 store.hidden = !enabled;
             }
@@ -429,7 +428,7 @@ impl AgentAccounts {
         if let Some(key) = &endpoint.api_key {
             request = request.header("x-api-key", key).bearer_auth(key);
         }
-        let response = request.send().await.map_err(|error| {
+        let unreachable = |error: reqwest::Error| {
             Check::Unreachable(if error.is_connect() || error.is_timeout() {
                 format!(
                     "Nothing answered at {} — is the proxy running?",
@@ -438,12 +437,16 @@ impl AgentAccounts {
             } else {
                 format!("Couldn't reach {}: {error}", endpoint.base_url)
             })
-        })?;
+        };
+        let response = request.send().await.map_err(unreachable)?;
         match response.status().as_u16() {
-            200..=299 => match response.json::<Value>().await {
-                Ok(listing) if listing["data"].is_array() => Ok(listing),
-                _ => Err(Check::Rejected("The reply isn't a model list.".into())),
-            },
+            200..=299 => {
+                let body = response.bytes().await.map_err(unreachable)?;
+                match serde_json::from_slice::<Value>(&body) {
+                    Ok(listing) if listing["data"].is_array() => Ok(listing),
+                    _ => Err(Check::Rejected("The reply isn't a model list.".into())),
+                }
+            }
             401 | 403 => Err(Check::Rejected(match endpoint.api_key {
                 Some(_) => "The proxy rejected that key.".into(),
                 None => "The proxy wants an access key.".into(),
@@ -889,6 +892,12 @@ mod tests {
 
     fn rerun_clean(test: &str, set: &[(&str, &std::ffi::OsStr)]) -> std::process::Output {
         let home = tempfile::tempdir().unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let proxy = home.path().join(".cli-proxy-api");
+        std::fs::create_dir_all(&proxy).unwrap();
+        std::fs::write(proxy.join("config.yaml"), format!("port: {port}\n")).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args([
             "--exact",
@@ -925,9 +934,9 @@ mod tests {
         true
     }
 
-    #[test]
-    fn a_fake_cli_test_gets_its_own_claude_folder() {
-        if runs_isolated("a_fake_cli_test_gets_its_own_claude_folder") {
+    #[tokio::test]
+    async fn a_fake_cli_test_gets_its_own_claude_setup() {
+        if runs_isolated("a_fake_cli_test_gets_its_own_claude_setup") {
             return;
         }
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
@@ -942,6 +951,22 @@ mod tests {
                 .as_deref(),
             Some("Claude Code-credentials"),
             "never the developer's own Keychain login"
+        );
+        let proxy = std::fs::read_to_string(home.join(".cli-proxy-api/config.yaml"))
+            .expect("a CLIProxyAPI config of its own");
+        let port: u16 = proxy
+            .trim()
+            .strip_prefix("port: ")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
+        assert_eq!(
+            accounts.get_claude_connection().await.base_url,
+            None,
+            "its CLIProxyAPI discovery finds nothing, whatever runs on this computer"
         );
     }
 
@@ -2132,6 +2157,103 @@ mod tests {
             !matches!(env, Ok(None)),
             "a forgotten proxy's chat never runs on the account"
         );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_chosen_elsewhere_outlasts_the_offline_move() {
+        let server = zuse_sync::registry::mock_server::MockRegistryServer::start().await;
+        let registry = std::sync::Arc::new(crate::registry::HarnessRegistry::new());
+        let (elsewhere, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let boot = |dir: &std::path::Path, edge: Option<crate::EdgeConfig>| {
+            std::fs::write(dir.join("device-id"), "laptop").unwrap();
+            crate::EngineCore::assemble_with_identity(
+                dir,
+                registry.clone(),
+                HarnessId::Mock,
+                edge,
+                "org",
+                "user",
+            )
+            .unwrap()
+        };
+        let connection = |core: &crate::EngineCore| {
+            let config = core.workspace.chat_config("shared")?;
+            let named = config.model_options.get(CONNECTION_OPTION)?;
+            named.as_str().map(str::to_owned)
+        };
+        let until = async |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+
+        let old = boot(elsewhere.path(), None);
+        old.workspace.connect_registry_url(&server.url());
+        let config = serde_json::json!({"harness":"claude-code","model":null,
+            "reasoning":null,"modelOptions":{},"sandbox":"read-only"});
+        old.workspace
+            .create_chat_with_parent(
+                "shared",
+                None,
+                Some(&old.device_id),
+                Some(serde_json::from_value(config).unwrap()),
+                None,
+                None,
+            )
+            .unwrap();
+        until("the chat never synced", &|| {
+            server.row(zuse_doc::KIND_CHATS, "shared").is_some()
+        })
+        .await;
+        let core = boot(here.path(), None);
+        core.workspace.connect_registry_url(&server.url());
+        until("this computer never got the chat", &|| {
+            core.workspace.chat_config("shared").is_some()
+        })
+        .await;
+        let file = core.agent_accounts.connection_file();
+        core.shutdown().await;
+        drop(core);
+
+        let mut settled = old.workspace.chat_config("shared").unwrap();
+        settled
+            .model_options
+            .insert(CONNECTION_OPTION.into(), DIRECT.into());
+        old.workspace.set_chat_config("shared", &settled).unwrap();
+        until("the other computer's choice never synced", &|| {
+            server
+                .row(zuse_doc::KIND_CHATS, "shared")
+                .is_some_and(|row| {
+                    row.fields
+                        .get("config")
+                        .is_some_and(|config| config["modelOptions"][CONNECTION_OPTION] == DIRECT)
+                })
+        })
+        .await;
+        old.shutdown().await;
+        drop(old);
+
+        let legacy = serde_json::json!({"mode":"proxy","proxy":{"baseUrl":"http://127.0.0.1:9"}});
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, legacy.to_string()).unwrap();
+        let offline = crate::EdgeConfig::with_static_token("http://127.0.0.1:1", "test");
+        let core = boot(here.path(), Some(offline));
+        assert_eq!(
+            connection(&core).as_deref(),
+            Some(PROXY),
+            "offline, the chat it has moves to its proxy"
+        );
+        core.workspace.connect_registry_url(&server.url());
+        until(
+            "the device login chosen on another computer lost to the offline move",
+            &|| connection(&core).as_deref() == Some(DIRECT),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(connection(&core).as_deref(), Some(DIRECT));
         core.shutdown().await;
     }
 

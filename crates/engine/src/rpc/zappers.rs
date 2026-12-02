@@ -206,9 +206,12 @@ fn claude_model(
     let mut harness: HarnessId =
         serde_json::from_value(serde_json::json!(model.harness)).map_err(bad)?;
     let options = model.model_options.get_or_insert_with(|| {
-        chat.filter(|c| c.harness == harness)
-            .map(|c| c.model_options.clone())
-            .unwrap_or_default()
+        chat.filter(|c| {
+            c.harness == harness
+                || (harness == HarnessId::ClaudeProxy && c.harness == HarnessId::ClaudeCode)
+        })
+        .map(|c| c.model_options.clone())
+        .unwrap_or_default()
     });
     crate::agent_accounts::claude_chat_config(&mut harness, options, chat, None);
     model.harness = serde_json::to_value(harness)
@@ -619,6 +622,13 @@ mod tests {
         assert_eq!(
             config.model_options, tuned.model_options,
             "a model change that names no options keeps the chat's"
+        );
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"web-entry","zapperId":"web","expectedRevision":null,"action":{"type":"configure","config":picked("cliproxyapi","claude-opus-5-5")}})).await;
+        let config = core.workspace.chat_config(&chat).unwrap();
+        assert_eq!(config.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(
+            config.model_options, tuned.model_options,
+            "naming CLIProxyAPI keeps the chat's options the same way"
         );
         let mut emptied = picked("claude-code", "claude-opus-5-5");
         emptied["coordinatorModel"]["modelOptions"] = serde_json::json!({});
