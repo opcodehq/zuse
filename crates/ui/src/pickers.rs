@@ -11345,6 +11345,69 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_viewers_account_switch_wins_over_an_older_pick(cx: &mut gpui::TestAppContext) {
+        let connection = zuse_providers::claude::CONNECTION_OPTION;
+        let chat = SavedChat::open(
+            cx,
+            serde_json::json!({ connection: "direct" }),
+            serde_json::json!({"accounts":[
+                {"id":"personal","harness":"claude-code","email":"personal@example.test",
+                    "active":true,"switchable":true},
+                {"id":"work","harness":"claude-code","email":"work@example.test",
+                    "active":false,"switchable":true}],"warnings":[]}),
+        );
+        chat.click(
+            cx,
+            "model-row-Claude Code 2 · work@example.test-claude-opus-5-5",
+        );
+        let picked = chat.written(cx, &|c| {
+            c.model_options.get(accounts::OPTION) == Some(&"work".into())
+        });
+        let elsewhere = |cx: &mut gpui::TestAppContext, options: serde_json::Value| {
+            let mut changed = picked.clone();
+            changed.model_options = serde_json::from_value(options).unwrap();
+            *chat.host.config.lock().unwrap() = changed.clone();
+            chat.host
+                .snapshots
+                .send_replace(ProxyHost::snapshot(&changed));
+            chat.settle(cx, &|p, cx| {
+                let state = p.state.read(cx);
+                !state.configuration_blocked()
+                    && !state.configuration_saving()
+                    && state
+                        .selected_chat_row()
+                        .and_then(|c| c.config.as_ref())
+                        .is_some_and(|c| c.model_options == changed.model_options)
+            });
+            chat.handle
+                .read_with(cx, |p, cx| p.resolved(cx).model_options)
+                .unwrap()
+        };
+        let personal = serde_json::json!({ (accounts::OPTION): "personal" });
+        let outgoing = elsewhere(cx, personal.clone());
+        assert_eq!(
+            outgoing.get(accounts::OPTION),
+            Some(&"personal".into()),
+            "the next turn runs on the account another viewer picked"
+        );
+        chat.handle
+            .update(cx, |p, _, cx| p.pick_reasoning(ReasoningLevel::High, cx))
+            .unwrap();
+        let edited = chat.written(cx, &|c| c.reasoning == Some(ReasoningLevel::High));
+        assert_eq!(
+            serde_json::Value::Object(edited.model_options),
+            personal,
+            "an effort edit keeps the account another viewer picked"
+        );
+        let outgoing = elsewhere(cx, serde_json::json!({ connection: "direct" }));
+        assert_eq!(
+            (outgoing.get(accounts::OPTION), outgoing.get(connection)),
+            (None, Some(&"direct".into())),
+            "a later switch to this computer's sign-in wins too"
+        );
+    }
+
+    #[gpui::test]
     fn cliproxyapi_entry_runs_claude_code_through_the_proxy(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
