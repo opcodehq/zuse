@@ -85,6 +85,10 @@ pub(crate) fn scratch_preflight_in(
     needed: u64,
 ) -> Result<(), &'static str> {
     let free = std::fs::create_dir_all(root)
+        .and_then(|()| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
+        })
         .and_then(|()| free_bytes(root))
         .map_err(|_| {
             tracing::warn!("Recovery scratch directory is unavailable");
@@ -100,13 +104,39 @@ pub(crate) fn scratch_preflight_in(
         );
     })
 }
+/// Scratch untouched for this long belongs to a dead run. A verification
+/// writes continuously and finishes far sooner (its job lease is renewed
+/// every 30 s, and the largest backup so far is about 1 GB).
+pub(crate) const SCRATCH_STALE_AFTER: std::time::Duration =
+    std::time::Duration::from_secs(6 * 60 * 60);
 /// Remove verification scratch left by a worker that died mid-verification.
-/// A workspace's directory is removed only while its lock is free, so a
-/// verification in progress is never touched. Returns how many were removed.
+/// A workspace's directory is removed only while its lock is free in this
+/// process AND nothing in it changed for `SCRATCH_STALE_AFTER`: the locks
+/// live in this container's `/tmp`, so another worker container sharing the
+/// scratch volume could be verifying it. Returns how many were removed.
 pub(crate) fn sweep_stale_scratch() -> usize {
-    sweep_stale_scratch_in(&scratch_root(), &effects_root().join("locks"))
+    sweep_stale_scratch_in(
+        &scratch_root(),
+        &effects_root().join("locks"),
+        SCRATCH_STALE_AFTER,
+    )
 }
-pub(crate) fn sweep_stale_scratch_in(scratch: &Path, locks: &Path) -> usize {
+/// The newest modification time anywhere under `path` (symlinks not followed).
+fn newest_change(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let mut newest = meta.modified().ok()?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).ok()?.flatten() {
+            newest = newest.max(newest_change(&entry.path())?);
+        }
+    }
+    Some(newest)
+}
+pub(crate) fn sweep_stale_scratch_in(
+    scratch: &Path,
+    locks: &Path,
+    stale_after: std::time::Duration,
+) -> usize {
     let Ok(entries) = std::fs::read_dir(scratch) else {
         return 0;
     };
@@ -123,6 +153,13 @@ pub(crate) fn sweep_stale_scratch_in(scratch: &Path, locks: &Path) -> usize {
         let Ok(_lock) = zuse_cloud_runtime::DataLock::acquire(&locks.join(name), None) else {
             continue;
         };
+        // Unreadable or recently changed: leave it for a later start.
+        let stale = newest_change(&entry.path())
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age >= stale_after);
+        if !stale {
+            continue;
+        }
         if std::fs::remove_dir_all(entry.path()).is_ok() {
             removed += 1;
         }

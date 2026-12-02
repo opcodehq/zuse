@@ -7,8 +7,10 @@ and every original per-workspace effects flock. Locks themselves are preserved.
 import argparse,fcntl,json,os,re,shutil,stat,subprocess
 from pathlib import Path
 UID=10001
-MIN_FREE=128*1024*1024
-MIN_LIMIT=256*1024*1024
+# The worker refuses a backup before waking its computer unless 256 MiB
+# (smallest backup) + 64 MiB (margin) are free, so the gate checks the same.
+MIN_FREE=320*1024*1024
+MIN_LIMIT=512*1024*1024
 MAX_LIMIT=1024*1024*1024
 
 def require(ok,code):

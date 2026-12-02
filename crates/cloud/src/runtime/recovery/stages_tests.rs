@@ -919,26 +919,44 @@ fn the_stop_step_stops_a_live_runtime_and_waits_for_it() {
 #[test]
 fn the_stop_step_is_a_no_op_without_a_live_runtime() {
     let dir = tempfile::tempdir().unwrap();
-    for ping in [
+    let (code, stderr) = run_stop_step(
+        dir.path(),
         "print('{\"childAlive\": false, \"childPid\": null}')",
-        // No supervisor answering: nothing to stop.
-        "raise SystemExit('runtime_supervisor_handoff_failed')",
-    ] {
-        let (code, stderr) = run_stop_step(dir.path(), ping);
-        assert_eq!(code, 0, "{ping}: {stderr}");
-        assert!(!stderr.contains("stopping"));
-    }
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("stopping"));
+    // A computer without a supervisor has no parked runtime to stop.
+    let script = STOP_PARKED_RUNTIME.replace(
+        "/usr/local/lib/zuse/runtime-supervisor.py",
+        dir.path().join("absent.py").to_str().unwrap(),
+    );
+    let out = std::process::Command::new("sh")
+        .args(["-eu", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
 }
 
 #[test]
-fn the_stop_step_refuses_to_capture_next_to_a_runtime_it_cannot_name() {
+fn the_stop_step_refuses_to_capture_when_liveness_is_unknown() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, stderr) = run_stop_step(dir.path(), "print('{\"childAlive\": true}')");
-    assert_eq!(code, 75);
-    assert_eq!(
-        capture_launch_reason(stderr.as_bytes()),
-        "recovery_runtime_pid_unknown"
-    );
+    for (ping, reason) in [
+        // Alive but unnamed: it cannot be stopped.
+        (
+            "print('{\"childAlive\": true}')",
+            "recovery_runtime_pid_unknown",
+        ),
+        // An unanswered ping does not prove no runtime is alive.
+        (
+            "raise SystemExit('runtime_supervisor_handoff_failed')",
+            "recovery_supervisor_unreachable",
+        ),
+        ("print('not json')", "recovery_supervisor_unreachable"),
+    ] {
+        let (code, stderr) = run_stop_step(dir.path(), ping);
+        assert_eq!(code, 75, "{ping}: {stderr}");
+        assert_eq!(capture_launch_reason(stderr.as_bytes()), reason, "{ping}");
+    }
 }
 
 #[test]

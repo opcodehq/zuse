@@ -585,10 +585,17 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
 pub(super) const STOP_PARKED_RUNTIME: &str = r#"supervisor=/usr/local/lib/zuse/runtime-supervisor.py
 if [ -f "$supervisor" ] && [ ! -L "$supervisor" ]; then
   runtime_pid() { sudo -n -u zuse python3 "$supervisor" ping 2>/dev/null | python3 -c 'import json,sys
-d=json.load(sys.stdin);p=d.get("childPid")
-print(p if d.get("childAlive") is True and type(p) is int and p>1 else ("unknown" if d.get("childAlive") is True else ""))' 2>/dev/null || true; }
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    print("unreachable");raise SystemExit
+p=d.get("childPid");alive=d.get("childAlive") is True
+print(p if alive and type(p) is int and p>1 else ("unknown" if alive else ""))' 2>/dev/null || echo unreachable; }
   pid=$(runtime_pid)
-  if [ "$pid" = unknown ]; then echo recovery_runtime_pid_unknown >&2; exit 75; fi
+  case "$pid" in
+    unknown) echo recovery_runtime_pid_unknown >&2; exit 75 ;;
+    unreachable) echo recovery_supervisor_unreachable >&2; exit 75 ;;
+  esac
   if [ -n "$pid" ]; then
     echo recovery_parked_runtime_stopping >&2
     sudo -n -u zuse kill -INT "$pid" 2>/dev/null || true

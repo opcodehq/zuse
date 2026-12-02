@@ -31,13 +31,36 @@ WATCH_TIMEOUT_S="${WATCH_TIMEOUT_S:-2700}"
 CODES="'archive-verification-scratch-full','archive-capture-failed','operator-paused'"
 [[ "$SCHEMA" =~ ^[a-z_][a-z0-9_]*$ ]] || { echo "invalid schema" >&2; exit 2; }
 
-# psql in a throwaway container; the URL stays out of argv and output.
-sql() {
-  local url
+# psql in a throwaway container. The URL is split into libpq environment
+# variables that docker inherits by name, so no command line (docker's or
+# psql's) ever carries the password.
+sql() (
+  local url rest userinfo hostpath query pair key value
   url="$(cat "$URL_FILE")"
-  docker run --rm -i --network host -e PGURL="$url" -e PGOPTIONS postgres:16-alpine \
-    sh -c 'psql "$PGURL" -X -q -v ON_ERROR_STOP=1 -P pager=off "$@"' psql "$@"
-}
+  [[ "$url" =~ ^postgres(ql)?://([^@/]+)@([^/?]+)/([^?]+)(\?(.*))?$ ]] || { echo "unsupported database URL" >&2; exit 2; }
+  userinfo="${BASH_REMATCH[2]}"; hostpath="${BASH_REMATCH[3]}"; query="${BASH_REMATCH[6]}"
+  export PGDATABASE="${BASH_REMATCH[4]}"
+  decode() { local v="${1//+/ }"; printf '%b' "${v//%/\\x}"; }
+  export PGUSER; PGUSER="$(decode "${userinfo%%:*}")"
+  export PGPASSWORD; PGPASSWORD="$(decode "${userinfo#*:}")"
+  export PGHOST="${hostpath%%:*}" PGPORT=5432
+  [[ "$hostpath" == *:* ]] && PGPORT="${hostpath##*:}"
+  local IFS='&'
+  for pair in $query; do
+    key="${pair%%=*}"; value="$(decode "${pair#*=}")"
+    case "$key" in
+      sslmode) export PGSSLMODE="$value" ;;
+      sslrootcert) export PGSSLROOTCERT="$value" ;;
+      application_name) export PGAPPNAME="$value" ;;
+      connect_timeout) export PGCONNECT_TIMEOUT="$value" ;;
+      *) echo "unsupported database URL parameter: $key" >&2; exit 2 ;;
+    esac
+  done
+  unset IFS
+  docker run --rm -i --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE \
+    -e PGSSLMODE -e PGSSLROOTCERT -e PGAPPNAME -e PGCONNECT_TIMEOUT -e PGOPTIONS postgres:16-alpine \
+    psql -X -q -v ON_ERROR_STOP=1 -P pager=off "$@"
+)
 read_only() { PGOPTIONS="-c default_transaction_read_only=on" sql "$@"; }
 
 valid_workspace() { [[ "$1" =~ ^workspace_[a-f0-9]{32}$ ]] || { echo "invalid workspace id" >&2; exit 2; }; }
@@ -187,7 +210,11 @@ case "${1:-}" in
     preflight; reset_one "$2"; watch_one "$2" ;;
   all)
     confirm "${2:-}"; preflight
-    mapfile -t queue < <(plan)
+    # Not a process substitution: a failed query must stop the batch, not
+    # read as "nothing to do".
+    planned="$(plan)" || { echo "could not plan the re-run" >&2; exit 1; }
+    queue=()
+    [[ -z "$planned" ]] || mapfile -t queue <<<"$planned"
     echo "re-running ${#queue[@]} backups in order: ${queue[*]}"
     for ws in "${queue[@]}"; do
       valid_workspace "$ws"

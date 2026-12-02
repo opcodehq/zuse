@@ -67,6 +67,9 @@ fn preflight_reads_the_real_directory_and_refuses_before_any_work() {
     let root = temp.path().join("scratch");
     assert!(scratch_preflight_in(&root, None, 0).is_ok());
     assert!(root.is_dir(), "the scratch directory is created");
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "private even when preflight refuses");
     assert_eq!(
         scratch_preflight_in(&root, Some(SCRATCH_MARGIN), 1),
         Err("recovery_scratch_insufficient")
@@ -144,14 +147,30 @@ fn start_sweep_removes_dead_runs_but_never_a_verification_in_progress() {
     std::fs::write(scratch.join("README"), b"keep").unwrap();
     std::fs::create_dir_all(scratch.join("not-a-workspace")).unwrap();
 
-    assert_eq!(sweep_stale_scratch_in(&scratch, &effects.join("locks")), 1);
+    let locks = effects.join("locks");
+    // Recently changed scratch may belong to a verification in another
+    // worker container (locks are per container): kept.
+    assert_eq!(
+        sweep_stale_scratch_in(&scratch, &locks, SCRATCH_STALE_AFTER),
+        0
+    );
+    assert!(dead.join(".tmpold/chunk").exists());
+    // Once untouched long enough, only the unlocked dead run is removed.
+    assert_eq!(
+        sweep_stale_scratch_in(&scratch, &locks, std::time::Duration::ZERO),
+        1
+    );
     assert!(!dead.exists());
     assert!(busy_dir.path().join("chunk").exists());
     assert!(scratch.join("README").exists());
     assert!(scratch.join("not-a-workspace").exists());
     // A missing scratch directory is nothing to sweep.
     assert_eq!(
-        sweep_stale_scratch_in(&temp.path().join("missing"), &effects),
+        sweep_stale_scratch_in(
+            &temp.path().join("missing"),
+            &effects,
+            std::time::Duration::ZERO
+        ),
         0
     );
 }
