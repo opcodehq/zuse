@@ -166,13 +166,11 @@ ios_info = {
     UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
   ],
   'WorkOSClientID' => PROFILE.fetch('workosPublicClientId'),
-  'ZuseAPIURL' => PROFILE.fetch('apiUrl'),
-  # The app implements standard but non-exempt encryption (AES-256-GCM for chat data,
-  # X25519/Ed25519 pairing, RSA-OAEP secrets, ECDSA P-256 DPoP), declared to ANSSI under dossier
-  # 35826716. Declaring it here stops App Store Connect from holding every build on the export
-  # compliance question. Once ASC issues the compliance code, add alongside this key:
-  #   'ITSEncryptionExportComplianceCode' => '<code from App Store Connect>'
-  'ITSAppUsesNonExemptEncryption' => true
+  'ZuseAPIURL' => PROFILE.fetch('apiUrl')
+  # Export compliance is handled by the encryption documentation uploaded once at the app level
+  # in App Store Connect (ANSSI dossier 35826716). Do NOT add ITSAppUsesNonExemptEncryption here
+  # without the matching ITSEncryptionExportComplianceCode: Apple hard-rejects the upload when the
+  # key is true but the code is empty and documentation is on file.
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
 mac_info = ios_info.reject { |key, _| key.start_with?('UI') || key == 'LSRequiresIPhoneOS' }
