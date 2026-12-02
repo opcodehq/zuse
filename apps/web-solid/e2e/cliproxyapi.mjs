@@ -57,7 +57,7 @@ const installed = join(scratch, "installed");
 mkdirSync(tools);
 writeFileSync(join(tools, "curl"), `#!/bin/sh
 case "$*" in *devin*) name=devin;; *) name=hermes;; esac
-while [ ! -e '${installed}'-$name ]; do sleep 0.1; done
+while [ ! -e '${installed}'-$name ]; do [ -d '${scratch}' ] || exit 1; sleep 0.1; done
 mkdir -p "$HOME/.local/bin" && printf '#!/bin/sh\\necho 1.0.0\\n' > "$HOME/.local/bin/$name" && chmod +x "$HOME/.local/bin/$name"
 echo true
 `);
@@ -65,10 +65,8 @@ chmodSync(join(tools, "curl"), 0o700);
 process.env.PATH = `${tools}:/usr/local/bin:/usr/bin:/bin`;
 for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]) delete process.env[name];
 
-const assets = process.env.ZUSE_ASSETS ?? buildApp();
 const env = { HOME: join(scratch, "home"), CLAUDE_CODE_EXECUTABLE: agent };
-const engine = await startEngine({ assets, env });
-const page = await openBrowser(engine.url, { width: 1280, height: 820 });
+let assets, engine, page;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const q = JSON.stringify;
 const E = (expression) => page.eval(expression);
@@ -140,6 +138,9 @@ mkdirSync(join(foundHome, ".cli-proxy-api"), { recursive: true });
 writeFileSync(join(foundHome, ".cli-proxy-api/config.yaml"), `port: ${lost.address().port}\n`);
 const [personal, work] = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"];
 try {
+  assets = process.env.ZUSE_ASSETS ?? buildApp();
+  engine = await startEngine({ assets, env });
+  page = await openBrowser(engine.url, { width: 1280, height: 820 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.zappersReady`);
   const deviceId = await E(`window.__zuse.state.localDeviceId`);
   await engine.rpc("SetClaudeConnection", { baseUrl: proxyUrl });
@@ -370,10 +371,10 @@ try {
     writeFileSync(exhausted, "");
     await send("proxy exhausted");
     await ran("proxy exhausted", proxyUrl, false);
-    rmSync(exhausted);
     const usage = `[...document.querySelectorAll(".cmp-pill")].find((e) => e.innerText.includes("Usage limit reached"))`;
     await page.waitFor(`[...(${usage}?.querySelectorAll("button") ?? [])].some((e) => e.textContent === "Resume now")`, 20000);
     await trayShows(page, "Usage limit reached", CHECK_PROXY);
+    rmSync(exhausted);
     await shot("limited-pending");
     const device = await E(`window.__zuse.state.chats[${q(chat)}].deviceId`);
     await E(`[...[...document.querySelectorAll(".cmp-pill")].find((e) => e.innerText.includes("Usage limit reached")).querySelectorAll("button")].find((e) => e.textContent === "Settings").setAttribute("data-test-settings", "")`);
@@ -430,7 +431,7 @@ try {
     await E(`${toggle}.click()`);
     await page.waitFor(`${toggle}.getAttribute("aria-checked") === "false" && window.__zuse.state.harnesses.find((h) => h.id === "cliproxyapi")?.enabled === false`);
     await E(`${toggle}.click()`);
-    await page.waitFor(`${toggle}.getAttribute("aria-checked") === "true" && window.__zuse.state.harnesses.find((h) => h.id === "cliproxyapi")?.enabled !== false`);
+    await page.waitFor(`${toggle}.getAttribute("aria-checked") === "true" && window.__zuse.state.harnesses.some((h) => h.id === "cliproxyapi" && h.enabled !== false)`);
     await press("Forget");
     await page.waitFor(`${place}?.innerText.includes("Not set up") && !window.__zuse.state.harnesses.some((h) => h.id === "cliproxyapi")`);
     proxyKey = null;
@@ -470,7 +471,7 @@ try {
     await install("Devin");
     const probed = lastProbe;
     await E(`document.querySelector('button[aria-label="Refresh provider status"]').click()`);
-    while (lastProbe === probed) await sleep(50);
+    for (const end = Date.now() + 15000; lastProbe === probed; await sleep(50)) expect(Date.now() < end, "Refresh provider status never checked CLIProxyAPI");
     await sleep(500);
     writeFileSync(`${installed}-devin`, "");
     await done("Devin", "devin");
@@ -482,6 +483,13 @@ try {
     writeFileSync(`${installed}-hermes`, "");
     await done("Hermes", "hermes");
     await newChat();
+    await send("after the installs");
+    await page.waitFor(`!!window.__zuse.view.selectedChatId && !!window.__zuse.state.chats[window.__zuse.view.selectedChatId]?.config`);
+    const chat = await E(`window.__zuse.view.selectedChatId`);
+    const config = JSON.parse(await E(`JSON.stringify(window.__zuse.state.chats[${q(chat)}].config)`));
+    expect(config.harness === "claude-code" && config.model === "claude-haiku-4-5" && config.modelOptions?.zuseClaudeConnection === "proxy", `the new chat after the installs is on CLIProxyAPI: ${q(config)}`);
+    expect((await launched("after the installs")).url === proxyUrl, "the new chat after the installs ran through the proxy");
+    await page.waitFor(`${status(chat)} !== "working"`, 20000);
     await engine.rpc("SetClaudeConnection", { forget: true });
   });
 
@@ -917,14 +925,14 @@ try {
   expect(finder.errors.length === 0, `page errors: ${finder.errors.join("\n")}`);
   console.log("PASS CLIProxyAPI new chat, follow-up, commands, Approve for me, move to Claude Code, Zapper, delegated worker, saved accounts beside CLIProxyAPI, refused, limited and paused proxy chats, its place in Settings on this and another computer, an upgraded browser's default with its proxy up and down, and a found proxy that stops, is forgotten and added again from the web client");
 } finally {
-  await page.close();
-  await engine.close();
+  await page?.close();
+  await engine?.close();
   await browser?.close();
   await upgraded?.close();
   await finder?.close();
   await found?.close();
   proxy.close();
   lost.close();
-  if (!process.env.ZUSE_ASSETS) rmSync(assets, { recursive: true, force: true });
+  if (assets && !process.env.ZUSE_ASSETS) rmSync(assets, { recursive: true, force: true });
   rmSync(scratch, { recursive: true, force: true });
 }

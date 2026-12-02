@@ -109,6 +109,7 @@ export async function startEngine({ assets, server, extraArgs = [], agent = {}, 
 export async function openBrowser(url, { width = 1440, height = 900, port = 29000 + Math.floor(Math.random() * 900), args = [] } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "zuse-chrome-"));
   const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-proxy-server", "--no-first-run", `--window-size=${width},${height}`, ...args, "about:blank"], { stdio: "ignore", detached: true });
+  const exited = new Promise((resolve) => chrome.once("exit", resolve));
   let target;
   for (let i = 0; i < 60 && !target; i++) {
     await sleep(200);
@@ -173,7 +174,7 @@ export async function openBrowser(url, { width = 1440, height = 900, port = 2900
       }
     },
     async screenshot(path) { const r = await call("Page.captureScreenshot", { format: "png" }); writeFileSync(path, Buffer.from(r.result.data, "base64")); return path; },
-    async close() { ws.close(); try { process.kill(-chrome.pid); } catch {} await sleep(200); rmSync(profile, { recursive: true, force: true }); },
+    async close() { ws.close(); try { process.kill(-chrome.pid); } catch {} await exited; rmSync(profile, { recursive: true, force: true }); },
   };
   await page.goto(url);
   return page;
