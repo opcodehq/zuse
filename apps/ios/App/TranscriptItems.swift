@@ -50,6 +50,7 @@ struct TimelineItemView: View {
     switch item {
     case .user(let user): UserMessageView(user: user, rpc: rpc, resize: resize)
     case .reply(let reply): ReplyView(reply: reply)
+    case .reasoning(let reasoning): ReasoningView(reasoning: reasoning)
     case .activity(let activity): ActivityView(activity: activity, rpc: rpc, resize: resize)
     case .footer(let footer): TurnFooterView(footer: footer, openChanges: openChanges)
     case .notice(let notice): NoticeView(notice: notice)
@@ -226,6 +227,31 @@ private struct ReplyView: View {
         Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(reply.text) }
         ShareLink(item: reply.text)
       }
+  }
+}
+
+/// The agent's reasoning, streamed inline in the main chat like desktop — set apart from the
+/// answer by a muted treatment and a thin rail, rather than tucked inside the tool activity.
+private struct ReasoningView: View {
+  let reasoning: TimelineReasoning
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      RoundedRectangle(cornerRadius: 1).fill(Color.secondary.opacity(0.25)).frame(width: 2)
+      Group {
+        // Redacted reasoning arrives with no text; keep a quiet placeholder so the rail is not bare.
+        if reasoning.text.isEmpty {
+          Text("Thought for a moment").italic().font(.system(size: 14))
+        } else {
+          ChatMarkdown(text: reasoning.text, size: .compact)
+        }
+      }
+      .foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.top, 4).padding(.bottom, 2)
+    .contextMenu {
+      Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(reasoning.text) }
+    }
   }
 }
 

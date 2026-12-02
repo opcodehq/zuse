@@ -162,11 +162,15 @@ import ZuseCore
       .onChange(of: items.count) { old, new in
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
-        // A chat whose history arrives after it opened (from the computer, or a reconnect's
-        // catch-up) lands on its latest message once the new rows have measured.
-        if old == 0 || new - old > 3 { settleAtEnd() }
+        // Any new rows — the next turn after one finishes, a queued message, or history
+        // catching up — land on the latest message once they have measured, over several
+        // passes. Re-pinning on every growth (not only large jumps) stops an estimate that
+        // shrinks from leaving the list resting past the end showing a blank screen.
+        if new > old { settleAtEnd() }
       }
-      .onChange(of: bottomInset) { followLatest() }
+      // The composer and keyboard resize over a short animation; settle across it so opening the
+      // composer re-pins to the latest message instead of resting past the end on a blank screen.
+      .onChange(of: bottomInset) { settleAtEnd() }
       .accessibilityIdentifier("chat-transcript")
       .overlay(alignment: .bottom) {
         // Only once the reader has scrolled away: while following, a growing reply can be
