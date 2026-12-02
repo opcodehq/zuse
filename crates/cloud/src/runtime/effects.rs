@@ -1,13 +1,153 @@
 //! One local/shared-volume guard across provider effects, verification and permanent cleanup.
 use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+mod scratch_tests;
+/// Directory for archive verification scratch. Verification downloads the
+/// whole backup, so it must be disk-backed: the containers' `/tmp` is a small
+/// tmpfs. Unset (or not absolute) falls back to the system temp directory.
+pub(crate) const SCRATCH_DIR_ENV: &str = "ZUSE_RECOVERY_SCRATCH_DIR";
+/// Most bytes one verification may use, so a large backup cannot fill the
+/// host disk. Unset means only free space limits it.
+pub(crate) const SCRATCH_LIMIT_ENV: &str = "ZUSE_RECOVERY_SCRATCH_LIMIT_BYTES";
+/// Free space kept beyond what a verification needs (the verifier's margin).
+pub(crate) const SCRATCH_MARGIN: u64 = 64 * 1024 * 1024;
+/// Archive chunk size: verification downloads at most this per manifest chunk.
+pub(crate) const ARCHIVE_CHUNK: u64 = 4 * 1024 * 1024;
+/// Least scratch any backup needs. Checked before a computer is woken for
+/// capture, when the backup's size is not known yet.
+pub(crate) const SCRATCH_FLOOR: u64 = 256 * 1024 * 1024;
+/// Where verification scratch lives.
+pub(crate) fn scratch_root() -> PathBuf {
+    scratch_root_from(std::env::var_os(SCRATCH_DIR_ENV))
+}
+pub(crate) fn scratch_root_from(configured: Option<std::ffi::OsString>) -> PathBuf {
+    configured
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+        .join("zuse-recovery-scratch")
+}
+/// The configured per-verification byte cap, if any.
+pub(crate) fn scratch_limit() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(limit) = TEST_SCRATCH_LIMIT.with(|limit| limit.get()) {
+        return Some(limit);
+    }
+    scratch_limit_from(std::env::var(SCRATCH_LIMIT_ENV).ok().as_deref())
+}
+#[cfg(test)]
+thread_local! {
+    /// A per-test scratch cap (process environment is shared across tests).
+    pub(crate) static TEST_SCRATCH_LIMIT: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+pub(crate) fn scratch_limit_from(value: Option<&str>) -> Option<u64> {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+}
+/// Bytes available to this process on the filesystem holding `path`.
+pub(crate) fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: statvfs only writes the zeroed struct we pass it.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+/// Whether `needed` bytes fit: within free space (keeping the margin) and
+/// within the cap. The error is the verifier's own code, so it is handled as
+/// a full scratch disk (`archive-verification-scratch-full`).
+pub(crate) fn scratch_fits(free: u64, limit: Option<u64>, needed: u64) -> Result<(), &'static str> {
+    let usable = limit.map_or(free, |limit| free.min(limit));
+    if usable >= needed.saturating_add(SCRATCH_MARGIN) {
+        Ok(())
+    } else {
+        Err("recovery_scratch_insufficient")
+    }
+}
+/// Bytes a verification of a backup with `chunks` chunks downloads.
+pub(crate) fn verification_bytes(chunks: u64) -> u64 {
+    chunks.saturating_mul(ARCHIVE_CHUNK)
+}
+/// Check the scratch directory can hold `needed` bytes before any work
+/// starts. Logs sizes (never paths or names) when it cannot.
+pub(crate) fn scratch_preflight(needed: u64) -> Result<(), &'static str> {
+    scratch_preflight_in(&scratch_root(), scratch_limit(), needed)
+}
+pub(crate) fn scratch_preflight_in(
+    root: &Path,
+    limit: Option<u64>,
+    needed: u64,
+) -> Result<(), &'static str> {
+    let free = std::fs::create_dir_all(root)
+        .and_then(|()| free_bytes(root))
+        .map_err(|_| {
+            tracing::warn!("Recovery scratch directory is unavailable");
+            "recovery_scratch_unavailable"
+        })?;
+    scratch_fits(free, limit, needed).inspect_err(|_| {
+        tracing::warn!(
+            needed_bytes = needed,
+            free_bytes = free,
+            limit_bytes = limit,
+            margin_bytes = SCRATCH_MARGIN,
+            "Recovery scratch cannot hold this backup"
+        );
+    })
+}
+/// Remove verification scratch left by a worker that died mid-verification.
+/// A workspace's directory is removed only while its lock is free, so a
+/// verification in progress is never touched. Returns how many were removed.
+pub(crate) fn sweep_stale_scratch() -> usize {
+    sweep_stale_scratch_in(&scratch_root(), &effects_root().join("locks"))
+}
+pub(crate) fn sweep_stale_scratch_in(scratch: &Path, locks: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(scratch) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if !std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let Ok(_lock) = zuse_cloud_runtime::DataLock::acquire(&locks.join(name), None) else {
+            continue;
+        };
+        if std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+fn effects_root() -> PathBuf {
+    std::env::temp_dir().join("zuse-cloud-effects")
+}
 pub(super) struct Guard {
     _lock: zuse_cloud_runtime::DataLock,
     data: PathBuf,
 }
 impl Guard {
     pub(super) fn acquire(workspace: &str) -> Result<Self, ApiError> {
-        let root = std::env::temp_dir().join("zuse-cloud-effects");
+        Self::acquire_in(workspace, &effects_root(), &scratch_root())
+    }
+    /// Locks stay under `root` (small, per process); verification data goes
+    /// under `scratch`, which may be a disk-backed volume.
+    pub(super) fn acquire_in(
+        workspace: &str,
+        root: &Path,
+        scratch: &Path,
+    ) -> Result<Self, ApiError> {
+        let root = root.to_path_buf();
         let name = hash(workspace);
         let locks = root.join("locks").join(&name);
         for path in [&root, &root.join("locks"), &locks] {
@@ -30,11 +170,24 @@ impl Guard {
             .map_err(|_| ApiError::conflict("cloud_workspace_effects_busy"))?;
         Ok(Self {
             _lock: lock,
-            data: root.join("verification").join(name),
+            data: scratch.join(name),
         })
     }
+    /// A fresh verification directory. Anything already in this workspace's
+    /// scratch was left by a run that died (this guard holds the workspace
+    /// lock), so it is removed first.
     pub(super) fn temp(&self) -> anyhow::Result<tempfile::TempDir> {
-        std::fs::create_dir_all(&self.data)?;
+        if let Some(parent) = self.data.parent() {
+            std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        self.purge()
+            .map_err(|_| anyhow::anyhow!("recovery_scratch_unavailable"))?;
+        std::fs::create_dir(&self.data)?;
         anyhow::ensure!(
             !std::fs::symlink_metadata(&self.data)?
                 .file_type()

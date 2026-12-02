@@ -562,15 +562,76 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
     let staged = format!("/tmp/zuse-recovery-{}", plan.operation_id);
     let directory = format!("/var/lib/zuse/recovery/{}", plan.operation_id);
     let command = format!(
-        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json\nsudo -n rm -- {}\nsudo -n rm -f -- {}/failed\nsudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
+        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json\nsudo -n rm -- {}\nsudo -n rm -f -- {}/failed\n{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
         quote(&directory),
         quote(&staged),
         quote(&directory),
         quote(&staged),
         quote(&directory),
+        STOP_PARKED_RUNTIME,
         quote(&plan.operation_id)
     );
     (staged, command)
+}
+/// Stop a runtime that is still alive before capture.
+///
+/// A computer slept with memory keeps its runtime process parked in memory,
+/// and waking it for capture restores that process. The supervisor refuses
+/// to start a capture next to a live runtime (`runtime_supervisor_runtime_not_quiesced`),
+/// and the runtime holds the data lock the capture needs. The archive path
+/// already quiesced and revoked this runtime, so stop it the way a repair
+/// does (SIGINT, then SIGTERM), wait for the supervisor to reap it, and fail
+/// with a named code if it will not stop. A no-op when no runtime is alive.
+pub(super) const STOP_PARKED_RUNTIME: &str = r#"supervisor=/usr/local/lib/zuse/runtime-supervisor.py
+if [ -f "$supervisor" ] && [ ! -L "$supervisor" ]; then
+  runtime_pid() { sudo -n -u zuse python3 "$supervisor" ping 2>/dev/null | python3 -c 'import json,sys
+d=json.load(sys.stdin);p=d.get("childPid")
+print(p if d.get("childAlive") is True and type(p) is int and p>1 else ("unknown" if d.get("childAlive") is True else ""))' 2>/dev/null || true; }
+  pid=$(runtime_pid)
+  if [ "$pid" = unknown ]; then echo recovery_runtime_pid_unknown >&2; exit 75; fi
+  if [ -n "$pid" ]; then
+    echo recovery_parked_runtime_stopping >&2
+    sudo -n -u zuse kill -INT "$pid" 2>/dev/null || true
+    waited=0
+    while [ -n "$(runtime_pid)" ]; do
+      waited=$((waited+1))
+      if [ "$waited" -eq 20 ]; then sudo -n -u zuse kill -TERM "$pid" 2>/dev/null || true; fi
+      if [ "$waited" -ge 40 ]; then echo recovery_parked_runtime_still_running >&2; exit 75; fi
+      sleep 0.5
+    done
+  fi
+fi
+"#;
+/// A log-safe reason for a failed capture launch: the last line the guest
+/// printed to stderr when it is a short code (the launcher and supervisor
+/// print codes only), else `unclassified`.
+pub(super) fn capture_launch_reason(stderr: &[u8]) -> &str {
+    std::str::from_utf8(stderr)
+        .ok()
+        .and_then(|text| text.lines().rev().map(str::trim).find(|l| !l.is_empty()))
+        .filter(|line| {
+            line.len() <= 64
+                && line
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        })
+        .unwrap_or("unclassified")
+}
+/// Run a capture launch command and log why it failed, if it did.
+pub(super) fn capture_launch_result(
+    result: &crate::providers::ExecResult,
+    machine: &str,
+) -> Result<(), ProviderError> {
+    if result.exit_code == 0 {
+        return Ok(());
+    }
+    tracing::warn!(
+        machine,
+        exit_code = result.exit_code,
+        reason = capture_launch_reason(&result.stderr),
+        "Recovery capture launch command failed on the computer"
+    );
+    Err(ProviderError::Unavailable)
 }
 #[async_trait]
 impl RecoveryProvider for crate::providers::boxd::Boxd {
@@ -584,15 +645,10 @@ impl RecoveryProvider for crate::providers::boxd::Boxd {
         let (staged, command) = capture_command(plan);
         self.upload(&plan.source_machine_id, &staged, plan.config.as_bytes())
             .await?;
-        if self
-            .exec(&plan.source_machine_id, &command)
-            .await?
-            .exit_code
-            != 0
-        {
-            return Err(ProviderError::Unavailable);
-        }
-        Ok(())
+        capture_launch_result(
+            &self.exec(&plan.source_machine_id, &command).await?,
+            &plan.source_machine_id,
+        )
     }
     async fn stop_capture(&self, id: &str, operation: &str) -> Result<(), ProviderError> {
         if self
@@ -723,6 +779,15 @@ pub(super) async fn defer(
     Ok(())
 }
 impl RuntimeControl {
+    /// Remove archive verification scratch left by a worker that died
+    /// mid-verification (the scratch directory outlives the container).
+    /// Returns how many workspaces' leftovers were removed.
+    pub fn sweep_recovery_scratch(&self) -> usize {
+        if !self.recovery_enabled {
+            return 0;
+        }
+        effects::sweep_stale_scratch()
+    }
     pub async fn recovery_once(
         &self,
         provider: &dyn RecoveryProvider,
@@ -877,6 +942,16 @@ impl RuntimeControl {
                     return Ok(());
                 }
                 let (tx, row, op) = self.recovery_stage_locked(job, "verifying").await?;
+                // The uploaded manifest gives the backup's size: refuse before
+                // downloading anything when scratch cannot hold it.
+                let chunks = op["manifest"]["chunks"]
+                    .as_array()
+                    .map_or(0, |chunks| chunks.len() as u64);
+                if let Err(reason) = effects::scratch_preflight(effects::verification_bytes(chunks))
+                {
+                    tx.commit().await?;
+                    return Err(self.recovery_verification_failed(job, reason).await?);
+                }
                 let key = self
                     .master
                     .open_transcript_key(
@@ -906,24 +981,34 @@ impl RuntimeControl {
                         let allowed:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM api_cloud_workspaces w JOIN zuse_rust_control_owners o ON o.resource_id=w.workspace_id AND o.resource_kind='workspace' AND o.backend='rust' AND o.generation=$2 WHERE w.workspace_id=$1 AND {} AND w.state NOT IN ('deleting','deleted'))",super::recreation::CAPTURE_SQL)).bind(&resource).bind(expected_generation).fetch_one(&pool).await?;
                         anyhow::ensure!(allowed,"archive_verification_fenced");
                         let temp = guard.temp()?;
-                        let root = temp.path();
-                        let home = root.join("home");
-                        let data = root.join("data");
-                        let repositories = root.join("repositories");
-                        for p in [&home, &data, &repositories] {
-                            std::fs::create_dir(p)?;
+                        let verified = async {
+                            let root = temp.path();
+                            let home = root.join("home");
+                            let data = root.join("data");
+                            let repositories = root.join("repositories");
+                            for p in [&home, &data, &repositories] {
+                                std::fs::create_dir(p)?;
+                            }
+                            let helper = zuse_cloud_runtime::recovery::Recovery::acquire(
+                                binding,
+                                zuse_cloud_runtime::recovery::Layout {
+                                    home,
+                                    data,
+                                    repositories,
+                                    work: root.join("verification"),
+                                },
+                                zuse_cloud_runtime::recovery::Key::parse(&key)?,
+                            )?;
+                            helper.verify(&reader).await
                         }
-                        let helper = zuse_cloud_runtime::recovery::Recovery::acquire(
-                            binding,
-                            zuse_cloud_runtime::recovery::Layout {
-                                home,
-                                data,
-                                repositories,
-                                work: root.join("verification"),
-                            },
-                            zuse_cloud_runtime::recovery::Key::parse(&key)?,
-                        )?;
-                        helper.verify(&reader).await
+                        .await;
+                        // The downloaded backup is as large as the computer's
+                        // data: never leave it on the scratch disk.
+                        drop(temp);
+                        if guard.purge().is_err() {
+                            tracing::warn!("Recovery verification scratch was not removed");
+                        }
+                        verified
                     })
                 });
                 tokio::pin!(task);

@@ -42,7 +42,10 @@ def cleanup(root,settings,*,run=subprocess.run):
  for service in ('api','worker'):
   result=run(['docker','ps','-q','--filter','label=com.docker.compose.project=zuse-staging','--filter','label=com.docker.compose.service='+service],capture_output=True,text=True,timeout=5)
   require(result.returncode==0 and not result.stdout.strip(),'verification_scratch_services_running')
- base=Path(proof['path'])/'zuse-cloud-effects';private(base,UID,'directory');verification=base/'verification';locks=base/'locks';private(verification,UID,'directory');private(locks,UID,'directory')
+ # Locks stay in the effects namespace; verification data has its own root.
+ base=Path(proof['path'])/'zuse-cloud-effects';private(base,UID,'directory');verification=Path(proof['path'])/'zuse-recovery-scratch';locks=base/'locks';private(locks,UID,'directory')
+ if not os.path.lexists(verification):return {'status':'cleaned','temporaryDirectoriesRemoved':0,'effectsLocksPreserved':True}
+ private(verification,UID,'directory')
  entries=list(verification.iterdir());held=[];targets=[]
  try:
   for entry in entries:

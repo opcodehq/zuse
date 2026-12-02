@@ -13,6 +13,9 @@ services:
   worker:
     environment:
       TMPDIR: /var/lib/zuse/verification-scratch
+      # Keep archive verification on this hard-quota filesystem instead of
+      # the compose default (the worker home volume).
+      ZUSE_RECOVERY_SCRATCH_DIR: /var/lib/zuse/verification-scratch
     volumes:
       - type: bind
         source: ${VERIFICATION_SCRATCH_DIR:?}
