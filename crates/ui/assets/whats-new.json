@@ -1,4 +1,31 @@
 {
+	"0.27.14": {
+		"summary": "See which PR feedback is still open",
+		"scene": "pr-feedback",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "pull-request",
+				"title": "Resolved or not, at a glance",
+				"body": "The PR view counts open and resolved review threads. Open ones show the full comment and the code it's on; resolved ones fold away."
+			},
+			{
+				"icon": "laptop",
+				"title": "Your prompt follows the computer",
+				"body": "Pick another computer in the composer and what you typed moves to its new chat. Connected computers always show in the list."
+			},
+			{
+				"icon": "activity",
+				"title": "Every model in the cost bar",
+				"body": "The cost popover shows each model's share, and cloud usage names chats by title instead of branch."
+			},
+			{
+				"icon": "cloud",
+				"title": "Steadier chats",
+				"body": "Chats stay readable when a computer goes offline, cloud chats reopen on the tab you left, and busy models retry before failing."
+			}
+		]
+	},
 	"0.27.13": {
 		"summary": "See and control your cloud computer's screen",
 		"scene": "cloud-desktop",
