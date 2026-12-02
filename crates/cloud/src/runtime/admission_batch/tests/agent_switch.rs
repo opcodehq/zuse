@@ -83,7 +83,24 @@ pub(super) async fn exercise(
             }
             _ => panic!("expected a queued Run"),
         }
+        // The conversation reads back on the agent its latest message chose.
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let saved = control
+            .task_session_saved_config_tx(&mut tx, &row, sid)
+            .await
+            .unwrap()
+            .expect("an admitted Run records its choice");
+        tx.rollback().await.unwrap();
+        assert_eq!(saved["harness"], harness);
     }
+    latest_choice_outranks_the_computers_creation_config(control, pool, access, id, sid).await;
     let rows: i64 =
         sqlx::query_scalar("SELECT count(*)FROM zuse_rust_mailbox_commands WHERE workspace_id=$1")
             .bind(id)
@@ -110,6 +127,56 @@ pub(super) async fn exercise(
         "switch-grok"
     );
     queued_selection(control, pool, access, &key, id, sid, now + 100).await;
+}
+
+/// The computer stamps a chat's config only when it creates the chat, so
+/// its saved head still names the first agent and model after the user has
+/// switched. History shows what the latest message ran with instead; the
+/// desktop seeds its picker from this, so a reopened chat keeps the switch.
+async fn latest_choice_outranks_the_computers_creation_config(
+    control: &std::sync::Arc<RuntimeControl>,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    id: &str,
+    sid: &str,
+) {
+    let row: Value =
+        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let wrapped = row["wrapped_transcript_key"].as_str().unwrap();
+    let raw = control
+        .master
+        .open_transcript_key(&access.owner_id, id, wrapped)
+        .unwrap();
+    let created = json!({"harness":"grok","model":"first-model","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"});
+    let chat = |chat: &str| json!({"id":chat,"deviceId":"guest","title":"Task","archived":false,"cwd":".","branch":"task","checkoutId":null,"config":created,"lastMessagePreview":null,"lastMessageAt":null,"createdAt":"2026-10-30T00:00:00Z"});
+    let head: zuse_cloud_projection::Head = serde_json::from_value(json!({"schemaVersion":1,"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":id,"sessionId":sid,"runtimeGeneration":row["request_config"]["runtimeGeneration"],"cursor":{"epoch":"switch-epoch","version":1},
+        "chat":chat(sid),"conversations":[chat(sid)],"transcript":{"reset":[]},"queue":[],"queuePaused":false,"olderMessageSequence":null})).unwrap();
+    let uploads = zuse_cloud_projection::encode(
+        head,
+        &zuse_cloud_projection::TranscriptKey::parse(&raw).unwrap(),
+    )
+    .unwrap();
+    for upload in &uploads {
+        let mut tx = pool.begin().await.unwrap();
+        control
+            .save_task_history_tx(&mut tx, &row, upload, 50)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let history = control.task_history(access, id, sid, None).await.unwrap();
+    assert_eq!(history["source"], "runtime");
+    // The loop's latest message ran on Codex with the fixture model.
+    assert_eq!(history["head"]["chat"]["config"]["harness"], "codex");
+    assert_eq!(history["head"]["chat"]["config"]["model"], "fixture");
+    assert_eq!(
+        history["head"]["conversations"][0]["config"]["harness"],
+        "codex"
+    );
 }
 
 async fn queued_selection(

@@ -17,6 +17,29 @@ pub(crate) struct CloudCanvasChoices {
 #[derive(Default)]
 struct CloudContextCache(HashMap<(String, Option<String>), Value>);
 impl gpui::Global for CloudContextCache {}
+/// The agent settings the user last picked in each cloud conversation on
+/// this device, so reopening one (a new composer) shows that pick even
+/// before a message has carried it to the server. An entry goes once the
+/// server reports the same choice: from then on the server's record leads.
+#[derive(Default)]
+struct CloudTaskChoices(HashMap<(String, Option<String>, String, String), ChatConfig>);
+impl gpui::Global for CloudTaskChoices {}
+fn choice_key(target: &crate::state::CloudTarget) -> (String, Option<String>, String, String) {
+    (
+        target.subject.clone(),
+        target.organization.clone(),
+        target.workspace.clone(),
+        target.initial_session.clone(),
+    )
+}
+/// The same agent settings, whichever side recorded them.
+fn same_choice(a: &ChatConfig, b: &ChatConfig) -> bool {
+    a.harness == b.harness
+        && a.model == b.model
+        && a.reasoning == b.reasoning
+        && a.model_options == b.model_options
+        && a.sandbox == b.sandbox
+}
 use connections::ConnectionChoices;
 
 #[derive(Default)]
@@ -263,18 +286,35 @@ impl Pickers {
                 choice: None,
             });
         }
+        let seed = seed.filter(|seed| {
+            seed.model
+                .as_deref()
+                .is_some_and(|model| !model.trim().is_empty())
+        });
+        let key = self
+            .cloud
+            .task_binding
+            .as_ref()
+            .map(|b| choice_key(&b.target));
+        let picked = key
+            .as_ref()
+            .and_then(|key| cx.default_global::<CloudTaskChoices>().0.get(key).cloned());
+        if let (Some(key), Some(picked), Some(seed)) = (&key, &picked, &seed)
+            && same_choice(picked, seed)
+        {
+            cx.default_global::<CloudTaskChoices>().0.remove(key);
+        }
+        // The saved choice only seeds a composer that has none: once the
+        // user has picked (or a choice was seeded), later history reads,
+        // turn ends and account events never move the picker.
         if self
             .cloud
             .task_binding
             .as_ref()
             .is_some_and(|binding| binding.choice.is_none())
         {
-            if let Some(seed) = seed.filter(|seed| {
-                seed.model
-                    .as_deref()
-                    .is_some_and(|model| !model.trim().is_empty())
-            }) {
-                self.set_cloud_task_choice(seed, cx);
+            if let Some(choice) = picked.or(seed) {
+                self.set_cloud_task_choice(choice, cx);
             }
         }
     }
@@ -349,8 +389,24 @@ impl Pickers {
             return false;
         };
         choice.sandbox = level;
-        self.set_cloud_task_choice(choice, cx);
+        self.pick_cloud_task_choice(choice, cx);
         true
+    }
+    /// The user's own pick in a bound cloud conversation: it shows at once,
+    /// its next message carries it, and reopening the conversation keeps it.
+    pub(super) fn pick_cloud_task_choice(&mut self, choice: ChatConfig, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .cloud
+            .task_binding
+            .as_ref()
+            .map(|b| choice_key(&b.target))
+        else {
+            return;
+        };
+        cx.default_global::<CloudTaskChoices>()
+            .0
+            .insert(key, choice.clone());
+        self.set_cloud_task_choice(choice, cx);
     }
     pub(super) fn set_cloud_task_choice(&mut self, choice: ChatConfig, cx: &mut Context<Self>) {
         let Some(binding) = &mut self.cloud.task_binding else {
@@ -1848,6 +1904,109 @@ mod project_selection_tests {
             pickers.clear_cloud_task_binding(cx);
             assert!(pickers.cloud_task_choice().is_none());
         });
+        drop(receive);
+    }
+
+    /// Reopening a cloud chat builds a new composer whose first seed is the
+    /// chat's saved settings. A model the user switched to stays picked
+    /// there, even when that seed still names the chat's first model.
+    #[gpui::test]
+    fn switched_task_model_survives_reopening_the_chat(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (send, receive) = tokio::sync::mpsc::channel(1);
+        let (_replies, replies) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+        let target = |session: &str| crate::state::CloudTarget {
+            controller: controller.clone(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "task".into(),
+            initial_session: session.into(),
+        };
+        let config = |harness, model: &str| ChatConfig {
+            harness,
+            model: Some(model.into()),
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            plan: false,
+        };
+        let first = config(HarnessId::Codex, "gpt-6.1-sol");
+        let switched = config(HarnessId::ClaudeCode, "opus-5.5");
+        let composer = |cx: &mut gpui::TestAppContext| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.selected_chat = Some("session".into());
+                state
+            });
+            cx.new(|cx| Pickers::new(state, cx))
+        };
+        let shown = |pickers: &Entity<Pickers>, cx: &mut gpui::TestAppContext| {
+            pickers.read_with(cx, |pickers, _| {
+                let choice = pickers.cloud_task_choice().unwrap();
+                (choice.harness.unwrap(), choice.model.unwrap())
+            })
+        };
+
+        let open = composer(cx);
+        let remembered = |pickers: &Entity<Pickers>, cx: &mut gpui::TestAppContext| {
+            pickers.read_with(cx, |p, _| {
+                p.defaults
+                    .model_for(HarnessId::ClaudeCode)
+                    .map(|model| model.id.clone())
+            })
+        };
+        let defaults_before = remembered(&open, cx);
+        open.update(cx, |pickers, cx| {
+            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(first.clone()), cx);
+            pickers.cloud.owner = Some("owner".into());
+            pickers.cloud.loaded = true;
+            pickers.pick_harness(HarnessId::ClaudeCode, cx);
+            pickers.pick_model("opus-5.5".into(), cx);
+            // A turn ends and history is read again: still the chat's first
+            // settings on the computer.
+            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(first.clone()), cx);
+        });
+        assert_eq!(shown(&open, cx), (HarnessId::ClaudeCode, "opus-5.5".into()));
+        assert_eq!(
+            remembered(&open, cx),
+            defaults_before,
+            "a model picked in one chat is not the new-chat model memory"
+        );
+
+        // Reopened before any message carried the pick to the server.
+        let reopened = composer(cx);
+        reopened.update(cx, |pickers, cx| {
+            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(first.clone()), cx)
+        });
+        assert_eq!(
+            shown(&reopened, cx),
+            (HarnessId::ClaudeCode, "opus-5.5".into())
+        );
+
+        // Another conversation on the same computer keeps its own settings.
+        let other = composer(cx);
+        other.update(cx, |pickers, cx| {
+            pickers.bind_cloud_task(target("other"), "boxd".into(), Some(first.clone()), cx)
+        });
+        assert_eq!(shown(&other, cx), (HarnessId::Codex, "gpt-6.1-sol".into()));
+
+        // A message ran with the pick; the server's record now leads, so a
+        // later choice made on another device shows on the next open.
+        reopened.update(cx, |pickers, cx| {
+            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(switched.clone()), cx)
+        });
+        let elsewhere = config(HarnessId::Codex, "gpt-6.1-sol-mini");
+        let later = composer(cx);
+        later.update(cx, |pickers, cx| {
+            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(elsewhere), cx)
+        });
+        assert_eq!(
+            shown(&later, cx),
+            (HarnessId::Codex, "gpt-6.1-sol-mini".into())
+        );
         drop(receive);
     }
 

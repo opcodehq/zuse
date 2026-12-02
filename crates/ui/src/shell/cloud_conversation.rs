@@ -843,21 +843,70 @@ impl CloudConversation {
     /// model from: this conversation's own.
     pub(super) fn template_chat(&self, cx: &App) -> Value {
         let state = self.state.read(cx);
-        state
+        let mut chat = state
             .chats
             .iter()
             .chain(&self.registered)
             .find(|chat| chat.id == self.target.initial_session)
             .and_then(|chat| serde_json::to_value(chat).ok())
-            .unwrap_or_else(|| json!({}))
+            .unwrap_or_else(|| json!({}));
+        // What the picker shows now, not the settings the chat started with.
+        if let Some(choice) = self.current_choice(cx)
+            && chat.is_object()
+        {
+            chat["config"] = serde_json::to_value(choice).unwrap_or(Value::Null);
+        }
+        chat
     }
-    /// The computer record for another conversation on this computer: this
-    /// one's, without this conversation's title.
-    pub(super) fn sibling_row(&self) -> Value {
+    /// The agent settings this conversation's picker shows.
+    fn current_choice(&self, cx: &App) -> Option<zuse_protocol::ChatConfig> {
+        let composer = self.composer.read(cx);
+        composer
+            .pickers()
+            .read(cx)
+            .cloud_task_choice()?
+            .chat_config()
+    }
+    /// The computer record for `session`, another conversation on this
+    /// computer: this one's, without this conversation's title, on
+    /// `session`'s own agent settings. A conversation added with "+" copied
+    /// this one's current pick into its template; an older one keeps what
+    /// the server recorded for it. Unknown settings are left out, so its
+    /// own history seeds its picker rather than this conversation's.
+    pub(super) fn sibling_row(&self, session: &str, cx: &App) -> Value {
         let mut row = self.config.clone();
+        // The server's record follows every message; the computer's copy
+        // is the one the chat was created with.
+        let config = self
+            .registered
+            .iter()
+            .chain(&self.state.read(cx).chats)
+            .find(|chat| chat.id == session)
+            .and_then(|chat| chat.config.clone());
         if let Some(row) = row.as_object_mut() {
             row.remove("title");
             row.remove("firstMessage");
+            match config {
+                Some(config) => {
+                    row.insert(
+                        "agent".into(),
+                        serde_json::to_value(config.harness).unwrap_or_default(),
+                    );
+                    row.insert("model".into(), json!(config.model));
+                    row.insert(
+                        "reasoning".into(),
+                        serde_json::to_value(config.reasoning).unwrap_or_default(),
+                    );
+                    row.insert("modelOptions".into(), json!(config.model_options));
+                    row.insert(
+                        "sandbox".into(),
+                        serde_json::to_value(config.sandbox).unwrap_or_default(),
+                    );
+                }
+                None => {
+                    row.remove("model");
+                }
+            }
         }
         row
     }
@@ -1239,7 +1288,26 @@ impl CloudConversation {
         }
         self.first_message = None;
         self.error = None;
-        if let Some(config) = &head.chat.config {
+        let registered = serde_json::from_value::<Vec<zuse_protocol::Chat>>(
+            value["registeredConversations"].clone(),
+        )
+        .ok();
+        // The computer keeps the settings the chat was created with; the
+        // server's record follows every message, so a switched model stays.
+        let saved = registered
+            .iter()
+            .flatten()
+            .find(|chat| chat.id == self.target.initial_session)
+            .and_then(|chat| chat.config.as_ref())
+            .filter(|config| {
+                config
+                    .model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+            })
+            .or(head.chat.config.as_ref())
+            .cloned();
+        if let Some(config) = &saved {
             self.config["agent"] = serde_json::to_value(config.harness).unwrap_or_default();
             self.config["model"] = json!(config.model);
             self.config["reasoning"] = serde_json::to_value(config.reasoning).unwrap_or_default();
@@ -1253,9 +1321,7 @@ impl CloudConversation {
             self.learn_harness(cx);
         }
         self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
-        if let Ok(registered) = serde_json::from_value::<Vec<zuse_protocol::Chat>>(
-            value["registeredConversations"].clone(),
-        ) {
+        if let Some(registered) = registered {
             self.registered = registered;
         }
         // Registered here but not yet on the computer: keep its row while
@@ -2630,6 +2696,107 @@ mod tests {
                 _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
             }
         }
+    }
+    struct SilentCloud;
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for SilentCloud {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+    /// The computer's saved head still names the model the chat was created
+    /// with; the server's record names the one its latest message ran with.
+    /// Reopening the chat shows the latest, and a conversation added with
+    /// "+" starts on what the picker shows.
+    #[gpui::test]
+    fn reopened_chat_shows_the_model_its_latest_message_ran_with(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(SilentCloud),
+        ));
+        let directory = tempfile::tempdir().unwrap();
+        // An account row names the agent, never the model.
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "session".into(),
+                },
+                json!({"workspaceId":"task","chatId":"chat","agent":"codex","state":"paused"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        let chat = |id: &str, config: Value| json!({"id":id,"threadId":"chat","deviceId":"cloud:task","title":null,"archived":false,"cwd":".","branch":"task","createdAt":"2026-10-31T00:00:00Z","config":config});
+        let created = json!({"harness":"codex","model":"gpt-6.1-sol","sandbox":"workspace-write","modelOptions":{}});
+        let latest = json!({"harness":"claude-code","model":"opus-5.5","reasoning":"high","sandbox":"workspace-write","modelOptions":{}});
+        let mut history = retained_history(false);
+        history["head"]["chat"]["config"] = created.clone();
+        history["registeredConversations"] =
+            json!([chat("session", latest), chat("older", created.clone())]);
+        let shown = |view: &Entity<CloudConversation>, cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let choice = view
+                    .composer
+                    .read(cx)
+                    .pickers()
+                    .read(cx)
+                    .cloud_task_choice()
+                    .expect("a seeded choice");
+                (choice.harness, choice.model)
+            })
+        };
+        view.update(cx, |view, cx| view.apply_history(history.clone(), cx));
+        assert_eq!(
+            shown(&view, cx),
+            (
+                Some(zuse_protocol::HarnessId::ClaudeCode),
+                Some("opus-5.5".into())
+            )
+        );
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.config["model"], "opus-5.5");
+            assert_eq!(
+                view.learned_harness,
+                Some(zuse_protocol::HarnessId::ClaudeCode)
+            );
+        });
+        // A later read (a turn ended) never moves the picker.
+        history["head"]["cursor"]["version"] = json!(2);
+        view.update(cx, |view, cx| view.apply_history(history.clone(), cx));
+        assert_eq!(
+            shown(&view, cx),
+            (
+                Some(zuse_protocol::HarnessId::ClaudeCode),
+                Some("opus-5.5".into())
+            )
+        );
+        view.read_with(cx, |view, cx| {
+            // "+" copies the current pick; an older conversation reopens on
+            // its own settings, an unknown one on its own history.
+            assert_eq!(view.template_chat(cx)["config"]["model"], "opus-5.5");
+            assert_eq!(view.sibling_row("older", cx)["model"], "gpt-6.1-sol");
+            assert_eq!(view.sibling_row("older", cx)["agent"], "codex");
+            assert!(view.sibling_row("unknown", cx).get("model").is_none());
+        });
     }
     #[gpui::test]
     fn paused_history_and_retired_transport_send_reopens_passively_without_losing_native_canvas(
