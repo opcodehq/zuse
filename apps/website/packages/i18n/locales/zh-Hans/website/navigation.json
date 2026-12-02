@@ -37,5 +37,8 @@
 	"dark_theme": "切换到深色主题",
 	"pricing": "定价",
 	"sitemap": "网站地图",
-	"dither_studio": "抖色工作室"
+	"dither_studio": "抖色工作室",
+	"compare_agents": "对比智能体",
+	"language_suggestion": "Zuse 还提供以下语言版本：",
+	"language_suggestion_dismiss": "关闭语言建议"
 }

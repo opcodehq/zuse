@@ -1,12 +1,13 @@
 import { CalendarDays, Check } from "lucide-react";
 import { Button } from "@/components/button";
 import { PageMasthead } from "@/components/page-masthead";
+import { PricingStructuredData } from "@/components/seo/pricing-structured-data";
 import { getSEO } from "@/lib/seo";
 
 export const metadata = getSEO({
 	title: "Pricing: local and cloud coding agents",
 	description:
-		"Zuse is free on your own computer. Zuse Cloud is $1 for the first week, then $20/month with 33,600 machine minutes, or $50/month for Cloud Max. Bring your own agent subscriptions.",
+		"Local is free during beta. Cloud is $1 for the first week, then $20/month, or $50/month for Cloud Max. Bring your own agent subscriptions.",
 	path: "/pricing",
 });
 
@@ -24,7 +25,7 @@ const plans = [
 			"Open-source desktop app",
 		],
 		cta: "Download free",
-		note: "macOS and Linux",
+		note: "macOS, Windows, and Linux",
 		featured: false,
 	},
 	{
@@ -88,16 +89,19 @@ const comparison = [
 export default function PricingPage() {
 	return (
 		<main>
+			<PricingStructuredData />
 			<PageMasthead
 				eyebrow="Pricing / Bring your own agents"
 				title={
 					<>
-						Start here.
+						Local is free during beta.
 						<br />
-						<span className="heading-accent text-primary">Go further.</span>
+						<span className="heading-accent text-primary">
+							Cloud is $1, then $20/mo, or $50 for Cloud Max.
+						</span>
 					</>
 				}
-				description="Free on your own computer. Cloud plans include machine minutes every month, and the first week of Cloud is $1."
+				description="Machine minutes cover cloud computers only. Bring your own agent subscriptions — Zuse never charges for model tokens."
 				artwork="handoff"
 			/>
 			<div className="grid md:grid-cols-3">

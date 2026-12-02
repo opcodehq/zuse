@@ -718,7 +718,7 @@ export function GuidedReviewDemo() {
 						</div>
 					) : mode === "overview" ? (
 						<>
-							<h1>{data.guide.title}</h1>
+							<p className="grd-title">{data.guide.title}</p>
 							<div className="grd-byline">
 								<span className="grd-author-logo" aria-hidden>
 									{data.guide.author.charAt(0)}
