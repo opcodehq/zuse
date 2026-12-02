@@ -115,7 +115,6 @@ fn attention_gate_uses_live_urgency_and_retains_wake_cutoff(cx: &mut TestAppCont
                         change_id: "s".into(),
                         until: now + chrono::TimeDelta::hours(1),
                         since: Some(since),
-                        seen_urgent: None,
                     },
                 }],
                 ..Default::default()

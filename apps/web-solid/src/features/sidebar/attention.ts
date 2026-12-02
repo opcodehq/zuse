@@ -1,17 +1,16 @@
 // Snooze, Settle and Reopen for the browser (crates/ui/src/shell/attention.rs). Choices show at once,
-// the engine accepts them only against the stored version, and Undo is itself conditional on the
-// version it wrote. Undecided changes live in a ChangeQueue: a later choice waits for the earlier
-// one's base, and a lost reply stays pending until an authoritative snapshot decides it. Expiry is
-// derived from the clock: one bounded timer redraws at the nearest deadline and never writes.
+// the engine accepts them only against the stored version, and a per-target optimistic overlay holds
+// each undecided choice until the engine confirms it or an authoritative snapshot reconciles it.
+// Expiry is derived from the clock: one bounded timer redraws at the nearest deadline and never writes.
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { RpcError } from "@/core/rpc";
 import {
-  ATTENTION_CAPABILITY, ATTENTION_CONFLICT, ChangeQueue, alertGate, alerts, label, nextDeadline, policyIn, policyState, quietSource, sidebarRow,
-  snoozeError, stateOf, targetFor, timerDelay, toPolicy, tomorrowMorning, undoRequest,
+  ATTENTION_CAPABILITY, ATTENTION_CONFLICT, alertGate, alerts, label, nextDeadline, policyIn, policyState, quietSource, sidebarRow,
+  snoozeError, stateOf, targetFor, targetKey, timerDelay, toPolicy, tomorrowMorning,
   type AlertGate, type AttentionChange, type AttentionEntry, type AttentionPolicy, type AttentionRequest, type AttentionTarget,
-  type AttentionView, type Next, type Outcome,
+  type AttentionView,
 } from "@/core/attention-model";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { toast } from "@/ui/primitives";
@@ -20,14 +19,14 @@ import { now, refreshClock } from "./util";
 
 export { tomorrowMorning };
 
-interface Meta { previous: AttentionRequest; undo: boolean }
-
-const queue = new ChangeQueue<Meta>();
-// Bumped whenever the queue changes, so readers of the overlay re-run.
+/** One optimistic choice per target, shown until the engine confirms it or a snapshot reconciles it. */
+interface Overlay { target: AttentionTarget; changeId: string; expected: string | null; policy: AttentionPolicy }
+const overlay = new Map<string, Overlay>();
+// Bumped whenever the overlay changes, so readers of it re-run.
 const [version, setVersion] = createSignal(0);
 const bump = () => setVersion(n => n + 1);
-// Bumped on every connection and scope switch: Undo offers and the custom-snooze dialog belong to
-// the attachment and scope they came from.
+// Bumped on every connection and scope switch: the custom-snooze dialog belongs to the attachment
+// and scope it opened on.
 let epoch = 0;
 
 onConnected(() => {
@@ -35,34 +34,46 @@ onConnected(() => {
   setSnoozeTarget(null);
 });
 
-// Snapshots of the current attachment and scope only (pins.ts gates them): a lost change is
-// confirmed or re-sent; a same-scope reconnect keeps undecided changes and queued choices.
-onPreferences(value => {
-  const decided = queue.reconcile(value.attention);
-  if (decided.length) bump();
-  for (const next of decided) handle(next, null);
-});
+// A snapshot of the current attachment and scope (pins.ts gates them) reconciles the overlay.
+onPreferences(value => reconcile(value.attention));
 
 // An account/organization switch (in place or across a reconnect) voids everything undecided.
 onScopeSwitch(() => {
-  queue.reset();
+  overlay.clear();
   epoch++;
   setSnoozeTarget(null);
   bump();
 });
+
+/**
+ * Drop every overlay entry whose base changed: the choice was confirmed (its target now stores the new
+ * id), rejected by the snapshot, or diverged on another device. An entry survives only while the stored
+ * version it was written against is unchanged, so a lost reply keeps showing until a snapshot decides it.
+ */
+function reconcile(stored: AttentionEntry[]) {
+  let changed = false;
+  for (const [key, entry] of [...overlay]) {
+    if ((policyIn(stored, entry.target)?.changeId ?? null) !== entry.expected) {
+      overlay.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) bump();
+}
 
 /** Capability of the engine this page writes through; older engines can't store attention. */
 export const attentionSupported = () =>
   !!state.devices[state.localDeviceId ?? ""]?.capabilities?.includes(ATTENTION_CAPABILITY);
 
 const storedEntries = (): AttentionEntry[] => attentionPreferences()?.attention ?? [];
-/** Stored policies with undecided choices applied: what every attention query reads. */
+/** Stored policies with undecided choices overlaid: what every attention query reads. */
 export function attentionEntries(): AttentionEntry[] {
   version();
   const entries = [...storedEntries()];
-  for (const pending of queue.overlay()) {
-    const index = entries.findIndex(e => policyIn([e], pending.target) !== undefined);
-    if (index >= 0) entries[index] = pending; else entries.push(pending);
+  for (const { target, policy } of overlay.values()) {
+    const key = targetKey(target);
+    const index = entries.findIndex(e => targetKey(e.target) === key);
+    if (index >= 0) entries[index] = { target, policy }; else entries.push({ target, policy });
   }
   return entries;
 }
@@ -122,8 +133,9 @@ function blocked(): string | null {
 }
 
 const newId = () => crypto.randomUUID().replaceAll("-", "");
+type Outcome = "applied" | "conflict" | "rejected" | "lost";
 
-/** Apply now, confirm with the engine against the stored version (rebased if an earlier change is pending). */
+/** Apply now, confirm with the engine against the stored version. */
 export function changeAttention(target: AttentionTarget, request: AttentionRequest) {
   const reason = blocked();
   if (reason) { toast(reason, "danger"); return; }
@@ -131,86 +143,58 @@ export function changeAttention(target: AttentionTarget, request: AttentionReque
     const error = snoozeError(Date.parse(request.until), Date.now());
     if (error) { toast(error, "danger"); return; }
   }
-  const previous = undoRequest(attentionView(), target, policyFor(target), Date.now());
-  const change = queue.begin(target, toPolicy(request, newId(), sessionsInView()), { previous, undo: false }, storedEntries());
+  const expected = policyIn(storedEntries(), target)?.changeId ?? null;
+  const policy = toPolicy(request, newId(), Date.now());
+  overlay.set(targetKey(target), { target, changeId: policy.changeId, expected, policy });
   bump();
-  if (change) send(change);
+  send({ target, policy, expectedChangeId: expected }, request);
 }
 
-function send(change: AttentionChange) {
+function send(change: AttentionChange, request: AttentionRequest) {
   const id = change.policy.changeId;
   // The attachment and scope this request belongs to.
   const token = preferencesToken();
   rpc.call<{ sidebarPreferences: unknown }>(M.MUTATE, { op: "changeAttention", change }).then(
-    reply => finish(id, token, "applied", reply.sidebarPreferences, null),
+    reply => finish(id, change.target, token, "applied", reply.sidebarPreferences, request, null),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof RpcError && error.outcomeUnknown) finish(id, token, "lost", undefined, null);
-      else if (message.includes(ATTENTION_CONFLICT)) finish(id, token, "conflict", undefined, null);
-      else finish(id, token, "rejected", undefined, message);
+      if (error instanceof RpcError && error.outcomeUnknown) finish(id, change.target, token, "lost", undefined, request, null);
+      else if (message.includes(ATTENTION_CONFLICT)) finish(id, change.target, token, "conflict", undefined, request, null);
+      else finish(id, change.target, token, "rejected", undefined, request, message);
     },
   );
 }
 
-function finish(changeId: string, token: number, outcome: Outcome, reply: unknown, error: string | null) {
-  if (token !== preferencesToken()) {
-    // A reply from an older attachment or scope never touches current preferences. After a scope
-    // switch the queue no longer tracks it; after a same-scope reconnect its outcome counts as
-    // unknown, so the new attachment's snapshot confirms it or sends it again.
-    queue.resolve(changeId, "lost");
+function finish(changeId: string, target: AttentionTarget, token: number, outcome: Outcome, reply: unknown, request: AttentionRequest, error: string | null) {
+  // A reply from an older attachment or scope never touches current preferences; a later snapshot
+  // on the new attachment confirms or reverts anything still overlaid.
+  if (token !== preferencesToken()) return;
+  const key = targetKey(target);
+  const entry = overlay.get(key);
+  // A newer choice replaced this one, or a snapshot already reconciled it: ignore, but still adopt
+  // any snapshot the reply carried.
+  if (!entry || entry.changeId !== changeId) {
+    if (reply !== undefined) acceptPreferences(reply, token);
     return;
   }
-  // Resolve before the reply's snapshot is accepted, so the decision is reported here (with
-  // its error) rather than by reconciliation. Untracked ids (already decided) are idle.
-  const next = queue.resolve(changeId, outcome);
+  // A lost reply stays overlaid (still shown) until an authoritative snapshot decides it.
+  if (outcome === "lost") {
+    toast("Couldn't confirm the change yet. The sidebar shows it until the engine answers.");
+    return;
+  }
+  overlay.delete(key);
   bump();
   if (reply !== undefined) acceptPreferences(reply, token);
-  if (outcome === "lost")
-    toast("Couldn't confirm the change yet. The sidebar shows it until the engine answers.");
-  handle(next, error);
-}
-
-function handle(next: Next<Meta>, error: string | null) {
-  if (next.kind === "resend") { send(next.change); return; }
-  if (next.kind !== "resolved") return;
-  const { change, meta, outcome, dropped, send: queued } = next;
-  if (queued) send(queued.change);
   switch (outcome) {
     case "applied":
-      if (!meta.undo && !queued) offerUndo(change, meta.previous);
+      toast(confirmation(request, Date.now()));
       return;
     case "conflict":
-      toast(meta.undo ? "This thread changed on another device, so Undo was skipped."
-        : dropped ? "This thread changed on another device, so your latest choices weren't applied."
-        : "This thread changed on another device. Showing its latest state.");
+      toast("This thread changed on another device. Showing its latest state.");
       return;
     default:
-      if (error) toast(`Couldn't change this thread: ${error}`, "danger");
-      else toast("The connection dropped before the change was saved. Showing the thread's current state.");
+      toast(`Couldn't change this thread: ${error}`, "danger");
   }
-}
-
-function offerUndo(change: AttentionChange, previous: AttentionRequest) {
-  const offered = epoch;
-  toast(confirmation(change.policy, Date.now()), "default", {
-    label: "Undo",
-    run: () => undoAttention(change.target, previous, change.policy.changeId, offered),
-  });
-}
-
-/** Undo exactly the version written, checked before anything is sent. */
-export function undoAttention(target: AttentionTarget, previous: AttentionRequest, written: string, offered: number) {
-  if (offered !== epoch) { toast("Reconnected or switched accounts since, so Undo was skipped."); return; }
-  const reason = blocked();
-  if (reason) { toast(reason, "danger"); return; }
-  // A snooze that expired meanwhile restores as Active.
-  const request = previous.mode === "snoozed" && Date.parse(previous.until) <= Date.now() ? { mode: "active" as const } : previous;
-  // A fresh choice: it records the urgent events seen now, not the ones the replaced snooze had seen.
-  const result = queue.beginUndo(target, toPolicy(request, newId(), sessionsInView()), { previous: request, undo: true }, written, storedEntries());
-  if (result === "pending") { toast("A newer change to this thread is still being saved, so Undo was skipped."); return; }
-  if (result === "superseded") { toast("This thread changed since, so Undo was skipped."); return; }
-  bump();
-  send(result);
 }
 
 export function setChatAttention(id: string, request: AttentionRequest) {

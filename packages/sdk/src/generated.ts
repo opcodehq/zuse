@@ -124,26 +124,12 @@ export type AttentionPolicy = { "mode": "active", changeId: string, } | { "mode"
  */
 until: string,
 /**
- * Legacy ordering input from earlier builds: when the snooze was
- * chosen, on the choosing client's clock. Consulted only when the
- * per-host urgent markers are absent (see [`AttentionView::woken`]);
- * new choices leave it out. Snoozes with neither only end at
- * `until`.
+ * When the snooze was chosen, on the choosing client's clock. An
+ * urgent event (question, approval or failure) with a newer marker
+ * than this wakes the snooze before its deadline (see
+ * [`AttentionView::woken`]). A snooze without it ends only at `until`.
  */
-since?: string | null,
-/**
- * The latest urgent-event marker (`Session::last_urgent_at`, at
- * millisecond precision) the choosing client had seen from each
- * session host, keyed by host device id; `null` when it had that
- * host's sessions but none carried a marker. A host missing from the
- * map is one the chooser had seen nothing from. Each host's markers
- * are compared only with that host's own recorded marker, never with
- * another clock, so a question, approval or failure the chooser had
- * not seen wakes the snooze and one it had seen stays parked.
- * Captured once when the choice is made and immutable afterwards
- * (retries, queued sends and lost-reply resends carry it unchanged).
- */
-seenUrgent?: Record<string, string | null> | null, };
+since?: string | null, };
 export type AttentionEntry = { target: AttentionTarget, policy: AttentionPolicy, };
 export type AttentionChange = { target: AttentionTarget, policy: AttentionPolicy, expectedChangeId: string | null, };
 export type ZapperRole = "captain" | "worker";

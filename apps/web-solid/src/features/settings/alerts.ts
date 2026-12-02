@@ -1,6 +1,6 @@
 // App-wide effects of Settings: session sounds, browser notifications, agent update notices and reduced motion.
 import { state } from "@/core/store";
-import { NotificationBaselines, type Baseline, type Cue, type Indicator } from "@/core/attention-model";
+import { NotificationBaselines, notificationState, type Cue } from "@/core/attention-model";
 import { notificationGate } from "@/features/sidebar/attention";
 import { now as clock } from "@/features/sidebar/util";
 import { openChat } from "@/core/view";
@@ -11,30 +11,8 @@ import { cliName } from "./harness";
 import { pref } from "./prefs";
 import { playAttention, playCompletion, playRequest } from "./sound";
 
-const STALE_MS = 45_000;
-
-const millis = (value: unknown) => {
-  const at = typeof value === "number" ? value : Date.parse(String(value ?? ""));
-  return Number.isFinite(at) ? at : null;
-};
-
 /** Mirrors SessionNotificationState::new (crates/protocol/src/notifications.rs). */
-export function baseline(session: Record<string, unknown>, now: number): Baseline {
-  const updated = millis(session.updatedAt);
-  const age = updated === null ? Infinity : now - updated;
-  const status = session.status;
-  const indicator: Indicator =
-    status === "errored" ? "errored" : status === "working" || status === "awaitingInput" ? (age > STALE_MS ? "none" : status) : "none";
-  return {
-    automatic: session.lastCompletedTurnAutomatic === true,
-    indicator,
-    lastCompletedTurn: (session.lastCompletedTurn as string | null | undefined) ?? null,
-    fresh: age <= STALE_MS,
-    completedAt: millis(session.lastCompletedTurnAt),
-    urgentAt: millis(session.lastUrgentAt),
-    updatedAt: updated ?? 0,
-  };
-}
+export const baseline = notificationState;
 
 const COPY: Record<Cue, string> = { attention: "Run failed", request: "Needs your input", done: "Finished" };
 const RANK: Record<Cue, number> = { attention: 3, request: 2, done: 1 };

@@ -1,18 +1,28 @@
 //! Snooze, Settle and Reopen. Changes are optimistic and conditional: the row
-//! hides at once, the engine accepts the change only against the policy this
-//! client saw, and Undo is itself a conditional change against the version it
-//! wrote. Expiry is derived from the clock; one timer wakes the shell at the
-//! nearest deadline and never writes anything.
+//! hides at once, and the engine accepts the change only against the policy
+//! this client saw. Expiry is derived from the clock; one timer wakes the
+//! shell at the nearest deadline and never writes anything.
 
 use super::*;
-use crate::state::AttentionChangeMeta;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
-use zuse_protocol::attention::changes::{Next, Outcome, UndoRefused};
 use zuse_protocol::{AttentionChange, AttentionRequest, AttentionTarget};
 use zuse_viewport::input::{Submitted, TextInput};
 
 /// How long an unconfirmed change waits before its outcome counts as unknown.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What the engine said about an optimistic change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Stored (or an identical retry): adopt the confirming snapshot.
+    Applied,
+    /// The precondition no longer held; show the engine's current state.
+    Conflict,
+    /// Definitively refused; revert to the engine's current state.
+    Rejected,
+    /// Unknown (transport dropped): keep showing it until a snapshot decides.
+    Lost,
+}
 
 pub(super) struct SnoozeDialog {
     target: AttentionTarget,
@@ -79,16 +89,6 @@ pub(crate) fn classify_reply(
     }
 }
 
-fn confirmation(request: AttentionRequest, now: DateTime<Utc>) -> String {
-    match request {
-        AttentionRequest::Active => "Back in your sidebar".into(),
-        AttentionRequest::Settled => "Settled".into(),
-        AttentionRequest::Snoozed(until) => {
-            crate::state::attention_label(zuse_protocol::AttentionState::Snoozed { until }, now)
-        }
-    }
-}
-
 impl Shell {
     /// The stable target a sidebar row's attention controls act on.
     pub(super) fn attention_target_for_row(&self, id: &str, cx: &App) -> Option<AttentionTarget> {
@@ -101,8 +101,8 @@ impl Shell {
     }
 
     /// Apply a choice now and confirm it with the engine, conditional on the
-    /// stored version. A choice made while an earlier one for the same target
-    /// is unresolved waits and is sent against the version that one leaves.
+    /// stored version. The row reflects it immediately; the engine's reply (or
+    /// the next snapshot) confirms it or reverts to the stored state.
     pub(super) fn change_attention(
         &mut self,
         target: AttentionTarget,
@@ -113,28 +113,17 @@ impl Shell {
             return;
         };
         let now = Utc::now();
-        let policy = request.into_policy(
-            uuid::Uuid::new_v4().simple().to_string(),
-            &self.state.read(cx).sessions,
-        );
+        let policy = request.into_policy(uuid::Uuid::new_v4().simple().to_string(), now);
         if let Err(reason) = zuse_protocol::attention::validate_policy(&policy, now) {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
         }
-        // Undo restores what was shown: an expired or already-woken snooze is Active.
-        let previous = self.state.read(cx).attention_undo_request(&target, now);
-        let meta = AttentionChangeMeta {
-            previous,
-            undo: false,
-        };
-        let send = self.state.update(cx, |state, cx| {
-            let send = state.begin_attention_change(&target, policy, meta);
+        let change = self.state.update(cx, |state, cx| {
+            let change = state.begin_attention_change(&target, policy);
             cx.notify();
-            send
+            change
         });
-        if let Some(change) = send {
-            self.send_attention_change(change, generation, cx);
-        }
+        self.send_attention_change(change, generation, cx);
     }
 
     /// The runtime generation to tag a write with, or `None` (after telling
@@ -227,181 +216,31 @@ impl Shell {
             return;
         }
         let (outcome, reply, error) = classify_reply(result);
-        let next = self.state.update(cx, |state, cx| {
-            let next = state.resolve_attention_change(change_id, outcome, reply);
+        self.state.update(cx, |state, cx| {
+            // Lost outcomes keep the optimistic row until a snapshot decides.
+            state.resolve_attention_change(change_id, outcome == Outcome::Lost, reply);
             cx.notify();
-            next
         });
-        if outcome == Outcome::Lost {
-            // Kept, shown and never discarded on absence; the next snapshot
-            // confirms it or sends it again.
-            self.show_notice(
-                crate::toast::ToastKind::Info,
-                "Couldn't confirm the change yet. The sidebar shows it until the engine answers.",
-                cx,
-            );
-        }
-        self.handle_attention_decision(next, error, generation, cx);
-    }
-
-    /// Act on a decided change: confirm with Undo, explain a rollback, and
-    /// send the queued choice it unblocked.
-    fn handle_attention_decision(
-        &mut self,
-        next: Next<AttentionChangeMeta>,
-        error: Option<String>,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let (change, meta, outcome, dropped, send) = match next {
-            Next::Idle => return,
-            // A lost change the snapshot couldn't decide: conditional and
-            // idempotent, so sending it again can't overwrite newer intent.
-            Next::Resend(change) => return self.send_attention_change(change, generation, cx),
-            Next::Resolved {
-                change,
-                meta,
-                outcome,
-                dropped,
-                send,
-            } => (change, meta, outcome, dropped, send),
-        };
-        let superseded = send.is_some();
-        if let Some((queued, _)) = send {
-            self.send_attention_change(queued, generation, cx);
-        }
-        let notice = |shell: &mut Self, kind, text: &str, cx: &mut Context<Self>| {
-            shell.show_notice(kind, text.to_owned(), cx)
-        };
         match outcome {
-            Outcome::Applied if meta.undo || superseded => {}
-            Outcome::Applied => self.offer_attention_undo(&change, meta.previous, generation, cx),
-            Outcome::Conflict => notice(
-                self,
+            Outcome::Applied => {}
+            Outcome::Conflict => self.show_notice(
                 crate::toast::ToastKind::Info,
-                if meta.undo {
-                    "This thread changed on another device, so Undo was skipped."
-                } else if dropped {
-                    "This thread changed on another device, so your latest choices weren't applied."
-                } else {
-                    "This thread changed on another device. Showing its latest state."
+                "This thread changed on another device. Showing its latest state.",
+                cx,
+            ),
+            Outcome::Rejected => self.show_notice(
+                crate::toast::ToastKind::Error,
+                match error {
+                    Some(error) => format!("Couldn't change this thread: {error}"),
+                    None => "Couldn't change this thread.".to_owned(),
                 },
                 cx,
             ),
-            Outcome::Rejected | Outcome::Lost => match error {
-                Some(error) => self.show_notice(
-                    crate::toast::ToastKind::Error,
-                    format!("Couldn't change this thread: {error}"),
-                    cx,
-                ),
-                None => notice(
-                    self,
-                    crate::toast::ToastKind::Info,
-                    "The connection dropped before the change was saved. Showing the thread's current state.",
-                    cx,
-                ),
-            },
-        }
-    }
-
-    /// Undo is a conditional change against the version just written, bound
-    /// to the runtime it was offered in.
-    fn offer_attention_undo(
-        &mut self,
-        change: &AttentionChange,
-        previous: AttentionRequest,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let request = change.policy.request();
-        let target = change.target.clone();
-        let written = change.policy.change_id().to_owned();
-        let shell = cx.entity().downgrade();
-        crate::toast::with_action(
-            cx,
-            crate::toast::ToastKind::Info,
-            confirmation(request, Utc::now()),
-            format!("attention-undo:{}", target.registry_id()),
-            "Undo",
-            move |_, cx| {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.undo_attention(target.clone(), previous, &written, generation, cx)
-                    })
-                    .ok();
-            },
-        );
-    }
-
-    pub(super) fn undo_attention(
-        &mut self,
-        target: AttentionTarget,
-        previous: AttentionRequest,
-        written: &str,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        // Checked before anything is sent: an Undo offered for another
-        // account/organization is void.
-        if self.state.read(cx).runtime_generation != generation {
-            return;
-        }
-        // Nothing is queued unless it can be sent now: a change queued with no
-        // engine behind it would never get a reply and would block later ones.
-        if self.attention_writable(cx) != Some(generation) {
-            return;
-        }
-        // A fresh choice: it records the urgent events seen now, not the
-        // ones the replaced snooze had seen.
-        let policy = previous.into_policy(
-            uuid::Uuid::new_v4().simple().to_string(),
-            &self.state.read(cx).sessions,
-        );
-        if zuse_protocol::attention::validate_policy(&policy, Utc::now()).is_err() {
-            // The snooze Undo would restore has expired meanwhile.
-            let policy = AttentionRequest::Active.into_policy(policy.change_id().to_owned(), &[]);
-            return self.send_undo(target, policy, written, generation, cx);
-        }
-        self.send_undo(target, policy, written, generation, cx);
-    }
-
-    fn send_undo(
-        &mut self,
-        target: AttentionTarget,
-        policy: zuse_protocol::AttentionPolicy,
-        written: &str,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let result = self.state.update(cx, |state, cx| {
-            let result = state.begin_attention_undo(&target, policy, written);
-            cx.notify();
-            result
-        });
-        match result {
-            Ok(change) => self.send_attention_change(change, generation, cx),
-            Err(UndoRefused::Pending) => self.show_notice(
+            Outcome::Lost => self.show_notice(
                 crate::toast::ToastKind::Info,
-                "A newer change to this thread is still being saved, so Undo was skipped.",
+                "Couldn't confirm the change yet. The sidebar shows it until the engine answers.",
                 cx,
             ),
-            Err(UndoRefused::Superseded) => self.show_notice(
-                crate::toast::ToastKind::Info,
-                "This thread changed since, so Undo was skipped.",
-                cx,
-            ),
-        }
-    }
-
-    /// Decisions snapshots made on their own (a lost reply proved applied or
-    /// not), drained whenever app state changes.
-    pub(super) fn drain_attention_decisions(&mut self, cx: &mut Context<Self>) {
-        let decisions = self
-            .state
-            .update(cx, |state, _| state.take_attention_decisions());
-        let generation = self.state.read(cx).runtime_generation;
-        for next in decisions {
-            self.handle_attention_decision(next, None, generation, cx);
         }
     }
 

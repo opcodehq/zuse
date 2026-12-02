@@ -2317,7 +2317,6 @@ mod attention {
             change_id: id.into(),
             until: ts(until),
             since: None,
-            seen_urgent: None,
         }
     }
     fn active(id: &str) -> AttentionPolicy {
@@ -2387,53 +2386,49 @@ mod attention {
         assert!(!doc.attention_policy(&t).unwrap().quiet(ts(90_000)));
     }
 
-    /// The observed urgent markers are part of the immutable request: a
-    /// retry after a lost reply (or after expiry) is the identical no-op, and
-    /// the same id with different markers is a different intent.
+    /// A snooze is stored exactly as submitted: a retry after a lost reply (or
+    /// after expiry) is the identical no-op, and the same id with a different
+    /// choice time is a different, conflicting intent.
     #[test]
-    fn observed_urgency_markers_are_immutable_request_identity() {
+    fn snooze_is_immutable_request_identity() {
         let mut doc = RegistryDoc::new("desktop");
         let t = AttentionTarget::thread("root");
-        let marked = |id: &str, seen: Option<i64>| AttentionPolicy::Snoozed {
+        let marked = |id: &str, since: i64| AttentionPolicy::Snoozed {
             change_id: id.into(),
             until: ts(20_000),
-            since: None,
-            seen_urgent: Some([("host".to_owned(), seen.map(ts))].into()),
+            since: Some(ts(since)),
         };
-        let first = change(&t, marked("first", Some(5)), None);
+        let first = change(&t, marked("first", 5), None);
         assert_eq!(
             doc.change_attention(&first, ts(10_000)),
             Ok(AttentionOutcome::Written)
         );
-        // Stored exactly as submitted: the deadline and markers are not
+        // Stored exactly as submitted: the deadline and choice time are not
         // restamped by the accepting engine.
-        assert_eq!(doc.attention_policy(&t), Some(marked("first", Some(5))));
+        assert_eq!(doc.attention_policy(&t), Some(marked("first", 5)));
         assert_eq!(
             doc.change_attention(&first, ts(30_000)),
             Ok(AttentionOutcome::AlreadyApplied)
         );
         assert_eq!(
-            doc.change_attention(&change(&t, marked("first", Some(9)), None), ts(10_500)),
+            doc.change_attention(&change(&t, marked("first", 9), None), ts(10_500)),
             Err(AttentionError::Conflict)
         );
         assert_eq!(
-            doc.change_attention(
-                &change(&t, marked("first", Some(9)), Some("first")),
-                ts(10_500)
-            ),
+            doc.change_attention(&change(&t, marked("first", 9), Some("first")), ts(10_500)),
             Err(AttentionError::Conflict)
         );
+        // A choice time after the deadline is refused.
         let bad = AttentionPolicy::Snoozed {
             change_id: "bad".into(),
             until: ts(20_000),
-            since: None,
-            seen_urgent: Some([("bad host!".to_owned(), None)].into()),
+            since: Some(ts(30_000)),
         };
         assert!(matches!(
             doc.change_attention(&change(&t, bad, Some("first")), ts(10_500)),
             Err(AttentionError::Invalid(_))
         ));
-        assert_eq!(doc.attention_policy(&t), Some(marked("first", Some(5))));
+        assert_eq!(doc.attention_policy(&t), Some(marked("first", 5)));
     }
 
     #[test]
@@ -2734,6 +2729,7 @@ mod attention {
         );
         assert_eq!(doc.attention_policy(&thread), Some(settle("remote")));
         assert_eq!(doc.zapper_bindings(), [binding]);
+        doc.set_local_only(false);
         doc.delete_chat("zapper-worker-1").unwrap();
         assert!(
             doc.attention_policy(&thread).is_none(),
@@ -2741,13 +2737,25 @@ mod attention {
         );
         assert!(doc.zapper_bindings().is_empty(), "the binding row is gone");
         // The deletions themselves carry clocks newer than the ahead rows.
-        assert!(
-            doc.pending_ops()
-                .filter(|op| op.kind == KIND_PREFERENCES)
-                .all(
-                    |op| op.op == OpKind::Delete && op.hlc.as_str() > "9999999999999-000001-remote"
-                )
+        let deletes: Vec<_> = doc
+            .pending_ops()
+            .filter(|op| op.kind == KIND_PREFERENCES)
+            .collect();
+        let mut keys: Vec<_> = deletes.iter().map(|op| op.id.clone()).collect();
+        keys.sort();
+        let mut expected = vec![
+            thread.registry_id(),
+            ZapperBinding::registry_id("zapper-worker-1"),
+        ];
+        expected.sort();
+        assert_eq!(
+            keys, expected,
+            "both exact preference deletes must be queued"
         );
+        for op in deletes {
+            assert_eq!(op.op, OpKind::Delete);
+            assert!(op.hlc.as_str() > "9999999999999-000001-remote");
+        }
     }
 
     #[test]

@@ -83,7 +83,9 @@ export class ActivityTracker {
    * Observe every candidate, including ones a project filter hides, and forget the rest: a thread
    * that finishes while hidden keeps its grace and return order. Missing signals are idle.
    */
-  observeAll(ids: string[], signals: ReadonlyMap<string, Signal>, now: number): Map<string, Observation> {
+  observeAll(ids: string[] | null, signals: ReadonlyMap<string, Signal>, now: number): Map<string, Observation> {
+    // An unknown catalog is not an authoritative empty candidate set.
+    if (ids === null) return new Map();
     const keep = new Set(ids);
     this.retain(id => keep.has(id));
     return new Map(ids.map(id => [id, this.observe(id, signals.get(id) ?? { running: false, urgent: false }, now)]));

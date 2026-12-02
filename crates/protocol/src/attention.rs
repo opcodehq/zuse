@@ -9,7 +9,7 @@
 //! when a deadline passes, so a timer can never undo a later Settle or a
 //! replacement snooze.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -115,60 +115,15 @@ pub enum AttentionPolicy {
         #[ts(type = "string")]
         #[schemars(with = "String")]
         until: DateTime<Utc>,
-        /// Legacy ordering input from earlier builds: when the snooze was
-        /// chosen, on the choosing client's clock. Consulted only when the
-        /// per-host urgent markers are absent (see [`AttentionView::woken`]);
-        /// new choices leave it out. Snoozes with neither only end at
-        /// `until`.
+        /// When the snooze was chosen, on the choosing client's clock. An
+        /// urgent event (question, approval or failure) with a newer marker
+        /// than this wakes the snooze before its deadline (see
+        /// [`AttentionView::woken`]). A snooze without it ends only at `until`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(type = "string | null", optional)]
         #[schemars(with = "Option<String>")]
         since: Option<DateTime<Utc>>,
-        /// The latest urgent-event marker (`Session::last_urgent_at`, at
-        /// millisecond precision) the choosing client had seen from each
-        /// session host, keyed by host device id; `null` when it had that
-        /// host's sessions but none carried a marker. A host missing from the
-        /// map is one the chooser had seen nothing from. Each host's markers
-        /// are compared only with that host's own recorded marker, never with
-        /// another clock, so a question, approval or failure the chooser had
-        /// not seen wakes the snooze and one it had seen stays parked.
-        /// Captured once when the choice is made and immutable afterwards
-        /// (retries, queued sends and lost-reply resends carry it unchanged).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(type = "Record<string, string | null> | null", optional)]
-        #[schemars(with = "Option<BTreeMap<String, Option<String>>>")]
-        seen_urgent: Option<BTreeMap<String, Option<DateTime<Utc>>>>,
     },
-}
-
-/// Upper bound on [`AttentionPolicy::Snoozed::seen_urgent`] hosts.
-pub const MAX_SEEN_URGENT_HOSTS: usize = 256;
-
-/// The per-host urgent watermarks a snooze chosen now records: for every
-/// session host the client has rows for, the latest `last_urgent_at` it has
-/// seen there (millisecond precision, the registry's), or `None` when none of
-/// that host's sessions carries one. Hosts with invalid ids are left out, and
-/// over [`MAX_SEEN_URGENT_HOSTS`] hosts with the oldest (or no) marker are
-/// dropped first; a left-out host counts as unseen (any marker there wakes),
-/// which errs toward alerting.
-pub fn seen_urgent(sessions: &[Session]) -> BTreeMap<String, Option<DateTime<Utc>>> {
-    let mut seen: BTreeMap<String, Option<DateTime<Utc>>> = BTreeMap::new();
-    for session in sessions.iter().filter(|s| valid_id(&s.device_id)) {
-        let marker = session.last_urgent_at.and_then(truncate_ms);
-        let slot = seen.entry(session.device_id.clone()).or_default();
-        *slot = (*slot).max(marker);
-    }
-    if seen.len() > MAX_SEEN_URGENT_HOSTS {
-        let mut hosts: Vec<_> = seen.into_iter().collect();
-        hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        hosts.truncate(MAX_SEEN_URGENT_HOSTS);
-        seen = hosts.into_iter().collect();
-    }
-    seen
-}
-
-fn truncate_ms(at: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    DateTime::from_timestamp_millis(at.timestamp_millis())
 }
 
 /// What a client shows right now, derived from a policy and the clock.
@@ -194,19 +149,16 @@ pub enum AttentionRequest {
 }
 
 impl AttentionRequest {
-    /// The stored policy for this request, chosen with `sessions` in view: a
-    /// snooze records the urgent events its chooser had seen (see
-    /// [`seen_urgent`]) so only ones it had not seen wake it. Every new
-    /// choice, including an Undo that restores a snooze, captures them anew.
-    pub fn into_policy(self, change_id: String, sessions: &[Session]) -> AttentionPolicy {
+    /// The stored policy for this request. A snooze records `now` as its
+    /// choice time, so only urgent events newer than that wake it early.
+    pub fn into_policy(self, change_id: String, now: DateTime<Utc>) -> AttentionPolicy {
         match self {
             Self::Active => AttentionPolicy::Active { change_id },
             Self::Settled => AttentionPolicy::Settled { change_id },
             Self::Snoozed(until) => AttentionPolicy::Snoozed {
                 change_id,
                 until,
-                since: None,
-                seen_urgent: Some(seen_urgent(sessions)),
+                since: Some(now),
             },
         }
     }
@@ -266,24 +218,12 @@ pub fn validate_policy(policy: &AttentionPolicy, now: DateTime<Utc>) -> Result<(
     if !valid_change_id(policy.change_id()) {
         return Err("Invalid attention change ID");
     }
-    if let AttentionPolicy::Snoozed {
-        until,
-        since,
-        seen_urgent,
-        ..
-    } = policy
-    {
+    if let AttentionPolicy::Snoozed { until, since, .. } = policy {
         if *until <= now {
             return Err("Snooze deadline must be in the future");
         }
         if since.is_some_and(|since| since > *until) {
             return Err("Snooze start must precede its deadline");
-        }
-        // Markers come from other hosts' clocks: only their shape is checked.
-        if let Some(seen) = seen_urgent
-            && (seen.len() > MAX_SEEN_URGENT_HOSTS || !seen.keys().all(|host| valid_id(host)))
-        {
-            return Err("Invalid snooze urgency markers");
         }
     }
     Ok(())
@@ -543,42 +483,29 @@ impl<'a> AttentionView<'a> {
         }
     }
 
-    /// When the first question, approval or failure that `policy` (a snooze
-    /// stored for `target`) had not seen reached one of `target`'s
-    /// conversations, if one did. With `seen_urgent`, each session's marker
-    /// is ordered only against the chooser's marker for that session's own
-    /// host (same clock, millisecond precision); a host absent from it is
-    /// unseen, so any marker there counts. Only a legacy snooze without
-    /// `seen_urgent` compares markers with its client-clock `since`. An event
-    /// already seen when the snooze was chosen never counts; routine
-    /// completions never do. A session keeps only its latest marker, so a
-    /// later event on it replaces the earlier wake time this returns (the
-    /// snooze stays woken, but the original wake time is not recoverable).
+    /// When the earliest urgent event (question, approval or failure) newer
+    /// than the snooze's choice time reached one of `target`'s conversations,
+    /// if one did. An event at or before the choice time never counts, and
+    /// routine completions never do. A snooze with no choice time only ends at
+    /// its deadline. A session keeps only its latest marker, so a later event
+    /// on it replaces the earlier wake time this returns (the snooze stays
+    /// woken, but the original wake time is not recoverable).
     pub fn woken(
         &self,
         target: &AttentionTarget,
         policy: &AttentionPolicy,
     ) -> Option<DateTime<Utc>> {
         let AttentionPolicy::Snoozed {
-            since, seen_urgent, ..
+            since: Some(since), ..
         } = policy
         else {
             return None;
         };
-        if since.is_none() && seen_urgent.is_none() {
-            return None;
-        }
         self.sessions
             .iter()
             .filter_map(|s| {
                 let at = s.last_urgent_at?;
-                let unseen = match seen_urgent {
-                    Some(seen) => seen.get(&s.device_id).is_none_or(|seen| {
-                        seen.is_none_or(|seen| at.timestamp_millis() > seen.timestamp_millis())
-                    }),
-                    None => since.is_some_and(|since| at > since),
-                };
-                (unseen && self.member_of(&s.chat_id, target)).then_some(at)
+                (at > *since && self.member_of(&s.chat_id, target)).then_some(at)
             })
             .min()
     }
@@ -717,14 +644,11 @@ impl<'a> AttentionView<'a> {
         out
     }
 
-    /// The alert gate plus fingerprints of the attention inputs behind it.
-    /// `policies` covers every consulted target's policy identity and the
-    /// membership that decides which targets are consulted; `generation` adds each policy's time-derived quiet state.
-    /// `since` is when the consulted snoozes stopped silencing the chat: per
-    /// snooze, the earlier of just before the first unseen urgent event that
-    /// woke it and its passed deadline (an event after the deadline is not a
-    /// wake), then the latest of those across policies. Baselines use it as a
-    /// boundary only when `policies` is unchanged (a pure expiry or wake).
+    /// Alert permission and policy identity, plus the viewer-clock cutoff at
+    /// which the conversation last stopped being quiet (a snooze expiring or
+    /// an urgent event waking it). The cutoff seeds the notification baseline
+    /// so nothing that happened while quiet replays when attention returns,
+    /// while the waking event itself can still cue.
     pub fn alert_gate(&self, chat_id: &str, now: DateTime<Utc>) -> crate::notifications::AlertGate {
         use std::hash::{Hash, Hasher};
         let mut policies = std::hash::DefaultHasher::new();
@@ -738,17 +662,15 @@ impl<'a> AttentionView<'a> {
                     policy.change_id().hash(&mut policies);
                     quiet_flags.push(self.policy_state(&target, policy, now).quiet());
                     if let AttentionPolicy::Snoozed { until, .. } = policy {
-                        // The waking event itself may cue, hence 1 ms before.
                         let woke = self
                             .woken(&target, policy)
-                            .filter(|woke| woke < until)
-                            .map(|woke| woke - chrono::TimeDelta::milliseconds(1));
+                            .filter(|v| v < until)
+                            .map(|v| v - chrono::TimeDelta::milliseconds(1));
                         let expired = (*until <= now).then_some(*until);
-                        let ended = match (woke, expired) {
-                            (Some(woke), Some(expired)) => Some(woke.min(expired)),
-                            (woke, expired) => woke.or(expired),
-                        };
-                        since = since.max(ended);
+                        since = since.max(match (woke, expired) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        });
                     }
                 }
                 None => 0u8.hash(&mut policies),
@@ -850,8 +772,6 @@ pub fn cloud_workspace_quiet(
     )
     .is_some_and(|p| p.quiet(now))
 }
-
-pub mod changes;
 
 #[cfg(test)]
 pub(crate) mod tests;

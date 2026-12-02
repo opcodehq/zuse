@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import type { Chat } from "./protocol";
 import type { Zapper } from "./zapper-types";
 import {
-  compactDeadline, ChangeQueue, MAX_TIMER_DELAY_MS, NotificationBaselines, alertGate, alerts, isQuiet, label, matchesFilter, nextDeadline, policyState, quietSource,
-  sidebarRow, toPolicy, snoozeError, stateOf, takeSearchFilter, targetFor as resolveTarget, threadRoot, timerDelay, tomorrowMorning, undoRequest,
+  compactDeadline, notificationState, MAX_TIMER_DELAY_MS, NotificationBaselines, alertGate, alerts, isQuiet, label, matchesFilter, nextDeadline, policyState, quietSource,
+  sidebarRow, toPolicy, snoozeError, stateOf, takeSearchFilter, targetFor as resolveTarget, threadRoot, timerDelay, tomorrowMorning,
   type AttentionEntry, type AttentionPolicy, type AttentionTarget, type AttentionView, type Baseline, type ZapperBinding,
 } from "./attention-model";
 
@@ -142,39 +142,12 @@ describe("attention model (mirrors crates/protocol/src/attention.rs)", () => {
     assert.equal(resolveTarget(view(all, [], []), "zapper-z-1"), null);
   });
 
-  test("a lost change, a queued newer choice and early or stale snapshots", () => {
-    const t: AttentionTarget = { kind: "thread", threadId: "t" };
-    const stored = (changeId: string, mode: "active" | "settled" = "active"): AttentionEntry[] => [{ target: t, policy: { mode, changeId } }];
-    const q = new ChangeQueue<null>();
-    const first = q.begin(t, { mode: "settled", changeId: "a" }, null, stored("v5"))!;
-    assert.equal(first.expectedChangeId, "v5");
-    assert.deepEqual(q.resolve("a", "lost"), { kind: "idle" });
-    assert.equal(q.begin(t, { mode: "active", changeId: "b" }, null, stored("v5")), null);
-    // Missing id equal to the base, or a stale different id: neither decides; `a` is re-sent unchanged.
-    for (const snapshot of [stored("v5"), stored("v4"), stored("other", "settled")]) {
-      q.resolve("a", "lost");
-      const decided = q.reconcile(snapshot);
-      assert.equal(decided.length, 1);
-      assert.equal(decided[0]!.kind, "resend");
-      assert.deepEqual(q.overlay().map(e => e.policy.changeId), ["b"], "the latest intent stays shown");
-    }
-    // The old request lands after all; `b` goes out against it and wins.
-    const next = q.resolve("a", "applied");
-    assert.ok(next.kind === "resolved" && next.send?.change.expectedChangeId === "a" && next.send.change.policy.changeId === "b");
-    q.resolve("b", "applied");
-    assert.ok(q.empty);
-    assert.deepEqual(q.resolve("a", "applied"), { kind: "idle" }, "stale replies are ignored");
-    // Only a definitive conflict drops queued intent.
-    q.begin(t, { mode: "settled", changeId: "c" }, null, stored("b"));
-    q.begin(t, { mode: "active", changeId: "d" }, null, stored("b"));
-    const conflict = q.resolve("c", "conflict");
-    assert.ok(conflict.kind === "resolved" && conflict.dropped && !conflict.send && q.empty);
-    // Undo replaces exactly what it wrote.
-    q.begin(t, { mode: "active", changeId: "e" }, null, stored("b"));
-    assert.equal(q.beginUndo(t, { mode: "settled", changeId: "u" }, null, "b", stored("b")), "pending");
-    q.resolve("e", "applied");
-    assert.equal(q.beginUndo(t, { mode: "settled", changeId: "u" }, null, "b", stored("e")), "superseded");
-    assert.equal((q.beginUndo(t, { mode: "settled", changeId: "u" }, null, "e", stored("e")) as { expectedChangeId: string }).expectedChangeId, "e");
+  test("toPolicy records the choice time on a snooze and nothing else", () => {
+    const now = Date.parse("2026-12-01T00:00:00Z");
+    const until = new Date(now + 3_600_000).toISOString();
+    assert.deepEqual(toPolicy({ mode: "snoozed", until }, "s", now), { mode: "snoozed", until, changeId: "s", since: new Date(now).toISOString() });
+    assert.deepEqual(toPolicy({ mode: "settled" }, "t", now), { mode: "settled", changeId: "t" });
+    assert.deepEqual(toPolicy({ mode: "active" }, "a", now), { mode: "active", changeId: "a" });
   });
 
   test("notification baselines: late quiet completions stay silent, genuine later ones cue", () => {
@@ -204,162 +177,26 @@ describe("attention model (mirrors crates/protocol/src/attention.rs)", () => {
     assert.equal(f.observe("plain", row("t", 999, 1003), alertGate(v, "plain", 1005), 1005), null);
   });
 
-  // ---- review repairs: host-ordered wake, wake cutoff, open-gate barrier, urgent-event dating ----
+  // ---- notification cueing: wake cutoff, open-gate barrier, urgent-event dating ----
 
   const iso = (ms: number) => new Date(ms).toISOString();
-  const marked = (until: number, seen: Record<string, number | null> | null, since: number | null = null, changeId = "s"): AttentionPolicy => ({
-    mode: "snoozed", until: iso(until), changeId,
-    ...(since === null ? {} : { since: iso(since) }),
-    ...(seen === null ? {} : { seenUrgent: Object.fromEntries(Object.entries(seen).map(([h, at]) => [h, at === null ? null : iso(at)])) }),
-  });
+  const snoozedFrom = (since: number, until = 10_000_000, changeId = "s"): AttentionPolicy => ({ mode: "snoozed", until: iso(until), since: iso(since), changeId });
   const rootTarget: AttentionTarget = { kind: "thread", threadId: "root" };
-  const hostView = (policy: AttentionPolicy, sessions: Record<string, { lastUrgentAt?: string | null; deviceId?: string }>): AttentionView =>
+  const rootView = (policy: AttentionPolicy, sessions: Record<string, { lastUrgentAt?: string | null; deviceId?: string }>): AttentionView =>
     ({ ...view(chats(chat("root"), chat("tab", "root")), [{ target: rootTarget, policy }]), sessions });
-
-  test("a snooze wakes by per-host markers, never by the choosing client's clock", () => {
-    const until = 10_000_000;
-    const now = 50_000;
-    // Client 60 s ahead: chosen at host time 100 s, stamped 160 s. A question at host time 110 s wakes it.
-    const asked = { tab: { lastUrgentAt: iso(110_000), deviceId: "h" } };
-    assert.equal(quietSource(hostView(marked(until, { h: 90_000 }, 160_000), asked), "root", now), null);
-    assert.notEqual(quietSource(hostView(marked(until, null, 160_000), asked), "root", now), null, "the legacy clock comparison stays parked");
-    // Client behind: a question the chooser had seen stays parked, whatever its stamp.
-    const pending = { tab: { lastUrgentAt: iso(100_000), deviceId: "h" } };
-    assert.notEqual(quietSource(hostView(marked(until, { h: 100_000 }, 40_000), pending), "root", now), null);
-    assert.equal(quietSource(hostView(marked(until, null, 40_000), pending), "root", now), null, "legacy wakes for it");
-    // Finer precision on the wire is the same event.
-    assert.notEqual(quietSource(hostView(marked(until, { h: 100_000 }), { tab: { lastUrgentAt: "1970-01-01T00:01:40.000400Z", deviceId: "h" } }), "root", now), null);
-    // A host seen without a marker, or not seen at all (clock far behind the chooser's): any marker wakes.
-    assert.equal(quietSource(hostView(marked(until, { h: null }, 9_000_000), { tab: { lastUrgentAt: iso(5_000), deviceId: "h" } }), "root", now), null);
-    const unfamiliar = { tab: { lastUrgentAt: iso(3_000), deviceId: "x" } };
-    assert.equal(quietSource(hostView(marked(until, { h: 90_000 }, 9_000_000), unfamiliar), "root", now), null);
-    assert.equal(quietSource(hostView(marked(until, {}, 9_000_000), unfamiliar), "root", now), null, "an empty record is still the new contract");
-    // Neither ordering input: only the deadline ends it.
-    assert.notEqual(quietSource(hostView(marked(until, null), asked), "root", now), null);
-  });
-
-  test("Undo restores the effective state: a snooze an urgent event woke is Active", () => {
-    const until = 10_000_000;
-    const now = 50_000;
-    const policy = marked(until, { h: 90_000 });
-    // Woken by an unseen question: Settle then Undo must not hide it again.
-    assert.deepEqual(undoRequest(hostView(policy, { tab: { lastUrgentAt: iso(110_000), deviceId: "h" } }), rootTarget, policy, now), { mode: "active" });
-    // Still effective: Undo restores the same snooze.
-    assert.deepEqual(undoRequest(hostView(policy, { tab: { lastUrgentAt: iso(90_000), deviceId: "h" } }), rootTarget, policy, now), { mode: "snoozed", until: iso(until) });
-    assert.deepEqual(undoRequest(hostView(policy, {}), rootTarget, policy, until + 1), { mode: "active" }, "an expired snooze");
-    assert.deepEqual(undoRequest(hostView(settled(), {}), rootTarget, settled(), now), { mode: "settled" });
-    assert.deepEqual(undoRequest(hostView(settled(), {}), rootTarget, undefined, now), { mode: "active" });
-  });
-
-  test("a captain's members on several hosts are each ordered by their own host", () => {
-    const all = chats(chat("zapper-z-2"), chat("zapper-worker-a"), chat("zapper-worker-b"));
-    const zappers = [{ ...captain, workers: [{ chatId: "zapper-worker-a" }, { chatId: "zapper-worker-b" }] } as unknown as Zapper];
-    const policy = marked(100_000_000, { home: 990_000, w: 8_000 }, 1_000_000);
-    const v = (sessions: AttentionView["sessions"]) => ({ ...view(all, [{ target: captainTarget, policy }], zappers), sessions });
-    assert.notEqual(quietSource(v({ "zapper-z-2": { lastUrgentAt: iso(990_000), deviceId: "home" }, "zapper-worker-a": { lastUrgentAt: iso(8_000), deviceId: "w" } }), "zapper-worker-b", 2_000_000), null);
-    const woke = v({ "zapper-z-2": { lastUrgentAt: iso(990_000), deviceId: "home" }, "zapper-worker-b": { lastUrgentAt: iso(12_000), deviceId: "w" } });
-    assert.equal(quietSource(woke, "zapper-z-2", 2_000_000), null);
-  });
-
-  test("new choices capture host markers once and carry them unchanged through the queue", () => {
-    const sessions = {
-      a: { lastUrgentAt: iso(50_000), deviceId: "h" },
-      b: { lastUrgentAt: "1970-01-01T00:01:40.000400Z", deviceId: "h" },
-      c: { lastUrgentAt: null, deviceId: "quiet-host" },
-      d: { lastUrgentAt: iso(70_000), deviceId: "bad host!" },
-    };
-    const policy = toPolicy({ mode: "snoozed", until: iso(500_000) }, "s", sessions);
-    assert.deepEqual(policy, { mode: "snoozed", until: iso(500_000), changeId: "s", seenUrgent: { h: iso(100_000), "quiet-host": null } });
-    assert.equal("since" in policy, false, "no client-clock stamp in new choices");
-    assert.deepEqual(toPolicy({ mode: "settled" }, "t", sessions), { mode: "settled", changeId: "t" });
-    // Lost reply → resend: the identical policy (markers and deadline) goes out again.
-    const t: AttentionTarget = { kind: "thread", threadId: "t" };
-    const q = new ChangeQueue<null>();
-    const sent = q.begin(t, policy, null, [])!;
-    q.resolve("s", "lost");
-    const [again] = q.reconcile([]);
-    assert.ok(again?.kind === "resend");
-    assert.deepEqual(again.change, sent);
-    // Over the cap, unmarked hosts drop first.
-    const many = Object.fromEntries(Array.from({ length: 261 }, (_, i) => [`s${i}`, { deviceId: `h${i}`, lastUrgentAt: i > 4 ? iso(i * 1000) : null }]));
-    const capped = (toPolicy({ mode: "snoozed", until: iso(1) }, "c", many) as { seenUrgent: Record<string, string | null> }).seenUrgent;
-    assert.equal(Object.keys(capped).length, 256);
-    assert.ok(Object.values(capped).every(v => v !== null));
-  });
-
-  test("a queued snooze keeps the markers seen when chosen; Undo recaptures once and freezes them", () => {
-    // The page builds every choice with toPolicy(request, id, state.sessions) and hands it to the queue.
-    const t: AttentionTarget = { kind: "thread", threadId: "root" };
-    const stored = (policy: AttentionPolicy): AttentionEntry[] => [{ target: t, policy }];
-    const sessionsAt = (at: number) => ({ root: { lastUrgentAt: iso(at), deviceId: "dev" } });
-    const q = new ChangeQueue<null>();
-    q.begin(t, { mode: "settled", changeId: "a" }, null, []);
-    q.resolve("a", "lost");
-    // Chosen while `a` is unresolved, having seen a question at 20 s.
-    const until = iso(10_800_000);
-    const snooze = toPolicy({ mode: "snoozed", until }, "b", sessionsAt(20_000));
-    assert.deepEqual(snooze.seenUrgent, { dev: iso(20_000) });
-    assert.equal(q.begin(t, snooze, null, []), null);
-    // A newer question (30 s) arrives before it goes out; the snapshot proves `a` landed.
-    const view30 = { ...view(chats(chat("root")), q.overlay()), sessions: sessionsAt(30_000) };
-    assert.equal(quietSource(view30, "root", 0), null, "the unseen question wakes the queued snooze");
-    const [decided] = q.reconcile(stored({ mode: "settled", changeId: "a" }));
-    assert.ok(decided?.kind === "resolved" && decided.send);
-    const sent = decided.send.change;
-    assert.deepEqual(sent, { target: t, policy: snooze, expectedChangeId: "a" }, "sent exactly as chosen");
-    // Lost again; a snapshot without it re-sends the identical request.
-    q.resolve("b", "lost");
-    const [again] = q.reconcile(stored({ mode: "settled", changeId: "a" }));
-    assert.ok(again?.kind === "resend");
-    assert.deepEqual(again.change, sent);
-    q.resolve("b", "applied");
-    // Reopen lands; Undo restores the snooze (exact deadline) against the Reopen, with markers in view now.
-    const reopen: AttentionPolicy = { mode: "active", changeId: "r" };
-    const restored = toPolicy({ mode: "snoozed", until }, "u", sessionsAt(40_000));
-    const undo = q.beginUndo(t, restored, null, "r", stored(reopen));
-    assert.ok(typeof undo === "object");
-    assert.deepEqual(undo, { target: t, policy: { mode: "snoozed", until, changeId: "u", seenUrgent: { dev: iso(40_000) } }, expectedChangeId: "r" });
-    q.resolve("u", "lost");
-    const [resent] = q.reconcile(stored(reopen));
-    assert.ok(resent?.kind === "resend");
-    assert.deepEqual(resent.change, undo, "frozen through the resend");
-  });
-
-  test("an early wake stays the cutoff after the deadline; inherited policies take the latest boundary", () => {
-    const v = (until: number, urgentAt: number) => hostView(marked(until, { d: null }), { root: { lastUrgentAt: iso(urgentAt), deviceId: "d" } });
-    assert.equal(alertGate(v(200_000, 100_000), "root", 150_000).since, 100_000 - 1);
-    assert.equal(alertGate(v(200_000, 100_000), "root", 210_000).since, 100_000 - 1, "first observed after expiry");
-    assert.equal(alertGate(v(200_000, 250_000), "root", 260_000).since, 200_000, "an event after the deadline is not a wake");
-    // CodeRabbit case: wake 100, completion 150, deadline 200, first frame 210 → the completion cues.
-    const b = new NotificationBaselines();
-    const row = (indicator: Baseline["indicator"], turn: string | null, completedAt: number | null, urgentAt: number | null, updatedAt: number): Baseline =>
-      ({ indicator, lastCompletedTurn: turn, fresh: true, automatic: false, completedAt, urgentAt, updatedAt });
-    const parked = hostView(marked(200_000, { d: null }), { root: { lastUrgentAt: null, deviceId: "d" } });
-    b.observe("root", row("working", null, null, null, 50_000), alertGate(parked, "root", 50_000), 50_000);
-    assert.equal(b.observe("root", row("none", "t", 150_000, 100_000, 205_000), alertGate(v(200_000, 100_000), "root", 210_000), 210_000), "done");
-    // Inherited: the worker's own snooze woke at 100; its captain's (which had seen that question) expired at 150.
-    const all = chats(chat("zapper-z-2"), chat("zapper-worker-a"));
-    const worker: AttentionTarget = { kind: "thread", threadId: "zapper-worker-a" };
-    const inherited = (captainUntil: number): AttentionView => ({
-      ...view(all, [{ target: worker, policy: marked(200_000, { d: null }) }, { target: captainTarget, policy: marked(captainUntil, { d: 100_000 }) }]),
-      sessions: { "zapper-worker-a": { lastUrgentAt: iso(100_000), deviceId: "d" } },
-    });
-    assert.equal(alertGate(inherited(150_000), "zapper-worker-a", 300_000).since, 150_000);
-    assert.equal(alertGate(inherited(50_000), "zapper-worker-a", 300_000).since, 100_000 - 1);
-  });
 
   test("repeated urgent events under one open gate keep cueing", () => {
     const b = new NotificationBaselines();
-    const policy = marked(10_000_000, { d: 5_000 });
+    const policy = snoozedFrom(10_000);
     const see = (indicator: Baseline["indicator"], urgent: number, at: number) => {
-      const v = hostView(policy, { root: { lastUrgentAt: iso(urgent), deviceId: "d" } });
-      const r: Baseline = { indicator, lastCompletedTurn: null, fresh: true, automatic: false, completedAt: null, urgentAt: urgent, updatedAt: at };
+      const v = rootView(policy, { root: { lastUrgentAt: iso(urgent), deviceId: "d" } });
+      const r: Baseline = { host: "d", indicator, lastCompletedTurn: null, fresh: true, automatic: false, completedAt: null, urgentAt: urgent, updatedAt: at };
       return b.observe("root", r, alertGate(v, "root", at), at);
     };
-    assert.equal(see("working", 5_000, 50_000), null);
+    assert.equal(see("working", 5_000, 50_000), null, "a question before the choice stays parked");
     assert.equal(see("awaitingInput", 100_000, 101_000), "request", "the first new question wakes and cues");
     assert.equal(see("working", 100_000, 111_000), null);
-    assert.equal(see("awaitingInput", 120_000, 121_000), "request", "the second moves only the gate's wake time");
+    assert.equal(see("awaitingInput", 120_000, 121_000), "request", "the second moves only the cutoff");
     assert.equal(see("working", 120_000, 131_000), null);
     assert.equal(see("errored", 140_000, 141_000), "attention");
   });
@@ -391,4 +228,46 @@ describe("attention model (mirrors crates/protocol/src/attention.rs)", () => {
   assert.ok(compactDeadline(later, now).length < 24);
   assert.ok(!compactDeadline(later, now).includes("Snoozed"));
   assert.ok(label({ mode: "snoozed", until: later }, now)?.startsWith("Snoozed until"));
+});
+
+test("real session wake cues keep cueing new questions across a reconnect baseline", () => {
+  const all = chats(chat("root"));
+  const policy: AttentionPolicy = { mode: "snoozed", until: new Date(500_000).toISOString(), since: new Date(90_000).toISOString(), changeId: "s" };
+  const entries: AttentionEntry[] = [{ target: { kind: "thread", threadId: "root" }, policy }];
+  // Fresh rows: `now` tracks the marker so visual staleness never masks the live indicator.
+  const see = (b: NotificationBaselines, status: string, marker: number, policies = entries) => {
+    const now = marker + 1_000;
+    const session = { deviceId: "d", status, lastUrgentAt: new Date(marker).toISOString(), updatedAt: new Date(marker).toISOString() };
+    const v = { ...view(all, policies, []), sessions: { root: session } };
+    return b.observe("root", notificationState(session, now), alertGate(v, "root", now), now);
+  };
+  const b = new NotificationBaselines();
+  assert.equal(see(b, "working", 50_000), null, "a question before the choice stays parked");
+  assert.equal(see(b, "awaitingInput", 100_000), "request", "the first new question wakes and cues");
+  assert.equal(see(b, "working", 100_000), null);
+  assert.equal(see(b, "awaitingInput", 120_000), "request", "a later question cues again");
+  assert.equal(see(b, "errored", 130_000), "attention");
+  const seed = new NotificationBaselines();
+  assert.equal(see(seed, "working", 50_000), null);
+  assert.equal(see(seed, "awaitingInput", 140_000), "request", "a fresh baseline still cues a post-wake question");
+  // A replaced policy changes the generation: it reseeds, so a stale re-send is silent.
+  const replaced: AttentionEntry[] = [{ ...entries[0]!, policy: { ...policy, changeId: "replacement" } }];
+  assert.equal(see(b, "awaitingInput", 150_000, replaced), null);
+  assert.equal(see(b, "awaitingInput", 150_000, replaced), null);
+});
+
+test("real expiry keeps normal completion cutoffs", () => {
+  const policy: AttentionPolicy = { mode: "snoozed", until: new Date(100_000).toISOString(), since: new Date(10_000).toISOString(), changeId: "s" };
+  const observe = (b: NotificationBaselines, completed: number | null, now: number) => {
+    const session = { deviceId: "d", status: "idle", updatedAt: new Date(now).toISOString(), lastCompletedTurn: completed === null ? null : `turn-${completed}`, lastCompletedTurnAt: completed };
+    const v = { ...view(chats(chat("root")), [{ target: { kind: "thread" as const, threadId: "root" }, policy }], []), sessions: { root: session } };
+    return b.observe("root", notificationState(session, now), alertGate(v, "root", now), now);
+  };
+  const b = new NotificationBaselines();
+  assert.equal(observe(b, null, 50_000), null);
+  assert.equal(observe(b, 99_000, 105_000), null);
+  assert.equal(observe(b, 110_000, 111_000), "done");
+  const delayed = new NotificationBaselines();
+  observe(delayed, null, 50_000);
+  assert.equal(observe(delayed, 104_000, 105_000), "done");
 });

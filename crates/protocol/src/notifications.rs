@@ -20,6 +20,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct SessionNotificationState {
     indicator: Indicator,
+    host: Option<String>,
     last_completed_turn: Option<String>,
     fresh: bool,
     last_completed_turn_automatic: bool,
@@ -40,6 +41,7 @@ impl SessionNotificationState {
             urgent_at: session.last_urgent_at,
             updated_at: session.updated_at,
             indicator: effective_indicator(Some(session), now),
+            host: Some(session.device_id.clone()),
             last_completed_turn: session.last_completed_turn.clone(),
             fresh: now
                 .signed_duration_since(session.updated_at)
@@ -51,10 +53,16 @@ impl SessionNotificationState {
     /// Call after saving the new baseline, including when delivery is pending
     /// or outputs are disabled. Suppressed pings must never be replayed later.
     pub fn sound_since(&self, prev: &Self, send_pending: bool) -> Option<NotificationSound> {
-        if self.indicator == Indicator::Errored && prev.indicator != Indicator::Errored {
+        let urgent = self.urgent_at.is_none() || self.new_urgent_since(prev);
+        if urgent
+            && self.indicator == Indicator::Errored
+            && (prev.indicator != Indicator::Errored || self.new_urgent_since(prev))
+        {
             return Some(NotificationSound::Attention);
         }
-        if self.indicator == Indicator::AwaitingInput && prev.indicator != Indicator::AwaitingInput
+        if urgent
+            && self.indicator == Indicator::AwaitingInput
+            && (prev.indicator != Indicator::AwaitingInput || self.new_urgent_since(prev))
         {
             return Some(NotificationSound::Request);
         }
@@ -67,6 +75,14 @@ impl SessionNotificationState {
             return Some(NotificationSound::Done);
         }
         None
+    }
+
+    fn new_urgent_since(&self, prev: &Self) -> bool {
+        self.host == prev.host
+            && self.urgent_at.is_some_and(|at| {
+                prev.urgent_at
+                    .is_none_or(|old| at.timestamp_millis() > old.timestamp_millis())
+            })
     }
 
     /// Whether the event behind `sound` provably happened before `barrier`:
@@ -98,10 +114,10 @@ pub struct AlertGate {
     pub generation: u64,
     /// Policy identities and membership only (no clock).
     pub policies: u64,
-    /// When the consulted snoozes stopped silencing the chat (each one's
-    /// earlier of wake and passed deadline; the latest across them). Used as
-    /// a boundary only for a pure expiry or wake (see
-    /// [`NotificationBaselines`]); not part of [`Self::same_inputs`].
+    /// Viewer-clock cutoff at which the conversation last stopped being quiet
+    /// (a snooze expiring or an urgent event waking it). Seeds the baseline so
+    /// nothing quiet replays, while the waking event can still cue. Not part
+    /// of same_inputs.
     pub since: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -135,12 +151,11 @@ impl AlertGate {
 /// happened while quiet replays when attention returns. A change observed
 /// after that seed is new and cues normally.
 ///
-/// Each seed also sets the conversation's barrier to the observation time.
-/// Frames can arrive late (a completion that happened while quiet, delivered
-/// after the Reopen or expiry frame), so a later change still cues only if
-/// its event happened after the barrier. Clients and hosts on different
-/// machines compare across clocks; skew only matters within that margin of
-/// a barrier.
+/// When a conversation reopens (same policies, gate flips from quiet to
+/// allowed), the baseline seeds at the gate's viewer-clock cutoff
+/// ([`AlertGate::since`]) so the waking event itself still cues while anything
+/// that completed while quiet does not. Clock skew between the viewer and a
+/// session host can shift events near that cutoff.
 #[derive(Debug, Clone, Default)]
 pub struct NotificationBaselines {
     entries: std::collections::HashMap<String, Baseline>,
@@ -169,36 +184,32 @@ impl NotificationBaselines {
             barrier: barrier_floor.map_or(now, |floor| now.max(floor)),
         };
         let prev = self.entries.insert(chat_id.to_owned(), seeded)?;
-        if !gate.allowed {
+        if !gate.allowed || next.host != prev.state.host {
             return None;
         }
-        let barrier = match gate.since {
-            _ if prev.gate.same_inputs(&gate) => prev.barrier,
-            // A pure expiry nobody observed at the moment: the same policies
-            // were quiet at the last observation, so the deadline that passed
-            // since then is exactly when this became audible, and only what
-            // happened after it counts. Any policy, membership or mode change
-            // instead reseeds silently; the cutoff never moves backwards.
-            Some(since)
-                if !prev.gate.allowed
-                    && prev.gate.policies == gate.policies
-                    && since >= prev.barrier
-                    && since <= now =>
-            {
-                since
-            }
-            _ => {
-                if let Some(entry) = self.entries.get_mut(chat_id) {
-                    entry.barrier = now.max(prev.barrier);
-                }
-                return None;
-            }
+        let same = prev.gate.same_inputs(&gate);
+        let unchanged = prev.gate.policies == gate.policies;
+        // When a conversation just stopped being quiet (same policies, gate
+        // reopened), seed the baseline at the moment it reopened so nothing
+        // that completed while quiet replays; the waking event is after the
+        // cutoff and still cues. Any other gate change seeds silently at `now`.
+        let barrier = if same {
+            Some(prev.barrier)
+        } else if !prev.gate.allowed && unchanged {
+            gate.since
+                .filter(|since| *since >= prev.barrier && *since <= now)
+        } else {
+            None
         };
-        if let Some(entry) = self.entries.get_mut(chat_id) {
+        if let Some(entry) = self.entries.get_mut(chat_id)
+            && let Some(barrier) = barrier
+        {
             entry.barrier = barrier;
         }
         let sound = next.sound_since(&prev.state, send_pending)?;
-        (!next.happened_before(sound, barrier)).then_some(sound)
+        barrier
+            .filter(|barrier| !next.happened_before(sound, *barrier))
+            .map(|_| sound)
     }
 
     /// Forget conversations that no longer have a session row.
@@ -218,6 +229,7 @@ mod tests {
     fn baseline(indicator: Indicator, turn: Option<&str>) -> SessionNotificationState {
         SessionNotificationState {
             indicator,
+            host: None,
             last_completed_turn: turn.map(str::to_owned),
             fresh: true,
             last_completed_turn_automatic: false,

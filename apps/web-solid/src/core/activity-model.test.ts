@@ -142,3 +142,18 @@ test("batch keeps unseen tab errors local", () => {
   const seen = activitySignals({ ...chats, tab: { ...chats.tab, lastSeenAt: new Date(now).toISOString() } }, sessions, now);
   assert.equal(seen.get("root")?.urgent, false, "child failures do not become own-tab urgency");
 });
+
+ test("an unknown catalog preserves the original grace deadline and return rank; known empty forgets", () => {
+  const tracker = new ActivityTracker();
+  const signals = new Map([["a", RUN]]);
+  tracker.observeAll(["a"], signals, 10);
+  tracker.observeAll(["a"], new Map(), 20);
+  assert.equal(tracker.nextWake(20), 20 + EXIT_GRACE_MS);
+  assert.equal(tracker.observeAll(null, new Map(), 30).size, 0);
+  assert.equal(tracker.nextWake(30), 20 + EXIT_GRACE_MS);
+  assert.deepEqual(tracker.observeAll(["a"], new Map(), 20 + EXIT_GRACE_MS).get("a"), { working: false, returnedAt: 20 + EXIT_GRACE_MS });
+  tracker.observeAll(null, new Map(), 5000);
+  assert.equal(tracker.observeAll(["a"], new Map(), 6000).get("a")!.returnedAt, 20 + EXIT_GRACE_MS);
+  tracker.observeAll([], new Map(), 7000);
+  assert.deepEqual(tracker.observeAll(["a"], new Map(), 8000).get("a"), { working: false, returnedAt: null });
+});

@@ -6374,6 +6374,7 @@ mod tests {
         .unwrap();
         for writer in ["touch", "subagents", "notice", "background"] {
             let chat = format!("stale-publication-{writer}");
+            let mut watched = core.workspace.watch_session_rows();
             core.workspace
                 .create_chat(&chat, None, Some(&core.device_id), None, None)
                 .unwrap();
@@ -6440,13 +6441,45 @@ mod tests {
                 Some(zuse_protocol::AwaitingInputKind::Question),
                 "{writer}"
             );
-            let watched = core.workspace.watch_session_rows();
-            let watched = watched.borrow();
-            let watched = watched.iter().find(|s| s.chat_id == chat).unwrap();
-            assert_eq!(watched.status, row.status, "registry watch: {writer}");
+            // Registry mutation wakes an asynchronous publisher. Its watch
+            // may still contain an absent or intermediate row after both
+            // writers have joined; consume frames until this exact question.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let published = {
+                        let snapshot = watched.borrow_and_update();
+                        snapshot
+                            .iter()
+                            .find(|s| s.chat_id == chat)
+                            .is_some_and(|s| {
+                                s.status == row.status
+                                    && s.awaiting_input == row.awaiting_input
+                                    && s.last_urgent_at == row.last_urgent_at
+                            })
+                    };
+                    if published {
+                        break;
+                    }
+                    watched
+                        .changed()
+                        .await
+                        .expect("registry session watch closed before the expected question");
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("registry watch did not publish the latest question: {writer}")
+            });
+            let final_row = core
+                .workspace
+                .read_sessions()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.chat_id == chat)
+                .unwrap();
             assert_eq!(
-                watched.last_urgent_at, row.last_urgent_at,
-                "registry watch: {writer}"
+                final_row, row,
+                "durable row changed while awaiting registry watch: {writer}"
             );
             let millis = |at: Option<chrono::DateTime<Utc>>| at.map(|at| at.timestamp_millis());
             assert!(local.last_urgent_at.is_some(), "{writer}");

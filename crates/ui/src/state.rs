@@ -1073,13 +1073,10 @@ pub struct AppState {
     /// Synced user/org sidebar pin state. Local workspaces deliberately ignore
     /// this and continue reading their device-local settings entry.
     pub sidebar_preferences: SidebarPreferencesState,
-    /// Attention changes not yet decided by the engine (sent, waiting on an
-    /// unknown outcome, or queued behind one), overlaid on
-    /// [`Self::sidebar_preferences`] until a reply or snapshot decides them.
-    attention_changes: zuse_protocol::attention::changes::ChangeQueue<AttentionChangeMeta>,
-    /// Decisions snapshots made on their own, for the shell to act on
-    /// (confirmations, rollbacks, queued choices to send).
-    attention_decisions: Vec<zuse_protocol::attention::changes::Next<AttentionChangeMeta>>,
+    /// Optimistic attention writes awaiting engine confirmation, keyed by
+    /// target. Each is shown at once, overlaid on [`Self::sidebar_preferences`],
+    /// and cleared when the engine confirms it, rejects it, or its base moves.
+    attention_overlay: std::collections::HashMap<zuse_protocol::AttentionTarget, PendingAttention>,
     /// Watch entries with the overlay applied: what every attention query reads.
     attention_entries: Vec<zuse_protocol::AttentionEntry>,
     /// The engine delivered attention state for this scope at least once.
@@ -1339,8 +1336,7 @@ impl AppState {
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
-            attention_changes: Default::default(),
-            attention_decisions: Vec::new(),
+            attention_overlay: std::collections::HashMap::new(),
             attention_entries: Vec::new(),
             attention_ready: false,
             session_presentation: None,
@@ -1687,14 +1683,11 @@ impl AppState {
         if value.revision < self.sidebar_preferences.revision {
             return false;
         }
-        // Every authoritative snapshot can decide pending changes, even one
-        // equal to what is shown (the first frame after a reconnect).
-        let decided = self.attention_changes.reconcile(&value.attention);
-        let changed = !decided.is_empty() || value != self.sidebar_preferences || first;
-        self.attention_decisions.extend(decided);
+        let changed = value != self.sidebar_preferences || first;
         self.sidebar_preferences = value;
+        let reconciled = self.reconcile_attention_overlay();
         self.refresh_attention_entries();
-        changed
+        changed || reconciled
     }
 
     // ---- attention (Snooze/Settle) ----
@@ -1704,86 +1697,92 @@ impl AppState {
     /// until the new scope's state arrives.
     fn clear_sidebar_preferences(&mut self) {
         self.sidebar_preferences = SidebarPreferencesState::default();
-        self.attention_changes.reset();
-        self.attention_decisions.clear();
+        self.attention_overlay.clear();
         self.attention_entries.clear();
         self.attention_ready = false;
     }
 
     fn refresh_attention_entries(&mut self) {
         let mut entries = self.sidebar_preferences.attention.clone();
-        for pending in self.attention_changes.overlay() {
-            match entries.iter_mut().find(|e| e.target == pending.target) {
+        for (target, pending) in &self.attention_overlay {
+            match entries.iter_mut().find(|e| &e.target == target) {
                 Some(entry) => entry.policy = pending.policy.clone(),
-                None => entries.push(pending.clone()),
+                None => entries.push(zuse_protocol::AttentionEntry {
+                    target: target.clone(),
+                    policy: pending.policy.clone(),
+                }),
             }
         }
         self.attention_entries = entries;
     }
 
-    /// Show a new choice at once. Returns the change to send now, or `None`
-    /// when it waits behind an unresolved change for the same target.
+    /// Drop optimistic writes the engine has settled: an entry survives only
+    /// while the stored policy still matches the base it was written against
+    /// (so a confirmed write, a rejection learned from a snapshot, or a change
+    /// from another device all clear it). Returns whether anything changed.
+    fn reconcile_attention_overlay(&mut self) -> bool {
+        let stored = &self.sidebar_preferences.attention;
+        let before = self.attention_overlay.len();
+        self.attention_overlay.retain(|target, pending| {
+            zuse_protocol::attention::policy_for(stored, target)
+                .map(|p| p.change_id().to_owned())
+                == pending.expected
+        });
+        self.attention_overlay.len() != before
+    }
+
+    /// Show a new choice at once and return the conditional change to send.
+    /// It is written against the engine's stored base, so a reply or a later
+    /// snapshot can always settle it.
     pub(crate) fn begin_attention_change(
         &mut self,
         target: &zuse_protocol::AttentionTarget,
         policy: zuse_protocol::AttentionPolicy,
-        meta: AttentionChangeMeta,
-    ) -> Option<zuse_protocol::AttentionChange> {
-        let send =
-            self.attention_changes
-                .begin(target, policy, meta, &self.sidebar_preferences.attention);
-        self.refresh_attention_entries();
-        send
-    }
-
-    /// Undo of the version `written`, checked against what is stored.
-    pub(crate) fn begin_attention_undo(
-        &mut self,
-        target: &zuse_protocol::AttentionTarget,
-        policy: zuse_protocol::AttentionPolicy,
-        written: &str,
-    ) -> Result<zuse_protocol::AttentionChange, zuse_protocol::attention::changes::UndoRefused>
-    {
-        let change = self.attention_changes.begin_undo(
-            target,
-            policy,
-            AttentionChangeMeta {
-                previous: zuse_protocol::AttentionRequest::Active,
-                undo: true,
-            },
-            written,
+    ) -> zuse_protocol::AttentionChange {
+        let expected = zuse_protocol::attention::policy_for(
             &self.sidebar_preferences.attention,
-        )?;
+            target,
+        )
+        .map(|p| p.change_id().to_owned());
+        self.attention_overlay.insert(
+            target.clone(),
+            PendingAttention {
+                change_id: policy.change_id().to_owned(),
+                expected: expected.clone(),
+                policy: policy.clone(),
+            },
+        );
         self.refresh_attention_entries();
-        Ok(change)
+        zuse_protocol::AttentionChange {
+            target: target.clone(),
+            policy,
+            expected_change_id: expected,
+        }
     }
 
-    /// Record the engine's answer to a change. A confirmed reply's snapshot
-    /// is applied after the change is resolved, so the decision is reported
-    /// here rather than by reconciliation.
+    /// Record the engine's answer to an optimistic change. `keep` holds the
+    /// overlay (an unknown outcome that may still land); otherwise it clears,
+    /// reverting to whatever the engine shows. A confirmed reply's snapshot is
+    /// applied here.
     pub(crate) fn resolve_attention_change(
         &mut self,
         change_id: &str,
-        outcome: zuse_protocol::attention::changes::Outcome,
+        keep: bool,
         reply: Option<SidebarPreferencesState>,
-    ) -> zuse_protocol::attention::changes::Next<AttentionChangeMeta> {
-        let next = self.attention_changes.resolve(change_id, outcome);
+    ) {
         if let Some(value) = reply {
             self.apply_sidebar_preferences(value);
         }
+        if !keep {
+            self.attention_overlay
+                .retain(|_, pending| pending.change_id != change_id);
+        }
         self.refresh_attention_entries();
-        next
     }
 
-    /// Whether a change is still undecided (sent or queued).
+    /// Whether an optimistic change for this target is still in flight.
     pub(crate) fn attention_change_pending(&self, target: &zuse_protocol::AttentionTarget) -> bool {
-        self.attention_changes.pending(target)
-    }
-
-    pub(crate) fn take_attention_decisions(
-        &mut self,
-    ) -> Vec<zuse_protocol::attention::changes::Next<AttentionChangeMeta>> {
-        std::mem::take(&mut self.attention_decisions)
+        self.attention_overlay.contains_key(target)
     }
 
     /// This scope's attention state arrived; writes are based on it.
@@ -1802,24 +1801,6 @@ impl AppState {
         target: &zuse_protocol::AttentionTarget,
     ) -> Option<&zuse_protocol::AttentionPolicy> {
         zuse_protocol::attention::policy_for(&self.attention_entries, target)
-    }
-
-    /// What Undo of a new choice for `target` restores: the state shown now,
-    /// so an expired snooze, or one an unseen urgent event already woke, is
-    /// Active.
-    pub fn attention_undo_request(
-        &self,
-        target: &zuse_protocol::AttentionTarget,
-        now: DateTime<Utc>,
-    ) -> zuse_protocol::attention::AttentionRequest {
-        use zuse_protocol::attention::AttentionRequest;
-        match self.attention_policy(target) {
-            Some(policy) => match self.attention_view().policy_state(target, policy, now) {
-                zuse_protocol::AttentionState::Active => AttentionRequest::Active,
-                _ => policy.request(),
-            },
-            None => AttentionRequest::Active,
-        }
     }
 
     pub fn attention_entries(&self) -> &[zuse_protocol::AttentionEntry] {
@@ -5703,13 +5684,16 @@ fn spawn_subagent_watch(
     })
 }
 
-/// What a client attaches to an attention change it sends.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AttentionChangeMeta {
-    /// What was shown before the change, for Undo.
-    pub previous: zuse_protocol::AttentionRequest,
-    /// This change is itself an Undo (no further Undo offered).
-    pub undo: bool,
+/// An optimistic attention write awaiting the engine's confirmation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingAttention {
+    /// The change id this write carries.
+    pub change_id: String,
+    /// The stored change id it was written against (`None` for a first write),
+    /// used to tell a still-pending write from one the engine has settled.
+    pub expected: Option<String>,
+    /// The policy shown while the write is in flight.
+    pub policy: zuse_protocol::AttentionPolicy,
 }
 
 /// "Settled", or "Snoozed until …" in the user's local time.

@@ -3594,7 +3594,6 @@ impl Shell {
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
         self.schedule_attention_wake(cx);
-        self.drain_attention_decisions(cx);
         self.close_stale_snooze_dialog(cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
@@ -13356,6 +13355,10 @@ impl Shell {
         }
         if self.rename_space_dialog.is_some() {
             self.rename_space_dialog = None;
+            cx.notify();
+            return true;
+        }
+        if self.snooze_dialog.take().is_some() {
             cx.notify();
             return true;
         }
@@ -23814,6 +23817,76 @@ mod settings_modal_regressions {
             // The settings sidebar stays usable beside the stage.
             assert_eq!(f32::from(stage.origin.x), shell.settings.sidebar_width);
         });
+    }
+
+    #[gpui::test]
+    fn escape_in_snooze_input_closes_dialog_without_interrupting_selected_run(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let (out, mut server_in) = tokio::sync::mpsc::channel::<String>(64);
+        let (_server_out, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let dir = tempfile::tempdir().unwrap();
+        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
+        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
+        let input_focus = cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.splash = SplashPhase::Gone;
+                shell.settings.escape_stops_active_agent = true;
+                shell.state.update(cx, |state, _| {
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::RpcClient::new(out, inbound),
+                    ));
+                    state.apply_chats(
+                        ["a", "b"]
+                            .map(|id| {
+                                serde_json::from_value(serde_json::json!({
+                    "id":id,"deviceId":"local","createdAt":Utc::now(),"archived":false
+                })).unwrap()
+                            })
+                            .to_vec(),
+                    );
+                    state.selected_chat = Some("a".into());
+                    state.apply_sessions(vec![serde_json::from_value(serde_json::json!({
+                    "chatId":"a","deviceId":"local","status":"working","updatedAt":Utc::now()
+                })).unwrap()]);
+                });
+                shell.open_snooze_dialog(zuse_protocol::AttentionTarget::thread("b"), window, cx);
+                window.focused(cx).expect("Snooze input must receive focus")
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            shell.read_with(cx, |shell, cx| {
+                assert!(shell.snooze_dialog.is_some());
+                assert!(input_focus.is_focused(window));
+                assert_eq!(
+                    shell.state.read(cx).indicator_for("a", Utc::now()),
+                    Indicator::Working
+                );
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            assert!(
+                shell.snooze_dialog.is_none(),
+                "capture must close the dialog before the input bubbles Escape"
+            );
+            assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
+            assert!(!shell.composer.read(cx).is_interrupting("a"));
+        });
+        while let Ok(frame) = server_in.try_recv() {
+            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_ne!(
+                frame["method"],
+                zuse_rpc::methods::QUEUE_COMMAND,
+                "Escape must not queue an interrupt: {frame}"
+            );
+        }
     }
 
     #[gpui::test]

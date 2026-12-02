@@ -1159,7 +1159,8 @@ impl Shell {
                         .unwrap_or("No project")
                 );
                 // Quiet threads say so, from the owning computer's state.
-                if let Some(label) = state.attention_label(&chat.id, Utc::now()) {
+                let attention_label = state.attention_label(&chat.id, Utc::now());
+                if let Some(label) = &attention_label {
                     detail = format!("{detail} · {label}");
                 }
                 let row = row.clone();
@@ -1167,6 +1168,7 @@ impl Shell {
                     .id(("computer-palette-chat", ix))
                     .role(gpui::Role::Button)
                     .aria_label(title.clone())
+                    .when_some(attention_label, |row, label| row.aria_description(label))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_palette_row(row.clone(), window, cx)
                     }))

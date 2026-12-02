@@ -41,6 +41,12 @@ fn entry(target: AttentionTarget, policy: AttentionPolicy) -> AttentionEntry {
     AttentionEntry { target, policy }
 }
 
+fn settled(id: &str) -> AttentionPolicy {
+    AttentionPolicy::Settled {
+        change_id: id.into(),
+    }
+}
+
 fn rows(state: &AppState, now: DateTime<Utc>) -> Vec<String> {
     let mut ids: Vec<_> = state
         .sidebar_chats(now, None)
@@ -64,7 +70,6 @@ fn quiet_threads_leave_the_sidebar_until_their_deadline_and_keep_pins() {
         change_id: "s".into(),
         until: now + TimeDelta::hours(1),
         since: None,
-        seen_urgent: None,
     };
     state.apply_sidebar_preferences(prefs(
         1,
@@ -90,107 +95,61 @@ fn quiet_threads_leave_the_sidebar_until_their_deadline_and_keep_pins() {
     assert_eq!(state.attention_label("root", later), None);
 }
 
-fn meta() -> AttentionChangeMeta {
-    AttentionChangeMeta {
-        previous: zuse_protocol::AttentionRequest::Active,
-        undo: false,
-    }
-}
-
-fn settled(id: &str) -> AttentionPolicy {
-    AttentionPolicy::Settled {
-        change_id: id.into(),
-    }
-}
-
 #[test]
-fn optimistic_changes_show_at_once_and_stale_replies_never_undo_newer_intent() {
-    use zuse_protocol::attention::changes::{Next, Outcome};
+fn optimistic_changes_show_at_once_and_replies_settle_them() {
     let now = Utc::now();
     let mut state = AppState::new();
     state.apply_chats(vec![chat("root", None, None), chat("other", None, None)]);
     state.apply_sidebar_preferences(prefs(1, vec![]));
     let target = AttentionTarget::thread("root");
-    let sent = state
-        .begin_attention_change(&target, settled("first"), meta())
-        .expect("sent at once");
-    assert_eq!(sent.expected_change_id, None);
+    // A choice shows at once and is sent against the stored (absent) base.
+    let change = state.begin_attention_change(&target, settled("first"));
+    assert_eq!(change.expected_change_id, None);
     assert_eq!(rows(&state, now), ["other"]);
-    // A newer choice waits behind the unresolved one and is what shows.
-    let snooze = AttentionPolicy::Snoozed {
-        change_id: "second".into(),
-        until: now + TimeDelta::hours(2),
-        since: None,
-        seen_urgent: None,
+    assert!(state.attention_change_pending(&target));
+    // The confirming snapshot clears the overlay; the stored policy shows.
+    state.resolve_attention_change(
+        "first",
+        false,
+        Some(prefs(2, vec![entry(target.clone(), settled("first"))])),
+    );
+    assert!(!state.attention_change_pending(&target));
+    assert_eq!(rows(&state, now), ["other"]);
+    // A rejected choice reverts to whatever the engine stored.
+    let reopen = AttentionPolicy::Active {
+        change_id: "x".into(),
     };
-    assert_eq!(
-        state.begin_attention_change(&target, snooze.clone(), meta()),
-        None
-    );
-    assert_eq!(state.attention_policy(&target), Some(&snooze));
-    // The first reply confirms; the queued choice goes out against it.
-    let reply = prefs(2, vec![entry(target.clone(), settled("first"))]);
-    let Next::Resolved { send, .. } =
-        state.resolve_attention_change("first", Outcome::Applied, Some(reply))
-    else {
-        panic!("decided")
-    };
-    let (next, _) = send.expect("queued choice sent");
-    assert_eq!(next.expected_change_id.as_deref(), Some("first"));
-    assert_eq!(
-        state.attention_policy(&target),
-        Some(&snooze),
-        "still shown"
-    );
-    // A duplicate/stale reply for `first` changes nothing.
-    assert_eq!(
-        state.resolve_attention_change("first", Outcome::Rejected, None),
-        Next::Idle
-    );
-    assert_eq!(state.attention_policy(&target), Some(&snooze));
-    // A definitive failure rolls back to what the engine stored.
-    state.resolve_attention_change("second", Outcome::Rejected, None);
-    assert_eq!(state.attention_policy(&target), Some(&settled("first")));
+    let change = state.begin_attention_change(&target, reopen);
+    assert_eq!(change.expected_change_id.as_deref(), Some("first"));
+    assert_eq!(rows(&state, now), ["other", "root"], "optimistic reopen");
+    state.resolve_attention_change("x", false, None);
+    assert_eq!(rows(&state, now), ["other"], "reverted to stored settle");
 }
 
 #[test]
-fn accepted_but_unacknowledged_change_then_newer_choice_reconciles_from_the_watch() {
-    use zuse_protocol::attention::changes::{Next, Outcome};
+fn a_lost_change_stays_shown_until_a_snapshot_settles_it() {
     let now = Utc::now();
     let mut state = AppState::new();
     state.apply_chats(vec![chat("root", None, None)]);
     state.apply_sidebar_preferences(prefs(1, vec![]));
     let target = AttentionTarget::thread("root");
-    state.begin_attention_change(&target, settled("a"), meta());
-    // The connection dropped after sending: unknown, still shown, not retried.
-    assert_eq!(
-        state.resolve_attention_change("a", Outcome::Lost, None),
-        Next::Idle
-    );
+    state.begin_attention_change(&target, settled("a"));
+    // The connection dropped: the outcome is unknown, so it keeps showing.
+    state.resolve_attention_change("a", true, None);
     assert!(state.attention_quiet("root", now));
-    let reopen = AttentionPolicy::Active {
-        change_id: "b".into(),
-    };
-    assert_eq!(
-        state.begin_attention_change(&target, reopen.clone(), meta()),
-        None
-    );
-    assert!(!state.attention_quiet("root", now), "latest intent shows");
-    // The reconnect snapshot proves `a` landed; `b` is handed to the shell
-    // to send against it.
+    assert!(state.attention_change_pending(&target));
+    // A snapshot that proves it landed clears the overlay.
     state.apply_sidebar_preferences(prefs(2, vec![entry(target.clone(), settled("a"))]));
-    let decided = state.take_attention_decisions();
-    let [Next::Resolved { outcome, send, .. }] = decided.as_slice() else {
-        panic!("{decided:?}")
-    };
-    assert_eq!(*outcome, Outcome::Applied);
-    assert_eq!(
-        send.as_ref().unwrap().0.expected_change_id.as_deref(),
-        Some("a")
-    );
-    assert!(!state.attention_quiet("root", now));
-    // Undo of `a` is refused while `b` is unresolved.
-    assert!(state.begin_attention_undo(&target, reopen, "a").is_err());
+    assert!(!state.attention_change_pending(&target));
+    assert!(state.attention_quiet("root", now));
+    // A different change from another device clears a still-pending overlay.
+    let target2 = AttentionTarget::thread("other");
+    state.apply_chats(vec![chat("root", None, None), chat("other", None, None)]);
+    state.begin_attention_change(&target2, settled("b"));
+    state.resolve_attention_change("b", true, None);
+    assert!(state.attention_change_pending(&target2));
+    state.apply_sidebar_preferences(prefs(3, vec![entry(target2.clone(), settled("elsewhere"))]));
+    assert!(!state.attention_change_pending(&target2), "base diverged");
 }
 
 #[test]
@@ -252,20 +211,15 @@ fn scope_switch_clears_attention() {
             },
         )],
     ));
-    state.begin_attention_change(&AttentionTarget::thread("x"), settled("p"), meta());
+    state.begin_attention_change(&AttentionTarget::thread("x"), settled("p"));
     assert!(state.attention_ready);
     state.clear_sidebar_preferences();
     assert!(!state.attention_ready);
     assert!(state.attention_entries().is_empty());
+    assert!(!state.attention_change_pending(&AttentionTarget::thread("x")));
     // A reply from the old scope finds nothing to resolve.
-    assert_eq!(
-        state.resolve_attention_change(
-            "p",
-            zuse_protocol::attention::changes::Outcome::Applied,
-            None
-        ),
-        zuse_protocol::attention::changes::Next::Idle
-    );
+    state.resolve_attention_change("p", false, None);
+    assert!(state.attention_entries().is_empty());
 }
 
 #[test]
@@ -309,7 +263,6 @@ fn reopen_and_expiry_reseed_native_baselines_without_replaying_late_frames() {
                 change_id: "s".into(),
                 until: snooze_until,
                 since: None,
-                seen_urgent: None,
             },
         )],
     ));
@@ -405,7 +358,6 @@ fn activity_entries_list_regular_roots_including_quiet_threads() {
         change_id: "s".into(),
         until: now + TimeDelta::hours(1),
         since: Some(now - TimeDelta::minutes(5)),
-        seen_urgent: None,
     };
     state.apply_sidebar_preferences(prefs(
         1,
@@ -460,50 +412,6 @@ fn activity_entries_list_regular_roots_including_quiet_threads() {
     assert!(state.attention_alerts("other", now));
 }
 
-/// Undo of a new choice restores what was shown: a snooze an unseen urgent
-/// event already woke is Active (restoring it would hide the thread again),
-/// while a snooze still in effect restores with its exact deadline.
-#[test]
-fn undo_captures_the_effective_state_of_a_woken_snooze() {
-    let now = Utc::now();
-    let urgent = |at: DateTime<Utc>| -> Session {
-        serde_json::from_value(serde_json::json!({
-            "chatId": "root", "deviceId": "dev", "status": "awaitingInput",
-            "updatedAt": at, "lastUrgentAt": at,
-        }))
-        .unwrap()
-    };
-    let seen = now - TimeDelta::minutes(10);
-    let until = now + TimeDelta::hours(2);
-    let snoozed = AttentionPolicy::Snoozed {
-        change_id: "s".into(),
-        until,
-        since: None,
-        seen_urgent: Some([("dev".to_owned(), Some(seen))].into()),
-    };
-    let target = AttentionTarget::thread("root");
-    let mut state = AppState::new();
-    state.apply_chats(vec![chat("root", None, None)]);
-    state.apply_sidebar_preferences(prefs(1, vec![entry(target.clone(), snoozed)]));
-    state.apply_sessions(vec![urgent(seen)]);
-    assert_eq!(
-        state.attention_undo_request(&target, now),
-        zuse_protocol::AttentionRequest::Snoozed(until),
-        "still in effect"
-    );
-    state.apply_sessions(vec![urgent(now - TimeDelta::minutes(1))]);
-    assert_eq!(
-        state.attention_undo_request(&target, now),
-        zuse_protocol::AttentionRequest::Active,
-        "woken by an unseen question"
-    );
-    assert_eq!(
-        state.attention_undo_request(&target, until + TimeDelta::seconds(1)),
-        zuse_protocol::AttentionRequest::Active,
-        "expired"
-    );
-}
-
 /// Activity matches Standard for coordinators: one whose Zapper is gone
 /// (no binding, lists loaded, past the creation grace) is a regular root in
 /// both, while a live captain and a just-created coordinator stay out of both.
@@ -539,138 +447,4 @@ fn activity_lists_orphaned_coordinators_once_standard_releases_them() {
     state.apply_zappers(vec![owner]);
     assert_eq!(activity(&state), ["root"]);
     assert_eq!(rows(&state, now), ["root"]);
-}
-
-/// Each choice records the urgent markers in view when it is made (the
-/// shell builds it with `into_policy(id, &state.sessions)`), and the queue
-/// then carries it unchanged: a queued snooze sent after an earlier change
-/// resolves, a lost one re-sent, and an Undo that restores a snooze (with
-/// its exact deadline) records the markers in view at Undo time, once.
-#[test]
-fn marked_snoozes_freeze_their_markers_through_the_queue_and_undo_recaptures_once() {
-    use zuse_protocol::attention::changes::{Next, Outcome};
-    let now = Utc::now();
-    let urgent_session = |at: DateTime<Utc>| Session {
-        last_completed_turn_automatic: false,
-        last_completed_turn_at: None,
-        last_urgent_at: Some(at),
-        last_completed_turn: None,
-        running_subagents: 0,
-        awaiting_input: None,
-        background_tasks: Vec::new(),
-        notice: None,
-        chat_id: "root".into(),
-        device_id: "dev".into(),
-        status: SessionStatus::AwaitingInput,
-        started_at: None,
-        updated_at: at,
-    };
-    let marker = |policy: &AttentionPolicy| match policy {
-        AttentionPolicy::Snoozed { seen_urgent, .. } => seen_urgent.clone(),
-        _ => None,
-    };
-    let t = |minutes: i64| {
-        DateTime::from_timestamp_millis((now - TimeDelta::minutes(minutes)).timestamp_millis())
-            .unwrap()
-    };
-    let mut state = AppState::new();
-    state.apply_chats(vec![chat("root", None, None)]);
-    state.apply_sidebar_preferences(prefs(1, vec![]));
-    let target = AttentionTarget::thread("root");
-    state.apply_sessions(vec![urgent_session(t(30))]);
-    state.begin_attention_change(&target, settled("a"), meta());
-    assert_eq!(
-        state.resolve_attention_change("a", Outcome::Lost, None),
-        Next::Idle
-    );
-    // Chosen while `a` is unresolved, after a question at t(20) was seen.
-    state.apply_sessions(vec![urgent_session(t(20))]);
-    let until = now + TimeDelta::hours(3);
-    let snooze =
-        zuse_protocol::AttentionRequest::Snoozed(until).into_policy("b".into(), &state.sessions);
-    assert_eq!(
-        marker(&snooze),
-        Some([("dev".to_owned(), Some(t(20)))].into())
-    );
-    assert_eq!(
-        state.begin_attention_change(&target, snooze.clone(), meta()),
-        None
-    );
-    // A newer question arrives before the queued choice goes out: it is not
-    // folded into the choice (and it wakes the snooze once shown).
-    state.apply_sessions(vec![urgent_session(t(10))]);
-    state.apply_sidebar_preferences(prefs(2, vec![entry(target.clone(), settled("a"))]));
-    let decided = state.take_attention_decisions();
-    let [
-        Next::Resolved {
-            send: Some((sent, _)),
-            ..
-        },
-    ] = decided.as_slice()
-    else {
-        panic!("{decided:?}")
-    };
-    assert_eq!(sent.policy, snooze, "sent exactly as chosen");
-    assert_eq!(sent.expected_change_id.as_deref(), Some("a"));
-    assert!(
-        !state.attention_quiet("root", now),
-        "the unseen question wakes it"
-    );
-    // Its reply is lost; a snapshot that lacks it re-sends it unchanged.
-    state.resolve_attention_change("b", Outcome::Lost, None);
-    state.apply_sidebar_preferences(prefs(3, vec![entry(target.clone(), settled("a"))]));
-    let decided = state.take_attention_decisions();
-    let [Next::Resend(again)] = decided.as_slice() else {
-        panic!("{decided:?}")
-    };
-    assert_eq!(again, sent);
-    state.resolve_attention_change(
-        "b",
-        Outcome::Applied,
-        Some(prefs(4, vec![entry(target.clone(), snooze.clone())])),
-    );
-    // Reopen lands; Undo restores the snooze shown before it: the exact
-    // deadline, conditional on the Reopen it replaces, with the markers in
-    // view now (t(5)), not those the replaced snooze had seen.
-    let reopen = AttentionPolicy::Active {
-        change_id: "r".into(),
-    };
-    state.apply_sidebar_preferences(prefs(5, vec![entry(target.clone(), reopen)]));
-    state.apply_sessions(vec![urgent_session(t(5))]);
-    let previous = snooze.request();
-    let restored = previous.into_policy("u".into(), &state.sessions);
-    let undo = state
-        .begin_attention_undo(&target, restored.clone(), "r")
-        .unwrap();
-    assert_eq!(undo.expected_change_id.as_deref(), Some("r"));
-    let AttentionPolicy::Snoozed {
-        until: restored_until,
-        since,
-        ..
-    } = &undo.policy
-    else {
-        panic!("{undo:?}")
-    };
-    assert_eq!((*restored_until, *since), (until, None));
-    assert_eq!(
-        marker(&undo.policy),
-        Some([("dev".to_owned(), Some(t(5)))].into())
-    );
-    // Frozen from here on: later markers never change the resend.
-    state.apply_sessions(vec![urgent_session(t(1))]);
-    state.resolve_attention_change("u", Outcome::Lost, None);
-    state.apply_sidebar_preferences(prefs(
-        6,
-        vec![entry(
-            target.clone(),
-            AttentionPolicy::Active {
-                change_id: "r".into(),
-            },
-        )],
-    ));
-    let decided = state.take_attention_decisions();
-    let [Next::Resend(again)] = decided.as_slice() else {
-        panic!("{decided:?}")
-    };
-    assert_eq!(again, &undo);
 }

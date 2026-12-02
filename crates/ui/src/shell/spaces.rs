@@ -1037,7 +1037,7 @@ mod pinned_session_tests {
                 state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
                     initialized: true,
                     attention: vec![
-                        AttentionEntry { target: AttentionTarget::thread("later"), policy: AttentionPolicy::Snoozed { change_id: "s".into(), until: now + chrono::Duration::hours(1), since: Some(now), seen_urgent: None } },
+                        AttentionEntry { target: AttentionTarget::thread("later"), policy: AttentionPolicy::Snoozed { change_id: "s".into(), until: now + chrono::Duration::hours(1), since: Some(now) } },
                         AttentionEntry { target: AttentionTarget::thread("settled"), policy: AttentionPolicy::Settled { change_id: "q".into() } },
                     ], ..Default::default()
                 });
@@ -1125,62 +1125,6 @@ mod pinned_session_tests {
                 shell.snooze_dialog = None;
                 shell.cycle_session(true, cx);
                 assert_ne!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    /// An Undo offered before the engine detached (same runtime generation)
-    /// is refused with a notice and queues nothing: a queued change with no
-    /// request behind it would never resolve and would block later choices.
-    #[gpui::test]
-    fn undo_without_an_engine_leaves_the_change_queue_alone(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        use zuse_protocol::{AttentionEntry, AttentionPolicy, AttentionRequest, AttentionTarget};
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                let target = AttentionTarget::thread("a");
-                let settled = vec![AttentionEntry {
-                    target: target.clone(),
-                    policy: AttentionPolicy::Settled {
-                        change_id: "q".into(),
-                    },
-                }];
-                let generation = shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.apply_chats(vec![pin_test_chat("a")]);
-                    state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
-                        initialized: true,
-                        attention: settled.clone(),
-                        ..Default::default()
-                    });
-                    state.runtime_generation
-                });
-                assert!(shell.state.read(cx).engine().is_none());
-                shell.undo_attention(
-                    target.clone(),
-                    AttentionRequest::Active,
-                    "q",
-                    generation,
-                    cx,
-                );
-                assert_eq!(
-                    shell.sidebar_notice.as_deref(),
-                    Some("Engine not connected. Nothing was changed.")
-                );
-                assert_eq!(shell.state.read(cx).attention_entries(), settled.as_slice());
-                // Nothing is pending: a later Undo of the same write is judged on
-                // the stored version, not blocked behind a phantom change.
-                let refused = shell.state.update(cx, |state, _| {
-                    state.begin_attention_undo(
-                        &target,
-                        AttentionRequest::Active.into_policy("u".into(), &[]),
-                        "q",
-                    )
-                });
-                assert!(refused.is_ok());
             })
             .unwrap();
         cx.run_until_parked();

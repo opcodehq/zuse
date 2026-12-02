@@ -1,7 +1,7 @@
 // Snooze, Settle, Reopen and the optional Activity sidebar end to end, against a disposable engine,
 // profile and fixture agent (no providers, no paid calls). Covers: Settle hides the row but keeps
 // the open conversation and its draft, with a quiet label and Reopen; saved pins and sections
-// survive; search recovery (`is:settled`) and Reopen; Undo; custom snooze; time-derived expiry with
+// survive; search recovery (`is:settled`) and Reopen; custom snooze; time-derived expiry with
 // no write; both layouts keep worker rows and the Zappers section; regular Activity shelves,
 // automatic Working with its exit grace (held by a controlled page clock) and return order against
 // a newer Active thread, drop intent, wake on a new failure, persistence.
@@ -141,8 +141,8 @@ try {
     await shot("settled-open");
   });
 
-  await step("Undo restores it against the version it wrote", async () => {
-    await pressFound(`[...document.querySelectorAll(".toast-action")].find((b) => b.textContent === "Undo")`);
+  await step("Reopen from the open conversation restores the row", async () => {
+    await page.click(".ws-quiet-reopen");
     await page.waitFor(`!!document.querySelector(${q(row("att-pinned"))})`);
     await page.waitFor(`!document.querySelector(".ws-quiet-state")`);
     assert.equal((await policy("att-pinned"))?.mode, "active");
@@ -399,20 +399,14 @@ try {
     await page.waitFor(`document.querySelector(".t-question")?.textContent.includes("Which task should run next?")`, 20000);
   });
 
-  await step("Undo after settling an urgently woken snooze restores Active", async () => {
-    // Earlier actions can still offer Undo. Dismiss those notifications so this
-    // click can only invoke the version written by the choice below.
-    await page.eval(`document.querySelectorAll(".toast-close").forEach((button) => button.click()), true`);
-    await page.waitFor(`document.querySelectorAll(".toast").length === 0`);
+  await step("Settling an urgently woken snooze hides it again", async () => {
     assert.equal((await policy("att-run")).mode, "snoozed");
     assert.equal(await shelfOf("att-run"), "active");
     await contextMenu("att-run");
     await menuItem("Settle");
     await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "settled"`);
     await toast("Settled");
-    await pressFound(`[...document.querySelectorAll(".toast-action")].find((b) => b.textContent === "Undo")`);
-    await page.waitFor(`document.querySelector(${q(row("att-run"))})?.dataset.shelf === "active"`);
-    assert.equal((await policy("att-run")).mode, "active", "Undo does not restore the already-woken future snooze");
+    assert.equal((await policy("att-run")).mode, "settled");
   });
 
   await step("The layout and shelves persist; Standard returns unchanged", async () => {
