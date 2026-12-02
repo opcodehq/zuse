@@ -649,12 +649,15 @@ impl CloudApi {
                 && (path == ["v1", "cloud", "projects"] || path == ["v1", "cloud", "workspaces"])
             {
                 // A 401 is an expired bearer that the next refresh replaces;
-                // only a 403 withdraws the account's catalog.
-                if status.as_u16() == 403 {
+                // only a 403 that means lost access withdraws the account's
+                // catalog (an ended plan refusing a new chat does not).
+                let failure = CloudHttpFailure::from_body(status, &bytes);
+                if withdraws_access(&failure) {
                     sidebar_cache::clear_all();
                 }
-                // Keep authority failures distinct from repository editing errors.
-                return Err(CloudHttpFailure(status, None).into());
+                // Keep authority failures distinct from repository editing
+                // errors; the refusal's code still names its reason.
+                return Err(failure.into());
             }
             // Same here: a 403 withdraws this one workspace, so forget its
             // saved history and keep every other chat's.
@@ -2992,6 +2995,36 @@ mod context_failure_tests {
             .unwrap_err()
             .to_string();
         assert_eq!(error, "You do not have access to this workspace.");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_new_chat_names_its_reason() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = axum::Router::new().route(
+            "/v1/cloud/workspaces",
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    axum::Json(json!({"error":"cloud_entitlement_required"})),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let api = CloudApi::new(&format!("http://{address}")).unwrap();
+        let error = api
+            .request_scoped(
+                "fixture-token",
+                &["v1", "cloud", "workspaces"],
+                Some(json!({})),
+                None,
+                &[],
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("plan has ended"), "{error}");
         server.abort();
     }
 
