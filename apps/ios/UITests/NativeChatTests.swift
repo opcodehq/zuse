@@ -21,8 +21,9 @@ final class NativeChatTests: XCTestCase {
   @MainActor func testComposerPastesTextAndImagesAsAttachments() throws {
     let app = try connectedComposerApp()
     let input = app.textViews["chat-composer"]
+    let afterDraft = input.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
     func paste() {
-      input.press(forDuration: 1.2)
+      afterDraft.press(forDuration: 1.2)
       let item = app.menuItems["Paste"]
       if item.waitForExistence(timeout: 3) {
         item.tap()
@@ -45,7 +46,7 @@ final class NativeChatTests: XCTestCase {
     XCTAssertTrue(app.buttons["Remove"].firstMatch.waitForExistence(timeout: 20))
     XCTAssertEqual(input.value as? String, "Keep this pasted draft")
     app.buttons["Remove"].firstMatch.tap()
-    input.tap()
+    afterDraft.tap()
     input.typeText(
       String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Keep this pasted draft".count))
     UIPasteboard.general.items = [
