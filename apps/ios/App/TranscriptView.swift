@@ -22,13 +22,25 @@ import ZuseCore
     var openChanges: (() -> Void)?
     var openFile: OpenChatFile?
 
+    /// How many of the newest messages to render. A long chat opens on its tail and projects only
+    /// that window, so opening is fast; "Show earlier" reveals more from what's already loaded.
+    @State private var window = Self.initialWindow
+    private static let initialWindow = 80
+    private static let windowStep = 160
     var body: some View {
+      let total = messages.count
+      let windowed = total > window ? Array(messages.suffix(window)) : messages
       TranscriptScroll(
-        sessionID: sessionID, items: ChatTimeline.project(messages, running: running), rpc: rpc,
-        bottomInset: bottomInset, respond: respond, openChanges: openChanges, openFile: openFile
+        sessionID: sessionID, items: ChatTimeline.project(windowed, running: running),
+        hasEarlier: total > window,
+        showEarlier: { window = min(total, window + Self.windowStep) },
+        rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
+        openFile: openFile
       )
       // Each chat keeps its own scroll state and opens at its latest message.
       .id(sessionID)
+      // Reopen each chat on its tail rather than wherever the last one was expanded to.
+      .task(id: sessionID) { window = Self.initialWindow }
     }
   }
 
@@ -94,6 +106,9 @@ import ZuseCore
   private struct TranscriptScroll: View {
     let sessionID: String
     let items: [TimelineItem]
+    /// More messages are loaded above the window and can be revealed.
+    var hasEarlier = false
+    var showEarlier: () -> Void = {}
     let rpc: RPCClient?
     let bottomInset: CGFloat
     let respond: ((ChatMessage, String) async throws -> Void)?
@@ -113,6 +128,13 @@ import ZuseCore
     var body: some View {
       ScrollView {
         LazyVStack(spacing: 0) {
+          if hasEarlier {
+            Button(action: showEarlier) {
+              Text("Show earlier messages").font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("show-earlier-messages")
+          }
           ForEach(items) { item in
             TranscriptRow(
               item: item, rpc: rpc, respond: respond, openChanges: openChanges, openFile: openFile
