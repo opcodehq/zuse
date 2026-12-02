@@ -187,16 +187,19 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
         part("err", "error", ["message": .string("Rate limited")]),
       ], duration: 65_000),
   ])
-  let work = try #require(activity(items))
-  #expect(work.steps.map(\.kind) == [.thinking])
+  // Reasoning streams into the main chat as its own item; only tools form an activity group.
+  let reasoningItems = items.compactMap {
+    if case .reasoning(let value) = $0 { value } else { nil }
+  }
+  #expect(reasoningItems.map(\.text) == ["Consider the parser."])
   let groups = items.compactMap { if case .activity(let group) = $0 { group } else { nil } }
-  #expect(groups.count == 2)
-  #expect(groups[1].steps.map(\.kind) == [.tool])
-  #expect(groups[1].steps[0].additions == 3 && groups[1].steps[0].deletions == 1)
-  #expect(groups[1].title == "Edited a.rs")
+  #expect(groups.count == 1)
+  #expect(groups[0].steps.map(\.kind) == [.tool])
+  #expect(groups[0].steps[0].additions == 3 && groups[0].steps[0].deletions == 1)
+  #expect(groups[0].title == "Edited a.rs")
   #expect(
     items.map(\.id) == [
-      "u1:t", "u1:t:activity", "a1:n1:reply", "a1:e1:activity", "a1:t2:reply", "a1:err",
+      "u1:t", "a1:r1:reasoning", "a1:n1:reply", "u1:t:activity", "a1:t2:reply", "a1:err",
       "u1:t:footer",
     ])
   #expect(reply(items)?.text == "Fixed the parser.")

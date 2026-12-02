@@ -3,6 +3,12 @@ import Network
 import SwiftUI
 import ZuseCore
 
+/// Inline boot status shown in an open cloud chat while its computer provisions in the background.
+/// Reconnect and failure states are left to `connectionNotice`; this only covers the first boot.
+struct CloudStartupStatus: Equatable {
+  let detail: String
+}
+
 @MainActor @Observable final class WorkspaceModel {
   let account = Account()
   /// Zappers hosted by the open computer, live from `WatchZappers`.
@@ -159,6 +165,9 @@ import ZuseCore
   }
   func endAttachmentImport(_ lease: SessionActivity.Lease) { sessionActivity.end(lease) }
   var outbox: [PendingMessage] = []
+  /// A just-created cloud chat shown immediately while its computer boots in the background, so the
+  /// launch drops straight into the conversation instead of a blocking setup screen.
+  private var provisionalCloudSession: SessionRow?
   private var archive: ArchiveStore?
   private var archives: [String: ArchiveStore] = [:]
   private var catalogRequest = UUID()
@@ -210,6 +219,13 @@ import ZuseCore
   private var runtimeExpiryTask: Task<Void, Never>?
   private var canonicalRuntimeRow: JSONValue = .null
   private var hydrationTask: Task<Void, Never>?
+  /// Live canonical state for the subscribed chat; projected into `transcript` on a throttle so a
+  /// burst of streaming tokens does not rebuild the whole transcript on the main thread per token.
+  private var liveCanonical = CanonicalTranscript()
+  private var lastTranscriptProjection = ContinuousClock.now
+  private var transcriptProjectionPending = false
+  private var transcriptCoalesceTask: Task<Void, Never>?
+  private let transcriptCoalesceInterval: Duration = .milliseconds(50)
   private var sessionGeneration: UUID { sessionActivity.generation }
   /// Computers are retried at most every 8 seconds, so one that comes back is picked up quickly.
   private var recoveryBackoff = RetryBackoff(maximum: 8)
@@ -260,6 +276,21 @@ import ZuseCore
   var isCloudActive: Bool {
     if case .cloud = source { return true }
     return false
+  }
+  /// Inline status for a cloud chat whose computer is still booting, so the open chat shows a small
+  /// banner instead of a blocking setup screen. `nil` once the chat is connected.
+  var cloudStartupStatus: CloudStartupStatus? {
+    // Failures and lasting reconnects are surfaced by `connectionNotice`; stay out of that lane.
+    guard case .cloud(let workspaceID) = source, connectionState != "Connected", !connectionIssue
+    else { return nil }
+    if connectionState == "Synchronizing…" {
+      return CloudStartupStatus(detail: "Opening chat")
+    }
+    let chat = cloudChats.first { $0.workspaceId == workspaceID }
+    if let chat, chat.isTransitioning {
+      return CloudStartupStatus(detail: chat.statusLabel)
+    }
+    return CloudStartupStatus(detail: "Starting cloud computer")
   }
   private var activeState: ComputerState {
     switch connectionState {
@@ -598,7 +629,7 @@ import ZuseCore
     }
   }
   func resumeCloud(_ chat: CloudChat) async { _ = await controlCloud(chat, action: .resume) }
-  func openCloud(workspaceID: String, sessionID: String) {
+  func openCloud(workspaceID: String, sessionID: String, provisional: SessionRow? = nil) {
     do {
       guard let key = cloudActionIntentKey(workspaceID) else {
         throw ClientError("Sign in to open cloud chats.")
@@ -612,6 +643,7 @@ import ZuseCore
       ZuseTrace.log("cloud", "open \(workspaceID) session=\(sessionID)")
       requestedSessionID = sessionID
       cloudOpenIntent = workspaceID
+      provisionalCloudSession = provisional
       startConnection(.cloud(workspaceID), sessionID: sessionID)
     } catch {
       ZuseTrace.log("cloud", "open \(workspaceID) refused: \(error)")
@@ -841,6 +873,20 @@ import ZuseCore
             attachments = cached.attachments ?? []
           }
         }
+        // A freshly launched cloud chat: show the conversation immediately and let the computer
+        // finish booting in the background, the way desktop drops straight into the thread. The
+        // real session and transcript replace this once the runtime connects.
+        if case .cloud = source, let provisional = provisionalCloudSession,
+          provisional.id == restoredID, selectedSession == nil, !preserving
+        {
+          selectedSession = provisional
+          transcript = Transcript()
+          draft = ""
+          outbox = []
+          attachments = []
+          connectedComputer = "Cloud workspace"
+        }
+        provisionalCloudSession = nil
         guard current == selection, account.generation == accountGeneration, !Task.isCancelled
         else {
           return
@@ -1258,6 +1304,16 @@ import ZuseCore
     guard sessionRestorationError != nil, let session = selectedSession else { return }
     selectSession(session)
   }
+  /// Rebuilds `transcript` from the live canonical state. Guarded so a trailing projection that
+  /// fires after the chat changed is a no-op.
+  private func projectLiveTranscript(sessionID: String, generation: UUID) {
+    guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
+    transcriptProjectionPending = false
+    lastTranscriptProjection = .now
+    transcript.replaceCanonical(
+      liveCanonical.messages(sessionID: sessionID), interactions: liveCanonical.interactions)
+    checkpointTranscript()
+  }
   private func subscribe(_ sessionID: String) {
     guard let rpc else { return }
     let generation = sessionGeneration
@@ -1265,19 +1321,42 @@ import ZuseCore
       do {
         if await rpc.canonical {
           startCanonicalRuntime(sessionID: sessionID, generation: generation)
-          var canonical = CanonicalTranscript()
+          transcriptCoalesceTask?.cancel()
+          transcriptCoalesceTask = nil
+          liveCanonical = CanonicalTranscript()
+          transcriptProjectionPending = false
+          // Let the first update project immediately so content appears without delay.
+          lastTranscriptProjection = ContinuousClock.now - transcriptCoalesceInterval
           let stream = try await rpc.stream(
             "WatchDocMessages", ["chatId": .string(sessionID), "openingTail": .bool(true)])
           for try await update in stream {
             try Task.checkCancellation()
             guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
-            try canonical.apply(update)
-            transcript.replaceCanonical(
-              canonical.messages(sessionID: sessionID), interactions: canonical.interactions)
-            checkpointTranscript()
+            try liveCanonical.apply(update)
             if !update["historyPending"].bool {
               connectionState = "Connected"
               Task { await flushOutbox() }
+            }
+            let now = ContinuousClock.now
+            if now - lastTranscriptProjection >= transcriptCoalesceInterval {
+              transcriptCoalesceTask?.cancel()
+              transcriptCoalesceTask = nil
+              projectLiveTranscript(sessionID: sessionID, generation: generation)
+            } else {
+              // Within the throttle window: remember there is newer state and schedule a single
+              // trailing projection so the final tokens of a turn are never dropped.
+              transcriptProjectionPending = true
+              if transcriptCoalesceTask == nil {
+                let delay = transcriptCoalesceInterval - (now - lastTranscriptProjection)
+                transcriptCoalesceTask = Task { [weak self] in
+                  try? await Task.sleep(for: delay)
+                  guard let self else { return }
+                  self.transcriptCoalesceTask = nil
+                  if self.transcriptProjectionPending {
+                    self.projectLiveTranscript(sessionID: sessionID, generation: generation)
+                  }
+                }
+              }
             }
           }
           throw ClientError("The transcript connection ended. Reconnect to continue.")
@@ -1542,6 +1621,21 @@ import ZuseCore
       sessions = sessions.map { $0.id == updated.id ? updated : $0 }
     } catch { if generation == sessionGeneration { self.error = error.localizedDescription } }
   }
+  /// The current access level of a chat, or nil when the engine doesn't support per-chat access.
+  func currentAccess(for session: SessionRow) async -> String? {
+    guard let rpc, await rpc.canonical else { return nil }
+    do {
+      let config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+      return AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)
+    } catch { return nil }
+  }
+  /// Changes a chat's access level; the next message runs under it.
+  func setAccess(_ level: String, for session: SessionRow) async {
+    guard let rpc, await rpc.canonical, connectionState == "Connected" else { return }
+    do {
+      try await CanonicalWorkspace(rpc).setAccess(chatID: session.id, level: level)
+    } catch { self.error = error.localizedDescription }
+  }
   func addProject(path: String) async throws {
     guard let rpc else { throw ClientError("Connect to a computer first.") }
     let generation = selection
@@ -1678,6 +1772,9 @@ import ZuseCore
     sessionCatalogTask?.cancel()
     catalogProblem = nil
     timelineTask?.cancel()
+    transcriptCoalesceTask?.cancel()
+    transcriptCoalesceTask = nil
+    transcriptProjectionPending = false
     if connectionState == "Connected" { recordActiveComputer() }
     if let rpc, !parkingComputer { Task { await rpc.close() } }
     rpc = nil

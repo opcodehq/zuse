@@ -301,6 +301,15 @@ public struct TimelineReply: Equatable, Sendable {
   public let messages: [ChatMessage]
 }
 
+/// The agent's reasoning, streamed inline in the main chat and set apart from the answer by a
+/// muted treatment — the way desktop shows thinking, rather than folded into the tool activity.
+public struct TimelineReasoning: Equatable, Sendable {
+  public let id: String
+  public let text: String
+  public let streaming: Bool
+  public let messages: [ChatMessage]
+}
+
 /// A one-line event between messages.
 public struct TimelineNotice: Equatable, Sendable {
   public enum Kind: Equatable, Sendable { case error, stopped, modelSwitch, fork, info }
@@ -316,6 +325,8 @@ public struct TimelineNotice: Equatable, Sendable {
 public enum TimelineItem: Identifiable, Equatable, Sendable {
   case user(TimelineUser)
   case reply(TimelineReply)
+  /// The agent's reasoning, shown inline in the main chat.
+  case reasoning(TimelineReasoning)
   case activity(TimelineActivity)
   case notice(TimelineNotice)
   /// Images the agent produced.
@@ -331,6 +342,7 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
     switch self {
     case .user(let value): value.id
     case .reply(let value): value.id
+    case .reasoning(let value): value.id
     case .activity(let value): value.id
     case .notice(let value): value.id
     case .images(let id, _, _): id
@@ -425,8 +437,19 @@ public enum ChatTimeline {
       }
       return false
     }
+    let lastTool = parts.lastIndex {
+      switch $0 {
+      case .tool, .orphanResult: true
+      default: false
+      }
+    }
+    let lastThinking = parts.lastIndex {
+      if case .thinking(let message) = $0 { return !reasoningText(message).isEmpty }
+      return false
+    }
     var steps: [TimelineStep] = []
     var group: [TimelineStep] = []
+    var reasoning: [ChatMessage] = []
     var prose: [ChatMessage] = []
     var replies: [ChatMessage] = []
     var extras: [TimelineItem] = []
@@ -446,6 +469,21 @@ public enum ChatTimeline {
             streaming: streaming, messages: prose)))
       prose = []
     }
+    func flushReasoning() {
+      guard let first = reasoning.first else { return }
+      // Live while the turn's last work is this trailing reasoning, so the view can show a caret.
+      let streaming =
+        live && (lastThinking ?? -1) > (lastText ?? -1) && (lastThinking ?? -1) > (lastTool ?? -1)
+        && reasoning.last?.id == lastThinking.map { parts[$0].message.id }
+      items.append(
+        .reasoning(
+          TimelineReasoning(
+            id: first.id + ":reasoning",
+            text: reasoning.map(ChatTimeline.reasoningText).filter { !$0.isEmpty }
+              .joined(separator: "\n\n"),
+            streaming: streaming, messages: reasoning)))
+      reasoning = []
+    }
     func flushActivity(current: Bool) {
       guard let first = group.first else { return }
       let groupLive = live && (current || group.contains(where: \.running))
@@ -460,21 +498,24 @@ public enum ChatTimeline {
       group = []
     }
     for (offset, part) in parts.enumerated() {
-      if part.isActivity { flushProse() }
       switch part {
       case .thinking(let message):
-        let text = message.content["text"].string ?? ""
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          || message.content["redacted"].bool
-        {
-          group.append(TimelineStep(kind: .thinking, message: message, result: nil, live: live))
-        }
+        guard !reasoningText(message).isEmpty || message.content["redacted"].bool else { continue }
+        // Reasoning streams into the main chat, so close any open prose or tool group first.
+        flushProse()
+        flushActivity(current: offset > (lastWork ?? -1))
+        reasoning.append(message)
       case .tool(let message, let result):
+        flushProse()
+        flushReasoning()
         group.append(TimelineStep(kind: .tool, message: message, result: result, live: live))
       case .orphanResult(let message):
+        flushProse()
+        flushReasoning()
         group.append(TimelineStep(kind: .tool, message: message, result: nil, live: false))
       case .text(let message):
         if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+        flushReasoning()
         flushActivity(current: offset > (lastWork ?? -1))
         prose.append(message)
         // Copy/share retains the actual answer after the final piece of work.
@@ -486,6 +527,7 @@ public enum ChatTimeline {
       }
     }
     flushActivity(current: true)
+    flushReasoning()
     flushProse()
     let replyText = replies.map(\.text).joined(separator: "\n\n")
     if !images.isEmpty {
@@ -524,6 +566,12 @@ public enum ChatTimeline {
       total += ms
     }
     return total > 0 ? total : nil
+  }
+
+  /// A reasoning entry's text, trimmed; both vocabularies store it under `text` or `reasoning`.
+  private static func reasoningText(_ message: ChatMessage) -> String {
+    (message.content["text"].string ?? message.content["reasoning"].string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private static func date(_ message: ChatMessage) -> Date? {

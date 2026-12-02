@@ -43,10 +43,8 @@ struct CloudLaunchView: View {
   @State private var failure: String?
   @State private var pendingIntent: CloudIntent?
   @State private var showOptions = false
-  @State private var launching = false
-  /// The created workspace; the page shows setup progress until its chat opens.
+  /// The created workspace; kept so the page keeps cloud state fresh until its chat opens.
   @State private var launched: String?
-  @State private var launchedPrompt = ""
   private var selectedProject: CloudProject? { projects.first { $0.projectId == project } }
   private var selectedAgent: CloudAgent? { CloudAgent(harness: agent) }
   private var agentTitle: String {
@@ -70,36 +68,8 @@ struct CloudLaunchView: View {
   }
   private var blocker: String? { providerProblem ?? options?.allocationProblem }
   private var locked: Bool { pendingIntent != nil || busy }
-  private var launchProgress: NewChatProgress? {
-    if launching && launched == nil {
-      return NewChatProgress(
-        title: "Setting up your workspace",
-        steps: [
-          .init(id: "create", title: "Creating workspace", state: .active),
-          .init(id: "start", title: "Starting cloud computer", state: .pending),
-          .init(id: "open", title: "Opening chat", state: .pending),
-        ], prompt: prompt.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-    guard let launched else { return nil }
-    let chat = workspace.cloudChats.first { $0.workspaceId == launched }
-    let opening = ["Synchronizing…", "Connected"].contains(workspace.connectionState)
-    let started = opening || chat?.state == "ready"
-    let blocked = workspace.connectionState == "Connection needs attention"
-    return NewChatProgress(
-      title: "Setting up your workspace",
-      steps: [
-        .init(id: "create", title: "Creating workspace", state: .done),
-        .init(
-          id: "start", title: "Starting cloud computer",
-          detail: chat.map { $0.statusLabel } ?? "This can take a minute",
-          state: started ? .done : .active),
-        .init(id: "open", title: "Opening chat", state: started ? .active : .pending),
-      ], prompt: launchedPrompt,
-      failure: blocked ? workspace.connectionProblem ?? "The workspace needs attention." : nil,
-      retry: blocked ? { workspace.retry() } : nil)
-  }
   var body: some View {
-    NewChatPage(subtitle: selectedProject?.displayName, progress: launchProgress) {
+    NewChatPage(subtitle: selectedProject?.displayName) {
       if let failure { Text(failure).font(.caption).foregroundStyle(.red).padding(.bottom, 6) }
       if let destination { destination }
       repositoryMenu
@@ -420,11 +390,7 @@ struct CloudLaunchView: View {
       return
     }
     busy = true
-    launching = true
-    defer {
-      busy = false
-      launching = false
-    }
+    defer { busy = false }
     do {
       guard let key = intentKey else { throw ClientError("Sign in first.") }
       let intent = try pendingIntent ?? CloudIntent.prepare(body, key: key)
@@ -442,8 +408,16 @@ struct CloudLaunchView: View {
       guard workspace.account.generation == generation else { return }
       try Vault.write(nil, key: key)
       pendingIntent = nil
-      launchedPrompt = prompt.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      workspace.openCloud(workspaceID: result.workspaceId, sessionID: result.initialSessionId)
+      // Drop straight into the conversation while the computer boots in the background, the way
+      // desktop does: the chat opens now with an inline "Starting cloud computer" banner, and the
+      // first message (already carried in the create request) streams in once the runtime connects.
+      let provisional = SessionRow(
+        id: result.initialSessionId, projectId: selectedProject?.projectId ?? "",
+        title: selectedProject?.displayName ?? "Cloud chat", providerId: agent, model: model,
+        worktreeId: nil)
+      workspace.openCloud(
+        workspaceID: result.workspaceId, sessionID: result.initialSessionId,
+        provisional: provisional)
       // The page closes when the chat is selected; a refused open returns to the form.
       guard workspace.error == nil else { return }
       launched = result.workspaceId
