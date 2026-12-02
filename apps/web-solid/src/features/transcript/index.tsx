@@ -4,6 +4,7 @@ import { registerShortcut } from "@/core/keys";
 import type { SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
+import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { DitherRing } from "@/ui/loaders";
 import { createVirtualizer } from "@/ui/virtualizer";
@@ -252,7 +253,7 @@ function ChatTranscript(props: { chatId: string }) {
   const ctxFor = (index: () => number): EntryContext => ({
     chatId: props.chatId,
     device: () => chat()?.deviceId ?? null,
-    harness: () => chat()?.config?.harness,
+    harness: () => chatProvider(chat()?.config) ?? undefined,
     last: () => index() === messages().length - 1,
     references,
   });

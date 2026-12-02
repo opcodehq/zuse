@@ -4,6 +4,7 @@ import { harnessList, modelList, offeredHarnesses } from "@/features/composer/ca
 import type { ZapperModel } from "@/core/zapper-types";
 import { ModelSelect, type ModelChoice } from "@/ui/ModelSelect";
 import { Menu } from "@/ui/primitives";
+import { chatProvider, toWire } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 
 export function ZapperSelect(props: { label: string; value: string; options: { value: string; label: string; icon?: string; glyph?: () => JSX.Element }[]; onChange: (value: string) => void; disabled?: boolean }) {
@@ -13,6 +14,8 @@ export function ZapperSelect(props: { label: string; value: string; options: { v
 
 /** Catalogs come from the selected execution device, never the browser/controller. */
 export function ZapperModelPicker(props: { deviceId: string; value: ZapperModel; onChange: (value: ZapperModel) => void; label: string }) {
+  const provider = () => chatProvider(props.value)!;
+  const value = () => `${provider()}|${props.value.model ?? ""}`;
   const options = createMemo(() => {
     const offered = harnessList(props.deviceId);
     const rows: ModelChoice[] = [];
@@ -21,9 +24,9 @@ export function ZapperModelPicker(props: { deviceId: string; value: ZapperModel;
       const models = modelList(props.deviceId, harness.id);
       if (models.status === "ready") for (const model of models.value) rows.push({ key: `${harness.id}|${model.id}`, label: model.label, provider: harness.id, providerLabel: harness.name || harness.id, description: model.description ?? undefined });
     }
-    const key = `${props.value.harness}|${props.value.model ?? ""}`;
-    if (!rows.some(row => row.key === key)) rows.push({key, label: props.value.model || "Agent default", provider: props.value.harness, providerLabel: props.value.harness});
+    const key = value();
+    if (!rows.some(row => row.key === key)) rows.push({key, label: props.value.model || "Agent default", provider: provider(), providerLabel: provider()});
     return rows;
   });
-  return <ModelSelect modal label={props.label} value={`${props.value.harness}|${props.value.model ?? ""}`} options={options()} onChange={key => { const index = key.indexOf("|"); props.onChange({harness: key.slice(0,index), model: key.slice(index+1) || null}); }} />;
+  return <ModelSelect modal label={props.label} value={value()} options={options()} onChange={key => { const index = key.indexOf("|"); props.onChange({...toWire(key.slice(0,index), {}), model: key.slice(index+1) || null}); }} />;
 }

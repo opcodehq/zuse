@@ -2,7 +2,7 @@
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
-import { setState, state } from "@/core/store";
+import { state } from "@/core/store";
 import { createStore, reconcile } from "solid-js";
 import type { HarnessDescriptor, HarnessUpdateStatus } from "./harness";
 
@@ -150,10 +150,6 @@ onConnected(() =>
 onConnected(() => {
   setData(draft => { Object.assign(draft, { accounts: null, accountsError: null, custom: null, customError: null, models: {}, modelErrors: {} }); });
 });
-
-export function setHarnesses(rows: unknown) {
-  if (Array.isArray(rows)) setState(draft => { { const next = rows as never[]; if (draft["harnesses"] == null) draft["harnesses"] = next; else reconcile(next, "id")(draft["harnesses"]); } });
-}
 
 export const harnessList = () => state.harnesses as unknown as HarnessDescriptor[];
 
