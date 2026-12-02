@@ -53,13 +53,15 @@ enum Load {
 }
 
 /// Where a visual's files live: the chat's app state (for its engine and
-/// device ids) and the devices that may hold them, most likely first.
+/// device ids) and the devices that may hold them.
 pub struct VisualSource {
     pub state: Entity<AppState>,
     /// The script, `…-visual.luau`; its assets sit beside it.
     pub path: String,
-    /// The publishing device, then fallbacks (the chat's device, this one).
-    pub devices: Vec<String>,
+    /// The device that published it (empty when the transcript doesn't say).
+    pub publisher: String,
+    /// Where else to look: the chat's device, this one.
+    pub fallbacks: Vec<String>,
 }
 
 /// Unreachable files are read again after these delays before the frame
@@ -70,15 +72,19 @@ const RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(15),
 ];
 
-/// The read targets for a visual's devices: this device's files are read
-/// directly, others through the relay. The connected engine itself is always
-/// a candidate (a device id not probed yet is this one).
-fn read_targets(devices: &[String], local_device_id: Option<&str>) -> Vec<Option<String>> {
+/// The read targets for a visual's devices, publisher first: this device's
+/// files are read directly, others through the relay. The connected engine
+/// itself is always a candidate (a device id not probed yet is this one).
+fn read_targets(
+    publisher: &str,
+    fallbacks: &[String],
+    local_device_id: Option<&str>,
+) -> Vec<Option<String>> {
     let mut targets: Vec<Option<String>> = Vec::new();
-    let candidates = devices
-        .iter()
+    let candidates = std::iter::once(publisher)
+        .chain(fallbacks.iter().map(String::as_str))
         .filter(|device| !device.is_empty())
-        .map(|device| (local_device_id != Some(device.as_str())).then(|| device.clone()))
+        .map(|device| (local_device_id != Some(device)).then(|| device.to_owned()))
         .chain(std::iter::once(None));
     for target in candidates {
         if !targets.contains(&target) {
@@ -89,11 +95,13 @@ fn read_targets(devices: &[String], local_device_id: Option<&str>) -> Vec<Option
 }
 
 /// Read a visual's script and assets from the first target that has them.
-/// `Missing` only when the publisher (or every target) says the file is gone.
+/// `Missing` only when the known publisher (the first target) or every
+/// target says the file is gone; otherwise worth another try.
 async fn read_visual_files(
     engine: &EngineHandle,
     executor: &gpui::BackgroundExecutor,
     targets: &[Option<String>],
+    publisher_known: bool,
     path: &str,
 ) -> Result<(String, zuse_visual::Assets), ReadFailure> {
     let read = |target: Option<String>, path: String| async move {
@@ -109,46 +117,44 @@ async fn read_visual_files(
     };
     let mut failures = Vec::with_capacity(targets.len());
     for target in targets {
-        let script = match read(target.clone(), path.to_owned()).await {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(script) => script,
-                Err(_) => {
-                    failures.push(ReadFailure::Unavailable);
-                    continue;
-                }
-            },
-            Err(failure) => {
-                failures.push(failure);
-                continue;
-            }
-        };
-        // Its files sit beside it, listed in `{id}-assets.json` (absent for
-        // a visual without any).
-        let mut files = HashMap::new();
-        if let Some(stem) = path.strip_suffix("-visual.luau")
-            && let Some(names) = read(target.clone(), format!("{stem}-assets.json"))
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-        {
+        let files = async {
+            let script = String::from_utf8(read(target.clone(), path.to_owned()).await?)
+                .map_err(|_| ReadFailure::Refused)?;
+            // Its files sit beside it, listed in `{id}-assets.json`. A visual
+            // without any has none (older engines refuse the read instead of
+            // saying it's missing); a listed file must arrive.
+            let mut files = HashMap::new();
+            let Some(stem) = path.strip_suffix("-visual.luau") else {
+                return Ok((script, files));
+            };
+            let names = match read(target.clone(), format!("{stem}-assets.json")).await {
+                Ok(bytes) => serde_json::from_slice::<Vec<String>>(&bytes)
+                    .map_err(|_| ReadFailure::Refused)?,
+                Err(ReadFailure::Missing | ReadFailure::Refused) => Vec::new(),
+                Err(ReadFailure::Unreachable) => return Err(ReadFailure::Unreachable),
+            };
             for name in names
                 .into_iter()
                 .filter(|name| zuse_visual::assets::valid_name(name))
                 .take(zuse_visual::assets::MAX_ASSETS)
             {
-                if let Ok(bytes) = read(target.clone(), format!("{stem}-asset-{name}")).await {
-                    files.insert(name, Arc::<[u8]>::from(bytes));
-                }
+                let bytes = read(target.clone(), format!("{stem}-asset-{name}")).await?;
+                files.insert(name, Arc::<[u8]>::from(bytes));
             }
+            Ok((script, files))
+        };
+        match files.await {
+            Ok((script, files)) => return Ok((script, zuse_visual::Assets::new(files))),
+            Err(failure) => failures.push(failure),
         }
-        return Ok((script, zuse_visual::Assets::new(files)));
     }
-    let missing = failures.first() == Some(&ReadFailure::Missing)
-        || (!failures.is_empty() && failures.iter().all(|f| *f == ReadFailure::Missing));
+    let gone = |failure: Option<&ReadFailure>| failure == Some(&ReadFailure::Missing);
+    let missing = (publisher_known && gone(failures.first()))
+        || (!failures.is_empty() && failures.iter().all(|failure| gone(Some(failure))));
     Err(if missing {
         ReadFailure::Missing
     } else {
-        ReadFailure::Unavailable
+        ReadFailure::Unreachable
     })
 }
 
@@ -346,7 +352,8 @@ impl VisualFrame {
         let unloaded = match &self.load {
             Load::Waiting => true,
             Load::Failed { retry, .. } => *retry,
-            Load::Loading => self.read_task.is_none(),
+            // A read through a connection that's gone never lands.
+            Load::Loading => true,
             Load::Ready => false,
         };
         unloaded
@@ -368,14 +375,20 @@ impl VisualFrame {
             cx.notify();
             return;
         };
-        let targets = read_targets(&source.devices, state.local_device_id.as_deref());
+        let targets = read_targets(
+            &source.publisher,
+            &source.fallbacks,
+            state.local_device_id.as_deref(),
+        );
+        let publisher_known = !source.publisher.is_empty();
         let path = source.path.clone();
         self.engine = Some(engine.clone());
         self.load = Load::Loading;
         cx.notify();
         self.read_task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let read = read_visual_files(&engine, &executor, &targets, &path).await;
+            let read =
+                read_visual_files(&engine, &executor, &targets, publisher_known, &path).await;
             let _ = this.update(cx, |this, cx| {
                 this.read_task = None;
                 this.files_read(read, cx);
@@ -400,25 +413,27 @@ impl VisualFrame {
                 };
                 cx.notify();
             }
-            Err(ReadFailure::Unavailable) => match RETRY_DELAYS.get(self.attempts) {
-                Some(delay) => {
-                    let delay = *delay;
-                    self.attempts += 1;
-                    self.retry_task = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(delay).await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.begin_load(cx);
-                        });
-                    }));
+            Err(ReadFailure::Refused | ReadFailure::Unreachable) => {
+                match RETRY_DELAYS.get(self.attempts) {
+                    Some(delay) => {
+                        let delay = *delay;
+                        self.attempts += 1;
+                        self.retry_task = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(delay).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.begin_load(cx);
+                            });
+                        }));
+                    }
+                    None => {
+                        self.load = Load::Failed {
+                            message: "Visual unavailable".into(),
+                            retry: true,
+                        };
+                        cx.notify();
+                    }
                 }
-                None => {
-                    self.load = Load::Failed {
-                        message: "Visual unavailable".into(),
-                        retry: true,
-                    };
-                    cx.notify();
-                }
-            },
+            }
         }
     }
 
@@ -2971,6 +2986,8 @@ mod tests {
         struct Devices {
             files: Mutex<HashMap<Option<String>, Files>>,
             reachable: Mutex<Vec<Option<String>>>,
+            /// Paths refused the way older engines refuse a missing file.
+            refused: Mutex<Vec<String>>,
             reads: Mutex<Vec<Option<String>>>,
         }
 
@@ -3008,6 +3025,11 @@ mod tests {
                             return Err(zuse_rpc::RpcError::Failed("host unavailable".into()));
                         }
                         let path = params["path"].as_str().unwrap();
+                        if devices.refused.lock().unwrap().iter().any(|p| p == path) {
+                            return Err(zuse_rpc::RpcError::Failed(
+                                "Attachment is outside the upload cache".into(),
+                            ));
+                        }
                         let bytes = devices
                             .files
                             .lock()
@@ -3037,7 +3059,8 @@ mod tests {
             frame: Entity<VisualFrame>,
         }
 
-        /// A frame for a visual published by `devices[0]`, in a chat whose
+        /// A frame for a visual published by `devices[0]` (empty: not
+        /// recorded), falling back to the rest, in a chat whose
         /// state is `state` (the frame is made before any engine attaches
         /// when `rpc` is `None`).
         fn harness(
@@ -3049,14 +3072,16 @@ mod tests {
             let runtime = fixture::runtime();
             fixture::init(cx);
             let entered = runtime.enter();
-            let devices = devices.iter().map(|d| (*d).to_owned()).collect();
+            let publisher = devices[0].to_owned();
+            let fallbacks = devices[1..].iter().map(|d| (*d).to_owned()).collect();
             let (state, frame) = cx.update(|cx| {
                 let state = fixture::state(cx, rpc.map(|rpc| rpc.client()));
                 state.update(cx, |state, _| setup(state));
                 let source = VisualSource {
                     state: state.clone(),
                     path: PATH.into(),
-                    devices,
+                    publisher,
+                    fallbacks,
                 };
                 let frame =
                     cx.new(|cx| VisualFrame::new("e1#v:1".into(), "Chart".into(), source, cx));
@@ -3095,17 +3120,21 @@ mod tests {
         fn read_targets_go_direct_for_this_device_and_relay_for_others() {
             let devices = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
             assert_eq!(
-                read_targets(&devices(&["local", "local"]), Some("local")),
+                read_targets("local", &devices(&["local"]), Some("local")),
                 [None]
             );
             assert_eq!(
-                read_targets(&devices(&["laptop", "local"]), Some("local")),
+                read_targets("laptop", &devices(&["local"]), Some("local")),
                 [Some("laptop".to_owned()), None]
             );
             // Not probed yet: the connected engine is still tried last.
             assert_eq!(
-                read_targets(&devices(&["laptop"]), None),
+                read_targets("laptop", &[], None),
                 [Some("laptop".to_owned()), None]
+            );
+            assert_eq!(
+                read_targets("", &devices(&["desk"]), Some("local")),
+                [Some("desk".to_owned()), None]
             );
         }
 
@@ -3220,6 +3249,73 @@ mod tests {
             cx.executor().advance_clock(RETRY_DELAYS[0]);
             harness.settle(cx, &rpc);
             assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
+        }
+
+        /// Without a recorded publisher, one device lacking the file proves
+        /// nothing while another that may hold it is unreachable.
+        #[gpui::test]
+        fn an_unknown_publisher_missing_on_one_device_is_not_expired(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let devices = Devices::holding(None, &[]);
+            let rpc = devices.rpc();
+            let harness = harness(
+                cx,
+                Some(&rpc),
+                |state| state.local_device_id = Some("local".into()),
+                &["", "local", "laptop"],
+            );
+            harness.settle(cx, &rpc);
+            assert_eq!(harness.load(cx), Load::Loading, "waiting to retry");
+            devices.put(Some("laptop"), &[(PATH, SCRIPT.as_bytes())]);
+            cx.executor().advance_clock(RETRY_DELAYS[0]);
+            harness.settle(cx, &rpc);
+            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
+        }
+
+        /// Older engines refuse a missing manifest instead of saying it's
+        /// missing: a visual without assets still renders. A listed asset
+        /// that can't be read keeps the visual from rendering without it.
+        #[gpui::test]
+        fn a_manifest_is_optional_but_its_assets_are_not(cx: &mut gpui::TestAppContext) {
+            let devices = Devices::holding(None, &[(PATH, SCRIPT.as_bytes())]);
+            devices
+                .refused
+                .lock()
+                .unwrap()
+                .push("/data/uploads/v_1-assets.json".into());
+            let rpc = devices.rpc();
+            let frame = harness(
+                cx,
+                Some(&rpc),
+                |state| state.local_device_id = Some("local".into()),
+                &["local"],
+            );
+            frame.settle(cx, &rpc);
+            assert!(rendered(&frame, cx), "{:?}", frame.load(cx));
+
+            let assets: &[u8] = br#"["sky.hdr"]"#;
+            let devices = Devices::holding(
+                None,
+                &[
+                    (PATH, SCRIPT.as_bytes()),
+                    ("/data/uploads/v_1-assets.json", assets),
+                ],
+            );
+            devices
+                .refused
+                .lock()
+                .unwrap()
+                .push("/data/uploads/v_1-asset-sky.hdr".into());
+            let rpc = devices.rpc();
+            let frame = harness(
+                cx,
+                Some(&rpc),
+                |state| state.local_device_id = Some("local".into()),
+                &["local"],
+            );
+            frame.settle(cx, &rpc);
+            assert_eq!(frame.load(cx), Load::Loading, "waiting to retry");
         }
 
         #[gpui::test]

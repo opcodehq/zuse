@@ -8816,7 +8816,8 @@ impl Transcript {
                 let source = crate::visuals::VisualSource {
                     state: self.state.clone(),
                     path: path.to_owned(),
-                    devices: self.generated_attachment_device_ids(owner, cx),
+                    publisher: owner.to_owned(),
+                    fallbacks: self.attachment_device_ids(cx),
                 };
                 let frame = cx.new(|cx| {
                     crate::visuals::VisualFrame::new(row_id.clone(), title.to_owned(), source, cx)
