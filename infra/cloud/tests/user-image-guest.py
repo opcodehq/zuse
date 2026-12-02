@@ -109,6 +109,23 @@ class UserImageGuestTest(unittest.TestCase):
         self.assertTrue(status['log'].endswith('last line\n'))
         self.assertEqual(self.run_command('setup-start', '5')[1]['error'], 'user_image_setup_timeout_invalid')
 
+    def test_resolver_fallback_runs_the_base_runtime_and_tolerates_old_ones(self):
+        with tempfile.TemporaryDirectory() as directory:
+            calls = Path(directory) / 'calls'
+            runtime = Path(directory) / 'runtime'
+            runtime.write_text('#!/bin/sh\necho "$@" >> ' + str(calls) + '\n[ "$1" = cloud-dns ] && exit "${EXIT:-0}"\n')
+            runtime.chmod(0o755)
+            self.assertTrue(guest.resolver_fallback(str(runtime)))
+            self.assertEqual(calls.read_text(), 'cloud-dns apply\n')
+            # A runtime from before the command fails; setup still runs.
+            os.environ['EXIT'] = '2'
+            try:
+                self.assertFalse(guest.resolver_fallback(str(runtime)))
+            finally:
+                del os.environ['EXIT']
+            self.assertFalse(guest.resolver_fallback(str(Path(directory) / 'absent')))
+        self.assertEqual(guest.RUNTIME, '/usr/local/bin/zuse-cloud-runtime')
+
     def test_setup_run_executes_script_and_records_exit(self):
         if os.geteuid() == 0 or not Path('/usr/bin/sudo').exists():
             self.skipTest('runs only the journal path without sudo')
@@ -124,10 +141,16 @@ class UserImageGuestTest(unittest.TestCase):
                 returncode = 0
             return Result()
         guest.subprocess.run = fake_run
+        original_dns = guest.resolver_fallback
+        repaired = []
+        guest.resolver_fallback = lambda: repaired.append(True)
         try:
             self.assertEqual(guest.setup_run(self.layout, 120), 0)
         finally:
             guest.subprocess.run = original
+            guest.resolver_fallback = original_dns
+        # The resolver fallback is in place before the script downloads anything.
+        self.assertEqual(repaired, [True])
         self.assertIn('/usr/bin/timeout', calls[0][0])
         self.assertIn('-u', calls[0])
         self.assertEqual(calls[0][calls[0].index('-u') + 1], 'zuse')
