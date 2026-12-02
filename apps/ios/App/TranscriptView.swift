@@ -124,12 +124,18 @@ import ZuseCore
     /// Whether the latest message was in view when the reader's last scroll came to rest; away
     /// from it, a button brings it back.
     @State private var atLatest = true
+    /// The row at the top when "Show earlier" was tapped, so the revealed messages land above it
+    /// and the reader keeps their place instead of snapping to the latest.
+    @State private var earlierAnchor: String?
 
     var body: some View {
       ScrollView {
         LazyVStack(spacing: 0) {
           if hasEarlier {
-            Button(action: showEarlier) {
+            Button {
+              earlierAnchor = items.first?.id
+              showEarlier()
+            } label: {
               Text("Show earlier messages").font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
             }
@@ -184,6 +190,15 @@ import ZuseCore
       .onChange(of: items.count) { old, new in
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
+        if let anchor = earlierAnchor, new > old {
+          // "Show earlier" revealed older rows above: hold the previously-top row in place
+          // rather than settling to the latest.
+          earlierAnchor = nil
+          var quiet = Transaction()
+          quiet.disablesAnimations = true
+          withTransaction(quiet) { position.scrollTo(id: anchor, anchor: .top) }
+          return
+        }
         // Any new rows — the next turn after one finishes, a queued message, or history
         // catching up — land on the latest message once they have measured, over several
         // passes. Re-pinning on every growth (not only large jumps) stops an estimate that
