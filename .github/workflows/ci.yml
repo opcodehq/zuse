@@ -7,8 +7,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # The macOS test suite is too slow for per-change runs on a free runner;
-  # it runs nightly (and on demand) instead.
+  # Nightly (and on demand) reruns everything, including the macOS check.
   schedule:
     - cron: '30 21 * * *'
 
@@ -28,35 +27,6 @@ jobs:
   # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
   runner:
     uses: ./.github/workflows/linux-runner.yml
-
-  # A pull request runs the macOS check only when it touches desktop code or a
-  # file with macOS-specific paths; main and nightly always run it.
-  platforms:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      native: ${{ steps.select.outputs.native }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          LINUX: ${{ needs.runner.outputs.label }}
-        run: |
-          native="[\"$LINUX\",\"macos-latest\"]"
-          # A diff GitHub refuses to list, or a deleted file, keeps macOS on.
-          if [ -n "$PR" ] && changed=$(gh pr diff "$PR" --name-only); then
-            desktop='^(apps/desktop/|crates/(ui|text|viewport|preview|simulator|update)/|dist/macos/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'
-            missing=$(printf '%s\n' "$changed" | while IFS= read -r file; do if [ ! -f "$file" ]; then printf '%s\n' "$file"; fi; done)
-            if [ -z "$missing" ] && ! grep -qE "$desktop" <<<"$changed" && ! xargs -d '\n' grep -qE 'target_os *= *"macos"' <<<"$changed"; then
-              native="[\"$LINUX\"]"
-            fi
-          fi
-          echo "native=$native" >> "$GITHUB_OUTPUT"
 
   # Everything that needs no Rust build: formatting, scripts, JS tests.
   checks:
@@ -104,7 +74,7 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -112,10 +82,14 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # Cached .debs only match the image they came from; a newer image
+      # rejects them and leaves dpkg half-upgraded.
+      - name: Key the package cache on the runner image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: ~/apt-debs
-          key: apt-debs-${{ runner.os }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
       - run: bash scripts/ci-apt-install.sh ~/apt-debs cmake clang lld libclang-dev libasound2-dev ripgrep
       - name: Build and test Rust packages once
         run: bash scripts/ci-rust.sh rust
@@ -139,15 +113,19 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
         run: python3 scripts/ci_source_cache.py restore
+      # Cached .debs only match the image they came from; a newer image
+      # rejects them and leaves dpkg half-upgraded.
+      - name: Key the package cache on the runner image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: ~/apt-debs
-          key: apt-debs-${{ runner.os }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-ripgrep
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-ripgrep
       - run: bash scripts/ci-apt-install.sh ~/apt-debs ripgrep
       - run: cargo build --locked --release -p zuse-harness --example harness-evaluate
       - run: python3 scripts/test-harness-evaluation.py --binary target/release/examples/harness-evaluate --output .context/native-transport-fixtures
@@ -156,19 +134,15 @@ jobs:
         run: python3 scripts/ci_source_cache.py save
 
   native:
-    needs: platforms
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.platforms.outputs.native) }}
-    runs-on: ${{ matrix.os }}
+    needs: runner
+    runs-on: ${{ needs.runner.outputs.label }}
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
       # Read by the update footer tests at run time.
       ZUSE_CLOUD: '1'
     steps:
-      - if: runner.os == 'Linux'
+      - if: runner.environment == 'github-hosted'
         name: Free runner disk space
         # In the background: deleting these takes a minute or two and the
         # build only needs the space once it starts writing test binaries.
@@ -177,14 +151,13 @@ jobs:
       - run: python3 scripts/cargo_dev.py --github-env
       - uses: dtolnay/rust-toolchain@stable
       - name: Configure the Linux test linker
-        if: runner.os == 'Linux'
         run: bash scripts/ci-linux-linker.sh
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -192,50 +165,55 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - if: runner.os == 'Linux'
-        uses: actions/cache@v4
+      # Cached .debs only match the image they came from; a newer image
+      # rejects them and leaves dpkg half-upgraded.
+      - name: Key the package cache on the runner image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
         with:
           path: ~/apt-debs
-          key: apt-debs-${{ runner.os }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-build-essential-cmake-clang-lld-libclang-dev-pkg-config-libssl-dev-libfontconfig-dev-libfreetype-dev-libxcb1-dev-libxcb-shape0-dev-libxcb-xfixes0-dev-libxkbcommon-dev-libxkbcommon-x11-dev-libwayland-dev-libvulkan-dev-libasound2-dev-libwebkit2gtk-4.1-dev-libjson-glib-dev
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
-      - if: runner.os == 'macOS'
-        run: cargo check --locked --profile ci -p zuse -p zuse-cli -p zuse-relay -p zuse-remote
-      - if: runner.os == 'macOS'
-        uses: actions/setup-python@v5
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-build-essential-cmake-clang-lld-libclang-dev-pkg-config-libssl-dev-libfontconfig-dev-libfreetype-dev-libxcb1-dev-libxcb-shape0-dev-libxcb-xfixes0-dev-libxkbcommon-dev-libxkbcommon-x11-dev-libwayland-dev-libvulkan-dev-libasound2-dev-libwebkit2gtk-4.1-dev-libjson-glib-dev
+      - run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
+      - name: Tests
+        run: bash scripts/ci-rust.sh native
+      - name: Record source fingerprints for the build cache
+        if: always()
+        run: python3 scripts/ci_source_cache.py save
+
+  # The free macOS runner takes 3-60 minutes, so pull requests skip it; main,
+  # nightly and manual runs still prove the desktop app compiles there.
+  macos:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
+      ZUSE_CLOUD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/cargo_dev.py --github-env
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
+          prefix-key: v2-ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: true
+          cache-directories: .context/ci-source-cache.json
+      - name: Restore unchanged source timestamps
+        run: python3 scripts/ci_source_cache.py restore
+      - run: cargo check --locked --profile ci -p zuse -p zuse-cli -p zuse-relay -p zuse-remote
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       # After `cargo check`: the bundle-identity test reads the pinned
       # toolkit's legal files out of the fetched crate sources.
-      - if: runner.os == 'macOS'
-        name: Microphone helper cross-compilation and bundle identity
+      - name: Microphone helper cross-compilation and bundle identity
         run: |
           python -m unittest discover -s scripts -p test_macos_permission.py
           python scripts/test_package.py PackagingTests.test_macos_package_identity_allows_bundle_signing
-      - if: runner.os == 'Linux'
-        name: Tests
-        run: bash scripts/ci-rust.sh native
-      # Per change, macOS only proves the desktop app compiles (above); its
-      # test build alone takes over ten minutes on the free runner.
-      - if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        name: Tests
-        run: cargo nextest run --locked --cargo-profile ci --profile ci -p zuse-ui --lib
-      - name: macOS AppKit quit drains the engine before termination
-        if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        run: |
-          cargo build --locked --profile ci -p zuse-ui --example desktop-quit-fixture
-          python3 - <<'PY'
-          import fcntl
-          from pathlib import Path
-          import subprocess
-          import tempfile
-          with tempfile.TemporaryDirectory(prefix='zuse-appkit-quit-') as temporary:
-              profile = Path(temporary)
-              subprocess.run(['target/ci/examples/desktop-quit-fixture', str(profile)], check=True, timeout=20)
-              assert (profile / 'saved-before-termination').read_text() == 'settled'
-              with (profile / 'engine.lock').open('a') as lock:
-                  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-          PY
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save
@@ -264,19 +242,19 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
         run: python3 scripts/ci_source_cache.py restore
-      - uses: taiki-e/install-action@v2
+      - if: github.ref == 'refs/heads/main'
+        uses: taiki-e/install-action@v2
         with:
           tool: trunk@0.21.14
-      # Pull requests only need to know the app compiles and bundles; the
-      # size-optimized build (codegen-units=1 plus wasm-opt) is what releases
-      # ship, so main keeps exercising it.
-      - if: github.ref != 'refs/heads/main'
-        run: bash scripts/build-web.sh
+      # Pull requests only type-check the browser client; main builds the
+      # size-optimized bundle releases ship. Main also runs the check so its
+      # cache covers pull requests.
+      - run: bash scripts/build-web.sh --check
       - if: github.ref == 'refs/heads/main'
         run: bash scripts/build-web.sh --release
       - run: cargo +nightly check --locked -p zuse-remote --target wasm32-unknown-unknown

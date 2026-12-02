@@ -20,9 +20,12 @@ case "$suite" in
     target/ci/examples/control_types --check
     ;;
   native)
-    # Building test harnesses also type-checks the desktop and standalone binaries.
-    cargo nextest run "${tests[@]}" --lib --bins -p zuse -p zuse-cli -p zuse-relay \
-      -p zuse-remote -p zuse-ui -p zuse-viewport -p zuse-text
+    # Building test harnesses also type-checks the desktop binary; the rust
+    # suite already tests the standalone binaries. GPUI tests are CPU-bound:
+    # more threads than cores starves them into timeouts.
+    cargo nextest run --locked --cargo-profile ci --profile ci \
+      --test-threads "${CI_TEST_THREADS:-$(nproc)}" --lib --bins -p zuse -p zuse-ui \
+      -p zuse-viewport -p zuse-text
     ;;
   cloud|cloud-compat)
     # Guests inherit this directory, preserving the shared-volume effect guard
