@@ -12651,6 +12651,141 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_agent_list_shows_its_retry_and_no_cliproxyapi_note(cx: &mut gpui::TestAppContext) {
+        struct Host(std::sync::atomic::AtomicBool);
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Host {
+            async fn handle(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                let reply = match method {
+                    methods::LIST_HARNESSES if self.0.load(std::sync::atomic::Ordering::SeqCst) => {
+                        return Err(zuse_rpc::RpcError::Failed("The engine went away".into()));
+                    }
+                    methods::LIST_HARNESSES => serde_json::json!([
+                        descriptor(HarnessId::ClaudeCode, "Claude Code"),
+                        descriptor(HarnessId::ClaudeProxy, "CLIProxyAPI")
+                    ]),
+                    methods::LIST_MODELS if params["harness"] == "cliproxyapi" => {
+                        return Err(zuse_rpc::RpcError::Failed(
+                            "CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model.".into(),
+                        ));
+                    }
+                    methods::LIST_MODELS => {
+                        serde_json::json!([bare_model("claude-opus-5-5", "Opus 5.5")])
+                    }
+                    _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+                };
+                Ok(zuse_rpc::RpcReply::Value(reply))
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+        });
+        for engine_dropped in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            cx.update(|cx| {
+                crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            });
+            let mut remembered = crate::settings::composer::ComposerDefaults::default();
+            remembered.remember_model(
+                HarnessId::ClaudeProxy,
+                "claude-opus-5-5".into(),
+                "Opus 5.5".into(),
+            );
+            remembered.save(dir.path()).unwrap();
+            let host = std::sync::Arc::new(Host(false.into()));
+            let (client_out, server_in) = tokio::sync::mpsc::channel::<String>(256);
+            let (server_out, client_in) = tokio::sync::mpsc::channel::<String>(256);
+            let server = tokio::spawn(zuse_rpc::serve_connection(
+                host.clone(),
+                server_out,
+                server_in,
+            ));
+            let client = zuse_rpc::RpcClient::new(client_out, client_in);
+            let picker = cx.add_window(|_, cx| {
+                let state = cx.new(|_| AppState::new());
+                state.update(cx, |state, _| {
+                    state.data_dir = Some(dir.path().into());
+                    state.set_test_engine(EngineHandle::from_test_client(client));
+                });
+                Pickers::new(state, cx)
+            });
+            let settle = |cx: &mut gpui::TestAppContext, done: &dyn Fn(&Pickers, &App) -> bool| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                loop {
+                    cx.run_until_parked();
+                    runtime.block_on(tokio::task::yield_now());
+                    cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                        .unwrap();
+                    if picker.read_with(cx, |p, cx| done(p, cx)).unwrap() {
+                        return;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the picker never settled"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            settle(cx, &|p, cx| {
+                p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+                    && p.model_refresh_errors.contains_key(&HarnessId::ClaudeProxy)
+            });
+            if engine_dropped {
+                server.abort();
+                runtime.block_on(async {
+                    while !server.is_finished() {
+                        tokio::task::yield_now().await
+                    }
+                });
+            } else {
+                host.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            picker
+                .update(cx, |p, window, cx| p.open_model_menu(window, cx))
+                .unwrap();
+            settle(cx, &|p, _| matches!(p.harnesses, Loadable::Error(_)));
+            if engine_dropped {
+                let closed = zuse_rpc::RpcError::Closed.to_string();
+                picker
+                    .read_with(cx, |p, _| {
+                        assert!(
+                            matches!(&p.harnesses, Loadable::Error(message) if *message == closed),
+                            "the agent list fails on the dropped engine connection"
+                        )
+                    })
+                    .unwrap();
+            }
+            let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+                cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                    .unwrap();
+                gpui::VisualTestContext::from_window(picker.into(), cx).debug_bounds(selector)
+            };
+            settle(cx, &|_, _| true);
+            assert!(
+                shown(cx, "model-menu-retry").is_some(),
+                "the agent list's Retry shows when the agent list fails (engine dropped: {engine_dropped})"
+            );
+            assert!(
+                shown(cx, "model-menu-proxy-settings").is_none(),
+                "no CLIProxyAPI note beside the agent list's Retry (engine dropped: {engine_dropped})"
+            );
+            cx.update_window(picker.into(), |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
     fn another_computer_in_proxy_mode_leaves_the_app_default(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

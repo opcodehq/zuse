@@ -773,11 +773,15 @@ impl Pickers {
         let theme = Theme::of(cx).for_popup();
         let items = self.reference_items(cx);
         let empty = items.is_empty();
-        let proxy_down = self.proxy_down_note(
-            self.model_scope.or_else(|| self.effective_harness(cx)),
-            &theme,
-            cx,
-        );
+        let proxy_down = (!matches!(self.harness_catalog(cx), Loadable::Error(_)))
+            .then(|| {
+                self.proxy_down_note(
+                    self.model_scope.or_else(|| self.effective_harness(cx)),
+                    &theme,
+                    cx,
+                )
+            })
+            .flatten();
         let proxy_shown = proxy_down.is_some();
         let error = if self.cloud_models_active(cx) {
             self.cloud.model_error.clone()
