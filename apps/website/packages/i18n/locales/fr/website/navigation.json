@@ -37,5 +37,8 @@
 	"light_theme": "Passer au thème clair",
 	"pricing": "Tarifs",
 	"sitemap": "Plan du site",
-	"dither_studio": "Studio de tramage"
+	"dither_studio": "Studio de tramage",
+	"compare_agents": "Comparer les agents",
+	"language_suggestion": "Zuse est aussi disponible en",
+	"language_suggestion_dismiss": "Ignorer la suggestion de langue"
 }

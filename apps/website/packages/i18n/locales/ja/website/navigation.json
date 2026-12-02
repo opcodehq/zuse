@@ -37,5 +37,8 @@
 	"2026_zuse_all_rights_reserved": "2026 Zuse. 無断複写・転載を禁じます",
 	"pricing": "料金",
 	"sitemap": "サイトマップ",
-	"dither_studio": "ディザースタジオ"
+	"dither_studio": "ディザースタジオ",
+	"compare_agents": "エージェント比較",
+	"language_suggestion": "Zuse は次の言語でも利用できます:",
+	"language_suggestion_dismiss": "言語の提案を閉じる"
 }

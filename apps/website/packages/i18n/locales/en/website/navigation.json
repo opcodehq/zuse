@@ -37,5 +37,8 @@
 	"dark_theme": "Switch to dark theme",
 	"pricing": "Pricing",
 	"sitemap": "Sitemap",
-	"dither_studio": "Dither studio"
+	"dither_studio": "Dither studio",
+	"compare_agents": "Compare agents",
+	"language_suggestion": "Zuse is also available in",
+	"language_suggestion_dismiss": "Dismiss language suggestion"
 }

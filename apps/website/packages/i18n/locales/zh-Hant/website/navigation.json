@@ -37,5 +37,8 @@
 	"light_theme": "切換到淺色主題",
 	"pricing": "定價",
 	"sitemap": "網站地圖",
-	"dither_studio": "抖色工作室"
+	"dither_studio": "抖色工作室",
+	"compare_agents": "比較代理",
+	"language_suggestion": "Zuse 也提供以下語言：",
+	"language_suggestion_dismiss": "關閉語言建議"
 }

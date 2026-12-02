@@ -8,6 +8,25 @@ import {
 export const LANGUAGE_COOKIE = "zuse-language";
 export const LANGUAGE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 
+/**
+ * The non-English website language a visitor's browser prefers, if any.
+ * Used only to offer a link on `/`; it never changes the page that is served.
+ */
+export function suggestWebsiteLanguage(
+	browserLanguages: readonly string[],
+): WebsiteLocale | null {
+	const detected = detectLocale(browserLanguages, websiteLocales, null);
+	return isWebsiteLocale(detected) && detected !== "en" ? detected : null;
+}
+
+export function hasSavedWebsiteLanguage(cookieHeader: string): boolean {
+	return cookieHeader.split(";").some((part) => {
+		const [name, value] = part.trim().split("=");
+		return name === LANGUAGE_COOKIE && !!value && isWebsiteLocale(value);
+	});
+}
+
+/** Resolves a saved cookie, otherwise the browser or country hint. Used by `/en`. */
 export function resolveWebsiteLanguage(
 	preference: string | undefined,
 	acceptLanguage: string | null,

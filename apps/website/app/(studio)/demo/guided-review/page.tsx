@@ -9,5 +9,10 @@ export const metadata: Metadata = {
 };
 
 export default function GuidedReviewDemoPage() {
-	return <GuidedReviewDemo />;
+	return (
+		<>
+			<h1 className="sr-only">Guided review demo</h1>
+			<GuidedReviewDemo />
+		</>
+	);
 }

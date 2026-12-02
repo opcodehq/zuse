@@ -9,6 +9,8 @@ export const INSTAGRAM_URL = "https://www.instagram.com/zuse.sh/";
 export const DISCORD_URL = "https://discord.gg/wzTGEwnDX2";
 
 export const DOWNLOAD_URL = "/download";
+export const DOCS_START_URL = "https://docs.zuse.sh/start";
+export const CLOUD_AGENTS_DIRECTORY_PATH = "/cloud-coding-agents";
 
 export const TAGLINE =
 	"All your coding agents in one workspace, with isolated tasks and shared context.";
