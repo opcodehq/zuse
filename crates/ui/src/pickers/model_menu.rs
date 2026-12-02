@@ -417,8 +417,10 @@ impl Pickers {
         let (path, tint) = picker_brand(row.harness, theme.text_muted);
         let selected = self.row_is_selected(row, cx);
         let highlighted = self.active == index;
-        let is_default = crate::settings::default_model(cx)
-            .is_some_and(|model| model.provider == row.harness && model.model == row.model.id);
+        let is_default = crate::settings::default_model(cx).is_some_and(|model| {
+            super::entry(model.provider, &model.model_options) == row.harness
+                && model.model == row.model.id
+        });
         // Same-named rows read alike in the list; the accessible name and
         // the card's tooltip tell them apart.
         let attribution: Option<SharedString> = row.ambiguous.then(|| {
@@ -432,8 +434,10 @@ impl Pickers {
                 .into()
         });
         let label: SharedString = self.account_model_label(row).into();
+        let selector = format!("model-row-{}-{}", row.harness_name, row.model.id);
         let item = div()
             .id(("model-row", index))
+            .debug_selector(move || selector)
             .role(gpui::Role::ListBoxOption)
             .aria_label(SharedString::from(match &attribution {
                 Some(attribution) => {

@@ -77,6 +77,7 @@ impl NewChatDestination {
 pub struct ComposerDefaults {
     /// Last harness picked on the new-chat canvas.
     pub harness: Option<HarnessId>,
+    pub connection: Option<String>,
     /// Last model picked, per harness (restored on harness switch).
     pub model_by_harness: HashMap<HarnessId, RememberedModel>,
     /// Last reasoning level picked (global, like zuse's `reasoning` key).
@@ -109,6 +110,8 @@ pub struct ComposerDefaults {
     pub workspace_by_project: HashMap<String, zuse_protocol::presentation::WorkspaceMode>,
     /// Starred models (the picker's favorites rail), in starring order.
     pub favorites: Vec<FavoriteModel>,
+    #[serde(skip)]
+    pub(crate) stale: bool,
 }
 
 impl ComposerDefaults {
@@ -122,14 +125,40 @@ impl ComposerDefaults {
                     Self::default()
                 }
             },
-            Err(_) => Self::default(),
+            Err(err) => Self {
+                stale: err.kind() != io::ErrorKind::NotFound,
+                ..Self::default()
+            },
         }
+    }
+
+    pub fn read(data_dir: &Path) -> io::Result<Self> {
+        match std::fs::read_to_string(Self::path(data_dir)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            text => serde_json::from_str(&text?)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+        }
+    }
+
+    pub fn reload(&mut self, data_dir: &Path) -> io::Result<()> {
+        *self = Self::read(data_dir).inspect_err(|err| {
+            self.stale = err.kind() != io::ErrorKind::InvalidData;
+        })?;
+        Ok(())
     }
 
     /// Write atomically (temp file + rename) so a crash mid-write never corrupts.
     pub fn save(&self, data_dir: &Path) -> io::Result<()> {
+        if self.stale {
+            return Err(io::Error::other("composer defaults couldn't be read"));
+        }
         std::fs::create_dir_all(data_dir)?;
         let path = Self::path(data_dir);
+        if let Err(err) = std::fs::read(&path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
         // Each writer owns its temporary file; overlapping windows must not
         // truncate or rename one another's in-progress writes.
         let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
@@ -164,9 +193,33 @@ impl ComposerDefaults {
 
     /// Remember a pick (zuse `saveDefaults({ harness, modelByHarness })`).
     pub fn remember_model(&mut self, harness: HarnessId, id: String, label: String) {
-        self.harness = Some(harness);
+        self.remember_harness(harness);
         self.model_by_harness
             .insert(harness, RememberedModel { id, label });
+    }
+
+    pub fn remember_harness(&mut self, harness: HarnessId) {
+        self.harness = Some(harness);
+        self.connection = (harness == HarnessId::ClaudeCode)
+            .then(|| zuse_providers::claude::DIRECT_CONNECTION.into());
+    }
+
+    pub fn adopt_claude_proxy(&mut self) {
+        fn carry<T: Clone>(memory: &mut HashMap<HarnessId, T>) {
+            if let Some(claude) = memory.get(&HarnessId::ClaudeCode).cloned() {
+                memory.entry(HarnessId::ClaudeProxy).or_insert(claude);
+            }
+        }
+        if self.connection.is_none() && matches!(self.harness, None | Some(HarnessId::ClaudeCode)) {
+            self.harness = Some(HarnessId::ClaudeProxy);
+        }
+        carry(&mut self.model_by_harness);
+        carry(&mut self.reasoning_by_model);
+        carry(&mut self.model_options_by_model);
+        let proxy = self.model_options_by_model.entry(HarnessId::ClaudeProxy);
+        for options in proxy.or_default().values_mut() {
+            options.remove(zuse_protocol::AGENT_ACCOUNT_OPTION);
+        }
     }
 
     /// The remembered option picks for one model, if any.

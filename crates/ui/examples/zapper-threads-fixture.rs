@@ -102,6 +102,7 @@ fn sample_zapper() -> Zapper {
             coordinator_model: ZapperModel {
                 harness: "claude-code".into(),
                 model: None,
+                model_options: Default::default(),
             },
             worker_device_id: DEVICE.into(),
             max_concurrent_workers: 3,

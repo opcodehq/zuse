@@ -6365,7 +6365,7 @@ impl Shell {
                 let harness = self
                     .settings
                     .sidebar_show_harness
-                    .then(|| chat.config.as_ref().map(|c| c.harness))
+                    .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
                     .flatten();
                 let height = sidebar_row_height(
                     self.sidebar_row_compact(nested_rows),

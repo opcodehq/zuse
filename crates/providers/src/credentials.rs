@@ -1,7 +1,6 @@
 //! Ephemeral credentials supplied by the host, outside serialized run requests and history.
 
-/// Saved device account selected for this chat; never contains credentials.
-pub const ACCOUNT_OPTION: &str = "zuseAgentAccount";
+pub use zuse_protocol::AGENT_ACCOUNT_OPTION as ACCOUNT_OPTION;
 
 pub mod redaction;
 use crate::{HarnessError, process::Command};
@@ -50,11 +49,20 @@ impl ChildEnvironment {
     }
     pub fn apply(&self, command: &mut Command) {
         // Brokered processes must never fall back to another inherited account.
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("ANTHROPIC_")
+            {
+                command.env_remove(name);
+            }
+        }
+        for switch in crate::claude::API_SWITCHES {
+            command.env_remove(switch);
+        }
         command
-            .env_remove("ANTHROPIC_BASE_URL")
-            .env_remove("ANTHROPIC_API_KEY")
             .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
-            .env_remove("ANTHROPIC_AUTH_TOKEN")
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
             .env_remove("CODEX_ACCESS_TOKEN")

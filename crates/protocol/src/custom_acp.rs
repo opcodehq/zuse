@@ -207,6 +207,7 @@ impl From<HarnessId> for String {
             HarnessId::Opencode => "opencode",
             HarnessId::Antigravity => "antigravity",
             HarnessId::Muse => "muse",
+            HarnessId::ClaudeProxy => "cliproxyapi",
             HarnessId::Mock => "mock",
             HarnessId::CustomAcp(id) => return id.as_str().to_owned(),
         }
@@ -231,6 +232,7 @@ impl TryFrom<String> for HarnessId {
             "opencode" => Self::Opencode,
             "antigravity" => Self::Antigravity,
             "muse" => Self::Muse,
+            "cliproxyapi" => Self::ClaudeProxy,
             "mock" => Self::Mock,
             _ => Self::CustomAcp(CustomAcpId::parse(&value)?),
         })
