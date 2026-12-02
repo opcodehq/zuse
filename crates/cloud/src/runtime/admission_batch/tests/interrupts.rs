@@ -70,6 +70,7 @@ pub(super) async fn exercise<F: Fn(&str) -> Value>(
     steer_inference_remains_active(control, pool, now, prepare).await;
     a_message_queued_after_stop_sends_when_the_turn_ends(control, pool, now, prepare).await;
     guest_refusal_fails_without_holding_the_conversation(control, pool, now, prepare).await;
+    super::turn_liveness::exercise(control, pool, now, prepare).await;
     // A persisted v2 task cannot become runnable through a v1-only guest.
     let gated = "missing-command-cap";
     sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
@@ -453,6 +454,8 @@ pub(super) async fn exercise<F: Fn(&str) -> Value>(
         .expect("unknown control must not be hidden by null message ID");
     assert_eq!(unknown["unknownReviewed"], false);
     assert_eq!(unknown["errorCode"], "delivery-outcome-unknown");
+    // Apps explain it by its class, never by provider text.
+    assert_eq!(unknown["failureClass"], "runtime_lost");
     assert!(unknown["messageId"].is_null());
     let before: i64 =
         sqlx::query_scalar("SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1")

@@ -82,13 +82,19 @@ impl RuntimeControl {
             None
         };
         let backstop = self.backstop_due(now).await?;
-        Ok(crate::db::wake::earliest([idle, credit, backstop]))
+        let stalled = self.turn_liveness_due().await?;
+        Ok(crate::db::wake::earliest([idle, credit, backstop, stalled]))
     }
     /// Admit at most one due computer per worker round. Empty scans are paced
     /// by the worker; an open event subscription is not user activity.
     pub async fn idle_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
         if self.creation_accounts.is_empty() || !self.task_command_delivery_available().await? {
             return Ok(false);
+        }
+        // A turn that stopped making progress ends first: it releases its
+        // conversation's queue and no longer keeps the computer awake.
+        if self.stall_silent_turns_once(now).await? > 0 {
+            return Ok(true);
         }
         if self.credit_sleep_once(now).await? {
             return Ok(true);
