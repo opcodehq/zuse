@@ -214,19 +214,36 @@ impl Pickers {
                         .text_color(theme.text)
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.element_hover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close(cx);
-                            if let Some(device) = device.clone() {
-                                window.dispatch_action(
-                                    Box::new(crate::shell::OpenProxySettings(device)),
-                                    cx,
-                                );
+                        .track_focus(&self.notice_focus)
+                        .tab_index(0)
+                        .on_key_down(cx.listener({
+                            let device = device.clone();
+                            move |this, event: &KeyDownEvent, window, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.open_proxy_settings_from_note(device.clone(), window, cx);
+                                }
                             }
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_proxy_settings_from_note(device.clone(), window, cx)
                         }))
                         .child("Settings"),
                 )
                 .into_any_element(),
         )
+    }
+
+    fn open_proxy_settings_from_note(
+        &mut self,
+        device: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close(cx);
+        if let Some(device) = device {
+            window.dispatch_action(Box::new(crate::shell::OpenProxySettings(device)), cx);
+        }
     }
 
     fn reference_key(&self, cx: &App) -> ModelRowsKey {
