@@ -14,11 +14,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Build the app into a private directory so parallel runs never share output. */
 export function buildApp(outDir = mkdtempSync(join(tmpdir(), "zuse-solid-"))) {
   // Run Vite with this Node: tests may narrow PATH, and the shim would then find an older system node.
-  execFileSync(process.execPath, [join(here, "../node_modules/vite/bin/vite.js"), "build", "--logLevel", "error"], {
-    cwd: join(here, ".."),
-    env: { ...process.env, ZUSE_WEB_OUT: outDir },
-    stdio: "inherit",
-  });
+  try {
+    execFileSync(process.execPath, [join(here, "../node_modules/vite/bin/vite.js"), "build", "--logLevel", "error"], {
+      cwd: join(here, ".."),
+      env: { ...process.env, ZUSE_WEB_OUT: outDir },
+      stdio: "inherit",
+    });
+  } catch (error) {
+    rmSync(outDir, { recursive: true, force: true });
+    throw error;
+  }
   return outDir;
 }
 
@@ -51,6 +56,17 @@ export const serveCommand = (binary) => (basename(binary).startsWith("zuse-serve
 /** `prepare(profileDir)` seeds the fresh profile before boot; `env` adds engine environment. */
 export async function startEngine({ assets, server, extraArgs = [], agent = {}, prepare, env: extraEnv = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "zuse-e2e-"));
+  let child;
+  try {
+    return await serve(root, { assets, server, extraArgs, agent, prepare, extraEnv }, (spawned) => (child = spawned));
+  } catch (error) {
+    child?.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function serve(root, { assets, server, extraArgs, agent, prepare, extraEnv }, spawned) {
   const bin = join(root, "bin");
   const claude = writeFixtureAgent(bin, agent);
   const binary = server ?? process.env.ZUSE_SERVER ?? [join(repo, "target/release/zuse-cli"), join(repo, "target/debug/zuse-cli")].find(existsSync);
@@ -60,6 +76,7 @@ export async function startEngine({ assets, server, extraArgs = [], agent = {}, 
     env: (({ ZUSE_BROWSER_TOKEN, ZUSE_PUBLIC_ORIGIN, ZUSE_TLS_CERT, ZUSE_TLS_KEY, ...env }) => ({ ...env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_EXECUTABLE: claude, RUST_LOG: "error", ...extraEnv }))(process.env),
     stdio: ["ignore", "pipe", "pipe"],
   });
+  spawned(child);
   let log = "";
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
@@ -112,17 +129,28 @@ export async function openBrowser(url, { width = 1440, height = 900, port = 2900
   let failed;
   const exited = new Promise((resolve) => chrome.once("exit", resolve).once("error", (error) => resolve((failed = error))));
   const stop = async () => { try { process.kill(-chrome.pid); } catch {} await exited; rmSync(profile, { recursive: true, force: true }); };
+  let ws;
+  try {
+    return await drive(url, { width, height, port }, () => failed, (socket) => (ws = socket), stop);
+  } catch (error) {
+    ws?.close();
+    await stop();
+    throw error;
+  }
+}
+
+async function drive(url, { width, height, port }, failed, opened, stop) {
   let target;
-  for (let i = 0; i < 60 && !target && !failed; i++) {
+  for (let i = 0; i < 60 && !target && !failed(); i++) {
     await sleep(200);
     try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch {}
   }
-  if (!target) {
-    await stop();
-    throw failed ?? new Error("Chromium did not start");
-  }
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((r) => (ws.onopen = r));
+  if (!target) throw failed() ?? new Error("Chromium did not start");
+  const ws = opened(new WebSocket(target.webSocketDebuggerUrl));
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = ws.onclose = () => reject(new Error("Chromium refused the DevTools connection"));
+  });
   let id = 0;
   const waiting = new Map();
   const errors = [];
@@ -130,11 +158,15 @@ export async function openBrowser(url, { width = 1440, height = 900, port = 2900
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (d.method) listeners.get(d.method)?.forEach((fn) => fn(d.params));
-    if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); }
+    if (d.id && waiting.has(d.id)) { waiting.get(d.id).resolve(d); waiting.delete(d.id); }
     if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text);
     if (d.method === "Runtime.consoleAPICalled" && d.params.type === "error") errors.push(d.params.args.map((a) => a.value ?? a.description).join(" "));
   };
-  const call = (method, params = {}) => new Promise((resolve) => { const i = ++id; waiting.set(i, resolve); ws.send(JSON.stringify({ id: i, method, params })); });
+  ws.onclose = () => {
+    for (const { reject } of waiting.values()) reject(new Error("Chromium closed the DevTools connection"));
+    waiting.clear();
+  };
+  const call = (method, params = {}) => new Promise((resolve, reject) => { const i = ++id; waiting.set(i, { resolve, reject }); ws.send(JSON.stringify({ id: i, method, params })); });
   await call("Page.enable");
   await call("Runtime.enable");
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
