@@ -188,7 +188,7 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
           shared-key: cloud-validation
@@ -230,7 +230,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -327,7 +327,7 @@ jobs:
         with:
 
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
           shared-key: cloud-validation

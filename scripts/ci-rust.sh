@@ -3,29 +3,48 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-suite=${1:?Usage: ci-rust.sh rust|native|cloud|cloud-compat}
+suite=${1:?Usage: ci-rust.sh rust-core|rust-engine|rust-engine-tests|native-ui|native-app|cloud|cloud-compat}
 build=(--locked --profile ci)
 # Large runners take 16 test threads; smaller ones pass CI_TEST_THREADS.
 tests=(--locked --cargo-profile ci --profile ci --test-threads "${CI_TEST_THREADS:-16}")
+# GPUI tests are CPU-bound: more threads than cores starves them into timeouts.
+gpui_tests=(--locked --cargo-profile ci --profile ci --test-threads "${CI_TEST_THREADS:-$(nproc)}")
+# The Rust and desktop suites are split so each CI job compiles less: the
+# engine alone is as much source as every other crate combined.
 case "$suite" in
-  rust)
-    packages=(zuse-analytics zuse-cli zuse-client zuse-commands zuse-control zuse-doc
-      zuse-engine zuse-harness zuse-harness-extensions zuse-i18n zuse-mcp zuse-model
-      zuse-model-accounts zuse-orb zuse-plugins zuse-protocol zuse-providers zuse-relay
-      zuse-remote zuse-rpc zuse-serve zuse-sync zuse-update zuse-voice-session)
+  rust-core)
+    packages=(zuse-analytics zuse-client zuse-doc zuse-harness zuse-harness-extensions
+      zuse-i18n zuse-mcp zuse-model zuse-model-accounts zuse-orb zuse-plugins
+      zuse-protocol zuse-providers zuse-relay zuse-remote zuse-rpc zuse-serve zuse-sync
+      zuse-update zuse-voice-session)
     args=(--features zuse-providers/native-fixture,zuse-sync/mock-server)
     for package in "${packages[@]}"; do args+=(-p "$package"); done
-    cargo build "${build[@]}" "${args[@]}" --tests --bin zuse-cli --bin zuse-control --example control_types
+    cargo build "${build[@]}" "${args[@]}" --tests --example control_types
     cargo nextest run "${tests[@]}" "${args[@]}"
     target/ci/examples/control_types --check
     ;;
-  native)
-    # Building test harnesses also type-checks the desktop binary; the rust
-    # suite already tests the standalone binaries. GPUI tests are CPU-bound:
-    # more threads than cores starves them into timeouts.
-    cargo nextest run --locked --cargo-profile ci --profile ci \
-      --test-threads "${CI_TEST_THREADS:-$(nproc)}" --lib --bins -p zuse -p zuse-ui \
-      -p zuse-viewport -p zuse-text
+  rust-engine)
+    cargo nextest run "${tests[@]}" -p zuse-engine --lib
+    ;;
+  rust-engine-tests)
+    # Engine integration tests plus the binaries built on the engine; the SDK
+    # engine tests run against zuse-cli and zuse-control afterwards.
+    args=(-p zuse-engine -p zuse-cli -p zuse-commands -p zuse-control --bins --test '*')
+    cargo build "${build[@]}" "${args[@]}"
+    cargo nextest run "${tests[@]}" "${args[@]}"
+    # zuse-commands' unit tests: --lib here would also build the engine's.
+    # Selecting sync and providers with the engine's dev-dependency features
+    # keeps every crate's features identical, so nothing above is rebuilt.
+    cargo nextest run "${tests[@]}" --lib -p zuse-commands -p zuse-sync -p zuse-providers \
+      --features zuse-sync/mock-server,zuse-providers/installer-fixture -E 'package(zuse-commands)'
+    ;;
+  native-ui)
+    cargo nextest run "${gpui_tests[@]}" -p zuse-ui --lib
+    ;;
+  native-app)
+    # Building the test harness also type-checks the desktop binary; the rust
+    # suites already test the standalone binaries.
+    cargo nextest run "${gpui_tests[@]}" --lib --bins -p zuse -p zuse-viewport -p zuse-text
     ;;
   cloud|cloud-compat)
     # Guests inherit this directory, preserving the shared-volume effect guard

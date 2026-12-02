@@ -55,8 +55,15 @@ jobs:
         working-directory: packages/sdk
         run: npm ci && npm test
 
+  # Split three ways so each job compiles a third of the workspace: the
+  # engine's unit tests, its integration tests, and every other crate.
   rust:
     needs: runner
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rust-core, rust-engine, rust-engine-tests]
+    name: ${{ matrix.suite }}
     runs-on: ${{ needs.runner.outputs.label }}
     steps:
       - if: runner.environment == 'github-hosted'
@@ -72,9 +79,10 @@ jobs:
         run: bash scripts/ci-linux-linker.sh
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.suite }}
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -91,9 +99,10 @@ jobs:
           path: ~/apt-debs
           key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
       - run: bash scripts/ci-apt-install.sh ~/apt-debs cmake clang lld libclang-dev libasound2-dev ripgrep
-      - name: Build and test Rust packages once
-        run: bash scripts/ci-rust.sh rust
+      - name: Build and test
+        run: bash scripts/ci-rust.sh ${{ matrix.suite }}
       - name: SDK against the engine
+        if: matrix.suite == 'rust-engine-tests'
         env:
           ZUSE_SERVER_BINARY: ${{ github.workspace }}/target/ci/zuse-cli
           ZUSE_CONTROL_BINARY: ${{ github.workspace }}/target/ci/zuse-control
@@ -113,7 +122,7 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -133,8 +142,14 @@ jobs:
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
+  # The UI crate's tests, and the desktop app with its viewport and text crates.
   native:
     needs: runner
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [native-ui, native-app]
+    name: ${{ matrix.suite }}
     runs-on: ${{ needs.runner.outputs.label }}
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
@@ -154,10 +169,11 @@ jobs:
         run: bash scripts/ci-linux-linker.sh
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.suite }}
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -174,8 +190,8 @@ jobs:
           path: ~/apt-debs
           key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-build-essential-cmake-clang-lld-libclang-dev-pkg-config-libssl-dev-libfontconfig-dev-libfreetype-dev-libxcb1-dev-libxcb-shape0-dev-libxcb-xfixes0-dev-libxkbcommon-dev-libxkbcommon-x11-dev-libwayland-dev-libvulkan-dev-libasound2-dev-libwebkit2gtk-4.1-dev-libjson-glib-dev
       - run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
-      - name: Tests
-        run: bash scripts/ci-rust.sh native
+      - name: Build and test
+        run: bash scripts/ci-rust.sh ${{ matrix.suite }}
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save
@@ -199,7 +215,7 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -242,7 +258,7 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
