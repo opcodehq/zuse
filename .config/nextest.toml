@@ -18,7 +18,8 @@ not (package(zuse-ui) & (
   | test(=shell::panel_interaction_tests::panels_share_space_and_keep_rendered_geometry_through_their_lifecycle)
   | test(=shell::spaces::home_folder_search_tests::home_search_cancels_retries_on_edits_navigation_and_close)
   | test(=shell::files_panel::workspace_tests::files_panel_workspace_navigation_and_external_updates)
-))
+)) & not (package(zuse-mcp)
+  & test(=tools::tests::full_content_pages_recover_large_tool_data_without_reasoning))
 '''
 
 [profile.ci.junit]

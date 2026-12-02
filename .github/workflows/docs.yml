@@ -24,13 +24,8 @@ permissions:
   contents: read
 
 jobs:
-  # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
-  runner:
-    uses: ./.github/workflows/linux-runner.yml
-
   build:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:

@@ -54,23 +54,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
-  runner:
-    uses: ./.github/workflows/linux-runner.yml
-
   test:
-    needs: runner
     if: github.event_name == 'pull_request'
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: python3 infra/cloud/tests/harness-bundle.py
 
   bundle:
-    needs: runner
     if: github.event_name == 'workflow_dispatch'
     # The --version probe runs the CLI, so build on the target architecture.
-    runs-on: ${{ inputs.architecture == 'aarch64' && 'ubuntu-24.04-arm' || needs.runner.outputs.label }}
+    runs-on: ${{ inputs.architecture == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     environment: ${{ inputs.environment }}
     defaults:
       run:

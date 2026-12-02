@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 suite=${1:?Usage: ci-rust.sh rust-core|rust-engine|rust-engine-tests|native-ui|native-app|cloud|cloud-compat}
 build=(--locked --profile ci)
-# Large runners take 16 test threads; smaller ones pass CI_TEST_THREADS.
+# Most Rust tests wait on I/O, so 16 threads overlap them even on 4 cores.
 tests=(--locked --cargo-profile ci --profile ci --test-threads "${CI_TEST_THREADS:-16}")
 # GPUI tests are CPU-bound: more threads than cores starves them into timeouts.
 gpui_tests=(--locked --cargo-profile ci --profile ci --test-threads "${CI_TEST_THREADS:-$(nproc)}")

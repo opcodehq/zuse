@@ -103,13 +103,8 @@ concurrency:
 # engine suites compile mostly separate crates. Each run's wall time is the
 # slowest job rather than the sum of all of them.
 jobs:
-  # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
-  runner:
-    uses: ./.github/workflows/linux-runner.yml
-
   checks:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -153,8 +148,7 @@ jobs:
       - run: node --test scripts/cloud-provider-benchmark.test.mjs
 
   cloud:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -176,8 +170,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - if: runner.environment == 'github-hosted'
-        name: Free runner disk space
+      - name: Free runner disk space
         run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -212,15 +205,14 @@ jobs:
         env:
           # 4-core GitHub runners: the guest tests time out at 16 threads, and
           # the PostgreSQL acceptance guests collide unless run one at a time.
-          CI_TEST_THREADS: ${{ runner.environment == 'github-hosted' && '4' || '16' }}
-          CI_SERIAL_POSTGRES: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          CI_TEST_THREADS: '4'
+          CI_SERIAL_POSTGRES: '1'
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
   runtime-base:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -246,8 +238,7 @@ jobs:
   # guest runtimes listed in infra/cloud/runtime-compat.json. No-op while the
   # list is empty; non-blocking until it is populated and green.
   compat-releases:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     outputs:
       count: ${{ steps.list.outputs.count }}
       matrix: ${{ steps.list.outputs.matrix }}
@@ -267,10 +258,10 @@ jobs:
 
   old-runtime:
     name: old runtime ${{ matrix.release.version }}
-    needs: [runner, compat-releases]
+    needs: compat-releases
     if: needs.compat-releases.outputs.count != '0'
     continue-on-error: true
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     # Old runtimes are read from the staging release bucket.
     environment: staging
     strategy:
@@ -344,7 +335,7 @@ jobs:
         run: bash scripts/ci-rust.sh cloud-compat
         env:
           # The guest tests time out at 16 threads on 4-core GitHub runners.
-          CI_TEST_THREADS: ${{ runner.environment == 'github-hosted' && '4' || '16' }}
+          CI_TEST_THREADS: '4'
       - name: Record source fingerprints for the build cache
         if: ${{ always() && steps.fetch.outputs.fetched == 'true' }}
         run: python3 scripts/ci_source_cache.py save
