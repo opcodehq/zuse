@@ -1,10 +1,12 @@
 //! Ledger-backed billing and explicitly owned provider operations.
 mod catalog;
+mod corrections;
 mod delivery;
 mod exports;
 pub mod schedule;
 mod settlement;
 mod storage;
+pub(crate) mod unsettled;
 pub use exports::{ExportReport, MeterEvent, MeterExportConfig};
 pub use settlement::{BoxdSettlementConfig, SettlementReport};
 pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};
@@ -13,6 +15,7 @@ mod payments;
 pub(crate) mod plans;
 use crate::error::ApiError;
 pub use catalog::BillingControl;
+pub use corrections::{CreditReport, MachineTimeCredit};
 pub use payments::{
     CheckoutOutcome, CheckoutSummary, CreditDispute, CreditEvent, CreditPurchase, CustomerPage,
     PaymentEvent, PaymentProviders, PortalProvider, Subscription,

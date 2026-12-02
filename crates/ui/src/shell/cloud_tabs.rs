@@ -81,6 +81,9 @@ impl CloudTabs {
             })
             .or_else(|| tabs.first().copied())
     }
+    pub(super) fn conversations(&self) -> &[Entity<CloudConversation>] {
+        &self.views
+    }
     pub(super) fn composer_for_session(&self, key: &str, cx: &App) -> Option<Entity<Composer>> {
         self.views.iter().find_map(|view| {
             let view = view.read(cx);
@@ -512,7 +515,7 @@ impl Shell {
     ) {
         let (mut target, row) = {
             let view = origin.read(cx);
-            (view.target.clone(), view.sibling_row())
+            (view.target.clone(), view.sibling_row(&session, cx))
         };
         target.initial_session = session;
         let index = match self.cloud_tabs.retained_index(&target, cx) {

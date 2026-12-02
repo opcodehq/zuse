@@ -13,9 +13,16 @@ pub(super) fn failed_preparation_ingress(row: &Value) -> bool {
     let Some(connected) = ingress["connectedAt"].as_i64().filter(|v| *v > 0) else {
         return false;
     };
+    // A fast start brings the runtime online (its early agent ready) before
+    // the checkout finishes; a checkout that then fails leaves it online but
+    // still in setup. That computer needs the same repair, or Retry has
+    // nothing to run (the 2026-12-02 stuck chat).
+    let early_agent_online = row["runtime_state"] == "online"
+        && config["rustFastStartVersion"] == 1
+        && config["rustAgentPreparationReady"] == true;
     row["state"] == "setup"
         && row["desired_state"] == "ready"
-        && row["runtime_state"] == "connecting"
+        && (row["runtime_state"] == "connecting" || early_agent_online)
         && config["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
         && config["rustPreparationVersion"] == 1
         && storage_enrolled(row)
@@ -29,6 +36,10 @@ pub(super) fn failed_preparation_ingress(row: &Value) -> bool {
         && ingress["storageIncarnationId"] == config["rustRuntimeStorage"]["storageIncarnationId"]
         && [
             ("repository", "repository_preparation_failed"),
+            (
+                "repository",
+                zuse_protocol::cloud_computers::REPOSITORY_NETWORK_UNAVAILABLE,
+            ),
             ("environment", "environment_setup_failed"),
             ("credentials", "credential_preparation_failed"),
         ]
@@ -123,6 +134,52 @@ mod tests {
                 false,
                 "metadata fence {pointer}"
             );
+        }
+    }
+
+    /// The 2026-12-02 stuck chat: a fast start's early agent was online when
+    /// the checkout could not reach GitHub. Retry must be able to restart it.
+    #[test]
+    fn a_fast_start_online_runtime_with_a_failed_checkout_can_be_repaired() {
+        let operation = "65903f35-0c6d-4c67-89ae-1d5cab4f27b8";
+        for code in [
+            "repository_preparation_failed",
+            "repository_network_unavailable",
+        ] {
+            let row = json!({
+                "workspace_id":"ws", "provider_sandbox_id":"machine",
+                "state":"setup", "desired_state":"ready", "runtime_state":"online",
+                "status_code":code,
+                "request_config":{
+                    "runtimeGeneration":1, "gatewayEpoch":1,
+                    "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+                    "runtimeBootstrapReceipt":{"workspaceId":"ws","generation":1,"gatewayEpoch":1},
+                    "rustRuntimeRepairVersion":1, "rustRuntimeSupervisorVersion":1,
+                    "runtimeCredentialKeyThumbprint":"key", "runtimeSigningKeyThumbprint":"signing",
+                    "rustRuntimeStorage":{"storageIncarnationId":"disk"},
+                    "rustStorageEnrollment":{"phase":"committed","generation":1,
+                        "sourceSandboxId":"machine","storageIncarnationId":"disk",
+                        "credentialKeyThumbprint":"key","signingKeyThumbprint":"signing"},
+                    "rustPreparationVersion":1, "rustAllocationOperationId":operation,
+                    "rustFastStartVersion":1, "rustAgentPreparationReady":true,
+                    "rustPreparationIngress":{"version":1,"operationId":operation,"generation":1,
+                        "sourceMachineId":"machine","storageIncarnationId":"disk","connectedAt":10},
+                    "preparation":{"repository":{"operationId":operation,"state":"failed",
+                        "errorCode":code,"startedAt":10,"updatedAt":20}}
+                }
+            });
+            assert!(failed_preparation_ingress(&row), "{code}");
+            assert_eq!(workspace_metadata(&row)["runtimeRepairAvailable"], true);
+            // Online without an early agent is an ordinary ready path, not this.
+            for (pointer, value) in [
+                ("/request_config/rustAgentPreparationReady", json!(false)),
+                ("/request_config/rustFastStartVersion", json!(0)),
+                ("/runtime_state", json!("offline")),
+            ] {
+                let mut changed = row.clone();
+                *changed.pointer_mut(pointer).unwrap() = value;
+                assert!(!failed_preparation_ingress(&changed), "{code} {pointer}");
+            }
         }
     }
 }

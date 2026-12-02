@@ -1,6 +1,7 @@
 {
 	"download_for_macos": "Télécharger pour macOS",
 	"download_for_linux": "Télécharger pour Linux",
+	"download_for_windows": "Télécharger pour Windows",
 	"cloud": "Cloud",
 	"how_it_works": "Comment ça marche",
 	"close_menu": "Fermer le menu",
@@ -37,5 +38,8 @@
 	"light_theme": "Passer au thème clair",
 	"pricing": "Tarifs",
 	"sitemap": "Plan du site",
-	"dither_studio": "Studio de tramage"
+	"dither_studio": "Studio de tramage",
+	"compare_agents": "Comparer les agents",
+	"language_suggestion": "Zuse est aussi disponible en",
+	"language_suggestion_dismiss": "Ignorer la suggestion de langue"
 }

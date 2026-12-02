@@ -12,6 +12,7 @@
 	"developers": "Entwickler",
 	"download_for_macos": "Herunterladen für macOS",
 	"download_for_linux": "Herunterladen für Linux",
+	"download_for_windows": "Herunterladen für Windows",
 	"star_zuse_on_github": "Stern Zuse auf GitHub",
 	"join_the_zuse_discord": "Treten Sie der Zuse Discord bei",
 	"blog": "Journal",
@@ -37,5 +38,8 @@
 	"2026_zuse_all_rights_reserved": "2026 Zuse – Alle Rechte vorbehalten",
 	"pricing": "Preise",
 	"sitemap": "Sitemap",
-	"dither_studio": "Dithering-Studio"
+	"dither_studio": "Dithering-Studio",
+	"compare_agents": "Agenten vergleichen",
+	"language_suggestion": "Zuse ist auch verfügbar auf",
+	"language_suggestion_dismiss": "Sprachvorschlag schließen"
 }

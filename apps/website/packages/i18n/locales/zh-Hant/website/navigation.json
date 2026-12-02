@@ -10,6 +10,7 @@
 	"download": "下載",
 	"download_for_macos": "下載macOS",
 	"download_for_linux": "下載Linux",
+	"download_for_windows": "下載Windows",
 	"download_zuse": "下載Zuse",
 	"change_log": "變更日誌",
 	"releases": "發布",
@@ -37,5 +38,8 @@
 	"light_theme": "切換到淺色主題",
 	"pricing": "定價",
 	"sitemap": "網站地圖",
-	"dither_studio": "抖色工作室"
+	"dither_studio": "抖色工作室",
+	"compare_agents": "比較代理",
+	"language_suggestion": "Zuse 也提供以下語言：",
+	"language_suggestion_dismiss": "關閉語言建議"
 }

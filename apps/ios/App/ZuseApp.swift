@@ -1184,6 +1184,10 @@ struct WorkspaceView: View {
   /// The conversation itself: transcript, pending sends, questions and the composer.
   @ViewBuilder private func chatBody(_ session: SessionRow) -> some View {
     VStack(spacing: 0) {
+      if let status = workspace.cloudStartupStatus {
+        CloudStartupBanner(status: status)
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
       if workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
           Task { await workspace.loadOlder() }
@@ -1554,5 +1558,25 @@ private struct ChatHeaderTitle: View {
     .frame(maxWidth: 240)
     .accessibilityElement(children: pullRequest == nil && openPanes == nil ? .combine : .contain)
     .accessibilityAddTraits(.isHeader)
+  }
+}
+
+/// A thin, non-blocking status bar shown at the top of a cloud chat while its computer boots in
+/// the background, so the launch drops straight into the thread instead of a setup screen.
+/// Reconnect and failure states are handled by `connectionNotice`, not here.
+private struct CloudStartupBanner: View {
+  let status: CloudStartupStatus
+  var body: some View {
+    HStack(spacing: 10) {
+      ProgressView().controlSize(.small)
+      Text("\(status.detail)…").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 16).padding(.vertical, 9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(AppTheme.card)
+    .overlay(alignment: .bottom) { Divider() }
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("cloud-startup-banner")
   }
 }

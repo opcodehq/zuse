@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LEGAL_PAGES } from "@/lib/legal-pages";
 import { GET as getHomepageMarkdown } from "./home.md/route";
 import { GET as getLlmsText } from "./llms.txt/route";
+import { GET as getLlmsFull } from "./llms-full.txt/route";
 import {
 	GET as getOpenApi,
 	OPTIONS as getOpenApiOptions,
@@ -11,7 +12,7 @@ import sitemap from "./sitemap";
 
 describe("machine-readable routes", () => {
 	it("serves homepage and instruction Markdown with cache-safe negotiation headers", async () => {
-		for (const response of [getHomepageMarkdown(), getLlmsText()]) {
+		for (const response of [getHomepageMarkdown(), getLlmsText(), getLlmsFull()]) {
 			expect(response.status).toBe(200);
 			expect(response.headers.get("content-type")).toContain("text/markdown");
 			expect(response.headers.get("vary")).toContain("Accept");
@@ -42,6 +43,9 @@ describe("machine-readable routes", () => {
 		expect(sitemap().some((entry) => entry.url.endsWith("/developers"))).toBe(
 			true,
 		);
+		expect(
+			sitemap().some((entry) => entry.url.endsWith("/cloud-coding-agents")),
+		).toBe(true);
 	});
 
 	it("includes every public legal and trust page in the sitemap", () => {

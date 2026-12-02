@@ -26,6 +26,8 @@ struct ChatActionsSheet: View {
   let left: () -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var confirmation: Confirmation?
+  /// The chat's access level, loaded from the host; nil until known or when unsupported.
+  @State private var accessLevel: String?
   private var store: ZapperStore { workspace.zappers }
 
   enum Confirmation: Identifiable {
@@ -45,6 +47,11 @@ struct ChatActionsSheet: View {
       }
       .settingsList()
       .navigationTitle(title).compactNavigationTitle()
+      .task(id: target.id) {
+        if case .chat(let session) = target {
+          accessLevel = await workspace.currentAccess(for: session)
+        }
+      }
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { SheetCloseButton { dismiss() } }
       }
@@ -65,7 +72,7 @@ struct ChatActionsSheet: View {
 
   private var height: CGFloat {
     if case .zapper = target { return 430 }
-    return 280
+    return accessLevel == nil ? 280 : 470
   }
 
   private var title: String {
@@ -153,6 +160,32 @@ struct ChatActionsSheet: View {
       } label: {
         ActionRow(title: "Copy title", icon: "doc.on.doc")
       }
+    }
+    if let accessLevel {
+      Section {
+        ForEach(AccessLevel.choices(for: session.providerId), id: \.self) { level in
+          Button {
+            self.accessLevel = level
+            Task { await workspace.setAccess(level, for: session) }
+          } label: {
+            ActionRow(
+              title: AccessLevel.label(level), icon: AccessLevel.icon(level),
+              chevron: false
+            ) {
+              if level == accessLevel {
+                Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold))
+                  .foregroundStyle(AppTheme.accent)
+              }
+            }
+          }
+          .disabled(workspace.connectionState != "Connected")
+        }
+      } header: {
+        Text("Permissions")
+      } footer: {
+        Text("How the agent acts on changes. New messages run under the level you choose.")
+      }
+      .accessibilityIdentifier("chat-actions-permissions")
     }
     Section {
       Button {

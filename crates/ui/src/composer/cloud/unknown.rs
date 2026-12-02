@@ -355,6 +355,23 @@ impl Composer {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn a_message_with_an_unknown_outcome_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        composer.update(cx, |composer, cx| {
+            composer.cloud.unknown.current = Some(Unknown {
+                command: "lost".into(),
+                message: Some("lost-message".into()),
+                text: Some("Fix the build".into()),
+                attachments: json!([]),
+            });
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.unknown.current = None;
+            assert_eq!(composer.unsent_input_key(cx), None);
+        });
+    }
+
     /// A cloud task composer whose RPC requests land in the returned channel.
     fn composer_with_requests(
         cx: &mut gpui::TestAppContext,

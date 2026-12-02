@@ -357,7 +357,7 @@ impl Drop for CodexStageCleanup {
 
 fn provider(id: HarnessId) -> ProviderSpec {
     match id {
-        HarnessId::ClaudeCode => ProviderSpec {
+        HarnessId::ClaudeCode | HarnessId::ClaudeProxy => ProviderSpec {
             version_args: &["--version"],
             latest: LatestSource::Claude,
             update_args: Some(&["update"]),

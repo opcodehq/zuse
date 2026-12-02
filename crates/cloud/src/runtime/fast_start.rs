@@ -15,7 +15,10 @@ impl RuntimeControl {
         let started = std::time::Instant::now();
         let result = async {
             let Some(authority) = &self.authority else { return Ok(()); };
-            let row: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND desired_state='ready' AND request_config->>'rustFastStartVersion'='1' AND (request_config->>'runtimeGeneration')::bigint=$2 AND request_config->>'rustAllocationOperationId'=$3")
+            // Once this allocation's guest connected it holds its own grant;
+            // warming the account again on every 10 s preparation-hold recheck
+            // would only repeat authority calls for as long as the hold lasts.
+            let row: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND desired_state='ready' AND request_config->>'rustFastStartVersion'='1' AND (request_config->>'runtimeGeneration')::bigint=$2 AND request_config->>'rustAllocationOperationId'=$3 AND request_config#>>'{rustPreparationIngress,operationId}' IS DISTINCT FROM $3")
                 .bind(&job.resource_id).bind(job.generation).bind(job.payload["operationId"].as_str()).fetch_optional(&self.pool).await?;
             let Some(row) = row else { return Ok(()); };
             let config = &row["request_config"];

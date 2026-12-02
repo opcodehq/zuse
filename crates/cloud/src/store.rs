@@ -611,6 +611,9 @@ impl Workspace {
                         Some("repository_preparation_failed") => {
                             Some("repository_preparation_failed")
                         }
+                        Some("repository_network_unavailable") => {
+                            Some("repository_network_unavailable")
+                        }
                         Some("environment_setup_failed") => Some("environment_setup_failed"),
                         Some("credential_preparation_failed") => {
                             Some("credential_preparation_failed")

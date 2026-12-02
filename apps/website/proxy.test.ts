@@ -42,9 +42,9 @@ describe("proxy", () => {
 		const response = proxy(makeRequest("/", "text/html, */*;q=0.8"));
 		expect(response.status).toBe(200);
 		expect(response.headers.get("x-middleware-next")).toBe("1");
-		expect(response.headers.get("vary")).toBe(
-			"Accept, Accept-Encoding, Accept-Language, Cookie, CF-IPCountry",
-		);
+		expect(response.headers.get("vary")).toBe("Accept, Accept-Encoding");
+		expect(response.headers.get("cache-control") ?? "").not.toContain("private");
+		expect(response.headers.get("vary") ?? "").not.toContain("Accept-Language");
 	});
 
 	it("returns a structured 406 for unsupported homepage media types", async () => {
@@ -103,54 +103,21 @@ describe("homepage language preference", () => {
 			headers: { Accept: "text/html", ...headers },
 		});
 
-	it("redirects first visits using browser quality order and preserves queries", () => {
+	it("serves English at / even when the browser or cookie prefer another language", () => {
 		const response = proxy(
 			request("/?utm_source=launch", {
 				"Accept-Language": "fr;q=0.5,de;q=0.9",
+				Cookie: "zuse-language=ko",
+				"cf-ipcountry": "DE",
 			}),
 		);
-		expect(response.status).toBe(307);
-		expect(response.headers.get("location")).toBe(
-			"https://zuse.sh/de?utm_source=launch",
+		expect(response.status).toBe(200);
+		expect(response.headers.get("location")).toBeNull();
+		expect(response.headers.get("x-middleware-next")).toBe("1");
+		expect(response.headers.get("cache-control") ?? "").not.toContain(
+			"private",
 		);
-		expect(response.headers.get("cache-control")).toBe("private, no-store");
-		expect(response.headers.get("vary")).toContain("Accept-Language");
-		expect(response.headers.get("vary")).toContain("Cookie");
-	});
-	it("lets saved English and other explicit choices beat browser and IP hints", () => {
-		const hints = { "Accept-Language": "fr", "cf-ipcountry": "DE" };
-		expect(
-			proxy(request("/", { ...hints, Cookie: "zuse-language=en" })).status,
-		).toBe(200);
-		expect(
-			proxy(request("/", { ...hints, Cookie: "zuse-language=ko" })).headers.get(
-				"location",
-			),
-		).toBe("https://zuse.sh/ko");
-	});
-	it("uses the IP country only without a supported browser preference", () => {
-		expect(
-			proxy(
-				request("/", { "Accept-Language": "ru", "cf-ipcountry": "TW" }),
-			).headers.get("location"),
-		).toBe("https://zuse.sh/zh-Hant");
-		expect(
-			proxy(
-				request("/", { "Accept-Language": "en", "cf-ipcountry": "TW" }),
-			).status,
-		).toBe(200);
-	});
-	it("ignores corrupt and pseudo-language cookies", () => {
-		for (const value of ["corrupt", "en-XA", "../../fr"]) {
-			expect(
-				proxy(
-					request("/", {
-						Cookie: `zuse-language=${value}`,
-						"Accept-Language": "ja",
-					}),
-				).headers.get("location"),
-			).toBe("https://zuse.sh/ja");
-		}
+		expect(response.headers.get("vary") ?? "").not.toContain("Accept-Language");
 	});
 	it("honors direct localized URLs without overwriting the saved choice", () => {
 		const response = proxy(
@@ -173,6 +140,13 @@ describe("homepage language preference", () => {
 		).toBe("https://zuse.sh/home.md");
 		for (const path of ["/privacy", "/docs", "/download", "/api/waitlist"]) {
 			expect(proxy(request(path, { "Accept-Language": "fr" })).status).toBe(
+				200,
+			);
+		}
+	});
+	it("treats the agents directory and llms-full as known pages", () => {
+		for (const path of ["/cloud-coding-agents", "/llms-full.txt"]) {
+			expect(proxy(request(path, { Accept: "text/markdown" })).status).toBe(
 				200,
 			);
 		}

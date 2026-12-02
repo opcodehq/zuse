@@ -16,4 +16,9 @@ export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-C target-feature=+atomics
 export CARGO_UNSTABLE_BUILD_STD='std,panic_abort'
 python3 scripts/build_cache.py --target-dir "$CARGO_TARGET_DIR"
 cd apps/web
+# Type-checks the client with the bundle's target flags, without codegen.
+if [[ "${1:-}" == "--check" ]]; then
+    shift
+    exec cargo check --locked --target wasm32-unknown-unknown "$@"
+fi
 exec "${TRUNK_BIN:-trunk}" build "$@"

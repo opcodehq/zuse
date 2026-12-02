@@ -15,6 +15,7 @@
 	"star_zuse_on_github": "GitHub のスター Zuse",
 	"download_for_macos": "macOS のダウンロード",
 	"download_for_linux": "Linux のダウンロード",
+	"download_for_windows": "Windows のダウンロード",
 	"language": "言語",
 	"trust": "信頼",
 	"legal": "法律上の",
@@ -37,5 +38,8 @@
 	"2026_zuse_all_rights_reserved": "2026 Zuse. 無断複写・転載を禁じます",
 	"pricing": "料金",
 	"sitemap": "サイトマップ",
-	"dither_studio": "ディザースタジオ"
+	"dither_studio": "ディザースタジオ",
+	"compare_agents": "エージェント比較",
+	"language_suggestion": "Zuse は次の言語でも利用できます:",
+	"language_suggestion_dismiss": "言語の提案を閉じる"
 }

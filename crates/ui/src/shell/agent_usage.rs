@@ -587,6 +587,7 @@ impl Shell {
                 .map(|time| time.format("%b %-d").to_string())
                 .unwrap_or_default()
         };
+        let estimated = compute.as_ref().is_some_and(|c| c.estimated_minutes > 0);
         let mut foot = div()
             .min_h(px(24.))
             .pt(px(4.))
@@ -595,14 +596,11 @@ impl Shell {
             .gap(px(10.))
             .child(
                 muted(match &compute {
-                    Some(compute) => format!(
-                        "{} machine min · {} – {}",
-                        compute.minutes,
-                        date(compute.period_start),
-                        date(compute.period_end)
-                    ),
+                    Some(compute) => machine_minutes_line(compute, date),
                     None => "Estimated at published model rates".into(),
                 })
+                .id("agent-usage-machine-minutes")
+                .when(estimated, |line| line.tip_above(ESTIMATE_TIP))
                 .flex_1()
                 .min_w_0()
                 .truncate(),
@@ -626,9 +624,56 @@ impl Shell {
     }
 }
 
+const ESTIMATE_TIP: &str = "Includes today's time, estimated until billing settles it (daily)";
+
+/// "47 machine min · Nov 19 – Dec 19", with "~" while part of it is estimated.
+fn machine_minutes_line(
+    compute: &zuse_protocol::usage::MachineMinutes,
+    date: impl Fn(i64) -> String,
+) -> String {
+    format!(
+        "{}{} machine min · {} – {}",
+        if compute.estimated_minutes > 0 {
+            "~"
+        } else {
+            ""
+        },
+        compute.shown_minutes(),
+        date(compute.period_start),
+        date(compute.period_end)
+    )
+}
+
 fn series(index: usize, theme: &Theme) -> Hsla {
     zuse_viewport::dither::SHARE_COLORS
         .get(index)
         .map(|color| gpui::rgb(*color).into())
         .unwrap_or(theme.text_muted)
+}
+
+#[cfg(test)]
+mod machine_minutes_tests {
+    use super::machine_minutes_line;
+    use zuse_protocol::usage::MachineMinutes;
+
+    #[test]
+    fn todays_estimate_is_added_and_marked() {
+        let date = |value: i64| value.to_string();
+        let mut compute = MachineMinutes {
+            minutes: 12,
+            period_start: 1,
+            period_end: 2,
+            estimated_minutes: 0,
+            settled_through: None,
+        };
+        assert_eq!(
+            machine_minutes_line(&compute, date),
+            "12 machine min · 1 – 2"
+        );
+        compute.estimated_minutes = 35;
+        assert_eq!(
+            machine_minutes_line(&compute, date),
+            "~47 machine min · 1 – 2"
+        );
+    }
 }

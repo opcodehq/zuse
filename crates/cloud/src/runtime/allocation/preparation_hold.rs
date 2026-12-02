@@ -10,6 +10,24 @@ pub(super) const ABANDON_AFTER_MS: i64 = 30 * 60 * 1000;
 /// Workspace config key naming the allocation whose hold was abandoned, so a
 /// later ready receipt can complete it without probing on every receipt.
 const ABANDONED_MARKER: &str = "rustPreparationHoldAbandoned";
+/// How long a hold keeps rechecking a guest whose preparation stage failed
+/// for this allocation. The failure is already visible and the guest retries
+/// nothing by itself; Retry (runtime repair) and a later ready receipt still
+/// complete the allocation after the hold ends.
+pub(super) const FAILED_STAGE_ABANDON_AFTER_MS: i64 = 10 * 60 * 1000;
+
+/// When this allocation's earliest still-failed preparation stage failed.
+pub(in crate::runtime) fn failed_stage_at(workspace: &Value) -> Option<i64> {
+    let config = &workspace["request_config"];
+    ["repository", "environment", "credentials"]
+        .iter()
+        .map(|stage| &config["preparation"][*stage])
+        .filter(|step| {
+            step["state"] == "failed" && step["operationId"] == config["rustAllocationOperationId"]
+        })
+        .filter_map(|step| step["updatedAt"].as_i64())
+        .min()
+}
 
 pub(super) fn active(workspace: &Value, operation: &Value) -> bool {
     let config = &workspace["request_config"];
@@ -63,7 +81,13 @@ impl RuntimeControl {
         // stage) never reports again; without a bound this rechecks forever.
         // End the job and keep the workspace's failure for the user to act on.
         let idle = now - row["updated_at"].as_i64().unwrap_or(now);
-        if row["runtime_state"] != "online" && idle > ABANDON_AFTER_MS {
+        // An online guest whose stage failed is not working any more either:
+        // it waits for Retry. Rechecking it every 10 s forever is the
+        // no-progress loop of 2026-12-02; end it once the failure is old.
+        let failed_for = failed_stage_at(&row).map(|at| now - at);
+        if (row["runtime_state"] != "online" && idle > ABANDON_AFTER_MS)
+            || failed_for.is_some_and(|age| age > FAILED_STAGE_ABANDON_AFTER_MS)
+        {
             let changed = sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=$3,lease_token=NULL,lease_expires_at=NULL,updated_at=$4 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$4")
                 .bind(&job.id).bind(&job.lease_token).bind(ABANDONED).bind(now).execute(&mut *tx).await?;
             if changed.rows_affected() != 1 {
@@ -76,7 +100,8 @@ impl RuntimeControl {
             tx.commit().await?;
             tracing::warn!(workspace = %job.resource_id, idle_ms = idle,
                 status = row["status_code"].as_str().unwrap_or(""),
-                "Preparation abandoned by an offline guest; allocation stopped");
+                failed_ms = failed_for.unwrap_or(-1),
+                "Preparation hold ended: the guest went offline or its stage failed long ago");
             return Ok(true);
         }
         // Ready/command admission is driven by the guest. This bounded recovery

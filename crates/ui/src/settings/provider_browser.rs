@@ -3,8 +3,8 @@
 //! right with its Accounts, Models and Settings.
 use super::*;
 use zuse_protocol::{
-    AgentAccountsSnapshot, ClaudeConnection, ClaudeConnectionMode, CustomModel, ModelApiKey,
-    ProviderModel, ProviderModelPrefs, ProxyHealth,
+    AgentAccountsSnapshot, ClaudeConnection, CustomModel, ModelApiKey, ProviderModel,
+    ProviderModelPrefs, ProxyHealth,
 };
 
 /// The selected provider's tabs.
@@ -183,6 +183,10 @@ impl HarnessesPage {
         let Some(harness) = self.expanded_harness else {
             return;
         };
+        if harness == HarnessId::ClaudeProxy {
+            self.load_connection(cx);
+            return;
+        }
         if self.browser.tab == ProviderTab::Accounts
             && accounts::signs_in(harness)
             && !self.usage_probed
@@ -193,12 +197,6 @@ impl HarnessesPage {
         match self.browser.tab {
             ProviderTab::Models if !self.browser.models.contains_key(&harness) => {
                 self.load_models(harness, false, cx)
-            }
-            ProviderTab::Accounts
-                if harness == HarnessId::ClaudeCode
-                    && matches!(self.browser.connection, Loadable::Idle) =>
-            {
-                self.load_connection(cx)
             }
             ProviderTab::Accounts
                 if harness == HarnessId::Zuse
@@ -392,31 +390,51 @@ impl HarnessesPage {
             methods::SET_CLAUDE_CONNECTION,
             params,
             cx,
-            move |page, result, _| {
-                let failed_proxy_pick = result.is_err() && !from_edit;
+            move |page, result, cx| {
+                let saved = result.is_ok();
                 page.apply_connection(result, from_edit);
-                // Nothing found to switch to: ask for the address right here.
-                if failed_proxy_pick {
-                    page.browser.proxy_editing = true;
+                if saved {
+                    page.clear_proxy_inputs(cx);
+                    page.refresh_catalog(cx);
                 }
             },
         );
         cx.notify();
     }
 
-    fn choose_mode(&mut self, mode: ClaudeConnectionMode, cx: &mut Context<Self>) {
-        if self.browser.connection_busy {
-            return;
+    fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
+        self.load_task = self.browser_call(
+            methods::LIST_HARNESSES,
+            serde_json::json!({}),
+            cx,
+            |page, result, cx| {
+                if let Ok(list) = result.and_then(|v| {
+                    serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
+                }) {
+                    page.harnesses = Loadable::Ready(list);
+                    match page.expanded_harness {
+                        Some(HarnessId::ClaudeCode) if page.proxy_listed() => {
+                            page.select_provider(HarnessId::ClaudeProxy, cx)
+                        }
+                        Some(HarnessId::ClaudeProxy) if !page.proxy_listed() => {
+                            page.select_provider(HarnessId::ClaudeCode, cx)
+                        }
+                        _ => {}
+                    }
+                }
+                crate::pickers::bump_harness_catalog(cx);
+            },
+        );
+    }
+
+    fn clear_proxy_inputs(&mut self, cx: &mut Context<Self>) {
+        for input in [&self.browser.proxy_url_input, &self.browser.proxy_key_input] {
+            input.update(cx, |input, cx| input.set_text("", cx));
         }
-        let current = match &self.browser.connection {
-            Loadable::Ready(c) => Some(c.mode),
-            _ => None,
-        };
-        if current == Some(mode) {
-            return;
-        }
-        self.browser.proxy_editing = false;
-        self.set_connection(serde_json::json!({ "mode": mode }), false, cx);
+    }
+
+    fn proxy_listed(&self) -> bool {
+        matches!(&self.harnesses, Loadable::Ready(list) if list.iter().any(|d| d.id == HarnessId::ClaudeProxy))
     }
 
     fn save_proxy(&mut self, cx: &mut Context<Self>) {
@@ -439,7 +457,7 @@ impl HarnessesPage {
         } else {
             url
         };
-        let mut params = serde_json::json!({ "mode": "proxy", "baseUrl": url });
+        let mut params = serde_json::json!({ "baseUrl": url });
         if !key.is_empty() {
             params["apiKey"] = serde_json::json!(key);
         }
@@ -521,18 +539,6 @@ impl HarnessesPage {
             },
         );
         cx.notify();
-    }
-
-    fn set_fallback(&mut self, on: bool, cx: &mut Context<Self>) {
-        let mode = match &self.browser.connection {
-            Loadable::Ready(c) => c.mode,
-            _ => return,
-        };
-        self.set_connection(
-            serde_json::json!({ "mode": mode, "fallback": on }),
-            false,
-            cx,
-        );
     }
 
     // ── rendering ───────────────────────────────────────────────────────────
@@ -683,10 +689,8 @@ impl HarnessesPage {
             "Not installed".into()
         } else if !enabled {
             "Off".into()
-        } else if harness == HarnessId::ClaudeCode
-            && matches!(&self.browser.connection, Loadable::Ready(c) if c.mode == ClaudeConnectionMode::Proxy)
-        {
-            "Through CLI proxy".into()
+        } else if harness == HarnessId::ClaudeProxy && d.signed_in == Some(false) {
+            "Not answering".into()
         } else if let Some(account) = self.active_account(harness) {
             let who = account
                 .email
@@ -703,7 +707,7 @@ impl HarnessesPage {
             "Ready".into()
         };
         // Only agents that can't run without a login warn; the engine says
-        // which (an API key or the Claude proxy counts as signed in).
+        // which (an API key counts as signed in).
         let dot = if !enabled {
             None
         } else if d.signed_in == Some(false) {
@@ -718,6 +722,7 @@ impl HarnessesPage {
         };
         div()
             .id(SharedString::from(format!("provider-item-{harness:?}")))
+            .debug_selector(move || format!("provider-item-{harness:?}"))
             .mx(px(8.))
             .px(px(8.))
             .h(px(44.))
@@ -816,6 +821,8 @@ impl HarnessesPage {
         let custom_missing = matches!(harness, HarnessId::CustomAcp(_)) && !d.installed;
         let status = if installing {
             install_label(&d.name)
+        } else if harness == HarnessId::ClaudeProxy && d.installed && d.signed_in == Some(false) {
+            "Not answering".into()
         } else if custom_missing {
             "Its command isn't found on this computer".into()
         } else if d.installed && enabled && d.signed_in == Some(false) {
@@ -824,7 +831,10 @@ impl HarnessesPage {
             status
         };
         let enabled_count = match &self.harnesses {
-            Loadable::Ready(list) => list.iter().filter(|d| descriptor_enabled(d)).count(),
+            Loadable::Ready(list) if harness != HarnessId::ClaudeProxy => list
+                .iter()
+                .filter(|d| d.id != HarnessId::ClaudeProxy && descriptor_enabled(d))
+                .count(),
             _ => 0,
         };
         let interactive =
@@ -965,6 +975,7 @@ impl HarnessesPage {
                                 format!("provider-detail-{harness:?}"),
                             )
                             .id("provider-detail-toggle")
+                            .debug_selector(|| "provider-detail-toggle".into())
                             .role(gpui::Role::Switch)
                             .aria_label(d.name.clone())
                             .when(!interactive, |el| el.opacity(0.5))
@@ -978,6 +989,19 @@ impl HarnessesPage {
                 )
             });
 
+        if harness == HarnessId::ClaudeProxy {
+            return div()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(
+                    div()
+                        .px(px(24.))
+                        .pb(px(24.))
+                        .child(self.connection_block(true, theme, cx)),
+                )
+                .into_any_element();
+        }
         let custom = matches!(harness, HarnessId::CustomAcp(_));
         if !d.installed && !custom {
             let command = zuse_providers::install::manual_command(harness);
@@ -1140,40 +1164,26 @@ impl HarnessesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let proxied = harness == HarnessId::ClaudeCode
-            && matches!(&self.browser.connection, Loadable::Ready(c) if c.mode == ClaudeConnectionMode::Proxy);
         div()
             .px(px(24.))
             .py(px(18.))
             .flex()
             .flex_col()
             .gap(px(18.))
-            .when(harness == HarnessId::ClaudeCode, |el| el.child(self.connection_block(theme, cx)))
-            .when(harness == HarnessId::Zuse, |el| el.child(self.api_keys_block(theme, cx)))
+            .when(
+                harness == HarnessId::ClaudeCode && !self.proxy_listed(),
+                |el| el.child(self.connection_block(false, theme, cx)),
+            )
+            .when(harness == HarnessId::Zuse, |el| {
+                el.child(self.api_keys_block(theme, cx))
+            })
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .when(proxied, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .rounded(px(8.))
-                                .bg(theme.settings_frame_bg().opacity(0.5))
-                                .px(px(12.))
-                                .py(px(8.))
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .child(crate::icons::icon(crate::icons::INFO_CIRCLE).size(px(14.)).text_color(theme.text_muted))
-                                .child("These accounts aren't used while Claude runs through the CLI proxy."),
-                        )
-                    })
                     .child(if accounts::signs_in(harness) {
                         div()
-                            .when(proxied, |el| el.opacity(0.55))
                             .child(self.accounts_panel(harness, theme, cx))
                             .into_any_element()
                     } else if harness == HarnessId::Zuse {
@@ -1182,7 +1192,9 @@ impl HarnessesPage {
                         div()
                             .text_size(px(12.))
                             .text_color(theme.text_muted)
-                            .child("This agent signs in on its own; there's nothing to manage here.")
+                            .child(
+                                "This agent signs in on its own; there's nothing to manage here.",
+                            )
                             .into_any_element()
                     }),
             )
@@ -1360,88 +1372,42 @@ impl HarnessesPage {
         block.into_any_element()
     }
 
-    fn segmented(
+    fn connection_block(
+        &self,
+        own_entry: bool,
         theme: &Theme,
-        id: &'static str,
-        options: &[(&'static str, bool)],
-    ) -> Vec<gpui::Stateful<gpui::Div>> {
-        options
-            .iter()
-            .enumerate()
-            .map(|(ix, (label, selected))| {
-                div()
-                    .id((id, ix))
-                    .px(px(12.))
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .when(*selected, |el| {
-                        el.bg(theme.settings_frame_bg())
-                            .text_color(theme.text_strong)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                    })
-                    .when(!*selected, |el| {
-                        el.text_color(theme.text_muted)
-                            .hover(|s| s.text_color(theme.text))
-                    })
-                    .child(*label)
-            })
-            .collect()
-    }
-
-    fn connection_block(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let connection = match &self.browser.connection {
-            Loadable::Ready(c) => Some(c.clone()),
+            Loadable::Ready(c) if own_entry && c.base_url.is_some() => Some(c.clone()),
             _ => None,
         };
-        let proxy = connection
-            .as_ref()
-            .is_some_and(|c| c.mode == ClaudeConnectionMode::Proxy);
-        let mut options = Self::segmented(
-            theme,
-            "claude-connection",
-            &[("Claude account", !proxy), ("CLI proxy", proxy)],
-        )
-        .into_iter();
-        let account_tab = options.next().unwrap().on_click(
-            cx.listener(|page, _, _, cx| page.choose_mode(ClaudeConnectionMode::Account, cx)),
-        );
-        let proxy_tab = options.next().unwrap().on_click(
-            cx.listener(|page, _, _, cx| page.choose_mode(ClaudeConnectionMode::Proxy, cx)),
-        );
-        let segmented = div()
-            .flex_none()
-            .flex()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(theme.settings_frame_bg().opacity(0.5))
-            .when(self.browser.connection_busy, |el| el.opacity(0.6))
-            .child(account_tab)
-            .child(proxy_tab);
+        let proxy = connection.is_some();
+        let add = widgets::text_action(theme, widgets::ActionTone::Outlined, "Add")
+            .id("proxy-add")
+            .debug_selector(|| "proxy-add".into())
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.clear_proxy_inputs(cx);
+                page.browser.proxy_editing = true;
+                cx.notify();
+            }));
 
-        let mut block = div().flex().flex_col().gap(px(12.)).child(
+        let mut block = div().flex().flex_col().gap(px(12.)).when(!own_entry, |el| el.child(
             div()
                 .flex()
                 .items_start()
                 .gap(px(16.))
                 .child(Self::block_title(
                     theme,
-                    "Connection",
-                    "Use your Claude account directly, or a CLI proxy you run that pools several subscriptions.",
+                    "CLIProxyAPI",
+                    "Run Claude Code through a CLIProxyAPI you run. It gets its own entry in the model picker; this account stays as it is.",
                 ).flex_1().min_w_0())
-                .child(segmented),
-        );
+                .when(!self.browser.proxy_editing, |el| el.child(add)),
+        ));
 
         if proxy || self.browser.proxy_editing {
             let mut card = widgets::section_card(theme).mt_0();
-            if let Some(c) = connection
-                .as_ref()
-                .filter(|c| c.mode == ClaudeConnectionMode::Proxy)
-            {
+            if let Some(c) = connection.as_ref() {
                 let (color, line): (gpui::Hsla, String) = match c.health {
                     Some(ProxyHealth::Connected) => (
                         theme.success,
@@ -1474,10 +1440,10 @@ impl HarnessesPage {
                                 .child(widgets::row_title(theme, line))
                                 .child(
                                     div().text_size(px(11.)).text_color(theme.text_muted).child(
-                                        if c.has_key {
-                                            "Access key saved"
-                                        } else {
-                                            "No access key"
+                                        match (c.saved, c.has_key) {
+                                            (false, _) => "Found on this computer",
+                                            (true, true) => "Access key saved",
+                                            (true, false) => "No access key",
                                         },
                                     ),
                                 ),
@@ -1485,12 +1451,33 @@ impl HarnessesPage {
                         .child(
                             widgets::text_action(theme, widgets::ActionTone::Quiet, "Check")
                                 .id("proxy-check")
-                                .on_click(cx.listener(|page, _, _, cx| page.load_connection(cx))),
+                                .debug_selector(|| "proxy-check".into())
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    page.load_connection(cx);
+                                    page.refresh_catalog(cx);
+                                })),
                         )
+                        .when(c.saved || c.health != Some(ProxyHealth::Connected), |el| {
+                            el.child(
+                                widgets::text_action(theme, widgets::ActionTone::Quiet, "Forget")
+                                    .id("proxy-forget")
+                                    .debug_selector(|| "proxy-forget".into())
+                                    .text_color(theme.danger)
+                                    .on_click(cx.listener(|page, _, _, cx| {
+                                        page.browser.proxy_editing = false;
+                                        page.set_connection(
+                                            serde_json::json!({ "forget": true }),
+                                            false,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                        })
                         .when(!self.browser.proxy_editing, |el| {
                             el.child(
                                 widgets::text_action(theme, widgets::ActionTone::Outlined, "Edit")
                                     .id("proxy-edit")
+                                    .debug_selector(|| "proxy-edit".into())
                                     .on_click(cx.listener(|page, _, _, cx| {
                                         let url = match &page.browser.connection {
                                             Loadable::Ready(c) => {
@@ -1510,104 +1497,75 @@ impl HarnessesPage {
                             )
                         }),
                 );
-                card = card.child(
-                    widgets::card_row(theme, false)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(widgets::row_title(
-                                    theme,
-                                    "Use my Claude account if the proxy is down",
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.text_muted)
-                                        .child("Chats start on your account instead of failing."),
-                                ),
-                        )
-                        .child(
-                            widgets::toggle_switch(theme, c.fallback, "proxy-fallback")
-                                .id("proxy-fallback")
-                                .cursor_pointer()
-                                .role(gpui::Role::Switch)
-                                .on_click({
-                                    let on = !c.fallback;
-                                    cx.listener(move |page, _, _, cx| page.set_fallback(on, cx))
-                                }),
-                        ),
-                );
             }
             if self.browser.proxy_editing {
                 card = card.child(
-                    widgets::card_row(
-                        theme,
-                        connection
-                            .as_ref()
-                            .is_none_or(|c| c.mode != ClaudeConnectionMode::Proxy),
-                    )
-                    .flex_col()
-                    .items_stretch()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(widgets::field_label(theme, "Address"))
-                                    .child(popover::dialog_field(
-                                        self.browser.proxy_url_input.clone().into_any_element(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(widgets::field_label(theme, "Access key"))
-                                    .child(popover::dialog_field(
-                                        self.browser.proxy_key_input.clone().into_any_element(),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                widgets::text_action(theme, widgets::ActionTone::Quiet, "Cancel")
-                                    .id("proxy-cancel")
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        page.browser.proxy_editing = false;
-                                        page.browser.connection_error = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                widgets::text_action(
-                                    theme,
-                                    widgets::ActionTone::Filled,
-                                    if self.browser.connection_busy {
-                                        "Checking…"
-                                    } else {
-                                        "Save and use"
-                                    },
+                    widgets::card_row(theme, connection.is_none())
+                        .flex_col()
+                        .items_stretch()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(widgets::field_label(theme, "Address"))
+                                        .child(popover::dialog_field(
+                                            self.browser.proxy_url_input.clone().into_any_element(),
+                                        )),
                                 )
-                                .id("proxy-save")
-                                .on_click(cx.listener(|page, _, _, cx| page.save_proxy(cx))),
-                            ),
-                    ),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(widgets::field_label(theme, "Access key"))
+                                        .child(popover::dialog_field(
+                                            self.browser.proxy_key_input.clone().into_any_element(),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    widgets::text_action(
+                                        theme,
+                                        widgets::ActionTone::Quiet,
+                                        "Cancel",
+                                    )
+                                    .id("proxy-cancel")
+                                    .on_click(cx.listener(
+                                        |page, _, _, cx| {
+                                            page.browser.proxy_editing = false;
+                                            page.browser.connection_error = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    widgets::text_action(
+                                        theme,
+                                        widgets::ActionTone::Filled,
+                                        if self.browser.connection_busy {
+                                            "Checking…"
+                                        } else {
+                                            "Save"
+                                        },
+                                    )
+                                    .id("proxy-save")
+                                    .debug_selector(|| "proxy-save".into())
+                                    .on_click(cx.listener(|page, _, _, cx| page.save_proxy(cx))),
+                                ),
+                        ),
                 );
             }
             block = block.child(card);

@@ -43,10 +43,11 @@ pub const LIST_MODELS: &str = "ListModels";
 pub const LIST_PROVIDER_MODELS: &str = "ListProviderModels";
 /// `{harness, prefs: ProviderModelPrefs}` → `[ProviderModel]`.
 pub const SET_PROVIDER_MODELS: &str = "SetProviderModels";
-/// `{}` → `ClaudeConnection` (checks the proxy's health when one is set).
+/// `{}` → `ClaudeConnection`: the saved CLIProxyAPI, else one running here,
+/// with its health checked.
 pub const GET_CLAUDE_CONNECTION: &str = "GetClaudeConnection";
-/// `{mode, baseUrl?, apiKey?, fallback?}` → `ClaudeConnection`. Choosing the
-/// proxy without an address looks for a local one first.
+/// `{baseUrl?, apiKey?, enabled?, forget?}` → `ClaudeConnection`. An address
+/// is checked before it is saved.
 pub const SET_CLAUDE_CONNECTION: &str = "SetClaudeConnection";
 /// `{}` → `[ModelApiKey]`: the Zuse agent's built-in API-key connections.
 pub const GET_MODEL_API_KEYS: &str = "GetModelApiKeys";

@@ -11,6 +11,7 @@ const blogMetadataSchema = pageSchema.extend({
 	authorRole: z.string(),
 	authorAvatar: z.string(),
 	previewImage: z.string().optional(),
+	related: z.array(z.string()).max(3).optional(),
 	labels: z.array(z.object({ name: z.string(), hex: z.string() })).optional(),
 });
 

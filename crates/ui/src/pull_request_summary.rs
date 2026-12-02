@@ -1201,7 +1201,7 @@ impl PullRequestDetailPage {
         let feedback = feedback_items(detail);
         let feedback_count = feedback.len();
         let feedback_section =
-            (feedback_count > 0).then(|| {
+            (feedback_count > 0 || detail.review_threads.is_none()).then(|| {
                 let toggle = section_toggle(
                     "pr-feedback-toggle",
                     "Feedback".to_owned(),
@@ -1287,6 +1287,22 @@ impl PullRequestDetailPage {
                                     })),
                             ),
                     )
+                    .when_some(feedback_resolution_summary(detail), |el, (label, tone)| {
+                        el.child(
+                            div()
+                                .id("pr-feedback-resolution-summary")
+                                .debug_selector(|| "pr-feedback-resolution-summary".into())
+                                .px(px(8.0))
+                                .pb(px(6.0))
+                                .text_size(crate::typography::text_xs())
+                                .text_color(match tone {
+                                    Tone::Good => theme.success,
+                                    Tone::Warning => theme.warning,
+                                    _ => theme.text_muted,
+                                })
+                                .child(label),
+                        )
+                    })
                     .children(rows)
             });
 
@@ -1496,11 +1512,51 @@ impl PullRequestDetailPage {
         } else {
             &comment.created_at
         };
-        let location = self
+        let thread = self
             .detail
             .as_ref()
-            .and_then(|detail| inline_thread(detail, index))
-            .map(thread_location);
+            .and_then(|detail| inline_thread(detail, index));
+        let location = thread.map(thread_location);
+        let resolved = thread.is_some_and(|thread| thread.is_resolved);
+        let key = (
+            if !comment.id.is_empty() {
+                comment.id.clone()
+            } else if !comment.url.is_empty() {
+                comment.url.clone()
+            } else {
+                format!("feedback-{index}")
+            },
+            resolved,
+        );
+        let expanded = self
+            .feedback_expanded
+            .get(&key)
+            .copied()
+            .unwrap_or(!resolved);
+        let hunk = expanded
+            .then(|| {
+                thread.and_then(|thread| {
+                    let commented = match (
+                        thread.start_line.or(thread.original_start_line),
+                        thread.line.or(thread.original_line),
+                    ) {
+                        (Some(start), Some(end)) => end.saturating_sub(start) as usize + 1,
+                        _ => 1,
+                    };
+                    let hunk = if comment.diff_hunk.is_empty() {
+                        thread
+                            .comments
+                            .first()
+                            .map(|comment| comment.diff_hunk.as_str())
+                            .unwrap_or_default()
+                    } else {
+                        &comment.diff_hunk
+                    };
+                    crate::pull_request_review_hunk::review_hunk(hunk, commented, theme)
+                })
+            })
+            .flatten();
+        let hunk_unavailable = hunk.is_none();
         div()
             .id(SharedString::from(format!("pr-review-preview-{index}")))
             .min_w_0()
@@ -1551,7 +1607,82 @@ impl PullRequestDetailPage {
                             .text_color(theme.text_muted)
                             .child(activity_time(time)),
                     )
-                    .child(div().flex_1())
+                    .when_some(thread, |el, thread| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "pr-feedback-resolution-{index}"
+                                )))
+                                .debug_selector(move || format!("pr-feedback-resolution-{index}"))
+                                .flex_none()
+                                .text_size(crate::typography::text_xs())
+                                .text_color(if thread.is_resolved {
+                                    theme.success
+                                } else {
+                                    theme.warning
+                                })
+                                .child(if thread.is_resolved {
+                                    "Resolved"
+                                } else {
+                                    "Unresolved"
+                                }),
+                        )
+                        .when(thread.is_outdated, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(crate::typography::text_xs())
+                                    .text_color(theme.text_muted)
+                                    .child("Outdated"),
+                            )
+                        })
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("pr-feedback-location-{index}")))
+                            .flex_1()
+                            .min_w_0()
+                            .when(!expanded, |el| {
+                                el.when_some(location.as_ref(), |el, location| {
+                                    el.font_family(theme.font_mono.clone())
+                                        .text_size(crate::typography::text_xs())
+                                        .text_color(theme.text_muted)
+                                        .truncate()
+                                        .tip(location.clone())
+                                        .child(short_location(location))
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("pr-feedback-toggle-{index}")))
+                            .debug_selector(move || format!("pr-feedback-toggle-{index}"))
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .aria_label(if expanded {
+                                "Collapse feedback"
+                            } else {
+                                "Expand feedback"
+                            })
+                            .aria_expanded(expanded)
+                            .cursor_pointer()
+                            .p(px(4.0))
+                            .rounded(px(4.0))
+                            .hover(|style| style.bg(theme.glass_hover()))
+                            .child(
+                                crate::icons::icon(if expanded {
+                                    crate::icons::ALT_ARROW_DOWN
+                                } else {
+                                    crate::icons::ALT_ARROW_RIGHT
+                                })
+                                .size(px(14.0))
+                                .text_color(theme.text_muted),
+                            )
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                page.feedback_expanded.insert(key.clone(), !expanded);
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         action("pr-review-add", "Add to chat", theme).on_click(cx.listener(
                             move |page, _, window, cx| {
@@ -1571,57 +1702,84 @@ impl PullRequestDetailPage {
                         )
                     }),
             )
-            .children(
-                location
-                    .filter(|location| !location.is_empty())
-                    .map(|location| {
+            .when(expanded, |el| {
+                el.children(
+                    location
+                        .filter(|location| !location.is_empty())
+                        .map(|location| {
+                            div()
+                                .px(px(12.0))
+                                .pb(px(6.0))
+                                .font_family(theme.font_mono.clone())
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(location)
+                        }),
+                )
+                .children(
+                    self.activity_bodies
+                        .get(index)
+                        .filter(|_| !comment.body.is_empty())
+                        .map(|body| {
+                            div()
+                                .debug_selector(move || format!("pr-feedback-body-{index}"))
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .min_w_0()
+                                .child(rich_text(
+                                    &if thread.is_some() {
+                                        body.clone()
+                                    } else {
+                                        super::super::pull_request_media::feedback_preview(body)
+                                    },
+                                    format!("{}feedback-{index}", self.selection_prefix),
+                                    &self.url,
+                                    theme,
+                                    window,
+                                    self.diagrams.clone(),
+                                    cx.weak_entity(),
+                                    false,
+                                ))
+                        }),
+                )
+                .when(thread.is_some(), |el| {
+                    el.child(
                         div()
-                            .px(px(12.0))
-                            .pb(px(6.0))
-                            .font_family(theme.font_mono.clone())
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.text_muted)
-                            .child(location)
-                    }),
-            )
-            .children(
-                self.activity_bodies
-                    .get(index)
-                    .filter(|_| !comment.body.is_empty())
-                    .map(|body| {
-                        div()
-                            .px(px(12.0))
-                            .py(px(10.0))
+                            .debug_selector(move || format!("pr-feedback-diff-{index}"))
                             .border_t_1()
                             .border_color(theme.border)
                             .min_w_0()
-                            .child(rich_text(
-                                &super::super::pull_request_media::feedback_preview(body),
-                                format!("{}feedback-{index}", self.selection_prefix),
-                                &self.url,
-                                theme,
-                                window,
-                                self.diagrams.clone(),
-                                cx.weak_entity(),
-                                false,
-                            ))
-                    }),
-            )
-            .when(!comment.body.is_empty(), |el| {
-                el.child(
-                    div()
-                        .id(SharedString::from(format!("pr-feedback-activity-{index}")))
-                        .px(px(12.0))
-                        .pb(px(8.0))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(theme.text))
-                        .child("View in activity")
-                        .on_click(
-                            cx.listener(|page, _, _, cx| page.select_tab(super::Tab::Activity, cx)),
-                        ),
-                )
+                            .children(hunk)
+                            .when(hunk_unavailable, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .text_size(crate::typography::text_xs())
+                                        .text_color(theme.text_muted)
+                                        .child("Code context unavailable for this thread."),
+                                )
+                            }),
+                    )
+                })
+                .when(!comment.body.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("pr-feedback-activity-{index}")))
+                            .px(px(12.0))
+                            .pb(px(8.0))
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(theme.text))
+                            .child("View in activity")
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.select_tab(super::Tab::Activity, cx)
+                            })),
+                    )
+                })
             })
     }
 }
@@ -1751,6 +1909,29 @@ pub(super) fn unresolved_threads(detail: &ChangeRequestDetail) -> Option<usize> 
         .review_threads
         .as_ref()
         .map(|threads| threads.iter().filter(|thread| !thread.is_resolved).count())
+}
+
+/// Resolution is a property of inline threads, not general comments or reviews.
+fn feedback_resolution_summary(detail: &ChangeRequestDetail) -> Option<(String, Tone)> {
+    let Some(threads) = &detail.review_threads else {
+        return Some((
+            "Review thread status unavailable. Refresh or open on GitHub to verify.".into(),
+            Tone::Warning,
+        ));
+    };
+    if threads.is_empty() {
+        return None;
+    }
+    let unresolved = threads.iter().filter(|thread| !thread.is_resolved).count();
+    let resolved = threads.len() - unresolved;
+    Some((
+        format!("Review threads: {unresolved} unresolved · {resolved} resolved"),
+        if unresolved == 0 {
+            Tone::Good
+        } else {
+            Tone::Warning
+        },
+    ))
 }
 
 /// "1 unresolved thread", "3 unresolved threads"; nothing when all resolved.
@@ -1986,6 +2167,160 @@ mod tests {
         assert_eq!(files_label(6), "6 files");
         assert_eq!(files_label(99), "99 files");
         assert_eq!(files_label(100), "100+ files");
+    }
+
+    #[test]
+    fn feedback_resolution_distinguishes_unknown_and_counts_threads_not_replies() {
+        let mut detail = open_green();
+        let (label, tone) = feedback_resolution_summary(&detail).unwrap();
+        assert!(label.contains("unavailable"));
+        assert_eq!(tone, Tone::Warning);
+
+        detail.review_threads = Some(vec![]);
+        assert_eq!(feedback_resolution_summary(&detail), None);
+
+        detail.review_threads = Some(vec![
+            zuse_protocol::ChangeRequestReviewThread {
+                is_resolved: false,
+                is_outdated: true,
+                comments: vec![Default::default(), Default::default()],
+                ..Default::default()
+            },
+            zuse_protocol::ChangeRequestReviewThread {
+                is_resolved: true,
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(
+            feedback_resolution_summary(&detail),
+            Some((
+                "Review threads: 1 unresolved · 1 resolved".into(),
+                Tone::Warning
+            )),
+            "an outdated thread remains unresolved and replies don't inflate the count",
+        );
+        detail.review_threads.as_mut().unwrap()[0].is_resolved = true;
+        assert_eq!(
+            feedback_resolution_summary(&detail),
+            Some((
+                "Review threads: 0 unresolved · 2 resolved".into(),
+                Tone::Good
+            )),
+        );
+    }
+
+    #[gpui::test]
+    fn feedback_cards_show_thread_status_for_roots_and_replies(cx: &mut gpui::TestAppContext) {
+        fixture::init(cx);
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let comment = || zuse_protocol::ChangeRequestComment {
+                author: zuse_protocol::ChangeRequestActor {
+                    login: "reviewer".into(),
+                    ..Default::default()
+                },
+                body: "**Check the recovery limit.**\n\nInclude all packets.\n\nKeep the explanation visible.".into(),
+                diff_hunk: "@@ -74,2 +74,2 @@\n-old_limit\n+new_limit".into(),
+                ..Default::default()
+            };
+            let mut detail = open_green();
+            detail.comments = vec![comment()];
+            detail.reviews = vec![comment()];
+            detail.review_threads = Some(vec![
+                zuse_protocol::ChangeRequestReviewThread {
+                    comments: vec![comment(), comment()],
+                    is_outdated: true,
+                    ..Default::default()
+                },
+                zuse_protocol::ChangeRequestReviewThread {
+                    comments: vec![comment()],
+                    is_resolved: true,
+                    ..Default::default()
+                },
+            ]);
+            let url = "https://github.com/acme/app/pull/1";
+            let cache = Rc::new(RefCell::new(PullRequestCache::default()));
+            cache.borrow_mut().put(
+                None,
+                url.into(),
+                DetailSnapshot {
+                    discussion_loaded: true,
+                    activity: detail.activity_comments()
+                        .map(|comment| crate::markdown::parse_full(&comment.body)).collect(),
+                    detail,
+                    body: crate::markdown::parse_full(""),
+                    fetched: Instant::now(),
+                    detail_fetched: Some(Instant::now()),
+                    diff: None,
+                    diff_refresh_owed: false,
+                },
+            );
+            PullRequestDetailPage::new(
+                fixture::state(cx, None),
+                url.into(),
+                None,
+                cache,
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.0), px(2000.0)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-feedback-resolution-summary").is_some());
+        for (index, selector) in [
+            "pr-feedback-resolution-0",
+            "pr-feedback-resolution-1",
+            "pr-feedback-resolution-2",
+            "pr-feedback-resolution-3",
+            "pr-feedback-resolution-4",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                cx.debug_bounds(selector).is_some(),
+                index >= 2,
+                "only inline comments and their replies have a resolution status",
+            );
+        }
+        assert!(cx.debug_bounds("pr-feedback-body-2").is_some());
+        assert!(cx.debug_bounds("pr-feedback-diff-2").is_some());
+        assert!(cx.debug_bounds("pr-review-hunk").is_some());
+        assert!(
+            cx.debug_bounds("pr-feedback-body-4").is_none(),
+            "resolved starts collapsed"
+        );
+        assert!(cx.debug_bounds("pr-feedback-diff-4").is_none());
+        let toggle = cx.debug_bounds("pr-feedback-toggle-4").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-feedback-body-4").is_some());
+        assert!(cx.debug_bounds("pr-feedback-diff-4").is_some());
+        let toggle = cx.debug_bounds("pr-feedback-toggle-2").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-feedback-body-2").is_none());
+        assert!(cx.debug_bounds("pr-feedback-diff-2").is_none());
+        // Resolution changes reset the default, independently of previous toggles.
+        page.update(cx, |page, cx| {
+            page.detail
+                .as_mut()
+                .unwrap()
+                .review_threads
+                .as_mut()
+                .unwrap()[0]
+                .is_resolved = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-feedback-body-3").is_none());
+        page.update(cx, |page, cx| {
+            page.detail.as_mut().unwrap().review_threads = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-feedback-resolution-summary").is_some());
+        assert!(cx.debug_bounds("pr-feedback-resolution-2").is_none());
     }
 
     #[gpui::test]

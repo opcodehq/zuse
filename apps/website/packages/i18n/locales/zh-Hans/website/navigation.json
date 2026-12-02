@@ -14,6 +14,7 @@
 	"releases": "发布",
 	"download_for_macos": "下载 macOS 版",
 	"download_for_linux": "下载 Linux 版",
+	"download_for_windows": "下载 Windows 版",
 	"language": "语言",
 	"product": "产品",
 	"star_zuse_on_github_stars": "在 GitHub 上为 Zuse 加星，{{value0}} 颗星",
@@ -37,5 +38,8 @@
 	"dark_theme": "切换到深色主题",
 	"pricing": "定价",
 	"sitemap": "网站地图",
-	"dither_studio": "抖色工作室"
+	"dither_studio": "抖色工作室",
+	"compare_agents": "对比智能体",
+	"language_suggestion": "Zuse 还提供以下语言版本：",
+	"language_suggestion_dismiss": "关闭语言建议"
 }

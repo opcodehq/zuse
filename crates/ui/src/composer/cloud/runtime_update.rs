@@ -92,6 +92,9 @@ pub(super) fn message_id(request: &Value) -> Option<&str> {
 }
 
 impl State {
+    pub(super) fn holds_messages(&self) -> bool {
+        !self.held.is_empty() || !self.ready.is_empty()
+    }
     /// Whether the message waits here, held or about to be sent again.
     pub(super) fn holds(&self, message: &str) -> bool {
         self.held
@@ -589,6 +592,26 @@ impl Composer {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn messages_held_for_a_computer_update_count_as_unsent_input(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        composer.update(cx, |composer, cx| {
+            let held = || Held {
+                request: json!({}),
+                text: Some("Held while it updates".into()),
+                staged: Vec::new(),
+            };
+            composer.cloud.runtime.held.push(held());
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.runtime.held.clear();
+            composer.cloud.runtime.ready.push_back(held());
+            assert!(composer.unsent_input_key(cx).is_some());
+            composer.cloud.runtime.ready.clear();
+            assert_eq!(composer.unsent_input_key(cx), None);
+        });
+    }
 
     #[test]
     fn only_runtime_codes_are_runtime_refusals() {

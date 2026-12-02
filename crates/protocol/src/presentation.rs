@@ -142,6 +142,8 @@ pub struct DefaultModelSelection {
     pub provider: crate::HarnessId,
     pub model: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub model_options: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

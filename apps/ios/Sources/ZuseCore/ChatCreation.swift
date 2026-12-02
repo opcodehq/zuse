@@ -91,6 +91,14 @@ public enum AccessLevel {
     }
   }
 
+  public static func icon(_ level: String) -> String {
+    switch level {
+    case automatic: "checkmark.seal"
+    case full: "bolt"
+    default: "hand.raised"
+    }
+  }
+
   /// Maps a saved choice, including modes from older app versions, to an engine level.
   public static func sandbox(_ mode: String) -> String {
     switch mode {

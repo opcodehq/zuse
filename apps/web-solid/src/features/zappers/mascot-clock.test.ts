@@ -29,7 +29,10 @@ const { attach, running, liveCount } = await import("./mascot-clock");
 const { mascots } = await import("./mascots");
 
 const element = () => ({ d: "", setAttribute(_: string, value: string) { this.d = value; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 17, height: 17 }) });
-const step = (now: number) => { const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn(now)); };
+// Frame times count from the real clock, as the page's do: the module's clock
+// starts when it loads, which can be seconds in when other test files run first.
+const start = performance.now();
+const step = (now: number) => { const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn(start + now)); };
 const mount = (mood: "awake" | "working" = "working") => {
   const svg = element();
   const paths = [element(), element()];

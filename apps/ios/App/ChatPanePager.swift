@@ -459,7 +459,6 @@ private struct CardAccessibility: ViewModifier {
   let close: () -> Void
   func body(content: Content) -> some View {
     content
-      .accessibilityHidden(hidden)
       .accessibilityElement(children: overview ? .ignore : .contain)
       .accessibilityLabel(overview ? title : "")
       .accessibilityAddTraits(overview ? .isButton : [])
@@ -468,6 +467,7 @@ private struct CardAccessibility: ViewModifier {
         if overview && closable { Button("Close", action: close) }
       }
       .accessibilityIdentifier("pane-card-" + id)
+      .accessibilityHidden(hidden)
   }
 }
 

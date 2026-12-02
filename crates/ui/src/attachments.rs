@@ -678,6 +678,18 @@ pub struct LoadedAttachmentImage {
     pub image: Arc<Image>,
 }
 
+/// Why a file could not be read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadFailure {
+    /// The owning device answered that the file is gone.
+    Missing,
+    /// A device answered but gave no file (a refusal, an older engine's
+    /// error for a missing file, a malformed reply).
+    Refused,
+    /// No answer: a timeout or a dropped connection.
+    Unreachable,
+}
+
 /// `ReadAttachmentChunk` loop: 45KB base64 chunks until `done` (bounded, with
 /// the same stuck-offset guard as zuse's `readAttachmentImage`). Returns the
 /// file's name, MIME type and bytes.
@@ -688,6 +700,26 @@ pub(crate) async fn read_attachment_bytes(
     path: &str,
     expected_raster_mime: Option<&str>,
 ) -> Option<(String, String, Vec<u8>)> {
+    try_read_attachment_bytes(
+        engine,
+        executor,
+        target_device_id,
+        path,
+        expected_raster_mime,
+    )
+    .await
+    .ok()
+}
+
+/// [`read_attachment_bytes`], saying whether the file is gone.
+pub(crate) async fn try_read_attachment_bytes(
+    engine: &EngineHandle,
+    executor: &BackgroundExecutor,
+    target_device_id: Option<&str>,
+    path: &str,
+    expected_raster_mime: Option<&str>,
+) -> Result<(String, String, Vec<u8>), ReadFailure> {
+    use ReadFailure::Refused;
     let mut name = String::new();
     let mut mime = String::new();
     let mut b64 = String::new();
@@ -698,44 +730,60 @@ pub(crate) async fn read_attachment_bytes(
             serde_json::json!({ "path": path, "offset": offset }),
             target_device_id,
         );
-        let chunk = call_with_timeout(
-            engine,
-            executor,
-            methods::READ_ATTACHMENT_CHUNK,
-            params,
-            READ_CHUNK_TIMEOUT,
-        )
-        .await
-        .ok()?;
-        name = chunk.get("name")?.as_str()?.to_string();
-        mime = chunk.get("mimeType")?.as_str()?.to_string();
+        let call = engine.client().call(methods::READ_ATTACHMENT_CHUNK, params);
+        let timer = executor.timer(READ_CHUNK_TIMEOUT);
+        futures::pin_mut!(call);
+        let chunk = match futures::future::select(call, timer).await {
+            futures::future::Either::Left((Ok(chunk), _)) => chunk,
+            futures::future::Either::Left((
+                Err(zuse_rpc::RpcError::Transport(_) | zuse_rpc::RpcError::Closed),
+                _,
+            ))
+            | futures::future::Either::Right(_) => return Err(ReadFailure::Unreachable),
+            futures::future::Either::Left((Err(error), _)) => {
+                return Err(
+                    if error
+                        .to_string()
+                        .contains(zuse_protocol::ATTACHMENT_NOT_FOUND)
+                    {
+                        ReadFailure::Missing
+                    } else {
+                        Refused
+                    },
+                );
+            }
+        };
+        let field = |key: &str| chunk.get(key).ok_or(Refused);
+        name = field("name")?.as_str().ok_or(Refused)?.to_string();
+        mime = field("mimeType")?.as_str().ok_or(Refused)?.to_string();
         if expected_raster_mime.is_some_and(|expected| expected != mime) {
-            return None;
+            return Err(Refused);
         }
-        let data = chunk.get("data")?.as_str()?;
+        let data = field("data")?.as_str().ok_or(Refused)?;
         if b64.len().saturating_add(data.len()) > (MAX_ATTACHMENT_BYTES as usize).div_ceil(3) * 4 {
-            return None;
+            return Err(Refused);
         }
         b64.push_str(data);
-        done = chunk.get("done")?.as_bool()?;
+        done = field("done")?.as_bool().ok_or(Refused)?;
         if done {
             break;
         }
-        let next = chunk.get("nextOffset")?.as_u64()?;
+        let next = field("nextOffset")?.as_u64().ok_or(Refused)?;
         if next <= offset {
-            return None;
+            return Err(Refused);
         }
         offset = next;
     }
     if !done {
-        return None;
+        return Err(Refused);
     }
     // Callers await this on the UI thread; decode the (up to 24 MiB) payload
     // off it.
     let bytes = executor
         .spawn(async move { BASE64.decode(b64.as_bytes()).ok() })
-        .await?;
-    Some((name, mime, bytes))
+        .await
+        .ok_or(Refused)?;
+    Ok((name, mime, bytes))
 }
 
 /// Render a PDF page off the UI thread, bounded to the requested size.

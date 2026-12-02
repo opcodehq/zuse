@@ -183,6 +183,9 @@ pub struct Facts {
     pub owner: Option<Owner>,
     /// A machine image or project build that referenced it.
     pub builder: Option<String>,
+    /// The last time anything recorded here happened on the machine or its
+    /// workspace (see `facts.sql`); the live cost alert counts quiet from it.
+    pub quiet_since: Option<i64>,
 }
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -369,6 +372,19 @@ pub fn classify(machine: &ListedMachine, facts: &Facts, now: i64, config: &Confi
                     Planned::Sleep,
                 )
             }
+            // Asleep in the database, but a lifecycle step has not moved for
+            // a whole quiet bound: whatever was meant to finish it gave up.
+            // The database intent is still "asleep", so the machine sleeps.
+            ("paused" | "archived", "paused" | "archived")
+                if ws.updated_at.is_none_or(|at| at < cutoff) =>
+            {
+                Verdict::of(
+                    Class::ShouldSleep,
+                    "asleep-in-database-stalled",
+                    workspace,
+                    Planned::Sleep,
+                )
+            }
             ("failed", _) => Verdict::of(
                 Class::ShouldSleep,
                 "workspace-failed",
@@ -407,12 +423,39 @@ pub fn classify(machine: &ListedMachine, facts: &Facts, now: i64, config: &Confi
     if facts.builder.is_some() {
         return leftover("builder-leftover", false);
     }
+    // The other environment's machine (both share one provider organization):
+    // never touched from here, but one that stays awake is watched and
+    // alerted on (see `FOREIGN_AWAKE`), since its own worker is the only
+    // thing that can sleep it.
     Verdict::of(
         Class::Foreign,
-        "not-recorded-here",
+        if is_awake {
+            FOREIGN_AWAKE
+        } else {
+            "not-recorded-here"
+        },
         workspace,
         Planned::Nothing,
     )
+}
+
+/// Reason of an awake machine this environment does not own.
+const FOREIGN_AWAKE: &str = "awake-not-recorded-here";
+
+/// When an owned awake machine has been quiet (nothing recorded on it or its
+/// workspace) for at least the cost alert bound, how long it has been quiet.
+pub fn quiet_awake_ms(
+    machine: &ListedMachine,
+    facts: &Facts,
+    now: i64,
+    config: &Config,
+) -> Option<i64> {
+    if !awake(&machine.state) || !facts.owned() {
+        return None;
+    }
+    let since = facts.quiet_since.max(machine.created_at_ms)?;
+    let quiet = now.saturating_sub(since);
+    (quiet >= config.awake_alert_ms).then_some(quiet)
 }
 
 /// One pass's outcome, saved on the schedule row and logged.
@@ -428,6 +471,12 @@ pub struct Summary {
     pub slept: usize,
     pub paused: usize,
     pub deleted: usize,
+    /// Owned machines awake with nothing recorded on them for the cost alert
+    /// bound (`cost:awake-quiet`).
+    pub quiet_awake: usize,
+    /// Machines this environment does not own, awake for the cost alert
+    /// bound (`provider-machine:awake-not-recorded-here`).
+    pub foreign_awake: usize,
     /// Actions skipped by dry-run or still inside their confirmation window.
     pub deferred: usize,
     pub errors: Vec<String>,
@@ -558,6 +607,8 @@ impl RuntimeControl {
             expected = summary.expected,
             should_sleep = summary.should_sleep,
             should_not_exist = summary.should_not_exist,
+            quiet_awake = summary.quiet_awake,
+            foreign_awake = summary.foreign_awake,
             slept = summary.slept,
             paused = summary.paused,
             deleted = summary.deleted,
@@ -644,6 +695,7 @@ impl RuntimeControl {
         })
         .collect();
         let mut observed = Vec::new();
+        let mut quiet_subjects = Vec::new();
         for (machine, facts) in listing.iter().zip(&facts) {
             summary.listed += 1;
             let verdict = classify(machine, facts, now, config);
@@ -653,11 +705,54 @@ impl RuntimeControl {
                 Class::ShouldSleep => summary.should_sleep += 1,
                 Class::ShouldNotExist => summary.should_not_exist += 1,
             }
-            if !verdict.alert {
-                continue;
+            if let Some(quiet) = quiet_awake_ms(machine, facts, now, config) {
+                summary.quiet_awake += 1;
+                let subject = format!("{}:{}", id.as_str(), machine.id);
+                self.record_alert(
+                    "cost:awake-quiet",
+                    &subject,
+                    &format!(
+                        "{} machine {} is awake with nothing recorded on it for {:.1} h",
+                        id.as_str(),
+                        machine.id,
+                        quiet as f64 / 3_600_000.0
+                    ),
+                    json!({"machineName":machine.name,"workspaceId":verdict.workspace,
+                        "verdict":verdict.class,"reason":verdict.reason,"quietMs":quiet,
+                        "account":facts.attribution().and_then(|(_, account, _)| account)}),
+                    now,
+                )
+                .await?;
+                quiet_subjects.push(subject);
             }
             let previous = prior.get(&machine.id).filter(|p| p.key == verdict.key());
             let first_seen_at = previous.map_or(now, |p| p.first_seen_at);
+            if verdict.reason == FOREIGN_AWAKE {
+                // Watched, not alerted, until it has stayed awake long enough
+                // to matter; the observation row keeps when it was first seen.
+                let held = now.saturating_sub(first_seen_at);
+                if held >= config.awake_alert_ms {
+                    summary.foreign_awake += 1;
+                    self.record_alert(
+                        &format!("provider-machine:{FOREIGN_AWAKE}"),
+                        &format!("{}:{}", id.as_str(), machine.id),
+                        &format!(
+                            "{} machine {} is not recorded in this environment and has been awake for {:.1} h; the environment that owns it must sleep it",
+                            id.as_str(),
+                            machine.id,
+                            held as f64 / 3_600_000.0
+                        ),
+                        json!({"machineName":machine.name,"firstSeenAt":first_seen_at,"heldMs":held}),
+                        now,
+                    )
+                    .await?;
+                }
+                observed.push((machine, verdict, first_seen_at, None, None));
+                continue;
+            }
+            if !verdict.alert {
+                continue;
+            }
             let mut last_action = previous.and_then(|p| p.last_action.clone());
             let mut last_action_at = previous.and_then(|p| p.last_action_at);
             if let Some(action) = self
@@ -711,6 +806,8 @@ impl RuntimeControl {
         // Alerts for machines that no longer disagree (or are gone) resolve.
         sqlx::query("UPDATE zuse_rust_operator_alerts SET resolved_at=$3 WHERE kind LIKE 'provider-machine:%' AND resolved_at IS NULL AND subject LIKE $1 || ':%' AND NOT (subject = ANY($2))")
             .bind(id.as_str()).bind(&subjects).bind(now).execute(&mut *tx).await?;
+        sqlx::query("UPDATE zuse_rust_operator_alerts SET resolved_at=$3 WHERE kind = 'cost:awake-quiet' AND resolved_at IS NULL AND subject LIKE $1 || ':%' AND NOT (subject = ANY($2))")
+            .bind(id.as_str()).bind(&quiet_subjects).bind(now).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }

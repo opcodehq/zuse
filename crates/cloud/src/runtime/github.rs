@@ -8,6 +8,9 @@ pub struct GitGrantRequest {
     pub request_id: String,
     pub runtime_generation: i64,
     pub credential_public_jwk: String,
+    /// A contributor's fork to push to instead of the task's repository.
+    #[serde(default)]
+    pub fork_repository: Option<String>,
 }
 impl RuntimeControl {
     async fn github_binding(
@@ -87,8 +90,21 @@ impl RuntimeControl {
         tx.commit().await?;
         Ok((owner, actor, repository, thumb, github_user_id))
     }
-    #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="github_grant"))]
+    #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="github_grant", fork=request.fork_repository.is_some()))]
     pub async fn github_grant(
+        &self,
+        authority: &crate::github::native::NativeGithub,
+        id: &str,
+        credential: &str,
+        request: GitGrantRequest,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        let fork = request.fork_repository.is_some();
+        self.sealed_github_grant(authority, id, credential, request, now)
+            .await
+            .map_err(|error| fork_error(fork, error))
+    }
+    async fn sealed_github_grant(
         &self,
         authority: &crate::github::native::NativeGithub,
         id: &str,
@@ -104,12 +120,24 @@ impl RuntimeControl {
         }
         let before = self.github_binding(id, credential, &request, now).await?;
         // The runtime is authenticated by `before`. Access, identity and the
-        // narrowed GitHub token are independent; a failed check discards the
-        // token before it is sealed, and the `after` fence still runs last.
+        // GitHub token are independent; a failed check discards the token
+        // before it is sealed, and the `after` fence still runs last. A push to
+        // a contributor's fork gets the user's token only after the server has
+        // seen an open pull request from that fork that allows maintainer edits.
+        let grant = async {
+            match &request.fork_repository {
+                Some(fork) => {
+                    authority
+                        .fork_push_git(&before.0, &before.1, &before.2, fork)
+                        .await
+                }
+                None => authority.scoped_git(&before.0, &before.1, &before.2).await,
+            }
+        };
         let (scope, connected, grant) = tokio::join!(
             self.scope_access(id, None, true),
             authority.connected_user_id(&before.1),
-            authority.scoped_git(&before.0, &before.1, &before.2),
+            grant,
         );
         scope?;
         if connected? != before.4 {
@@ -142,6 +170,16 @@ impl RuntimeControl {
     }
 }
 
+/// The guest tells the user to reconnect GitHub when a fork push needs it. The
+/// task's own grant keeps its existing answer, which startup already handles.
+fn fork_error(fork: bool, error: ApiError) -> ApiError {
+    if fork && error.code == "github_reconnect_required" {
+        ApiError::conflict("github_fork_reconnect_required")
+    } else {
+        error
+    }
+}
+
 fn git_storage_prepared(row: &Value) -> bool {
     let config = &row["request_config"];
     let storage = &config["rustStorageEnrollment"];
@@ -165,7 +203,12 @@ fn git_grant_payload(
     binding: &(String, String, String, String, i64),
     grant: &crate::github::native::ScopedGitCredential,
 ) -> Value {
-    json!({"protocolVersion":1,"requestId":request.request_id,"workspaceId":id,"ownerId":binding.0,"actorId":binding.1,"githubUserId":binding.4,"repository":binding.2,"runtimeGeneration":request.runtime_generation,"credentialKeyThumbprint":binding.3,"expiresAtMs":grant.authority_expires_at,"authorityExpiresAtMs":grant.authority_expires_at,"providerExpiresAtMs":grant.provider_expires_at,"token":grant.token.as_str(),"login":grant.login,"email":grant.email})
+    let mut payload = json!({"protocolVersion":1,"requestId":request.request_id,"workspaceId":id,"ownerId":binding.0,"actorId":binding.1,"githubUserId":binding.4,"repository":binding.2,"runtimeGeneration":request.runtime_generation,"credentialKeyThumbprint":binding.3,"expiresAtMs":grant.authority_expires_at,"authorityExpiresAtMs":grant.authority_expires_at,"providerExpiresAtMs":grant.provider_expires_at,"token":grant.token.as_str(),"login":grant.login,"email":grant.email});
+    // The guest binds a fork token to the fork it asked for.
+    if let Some(fork) = &request.fork_repository {
+        payload["forkRepository"] = json!(fork);
+    }
+    payload
 }
 
 #[cfg(test)]
@@ -186,6 +229,7 @@ mod deadline_tests {
             request_id: "req".into(),
             runtime_generation: 7,
             credential_public_jwk: fixture["runtimePublicJwk"].to_string(),
+            fork_repository: None,
         };
         let binding = (
             "organization:team".into(),
@@ -204,6 +248,18 @@ mod deadline_tests {
             email: "42+member@users.noreply.github.com".into(),
         };
         let payload = git_grant_payload("task", &request, &binding, &grant);
+        // Only a fork grant names a fork; the guest binds the token to it.
+        assert!(payload.get("forkRepository").is_none());
+        let fork = GitGrantRequest {
+            fork_repository: Some("contributor/private".into()),
+            protocol_version: 1,
+            request_id: "req".into(),
+            runtime_generation: 7,
+            credential_public_jwk: request.credential_public_jwk.clone(),
+        };
+        let fork_payload = git_grant_payload("task", &fork, &binding, &grant);
+        assert_eq!(fork_payload["forkRepository"], "contributor/private");
+        assert_eq!(fork_payload["repository"], "team/private");
         let sealed = crate::crypto::seal_runtime_secret(
             &request.credential_public_jwk,
             &payload.to_string(),

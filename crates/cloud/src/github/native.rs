@@ -19,6 +19,7 @@ pub(crate) const GITHUB_WEBHOOK_BODY_LIMIT: usize = 25 * 1024 * 1024;
 mod browser;
 mod confirmation;
 mod enrollment;
+mod fork_push;
 mod installations;
 mod oauth;
 pub mod organizations;
@@ -614,29 +615,21 @@ impl NativeGithub {
         // Both post-checks start after the GitHub calls finished; run them together.
         let (after, still_allowed) = tokio::join!(
             self.credential_binding(actor, &credentials.access_token),
-            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_github_installations i JOIN zuse_rust_github_scopes s USING(owner_id) WHERE i.owner_id=$1 AND i.installation_id=$2 AND i.state='active' AND s.epoch=$3 AND lower(i.metadata#>>'{account,login}')=lower($4) AND CASE WHEN i.allowed_repositories IS NULL THEN true WHEN jsonb_typeof(i.allowed_repositories)='array' THEN EXISTS(SELECT 1 FROM jsonb_array_elements_text(i.allowed_repositories) AS allowed(name) WHERE lower(allowed.name)=lower($5)) ELSE false END)").bind(owner).bind(installation).bind(scope_epoch).bind(target).bind(repository).fetch_one(&self.pool),
+            self.installation_still_allows(owner, installation, scope_epoch, repository),
         );
-        let after = after?;
-        if before != after {
-            return Err(reconnect());
-        }
-        if !still_allowed? {
-            return Err(ApiError::conflict("github_installation_changed"));
-        }
-        let profile = &after.2;
-        let user = public_user(&profile)?;
-        Ok(ScopedGitCredential {
-            github_user_id: profile["id"]
-                .as_i64()
-                .filter(|id| *id > 0)
-                .ok_or_else(unavailable)?,
-            installation_id: installation,
-            token: Zeroizing::new(token.to_owned()),
-            authority_expires_at: expiry.authority_expires_at,
-            provider_expires_at: expiry.provider_expires_at,
-            login: user.login,
-            email: user.email,
-        })
+        git_credential(&before, after?, still_allowed?, installation, token, expiry)
+    }
+    /// The installation that verified `repository` is still active, still in
+    /// the owner's current scope, and still lists the repository.
+    async fn installation_still_allows(
+        &self,
+        owner: &str,
+        installation: i64,
+        scope_epoch: i64,
+        repository: &str,
+    ) -> Result<bool, ApiError> {
+        let target = repository.split_once('/').map_or("", |(target, _)| target);
+        Ok(sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_github_installations i JOIN zuse_rust_github_scopes s USING(owner_id) WHERE i.owner_id=$1 AND i.installation_id=$2 AND i.state='active' AND s.epoch=$3 AND lower(i.metadata#>>'{account,login}')=lower($4) AND CASE WHEN i.allowed_repositories IS NULL THEN true WHEN jsonb_typeof(i.allowed_repositories)='array' THEN EXISTS(SELECT 1 FROM jsonb_array_elements_text(i.allowed_repositories) AS allowed(name) WHERE lower(allowed.name)=lower($5)) ELSE false END)").bind(owner).bind(installation).bind(scope_epoch).bind(target).bind(repository).fetch_one(&self.pool).await?)
     }
     #[tracing::instrument(
         name = "cloud_admission_stage",
@@ -1067,6 +1060,38 @@ fn signing_key(pem: &[u8]) -> anyhow::Result<jsonwebtoken::EncodingKey> {
         .to_pkcs1_der()
         .map_err(|_| anyhow::anyhow!("Invalid GitHub RSA signing key"))?;
     Ok(jsonwebtoken::EncodingKey::from_rsa_der(der.as_bytes()))
+}
+
+/// The last step of every Git grant: the user's credential and the
+/// installation must not have changed while GitHub was being asked.
+fn git_credential(
+    before: &(i64, i64, Value),
+    after: (i64, i64, Value),
+    still_allowed: bool,
+    installation: i64,
+    token: &str,
+    expiry: ScopedTokenExpiry,
+) -> Result<ScopedGitCredential, ApiError> {
+    if *before != after {
+        return Err(reconnect());
+    }
+    if !still_allowed {
+        return Err(ApiError::conflict("github_installation_changed"));
+    }
+    let profile = &after.2;
+    let user = public_user(profile)?;
+    Ok(ScopedGitCredential {
+        github_user_id: profile["id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or_else(unavailable)?,
+        installation_id: installation,
+        token: Zeroizing::new(token.to_owned()),
+        authority_expires_at: expiry.authority_expires_at,
+        provider_expires_at: expiry.provider_expires_at,
+        login: user.login,
+        email: user.email,
+    })
 }
 
 /// Guests accept a Git grant lease of at most one hour by their own clock.

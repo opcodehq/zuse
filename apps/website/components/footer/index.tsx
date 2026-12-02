@@ -23,6 +23,8 @@ import {
 	INSTAGRAM_URL,
 	RELEASES_URL,
 	X_URL,
+	CLOUD_AGENTS_DIRECTORY_PATH,
+	DOCS_START_URL,
 } from "@/lib/site";
 
 const legalLabels: Record<string, WebsiteMessageKey> = {
@@ -47,7 +49,12 @@ const getData = (t: WebsiteMessage) => ({
 		{ label: t("navigation:dither_studio"), href: "/tools/dither" },
 		{ label: t("navigation:download"), href: DOWNLOAD_URL },
 		{ label: t("navigation:developers"), href: "/developers" },
+		{ label: t("navigation:docs"), href: DOCS_START_URL },
 		{ label: t("navigation:pricing"), href: "/pricing" },
+		{
+			label: t("navigation:compare_agents"),
+			href: CLOUD_AGENTS_DIRECTORY_PATH,
+		},
 		{ label: t("navigation:change_log"), href: "/changelog" },
 		{ label: t("navigation:blog"), href: "/blog" },
 	],

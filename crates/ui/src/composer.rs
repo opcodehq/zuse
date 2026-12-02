@@ -698,6 +698,17 @@ impl Wizard {
             .is_some_and(|p| p.contains(&option_ix))
     }
 
+    pub fn holds_answers(&self) -> bool {
+        self.picked.iter().any(|picked| !picked.is_empty())
+            || self
+                .typed
+                .iter()
+                .zip(&self.questions)
+                .any(|(typed, question)| {
+                    !typed.trim().is_empty() && question.prefill.as_ref() != Some(typed)
+                })
+    }
+
     /// Whether the current page has any picked option.
     pub fn page_has_pick(&self) -> bool {
         self.picked.get(self.page).is_some_and(|p| !p.is_empty())
@@ -6825,7 +6836,7 @@ pub struct Composer {
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
     wizard: Option<Wizard>,
-    private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
+    pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
     /// frame marks them resolved).
@@ -6886,6 +6897,7 @@ pub struct Composer {
     /// `sending` stuck true forever (2026-08-19 incident, "press Stop while
     /// a send grinds" shape).
     action_task: Option<Task<()>>,
+    answers_in_flight: HashMap<String, String>,
     /// Chats whose durable Interrupt command has been accepted or is still
     /// being queued. Kept independently so stopping one chat cannot replace
     /// another chat's request when the user navigates quickly.
@@ -7566,7 +7578,10 @@ impl Composer {
             },
         )
         .detach();
-        let observe = cx.observe(&state, |this: &mut Self, _, cx| this.on_state_changed(cx));
+        let observe = cx.observe(&state, |this: &mut Self, _, cx| {
+            this.on_state_changed(cx);
+            this.purge_vanished_chats(cx);
+        });
         let input_events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
             ComposerInputEvent::Submitted => this.on_submit(cx),
             ComposerInputEvent::ModifiedSubmitted => this.on_modified_submit(cx),
@@ -7718,6 +7733,7 @@ impl Composer {
             answered_requests: HashSet::new(),
             failure_key: None,
             action_task: None,
+            answers_in_flight: HashMap::new(),
             advance_task: None,
             send_task: None,
             cloud: Default::default(),
@@ -8009,6 +8025,48 @@ impl Composer {
             || !state.context_items(key).is_empty()
     }
 
+    pub(crate) fn unsent_input_key(&self, cx: &App) -> Option<String> {
+        if let Some(chat) = self.answers_in_flight.values().next() {
+            return Some(chat.clone());
+        }
+        let borrowed = self.queue_edit_draft.is_some()
+            || self.queue_edit_saving.is_some()
+            || self.staging_in_flight > 0
+            || self.picker_task.is_some()
+            || self.sending
+            || self.wizard.as_ref().is_some_and(|wizard| {
+                wizard.holds_answers()
+                    || self
+                        .drafts
+                        .get(&self.current_key)
+                        .is_some_and(|draft| !draft.is_empty())
+            })
+            || self
+                .private_input
+                .as_ref()
+                .is_some_and(|(_, input)| !input.read(cx).value(cx).is_empty())
+            || matches!(&self.list, Some(ComposerList::History { origin, .. }) if !origin.is_empty())
+            || self.cloud_holds_unsent();
+        if borrowed {
+            return Some(self.current_key.clone());
+        }
+        if let Some((key, _)) = self
+            .parked_launches
+            .iter()
+            .find(|(_, launch)| launch.request.is_some())
+        {
+            return Some(key.clone());
+        }
+        let state = self.state.read(cx);
+        std::iter::once(self.current_key.as_str())
+            .chain(self.drafts.keys().map(String::as_str))
+            .chain(self.attachments.keys().map(String::as_str))
+            .chain(self.appshots.keys().map(String::as_str))
+            .chain(state.draft_item_keys())
+            .find(|key| self.key_has_draft(key, cx))
+            .map(str::to_owned)
+    }
+
     /// A Cloud key for the local new-chat draft (`""`), which moves to it:
     /// text, files, screenshots. A chat still in front keeps its own draft.
     pub(crate) fn adopt_new_chat_draft(&mut self, cx: &mut Context<Self>) -> String {
@@ -8081,6 +8139,7 @@ impl Composer {
     fn attachment_destination_valid(&self, destination: &AttachmentDestination, cx: &App) -> bool {
         let state = self.state.read(cx);
         !self.retired_cloud_canvas_keys.contains(&destination.key)
+            && !state.vanished_chats.contains(&destination.key)
             && state.cloud_user_id() == destination.account.as_deref()
             && state.cloud_organization_id() == destination.organization.as_deref()
     }
@@ -8399,12 +8458,31 @@ impl Composer {
     /// Drop a deleted chat's per-chat composer state — staged attachments hold
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.drafts.remove(chat_id);
         self.attachments.remove(chat_id);
         self.attachment_drafts.remove(chat_id);
         self.appshots.remove(chat_id);
         self.state.update(cx, |state, _| {
             state.purge_review_comments(chat_id);
         });
+    }
+
+    fn purge_vanished_chats(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let vanished: Vec<String> = self
+            .drafts
+            .keys()
+            .chain(self.attachments.keys())
+            .chain(self.attachment_drafts.keys())
+            .chain(self.appshots.keys())
+            .map(String::as_str)
+            .chain(state.draft_item_keys())
+            .filter(|key| state.vanished_chats.contains(*key))
+            .map(str::to_owned)
+            .collect();
+        for chat in vanished {
+            self.purge_chat(&chat, cx);
+        }
     }
 
     /// Staged in `AppState` because the changes pane writes them.
@@ -12880,9 +12958,14 @@ impl Composer {
             Ok(value) => serde_json::json!({ "chatId": chat_id, "command": value }),
             Err(_) => return,
         };
-        // `action_task`, NOT `send_task` — see `interrupt`.
-        self.action_task = Some(cx.spawn(async move |this, cx| {
+        self.answers_in_flight
+            .insert(request_id.clone(), failure_chat.clone());
+        cx.spawn(async move |this, cx| {
             let result = engine.client().call(methods::QUEUE_COMMAND, params).await;
+            this.update(cx, |composer, _| {
+                composer.answers_in_flight.remove(&request_id);
+            })
+            .ok();
             if let Err(err) = result {
                 this.update(cx, |composer, cx| {
                     composer.failure = Some(format!("Answer failed: {err}").into());
@@ -12910,7 +12993,8 @@ impl Composer {
                 }
             })
             .ok();
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -14703,6 +14787,99 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
             .unwrap();
         (dir, window)
+    }
+
+    #[gpui::test]
+    fn a_typed_secret_answer_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |composer, _, cx| {
+                composer.state.update(cx, |state, cx| {
+                    state.transcript = vec![SessionMessageEntry {
+                        duration_ms: None,
+                        id: "secret-question".into(),
+                        role: MessageRole::Assistant,
+                        created_at: 0,
+                        device_id: "host".into(),
+                        status: None,
+                        continuation_of: None,
+                        parts: vec![MessagePart::Input {
+                            id: "input".into(),
+                            request_id: "request".into(),
+                            resolved: false,
+                            questions: vec![UserInputQuestion {
+                                approval_prompt: None,
+                                approval: None,
+                                id: "private-secret:token".into(),
+                                header: "Token".into(),
+                                question: "Paste the token".into(),
+                                options: Vec::new(),
+                                multi_select: false,
+                                prefill: None,
+                                multiline: false,
+                            }],
+                        }],
+                    }];
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            .unwrap();
+        handle
+            .update(cx, |composer, _, cx| {
+                assert_eq!(composer.unsent_input_key(cx), None);
+                let (_, secret) = composer.private_input.clone().expect("secret field");
+                secret.update(cx, |secret, cx| secret.set_value("hunter2".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(cx, |composer, _, cx| {
+                assert!(!composer.has_draft(cx));
+                assert!(composer.unsent_input_key(cx).is_some());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_open_file_picker_and_a_send_in_flight_count_as_unsent_input(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |composer, _, cx| {
+                assert_eq!(composer.unsent_input_key(cx), None);
+                composer.open_file_picker(cx);
+                assert!(composer.unsent_input_key(cx).is_some());
+                composer.picker_task = None;
+                composer.sending = true;
+                assert!(composer.unsent_input_key(cx).is_some());
+                composer.sending = false;
+                assert_eq!(composer.unsent_input_key(cx), None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_draft_set_aside_by_history_search_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |composer, window, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("Draft", cx));
+                composer.on_search_history(&SearchHistory, window, cx);
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_text("", cx));
+                assert!(!composer.has_draft(cx));
+                assert!(composer.unsent_input_key(cx).is_some());
+                composer.close_list(true, cx);
+                assert_eq!(composer.input.read(cx).text(), "Draft");
+            })
+            .unwrap();
     }
 
     fn with_composer_input(
