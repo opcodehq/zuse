@@ -1399,7 +1399,15 @@ impl Pickers {
                     .map(|row| row.id)
             });
         }
-        if let Some(harness) = self.config.harness {
+        if let Some(harness) = self.config.harness
+            && (self.is_settings_model()
+                || self
+                    .state
+                    .read(cx)
+                    .selected_chat_row()
+                    .and_then(|c| c.config.as_ref())
+                    .is_none())
+        {
             return Some(harness);
         }
         if self.settings_model.defaults {
@@ -11098,69 +11106,97 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn editing_a_chat_keeps_its_connection_until_its_agent_changes(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let connection = zuse_providers::claude::CONNECTION_OPTION;
-        let saved = ChatConfig {
-            harness: HarnessId::ClaudeCode,
-            model: Some("claude-opus-5-5".into()),
-            reasoning: None,
-            model_options: serde_json::from_value(serde_json::json!({ connection: "computer" }))
-                .unwrap(),
-            sandbox: SandboxLevel::WorkspaceWrite,
-            plan: false,
-        };
-        let host = std::sync::Arc::new(ProxyHost {
-            legacy: false.into(),
-            config: std::sync::Mutex::new(saved.clone()),
-            snapshots: tokio::sync::watch::channel(ProxyHost::snapshot(&saved)).0,
-            accounts: serde_json::json!({"accounts":[],"warnings":[]}),
-        });
-        let handle = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            state.update(cx, |state, _| {
-                state.chats = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id":"chat", "deviceId":"host", "createdAt":"2026-01-01T00:00:00Z",
-                        "archived":false, "config":saved
-                    }))
-                    .unwrap(),
-                ];
-                state.data_dir = Some(dir.path().into());
-                state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
-                    host.clone(),
-                )));
+    struct SavedChat {
+        runtime: tokio::runtime::Runtime,
+        _dir: tempfile::TempDir,
+        host: std::sync::Arc<ProxyHost>,
+        handle: gpui::WindowHandle<Pickers>,
+        accounts: usize,
+    }
+
+    impl SavedChat {
+        fn open(
+            cx: &mut gpui::TestAppContext,
+            options: serde_json::Value,
+            accounts: serde_json::Value,
+        ) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let guard = runtime.enter();
+            let dir = tempfile::tempdir().unwrap();
+            cx.update(|cx| {
+                gpui_base::init(cx);
+                cx.set_global(Theme::dark());
+                crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
             });
-            Pickers::new(state, cx)
-        });
-        handle
-            .update(cx, |p, _, cx| {
-                p.state.update(cx, |state, cx| {
-                    state.selected_chat = Some("chat".into());
-                    state.reconcile_configuration_watch(cx);
-                    cx.notify();
+            let saved = ChatConfig {
+                harness: HarnessId::ClaudeCode,
+                model: Some("claude-opus-5-5".into()),
+                reasoning: None,
+                model_options: serde_json::from_value(options).unwrap(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                plan: false,
+            };
+            let listed = accounts["accounts"].as_array().map_or(0, Vec::len);
+            let host = std::sync::Arc::new(ProxyHost {
+                legacy: false.into(),
+                config: std::sync::Mutex::new(saved.clone()),
+                snapshots: tokio::sync::watch::channel(ProxyHost::snapshot(&saved)).0,
+                accounts,
+            });
+            let handle = cx.add_window(|_, cx| {
+                let state = cx.new(|_| AppState::new());
+                state.update(cx, |state, _| {
+                    state.chats = vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id":"chat", "deviceId":"host", "createdAt":"2026-01-01T00:00:00Z",
+                            "archived":false, "config":saved
+                        }))
+                        .unwrap(),
+                    ];
+                    state.data_dir = Some(dir.path().into());
+                    state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
+                        host.clone(),
+                    )));
                 });
-            })
-            .unwrap();
-        let settle = |cx: &mut gpui::TestAppContext, done: &dyn Fn(&Pickers, &App) -> bool| {
+                Pickers::new(state, cx)
+            });
+            handle
+                .update(cx, |p, _, cx| {
+                    p.state.update(cx, |state, cx| {
+                        state.selected_chat = Some("chat".into());
+                        state.reconcile_configuration_watch(cx);
+                        cx.notify();
+                    });
+                })
+                .unwrap();
+            drop(guard);
+            let chat = Self {
+                runtime,
+                _dir: dir,
+                host,
+                handle,
+                accounts: listed,
+            };
+            chat.settle(cx, &|p, cx| {
+                !p.state.read(cx).configuration_blocked()
+                    && p.harnesses.ready().is_some()
+                    && p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+            });
+            chat
+        }
+
+        fn settle(&self, cx: &mut gpui::TestAppContext, done: &dyn Fn(&Pickers, &App) -> bool) {
+            let _guard = self.runtime.enter();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
                 cx.run_until_parked();
-                runtime.block_on(tokio::task::yield_now());
-                cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+                self.runtime.block_on(tokio::task::yield_now());
+                cx.update_window(self.handle.into(), |_, window, cx| window.draw(cx).clear())
                     .unwrap();
-                if handle.read_with(cx, |p, cx| done(p, cx)).unwrap() {
+                if self.handle.read_with(cx, |p, cx| done(p, cx)).unwrap() {
                     return;
                 }
                 assert!(
@@ -11169,54 +11205,143 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }
-        };
-        let both_listed = |p: &Pickers, cx: &App| {
-            [HarnessId::ClaudeCode, HarnessId::ClaudeProxy]
-                .iter()
-                .all(|h| p.models.get(h).is_some_and(|m| m.ready().is_some()))
-                && p.rail_descriptors(cx).len() == 2
-                && !p.state.read(cx).configuration_blocked()
-        };
-        let click = |cx: &mut gpui::TestAppContext, row: &'static str| {
-            handle
+        }
+
+        fn click(&self, cx: &mut gpui::TestAppContext, row: &'static str) {
+            self.handle
                 .update(cx, |p, window, cx| p.open_model_menu(window, cx))
                 .unwrap();
-            settle(cx, &both_listed);
-            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+            self.settle(cx, &|p, cx| {
+                [HarnessId::ClaudeCode, HarnessId::ClaudeProxy]
+                    .iter()
+                    .all(|h| p.models.get(h).is_some_and(|m| m.ready().is_some()))
+                    && p.rail_descriptors(cx).len() == 2
+                    && p.accounts.rows.len() == self.accounts
+                    && !p.state.read(cx).configuration_blocked()
+            });
+            let mut visual = gpui::VisualTestContext::from_window(self.handle.into(), cx);
             let bounds = visual
                 .debug_bounds(row)
                 .unwrap_or_else(|| panic!("{row} is not in the model picker"));
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
-        };
-        let written = |cx: &mut gpui::TestAppContext, done: &dyn Fn(&ChatConfig) -> bool| {
-            settle(cx, &|p, cx| {
-                done(&host.config.lock().unwrap()) && !p.state.read(cx).configuration_saving()
-            });
-            host.config.lock().unwrap().clone()
-        };
+        }
 
-        settle(cx, &|p, cx| {
-            !p.state.read(cx).configuration_blocked()
-                && p.harnesses.ready().is_some()
-                && p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
-        });
-        handle
+        fn written(
+            &self,
+            cx: &mut gpui::TestAppContext,
+            done: &dyn Fn(&ChatConfig) -> bool,
+        ) -> ChatConfig {
+            self.settle(cx, &|p, cx| {
+                done(&self.host.config.lock().unwrap()) && !p.state.read(cx).configuration_saving()
+            });
+            self.host.config.lock().unwrap().clone()
+        }
+    }
+
+    #[gpui::test]
+    fn editing_a_chat_keeps_its_connection_until_its_agent_changes(cx: &mut gpui::TestAppContext) {
+        let connection = zuse_providers::claude::CONNECTION_OPTION;
+        let chat = SavedChat::open(
+            cx,
+            serde_json::json!({ connection: "computer" }),
+            serde_json::json!({"accounts":[],"warnings":[]}),
+        );
+        chat.handle
             .update(cx, |p, _, cx| p.pick_reasoning(ReasoningLevel::High, cx))
             .unwrap();
-        let edited = written(cx, &|c| c.reasoning == Some(ReasoningLevel::High));
+        let edited = chat.written(cx, &|c| c.reasoning == Some(ReasoningLevel::High));
         assert_eq!(
             edited.model_options[connection], "computer",
             "an effort edit keeps the chat's connection"
         );
-        click(cx, "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5");
-        let switched = written(cx, &|c| c.model.as_deref() == Some("claude-haiku-4-5"));
+        chat.click(cx, "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5");
+        let switched = chat.written(cx, &|c| c.model.as_deref() == Some("claude-haiku-4-5"));
         assert_eq!(switched.model_options[connection], "proxy");
-        click(cx, "model-row-Claude Code-claude-opus-5-5");
-        let back = written(cx, &|c| c.model.as_deref() == Some("claude-opus-5-5"));
+        chat.click(cx, "model-row-Claude Code-claude-opus-5-5");
+        let back = chat.written(cx, &|c| c.model.as_deref() == Some("claude-opus-5-5"));
         assert_eq!(
             back.model_options[connection], "direct",
             "switching the agent sends the picked agent's own connection"
         );
+    }
+
+    #[gpui::test]
+    fn editing_a_chat_keeps_its_saved_account(cx: &mut gpui::TestAppContext) {
+        let connection = zuse_providers::claude::CONNECTION_OPTION;
+        let chat = SavedChat::open(
+            cx,
+            serde_json::json!({ connection: "direct" }),
+            serde_json::json!({"accounts":[
+                {"id":"personal","harness":"claude-code","email":"personal@example.test",
+                    "active":true,"switchable":true},
+                {"id":"work","harness":"claude-code","email":"work@example.test",
+                    "active":false,"switchable":true}],"warnings":[]}),
+        );
+        let on_work = serde_json::json!({ (accounts::OPTION): "work" });
+        chat.click(
+            cx,
+            "model-row-Claude Code 2 · work@example.test-claude-opus-5-5",
+        );
+        let picked = chat.written(cx, &|c| c.model_options.contains_key(accounts::OPTION));
+        assert_eq!(
+            serde_json::Value::Object(picked.model_options),
+            on_work,
+            "picking a saved account runs the chat on it"
+        );
+        chat.handle
+            .update(cx, |p, _, cx| p.pick_reasoning(ReasoningLevel::High, cx))
+            .unwrap();
+        let edited = chat.written(cx, &|c| c.reasoning == Some(ReasoningLevel::High));
+        assert_eq!(
+            serde_json::Value::Object(edited.model_options),
+            on_work,
+            "an effort edit keeps the saved account"
+        );
+        chat.click(cx, "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5");
+        let switched = chat.written(cx, &|c| c.model.as_deref() == Some("claude-haiku-4-5"));
+        assert_eq!(
+            serde_json::Value::Object(switched.model_options),
+            serde_json::json!({ connection: "proxy" }),
+            "a switch to CLIProxyAPI drops the account"
+        );
+    }
+
+    #[gpui::test]
+    fn another_viewers_switch_wins_over_an_older_pick(cx: &mut gpui::TestAppContext) {
+        let connection = zuse_providers::claude::CONNECTION_OPTION;
+        let chat = SavedChat::open(
+            cx,
+            serde_json::json!({ connection: "direct" }),
+            serde_json::json!({"accounts":[],"warnings":[]}),
+        );
+        chat.handle
+            .update(cx, |p, _, cx| p.pick_harness(HarnessId::ClaudeProxy, cx))
+            .unwrap();
+        let picked = chat.written(cx, &|c| {
+            c.model_options.get(connection) == Some(&"proxy".into())
+        });
+        let mut back = picked;
+        back.model_options =
+            serde_json::from_value(serde_json::json!({ connection: "direct" })).unwrap();
+        *chat.host.config.lock().unwrap() = back.clone();
+        chat.host.snapshots.send_replace(ProxyHost::snapshot(&back));
+        chat.settle(cx, &|p, cx| {
+            p.state
+                .read(cx)
+                .selected_chat_row()
+                .and_then(|c| c.config.as_ref())
+                .is_some_and(|c| c.model_options.get(connection) == Some(&"direct".into()))
+        });
+        chat.handle
+            .read_with(cx, |p, cx| {
+                assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeCode));
+                assert_eq!(
+                    p.resolved(cx).model_options[connection],
+                    "direct",
+                    "the chat runs on what another viewer switched it to"
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]
