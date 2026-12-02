@@ -39,7 +39,8 @@ case "$suite" in
       --features zuse-sync/mock-server,zuse-providers/installer-fixture -E 'package(zuse-commands)'
     ;;
   native-ui)
-    cargo nextest run "${gpui_tests[@]}" -p zuse-ui --lib
+    # CI_PARTITION (hash:1/2, hash:2/2) splits the UI tests across jobs.
+    cargo nextest run "${gpui_tests[@]}" -p zuse-ui --lib ${CI_PARTITION:+--partition "$CI_PARTITION"}
     ;;
   native-app)
     # Building the test harness also type-checks the desktop binary; the rust
