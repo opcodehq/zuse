@@ -12,6 +12,7 @@ mod admission_intent;
 mod authority_connection;
 pub mod backstop;
 pub mod idle;
+pub mod liveness;
 mod locking;
 pub(super) mod memory_authority;
 mod memory_recovery;

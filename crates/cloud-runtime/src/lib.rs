@@ -1,6 +1,7 @@
 //! Guest identity, enrollment and storage admission. No control-plane database access.
 pub mod authority;
 pub mod capabilities;
+pub mod cloud_dns;
 pub mod identity;
 pub mod storage;
 pub use authority::Authority;

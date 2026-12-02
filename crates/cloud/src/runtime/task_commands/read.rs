@@ -131,6 +131,12 @@ impl RuntimeControl {
             value["sessionId"] = json!(session);
             value["unknownReviewed"] = item["unknown_reviewed"].clone();
             value["errorCode"] = item["error_code"].clone();
+            // Why a failed or unknown turn ended, from the fixed vocabulary
+            // only (see `failure_class`): apps explain it without the
+            // provider's text, which never leaves the computer.
+            if matches!(item["state"].as_str(), Some("failed" | "outcome-unknown")) {
+                value["failureClass"] = json!(wire::failure_class(item["error_code"].as_str()));
+            }
             result.push(value);
         }
         Ok(result)

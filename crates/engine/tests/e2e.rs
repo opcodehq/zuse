@@ -3408,6 +3408,7 @@ async fn session_row_counts_running_subagents_until_the_run_ends() {
 /// stores nothing.
 #[tokio::test]
 async fn publish_visual_lands_in_the_live_turn() {
+    use base64::Engine as _;
     struct HoldsTurn {
         events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
     }
@@ -3554,6 +3555,22 @@ async fn publish_visual_lands_in_the_live_turn() {
     };
     assert_eq!(title, "Latency");
     assert_eq!(std::fs::read_to_string(path).unwrap(), SCRIPT);
+    // The desktop reads it back over the attachment surface, like a chat's
+    // images.
+    let chunk = client
+        .call(
+            zuse_rpc::methods::READ_ATTACHMENT_CHUNK,
+            serde_json::json!({ "path": path, "offset": 0 }),
+        )
+        .await
+        .expect("visual script reads back");
+    assert_eq!(chunk["done"], true);
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(chunk["data"].as_str().unwrap())
+            .unwrap(),
+        SCRIPT.as_bytes()
+    );
     assert_eq!(
         parts
             .iter()
