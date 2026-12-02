@@ -67,6 +67,16 @@ fn task_command_unreachable(error: anyhow::Error) -> anyhow::Error {
         error
     }
 }
+/// Whether a refusal means the account lost this workspace. A billing hold,
+/// an ended plan or an agent-account mismatch also answer 403, but the chat
+/// is still the user's: its saved history must stay.
+fn withdraws_access(failure: &CloudHttpFailure) -> bool {
+    failure.0.as_u16() == 403
+        && failure
+            .1
+            .as_deref()
+            .is_none_or(|code| forbidden_message(code) == Some(NO_WORKSPACE_ACCESS))
+}
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
 impl CloudHttpFailure {
@@ -111,6 +121,43 @@ fn conflict_message(code: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// Generic text for a refusal that is about access to this workspace.
+const NO_WORKSPACE_ACCESS: &str = "You do not have access to this workspace.";
+/// What a known refusal (403) means for the user. `None` for codes the app
+/// can't explain; their code is shown so the reason is never lost.
+fn forbidden_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "workspace_access_denied"
+        | "cloud_workspace_access_denied"
+        | "organization_access_denied" => NO_WORKSPACE_ACCESS,
+        "organization_workspaces_disabled" => {
+            "Cloud computers aren't enabled for this organization."
+        }
+        "cloud_usage_hold" => {
+            "You've used all your Cloud machine minutes for this period. Upgrade or add overage in Settings → Billing."
+        }
+        "cloud_entitlement_required" => {
+            "Your Cloud plan has ended. Renew it in Settings → Billing to use cloud computers."
+        }
+        "cloud_billing_hold" | "cloud_billing_period_missing" => {
+            "Your Cloud plan needs attention. Check Settings → Billing."
+        }
+        "shared_credit_exhausted" => {
+            "Your Cloud credit is used up. Add credit in Settings → Billing."
+        }
+        "cloud_size_requires_cloud_max" => "This computer size needs Cloud Max.",
+        "agent_connection_owner_mismatch" => {
+            "This chat's agent account isn't available to you. Pick another account in the model picker."
+        }
+        "github_account_changed" | "github_identity_changed" => {
+            "Your GitHub account changed. Reconnect GitHub in Settings → Cloud computer → Repositories, then try again."
+        }
+        "github_repository_access_denied" => {
+            "This repository isn't reachable through your GitHub connection. Grant access in Settings → Cloud computer → Repositories."
+        }
+        _ => return None,
+    })
+}
 impl std::fmt::Display for CloudHttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.0.as_u16() == 409
@@ -121,9 +168,17 @@ impl std::fmt::Display for CloudHttpFailure {
                 None => write!(f, "{CLOUD_CONFLICT_PREFIX} ({code}). Try again."),
             };
         }
+        if self.0.as_u16() == 403
+            && let Some(code) = self.1.as_deref()
+        {
+            return match forbidden_message(code) {
+                Some(message) => f.write_str(message),
+                None => write!(f, "Cloud didn't allow this ({code})."),
+            };
+        }
         f.write_str(match self.0.as_u16() {
             401 => "Cloud could not verify your session. Reconnect in Settings → General.",
-            403 => "You do not have access to this workspace.",
+            403 => NO_WORKSPACE_ACCESS,
             409 => "The workspace is busy. Wait for its current operation to finish.",
             _ => "Cloud service is unavailable. Try again.",
         })
@@ -608,6 +663,7 @@ impl CloudApi {
                 && status.as_u16() == 403
                 && path.starts_with(&["v1", "cloud", "workspaces"])
                 && path.len() >= 4
+                && withdraws_access(&CloudHttpFailure::from_body(status, &bytes))
             {
                 forget_native_workspace_history(path[3]);
             }
@@ -2998,5 +3054,81 @@ mod context_failure_tests {
         let silent = error(["v1", "cloud", "workspaces", "silent", "pause"]).await;
         assert!(silent.contains("busy"), "{silent}");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn refusals_name_the_server_reason_instead_of_no_access() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let forbidden = |code: &'static str| {
+            axum::routing::post(move || async move {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    axum::Json(json!({ "error": code })),
+                )
+            })
+        };
+        let router = axum::Router::new()
+            .route(
+                "/v1/cloud/workspaces/held/task-commands",
+                forbidden("cloud_usage_hold"),
+            )
+            .route(
+                "/v1/cloud/workspaces/agent/task-commands",
+                forbidden("agent_connection_owner_mismatch"),
+            )
+            .route(
+                "/v1/cloud/workspaces/ended/lifecycle",
+                forbidden("cloud_entitlement_required"),
+            )
+            .route(
+                "/v1/cloud/workspaces/other/lifecycle",
+                forbidden("cloud_some_new_refusal"),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        // Hosted: these fixtures must not touch this machine's history cache.
+        let mut api = CloudApi::new(&format!("http://{address}")).unwrap();
+        api.hosted = true;
+        let error = |path: [&'static str; 5]| {
+            let api = &api;
+            async move {
+                api.request_scoped("fixture-token", &path, Some(json!({})), None, &[])
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            }
+        };
+        let held = error(["v1", "cloud", "workspaces", "held", "task-commands"]).await;
+        assert!(held.contains("machine minutes"), "{held}");
+        let agent = error(["v1", "cloud", "workspaces", "agent", "task-commands"]).await;
+        assert!(agent.contains("agent account"), "{agent}");
+        let ended = error(["v1", "cloud", "workspaces", "ended", "lifecycle"]).await;
+        assert!(ended.contains("plan has ended"), "{ended}");
+        let unknown = error(["v1", "cloud", "workspaces", "other", "lifecycle"]).await;
+        assert_eq!(unknown, "Cloud didn't allow this (cloud_some_new_refusal).");
+        for message in [&held, &agent, &ended] {
+            assert!(!message.contains("do not have access"), "{message}");
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn only_lost_access_forgets_a_chats_saved_history() {
+        let refusal = |code: Option<&str>| {
+            CloudHttpFailure(reqwest::StatusCode::FORBIDDEN, code.map(str::to_owned))
+        };
+        assert!(withdraws_access(&refusal(None)));
+        assert!(withdraws_access(&refusal(Some("workspace_access_denied"))));
+        for code in [
+            "cloud_usage_hold",
+            "cloud_entitlement_required",
+            "agent_connection_owner_mismatch",
+            "github_account_changed",
+            "cloud_some_new_refusal",
+        ] {
+            assert!(!withdraws_access(&refusal(Some(code))), "{code}");
+        }
+        let conflict = CloudHttpFailure(reqwest::StatusCode::CONFLICT, None);
+        assert!(!withdraws_access(&conflict));
     }
 }
