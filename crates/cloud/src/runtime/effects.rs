@@ -126,8 +126,9 @@ fn newest_change(path: &Path) -> Option<std::time::SystemTime> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     let mut newest = meta.modified().ok()?;
     if meta.is_dir() {
-        for entry in std::fs::read_dir(path).ok()?.flatten() {
-            newest = newest.max(newest_change(&entry.path())?);
+        // Any entry that cannot be read makes the age unknown (kept).
+        for entry in std::fs::read_dir(path).ok()? {
+            newest = newest.max(newest_change(&entry.ok()?.path())?);
         }
     }
     Some(newest)

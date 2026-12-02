@@ -39,8 +39,9 @@ sql() (
   url="$(cat "$URL_FILE")"
   [[ "$url" =~ ^postgres(ql)?://([^@/]+)@([^/?]+)/([^?]+)(\?(.*))?$ ]] || { echo "unsupported database URL" >&2; exit 2; }
   userinfo="${BASH_REMATCH[2]}"; hostpath="${BASH_REMATCH[3]}"; query="${BASH_REMATCH[6]}"
-  export PGDATABASE="${BASH_REMATCH[4]}"
-  decode() { local v="${1//+/ }"; printf '%b' "${v//%/\\x}"; }
+  # Percent escapes only: libpq keeps a literal '+' in a URI.
+  decode() { printf '%b' "${1//%/\\x}"; }
+  export PGDATABASE; PGDATABASE="$(decode "${BASH_REMATCH[4]}")"
   export PGUSER; PGUSER="$(decode "${userinfo%%:*}")"
   export PGPASSWORD; PGPASSWORD="$(decode "${userinfo#*:}")"
   export PGHOST="${hostpath%%:*}" PGPORT=5432
@@ -87,7 +88,11 @@ preflight() {
   dir="$(docker exec "$WORKER" printenv ZUSE_RECOVERY_SCRATCH_DIR || true)"
   [[ -n "$dir" ]] || { echo "FAIL: $WORKER has no ZUSE_RECOVERY_SCRATCH_DIR; deploy the scratch release first" >&2; exit 1; }
   echo "scratch dir: $dir (limit $(docker exec "$WORKER" printenv ZUSE_RECOVERY_SCRATCH_LIMIT_BYTES || echo none) bytes)"
-  avail="$(docker exec "$WORKER" df -Pk "$(dirname "$dir")" | awk 'NR==2{printf "%.0f", $4*1024}')"
+  # The scratch mount itself; before the first verification creates it, the
+  # directory that will hold it (the same volume).
+  local measured="$dir"
+  docker exec "$WORKER" test -d "$dir" || measured="$(dirname "$dir")"
+  avail="$(docker exec "$WORKER" df -Pk "$measured" | awk 'NR==2{printf "%.0f", $4*1024}')"
   echo "free on scratch filesystem: $avail bytes"
   (( avail > 2 * 1024 * 1024 * 1024 )) || { echo "FAIL: less than 2 GiB free for verification" >&2; exit 1; }
   docker exec "$WORKER" df -h /tmp | tail -1 | sed 's/^/tmp (must not be used): /'
@@ -167,7 +172,8 @@ SQL
     IFS='|' read -r phase job code status_code <<<"$row"
     echo "$(date -u +%H:%M:%S) $ws phase=$phase job=$job error=$code status=$status_code"
     case "$phase" in
-      retiring|retired) echo "VERIFIED: $ws (the archived computer is now deleted)"; return 0 ;;
+      retiring) echo "VERIFIED: $ws (backup verified; the worker deletes the archived computer next)"; return 0 ;;
+      retired) echo "VERIFIED: $ws (backup verified; the archived computer is deleted)"; return 0 ;;
     esac
     if [[ "$job" == failed ]]; then
       echo "STOPPED: $ws with $code. The worker puts the computer back to sleep; check:" >&2
