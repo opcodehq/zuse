@@ -2647,7 +2647,7 @@ impl Pickers {
             {
                 change(&mut choice);
                 self.clamp_to_catalog(&mut choice, cx);
-                self.set_cloud_task_choice(choice, cx);
+                self.pick_cloud_task_choice(choice, cx);
             }
             return;
         }

@@ -515,7 +515,7 @@ impl Shell {
     ) {
         let (mut target, row) = {
             let view = origin.read(cx);
-            (view.target.clone(), view.sibling_row())
+            (view.target.clone(), view.sibling_row(&session, cx))
         };
         target.initial_session = session;
         let index = match self.cloud_tabs.retained_index(&target, cx) {
