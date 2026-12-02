@@ -34,6 +34,7 @@ pub enum HarnessId {
     /// Meta's Muse Code agent, driven over its native stdio session protocol
     /// (`muse serve`).
     Muse,
+    ClaudeProxy,
     /// Test harness; never shown in production pickers.
     Mock,
 }
@@ -504,7 +505,33 @@ pub struct ProviderModel {
     pub hidden: bool,
 }
 
-/// How Claude Code reaches Anthropic on a device.
+/// Run option naming a Claude request's connection: the CLIProxyAPI
+/// (`proxy`), else the CLI's own login. The host stamps it with the endpoint's
+/// identity (`direct`, `proxy-<id>`) before launch. Its environment is fixed
+/// at spawn, so a different value needs a new process.
+pub const CLAUDE_CONNECTION_OPTION: &str = "zuseClaudeConnection";
+pub const CLAUDE_COMPUTER_CONNECTION: &str = "computer";
+
+/// Saved device account selected for this chat; never contains credentials.
+pub const AGENT_ACCOUNT_OPTION: &str = "zuseAgentAccount";
+
+pub fn claude_connection_options(
+    options: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    [AGENT_ACCOUNT_OPTION, CLAUDE_CONNECTION_OPTION]
+        .into_iter()
+        .find_map(|option| {
+            options
+                .get_key_value(option)
+                .filter(|(_, value)| !value.is_null())
+        })
+        .map(|(option, value)| (option.clone(), value.clone()))
+        .into_iter()
+        .collect()
+}
+
+/// `Proxy`: the device ran every Claude chat through its proxy before the
+/// proxy had its own picker entry; those chats name it since.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaudeConnectionMode {
@@ -555,9 +582,10 @@ pub struct ClaudeConnection {
     pub base_url: Option<String>,
     #[serde(default)]
     pub has_key: bool,
-    /// Run on the account when the proxy doesn't answer at launch.
     #[serde(default)]
-    pub fallback: bool,
+    pub saved: bool,
+    #[serde(default)]
+    pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<ProxyHealth>,
     /// Why the proxy isn't usable, in words.

@@ -182,6 +182,28 @@ trait EngineBackend: Send + Sync {
     async fn shutdown(&self);
 }
 
+#[cfg(test)]
+struct TestComputer(
+    Arc<dyn EngineBackend>,
+    tokio::sync::watch::Sender<remote_connection::Status>,
+);
+#[cfg(test)]
+#[async_trait]
+impl EngineBackend for TestComputer {
+    fn client(&self) -> &RpcClient {
+        self.0.client()
+    }
+    fn mode(&self) -> EngineMode {
+        self.0.mode()
+    }
+    fn remote_status(&self) -> Option<tokio::sync::watch::Receiver<remote_connection::Status>> {
+        Some(self.1.subscribe())
+    }
+    async fn shutdown(&self) {
+        self.0.shutdown().await
+    }
+}
+
 /// Embedded engine: owns the [`EngineCore`] and an in-memory RPC loop.
 struct InProcessEngine {
     service: Arc<dyn RpcService>,
@@ -681,6 +703,14 @@ impl EngineHandle {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_test_computer(client: RpcClient) -> Self {
+        let mut handle = Self::from_test_client(client);
+        let (status, _) = tokio::sync::watch::channel(remote_connection::Status::Ready);
+        handle.inner = Arc::new(TestComputer(handle.inner.clone(), status));
+        handle
+    }
+
     pub(crate) fn retry_connection(&self) -> bool {
         self.inner.retry_connection()
     }
@@ -709,6 +739,9 @@ impl EngineHandle {
     }
     pub fn mode(&self) -> EngineMode {
         self.inner.mode()
+    }
+    pub(crate) fn on_this_machine(&self) -> bool {
+        self.inner.remote_status().is_none()
     }
 
     pub async fn media_client(&self) -> Result<RpcClient, RpcError> {

@@ -101,7 +101,7 @@ mod oauth;
 #[cfg(test)]
 mod provider_tests;
 pub(crate) mod selection;
-pub use connection::{ClaudeConnections, SetClaudeConnection};
+pub use connection::{ClaudeConnections, SetClaudeConnection, claude_chat_config};
 mod stores;
 mod usage;
 

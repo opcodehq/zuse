@@ -369,7 +369,7 @@ impl Drop for FilesystemAdmission {
 /// retain the existing base rather than inventing another user turn.
 /// Edits a run request on the host before it is routed (see
 /// [`Sessions::set_request_stamp`]).
-pub type RequestStamp = Arc<dyn Fn(HarnessId, &mut RunRequest) + Send + Sync>;
+pub type RequestStamp = Arc<dyn Fn(&str, HarnessId, &mut RunRequest) + Send + Sync>;
 
 pub type TurnListener =
     Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
@@ -1144,7 +1144,7 @@ impl SessionsEngine {
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
         if let Some(stamp) = self.inner.request_stamp.get() {
-            stamp(harness_id, &mut request);
+            stamp(chat_id, harness_id, &mut request);
         }
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
@@ -1515,8 +1515,7 @@ impl SessionsEngine {
             titles.maybe_generate(
                 chat_id,
                 harness_id,
-                &request.prompt,
-                &request.cwd,
+                &request,
                 crate::titles::TitleTrigger::TurnStarted,
             );
         }
@@ -3919,7 +3918,7 @@ async fn drive_run(
     let mut usage_blocked = false;
     let mut usage_resets_at: Option<i64> = None;
     let mut usage_reset_unknown = false;
-    let user_prompt = request.prompt.clone();
+    let title_request = request.clone();
     let mut source_message_id = resume_state.user_message_id.clone();
     let mut consumed_request: Option<RunRequest> = None;
     let run_cwd = request.cwd.clone();
@@ -5495,8 +5494,7 @@ async fn drive_run(
                 titles.maybe_generate(
                     &chat_id,
                     harness_id,
-                    &user_prompt,
-                    &run_cwd,
+                    &title_request,
                     crate::titles::TitleTrigger::TurnCompleted,
                 );
             }

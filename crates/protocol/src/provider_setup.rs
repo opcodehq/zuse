@@ -14,6 +14,6 @@ pub fn manual_command(id: HarnessId) -> Option<&'static str> {
         Devin => "curl -fsSL https://cli.devin.ai/install.sh | bash",
         Gemini => "npm install -g @google/gemini-cli",
         Muse => "curl -fsSL https://dev.meta.ai/install.sh | bash",
-        Zuse | Kiro | Antigravity | Mock | CustomAcp(_) => return None,
+        Zuse | Kiro | Antigravity | ClaudeProxy | Mock | CustomAcp(_) => return None,
     })
 }

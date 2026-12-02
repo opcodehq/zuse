@@ -50,7 +50,8 @@ fn main() {
         ZapperAction,
         ZapperCommand,
         ZapperEvent,
-        ControlInfo
+        ControlInfo,
+        serde_json::Value
     );
     text.push_str(&format!(
         "export const API_VERSION = {API_VERSION} as const;\n"

@@ -6594,6 +6594,16 @@ impl DocHost {
                     return Err(EngineError::Other("Project files are not ready. Finish or retry project creation before sending.".into()));
                 }
                 let mut request = request.clone();
+                if let Some(harness) = request.harness.as_mut()
+                    && *harness == HarnessId::ClaudeProxy
+                {
+                    crate::agent_accounts::claude_chat_config(
+                        harness,
+                        &mut request.model_options,
+                        None,
+                        None,
+                    );
+                }
                 // Queued-attachment refs (`pending://`) resolve to this
                 // host's absolute paths before anything persists or
                 // dispatches — the drain already gated on the bytes being
@@ -6703,6 +6713,16 @@ impl DocHost {
                 if let Some(ws) = self.workspace()
                     && ws.chat_config(chat_id).is_none()
                 {
+                    if request.harness.is_none()
+                        && harness == HarnessId::ClaudeCode
+                        && zuse_providers::claude::connection_options(&request.model_options)
+                            .is_empty()
+                    {
+                        request.model_options.insert(
+                            zuse_providers::claude::CONNECTION_OPTION.into(),
+                            zuse_providers::claude::COMPUTER_CONNECTION.into(),
+                        );
+                    }
                     let config = zuse_protocol::ChatConfig {
                         plan: request.plan,
                         harness,
