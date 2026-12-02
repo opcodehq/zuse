@@ -500,6 +500,7 @@ async fn native_commerce_webhooks_wallet_concurrency_and_recovery() {
                 execution: "shared-execution",
                 machine: None,
                 awake_ms: Some(140 * 3_600_000),
+                excluded: None,
             },
             &period,
             now - 1000,

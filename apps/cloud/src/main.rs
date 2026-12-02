@@ -19,6 +19,16 @@ use zuse_cloud::{
 /// Hourly maintenance: cleanup sweeps and condition-based retirement.
 const MAINTENANCE_MS: i64 = 3_600_000;
 
+fn parse_credit(value: &str) -> Result<zuse_cloud::billing::MachineTimeCredit, String> {
+    let (entry, ms) = value
+        .rsplit_once('=')
+        .ok_or("expected <entry id>=<awake ms>")?;
+    Ok(zuse_cloud::billing::MachineTimeCredit {
+        entry_id: entry.to_owned(),
+        awake_ms: ms.parse().map_err(|_| "awake ms must be a whole number")?,
+    })
+}
+
 #[derive(Parser)]
 #[command(about = "Zuse hosted cloud control plane")]
 struct Args {
@@ -207,6 +217,25 @@ enum Command {
         #[arg(long, default_value_t = false)]
         retry: bool,
     },
+    /// Credit machine time our faults caused on settled usage entries (for
+    /// example hours a computer ran after a failed archive backup). Prints the
+    /// plan; writes only with --apply. Refuses periods with a pay-as-you-go
+    /// charge, which are refunded through the payment provider.
+    BillingCredit {
+        #[arg(long)]
+        owner: String,
+        /// Unique name of this credit run, kept on every row it writes.
+        #[arg(long)]
+        reference: String,
+        /// Why the time is not the account's, e.g. awake-while-archived.
+        #[arg(long)]
+        reason: String,
+        /// `<usage entry id>=<awake ms to credit>`, repeatable.
+        #[arg(long = "entry", required = true, value_parser = parse_credit)]
+        entries: Vec<zuse_cloud::billing::MachineTimeCredit>,
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+    },
     /// Run only durable project preparation; one-shot mode awaits its actual result.
     ProjectPreparationWorker {
         #[arg(long, default_value_t = false)]
@@ -251,7 +280,8 @@ async fn main() -> Result<()> {
     match args.command.unwrap_or(Command::Serve) {
         command @ (Command::BillingCatalog { .. }
         | Command::BillingEnroll { .. }
-        | Command::BillingOperation { .. }) => {
+        | Command::BillingOperation { .. }
+        | Command::BillingCredit { .. }) => {
             let url = env::var("ZUSE_CLOUD_DATABASE_URL")
                 .context("ZUSE_CLOUD_DATABASE_URL is required")?;
             let accounts =
@@ -291,6 +321,20 @@ async fn main() -> Result<()> {
                     operation,
                     retry,
                 } => control.native_operation(&owner, &operation, retry).await,
+                Command::BillingCredit {
+                    owner,
+                    reference,
+                    reason,
+                    entries,
+                    apply,
+                } => control
+                    .credit_machine_time(&owner, &reference, &reason, &entries, apply, now_ms())
+                    .await
+                    .and_then(|report| {
+                        serde_json::to_value(report).map_err(|_| {
+                            zuse_cloud::error::ApiError::unavailable("billing_credit_report")
+                        })
+                    }),
                 _ => unreachable!(),
             };
             let closed = control.close_native_billing().await;

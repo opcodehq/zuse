@@ -236,6 +236,21 @@ impl BillingControl {
             let period_id = period["period_id"].as_str().ok_or_else(invalid)?;
             let entry = format!("boxd:{event}:{period_id}");
             let segment_event = format!("{event}:{period_id}");
+            let awake_ms = i64::try_from(cost.running_seconds).unwrap_or(i64::MAX / 1000) * 1000;
+            // A computer our lifecycle had asleep all segment long ran only
+            // because of us (an archive backup that woke it, a sleep that
+            // failed); that time is not the account's.
+            let excluded = if resource["kind"] == "workspace"
+                && awake_ms > 0
+                && asleep_throughout(&mut tx, resource, a, b).await?
+            {
+                Some(Excluded {
+                    awake_ms,
+                    reason: ASLEEP_IN_LIFECYCLE,
+                })
+            } else {
+                None
+            };
             settle_segment(
                 &mut tx,
                 resource,
@@ -245,9 +260,8 @@ impl BillingControl {
                     event: &segment_event,
                     execution: event,
                     machine: Some(machine),
-                    awake_ms: Some(
-                        i64::try_from(cost.running_seconds).unwrap_or(i64::MAX / 1000) * 1000,
-                    ),
+                    awake_ms: Some(awake_ms),
+                    excluded,
                 },
                 period,
                 a,
@@ -401,6 +415,54 @@ pub(super) struct UsageIdentity<'a> {
     /// count it times the machine rate; storage and other usage pass `None`
     /// and use no allowance there.
     pub awake_ms: Option<i64>,
+    /// Part of `awake_ms` our faults caused: recorded, never billed.
+    pub excluded: Option<Excluded<'a>>,
+}
+/// Awake time in a segment that is not the account's, and why.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Excluded<'a> {
+    pub awake_ms: i64,
+    pub reason: &'a str,
+}
+/// Exclusion reason: our lifecycle had the computer asleep (paused or
+/// archived) for the whole segment, yet it ran.
+pub(super) const ASLEEP_IN_LIFECYCLE: &str = "asleep-in-lifecycle";
+
+/// Whether the lifecycle record had workspace `resource` asleep for all of
+/// `[start, end)`: created before it, stopped by a completed pause or archive
+/// before it, and not resumed until after it. Wakes the record does not show
+/// (an archive backup, a sleep that never took) are ours, not the account's.
+/// Read the same way as the unsettled estimate, so both agree.
+pub(super) async fn asleep_throughout(
+    tx: &mut Transaction<'_, Postgres>,
+    resource: &Value,
+    start: i64,
+    end: i64,
+) -> Result<bool, ApiError> {
+    let created = number(resource, "createdAt")?;
+    if created >= start {
+        return Ok(false);
+    }
+    if !crate::db::schema::present_in(
+        &mut **tx,
+        "SELECT to_regclass('zuse_rust_lifecycle_operations') IS NOT NULL",
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let rows: Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_array(x.action,x.phase,x.created_at,x.updated_at,x.provider_effects#>'{timings,paused}')),'[]'::jsonb) FROM (
+  (SELECT action,phase,created_at,updated_at,provider_effects FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND updated_at>=$2 AND created_at<$3)
+  UNION ALL
+  (SELECT action,phase,created_at,updated_at,provider_effects FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND updated_at<$2 ORDER BY updated_at DESC LIMIT 1)
+) x")
+        .bind(resource["id"].as_str().ok_or_else(invalid)?)
+        .bind(start)
+        .bind(end)
+        .fetch_one(&mut **tx)
+        .await?;
+    let steps = super::unsettled::steps(&rows);
+    Ok(!steps.is_empty() && super::unsettled::awake_ms(created, &steps, start, end) == 0)
 }
 pub(super) async fn settle_segment(
     tx: &mut Transaction<'_, Postgres>,
@@ -430,9 +492,17 @@ pub(super) async fn settle_segment(
     let rate = zuse_protocol::cloud_billing::plans::machine_rate(
         u32::try_from(memory / 1_048_576).unwrap_or(u32::MAX),
     );
+    let excluded = identity
+        .excluded
+        .zip(identity.awake_ms)
+        .map(|(e, ms)| (e, e.awake_ms.clamp(0, ms.max(0))))
+        .filter(|(_, ms)| *ms > 0);
+    let billed_ms = identity
+        .awake_ms
+        .map(|ms| ms - excluded.map_or(0, |(_, x)| x));
     let (before, charged, metered) = if plan.is_some() {
         let (used, charged) = super::plans::usage_totals(&mut **tx, period).await?;
-        let metered = identity.awake_ms.map_or(0, |ms| {
+        let metered = billed_ms.map_or(0, |ms| {
             zuse_protocol::cloud_billing::plans::machine_time_micros(ms, rate)
         });
         (used, charged, metered)
@@ -441,8 +511,8 @@ pub(super) async fn settle_segment(
         (before, charged, cost)
     };
     let deltas = deltas(p, before, charged, metered)?;
-    let inserted=sqlx::query("INSERT INTO api_cloud_billing_usage(entry_id,period_id,account_id,resource_kind,resource_id,provider,provider_event_id,provider_execution_id,started_at,ended_at,vcpu_count,memory_mib,provider_cost_micros,status,created_at) VALUES($1,$2,$3,$4,$5,$14,$6,$7,$8,$9,$10,$11,$12,'confirmed',$13) ON CONFLICT DO NOTHING")
-        .bind(&entry).bind(period).bind(owner).bind(kind).bind(id).bind(identity.event).bind(identity.execution).bind(start).bind(end).bind(i64::from(vcpu)).bind(i64::try_from(memory/1_048_576).map_err(|_|invalid())?).bind(cost).bind(now).bind(identity.provider).execute(&mut **tx).await?.rows_affected();
+    let inserted=sqlx::query("INSERT INTO api_cloud_billing_usage(entry_id,period_id,account_id,resource_kind,resource_id,provider,provider_event_id,provider_execution_id,started_at,ended_at,vcpu_count,memory_mib,provider_cost_micros,status,created_at) VALUES($1,$2,$3,$4,$5,$14,$6,$7,$8,$9,$10,$11,$12,$15,$13) ON CONFLICT DO NOTHING")
+        .bind(&entry).bind(period).bind(owner).bind(kind).bind(id).bind(identity.event).bind(identity.execution).bind(start).bind(end).bind(i64::from(vcpu)).bind(i64::try_from(memory/1_048_576).map_err(|_|invalid())?).bind(cost).bind(now).bind(identity.provider).bind(if excluded.is_some() {"corrected"} else {"confirmed"}).execute(&mut **tx).await?.rows_affected();
     if inserted == 0 {
         return Ok(());
     }
@@ -469,7 +539,21 @@ pub(super) async fn settle_segment(
         let metadata = if k == "provider-cost" {
             json!({"provider":identity.provider,"resourceKind":kind,"resourceId":id})
         } else if k == super::plans::MACHINE_TIME {
-            json!({"resourceKind":kind,"resourceId":id,"awakeMs":identity.awake_ms.unwrap_or(0),"machineRate":if identity.awake_ms.is_some() {rate} else {0}})
+            let mut metadata = json!({"resourceKind":kind,"resourceId":id,"awakeMs":billed_ms.unwrap_or(0),"machineRate":if identity.awake_ms.is_some() {rate} else {0}});
+            if let Some((e, ms)) = excluded {
+                let original = identity.awake_ms.unwrap_or(0);
+                let full = zuse_protocol::cloud_billing::plans::machine_time_micros(original, rate);
+                metadata["correction"] = super::corrections::correction_metadata(
+                    "settlement",
+                    e.reason,
+                    original,
+                    full,
+                    ms,
+                    full - metered,
+                    now,
+                );
+            }
+            metadata
         } else {
             json!({})
         };

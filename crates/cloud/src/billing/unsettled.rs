@@ -54,7 +54,7 @@ pub(crate) fn awake_ms(created_at: i64, steps: &[Step], from: i64, until: i64) -
 /// Lifecycle steps from `[action, phase, created_at, updated_at, paused_at]`
 /// rows. A resume starts the computer when it is asked for; a pause stops it
 /// only once it reached `paused` (until then the computer is still running).
-fn steps(rows: &Value) -> Vec<Step> {
+pub(crate) fn steps(rows: &Value) -> Vec<Step> {
     rows.as_array()
         .into_iter()
         .flatten()

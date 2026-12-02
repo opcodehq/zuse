@@ -127,6 +127,7 @@ async fn settle(
             execution: entry,
             machine: None,
             awake_ms: awake,
+            excluded: None,
         },
         &p,
         at - HOUR,
@@ -748,6 +749,232 @@ async fn unsettled_machine_time_is_estimated_after_settled_time() {
     // The old computer's first hour after midnight, and the new one (nothing
     // settled for it) since it was created.
     assert_eq!(plan.estimated_machine_minutes, 60 * 4 + 21 * 60 * 8);
+
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", db.schema))
+        .execute(&db.admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
+    use crate::billing::corrections::MachineTimeCredit;
+    use crate::billing::settlement::{ASLEEP_IN_LIFECYCLE, Excluded, asleep_throughout};
+    let db = database().await;
+    let pool = db.pool.clone();
+    let owner = "user-trial";
+    sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('billing',$1,'rust',1,0)")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("ALTER TABLE api_cloud_workspaces DROP CONSTRAINT api_cloud_workspaces_project_id_api_cloud_projects_project_id_fk, DROP CONSTRAINT api_cloud_workspaces_build_id_api_cloud_project_builds_build_id_fk")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let control = BillingControl::from_pool(pool.clone(), vec![owner.to_owned()]);
+    let store = Store::from_pool(pool.clone()).with_billing_control(control.clone());
+    let t0 = chrono::Utc::now().timestamp_millis() / 1000 * 1000 - 2 * DAY;
+    project(
+        &control,
+        &sub(
+            owner,
+            "sub-trial",
+            plans::CLOUD_OFFER,
+            true,
+            t0,
+            t0 + 7 * DAY,
+        ),
+        t0,
+    )
+    .await;
+    let p = period(&pool, owner, t0 + HOUR).await;
+    let period_id = p["period_id"].as_str().unwrap().to_owned();
+    let sum = |kind: &'static str| {
+        let pool = pool.clone();
+        let period_id = period_id.clone();
+        async move {
+            let total: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind=$2")
+                .bind(period_id).bind(kind).fetch_one(&pool).await.unwrap();
+            total
+        }
+    };
+
+    // A computer left running 40 hours past its archive: the whole trial
+    // and more is used, and computers are held.
+    settle(
+        &pool,
+        owner,
+        "fault-40h",
+        t0 + 3 * HOUR,
+        Some(40 * HOUR),
+        9_000_000,
+        16 * GIB,
+    )
+    .await;
+    assert_eq!(
+        period(&pool, owner, t0 + 4 * HOUR).await["usage_hold"],
+        true
+    );
+    assert_eq!(sum("included-allowance").await, 5_000_000);
+    assert_eq!(sum("overage-provider-cost").await, 714_286);
+    let credit = [MachineTimeCredit {
+        entry_id: "fault-40h".into(),
+        awake_ms: 30 * HOUR,
+    }];
+
+    // A dry run reports and writes nothing.
+    let plan = control
+        .credit_machine_time(
+            owner,
+            "test-credit",
+            "awake-while-archived",
+            &credit,
+            false,
+            t0 + 4 * HOUR,
+        )
+        .await
+        .unwrap();
+    assert!(!plan.applied);
+    assert_eq!(plan.credit_micros, 5_714_286 - 1_428_571);
+    assert_eq!(plan.credit_machine_minutes, 7_200);
+    assert_eq!(sum("machine-time").await, 5_714_286);
+
+    // Applied: ten real hours remain, overage is reversed first, the hold lifts.
+    control
+        .credit_machine_time(
+            owner,
+            "test-credit",
+            "awake-while-archived",
+            &credit,
+            true,
+            t0 + 4 * HOUR,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sum("machine-time").await, 1_428_571);
+    assert_eq!(sum("overage-provider-cost").await, 0);
+    assert_eq!(sum("included-allowance").await, 1_428_571);
+    assert_eq!(
+        sum("provider-cost").await,
+        9_000_000,
+        "provider cost stays as reported"
+    );
+    let after = period(&pool, owner, t0 + 4 * HOUR).await;
+    assert_eq!(after["usage_hold"], false);
+    let usage = store
+        .billing_summary(owner, t0 + 4 * HOUR)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(usage.used_machine_minutes, 2_400);
+    let page = store
+        .billing_usage(owner, None, 10, t0 + 4 * HOUR)
+        .await
+        .unwrap();
+    let item = page
+        .items
+        .iter()
+        .find(|i| i.entry_id == "fault-40h")
+        .unwrap();
+    assert_eq!(item.status, "corrected");
+    assert_eq!(
+        item.awake_ms,
+        Some(10 * HOUR),
+        "Usage shows only real awake time"
+    );
+    assert_eq!(item.machine_minutes, Some(2_400));
+    // Once only.
+    assert_eq!(
+        control
+            .credit_machine_time(
+                owner,
+                "test-credit-2",
+                "awake-while-archived",
+                &credit,
+                true,
+                t0 + 4 * HOUR
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "billing_credit_entry_already_corrected"
+    );
+
+    // Settlement never bills a segment our lifecycle had the computer asleep.
+    let ws = format!("ws-{owner}");
+    workspace(&pool, owner, &ws, t0, json!({})).await;
+    lifecycle(&pool, &ws, "archive", "paused", t0 + HOUR).await;
+    let resource = json!({"accountId":owner,"kind":"workspace","id":ws,"createdAt":t0,"config":{}});
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        asleep_throughout(&mut tx, &resource, t0 + 2 * HOUR, t0 + 6 * HOUR)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !asleep_throughout(&mut tx, &resource, t0, t0 + 6 * HOUR)
+            .await
+            .unwrap(),
+        "awake before its archive"
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    settle_segment(
+        &mut tx,
+        &resource,
+        UsageIdentity {
+            provider: "boxd",
+            entry: "backup-wake",
+            event: "backup-wake",
+            execution: "backup-wake",
+            machine: None,
+            awake_ms: Some(4 * HOUR),
+            excluded: Some(Excluded {
+                awake_ms: 4 * HOUR,
+                reason: ASLEEP_IN_LIFECYCLE,
+            }),
+        },
+        &p,
+        t0 + 2 * HOUR,
+        t0 + 6 * HOUR,
+        300_000,
+        4,
+        16 * GIB,
+        t0 + 7 * HOUR,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        sum("machine-time").await,
+        1_428_571,
+        "no machine time billed"
+    );
+    let (status, metadata): (String, Value) = sqlx::query_as("SELECT u.status,l.metadata FROM api_cloud_billing_usage u JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id WHERE u.entry_id='backup-wake'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(status, "corrected");
+    assert_eq!(metadata["awakeMs"], 0);
+    assert_eq!(metadata["correction"]["reason"], ASLEEP_IN_LIFECYCLE);
+    assert_eq!(metadata["correction"]["originalAwakeMs"], 4 * HOUR);
+
+    // A resume inside the segment is the account's own use.
+    lifecycle(&pool, &ws, "resume", "ready", t0 + 8 * HOUR).await;
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        !asleep_throughout(&mut tx, &resource, t0 + 7 * HOUR, t0 + 9 * HOUR)
+            .await
+            .unwrap()
+    );
+    assert!(
+        asleep_throughout(&mut tx, &resource, t0 + 2 * HOUR, t0 + 8 * HOUR)
+            .await
+            .unwrap()
+    );
+    tx.rollback().await.unwrap();
 
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", db.schema))
