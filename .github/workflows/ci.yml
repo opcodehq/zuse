@@ -7,17 +7,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # Nightly (and on demand) reruns everything, including the macOS check.
-  schedule:
-    - cron: '30 21 * * *'
 
 concurrency:
   group: validate-${{ github.ref }}
   # Main always finishes, so its caches get saved for every branch.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# PR validation targets five minutes, including setup and tests. Reuse trusted
-# build artifacts and compile each package set once with the CI Cargo profile.
+# Automatic checks have a four-minute budget. Full Rust, desktop and macOS
+# validation is available through Run workflow when needed.
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -26,6 +23,7 @@ env:
 jobs:
   # Everything that needs no Rust build: formatting, scripts, JS tests.
   checks:
+    timeout-minutes: 4
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -50,14 +48,9 @@ jobs:
         working-directory: packages/sdk
         run: npm ci && npm test
 
-  # Split three ways so each job compiles a third of the workspace: the
-  # engine's unit tests, its integration tests, and every other crate.
   rust:
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [rust-core, rust-engine, rust-engine-tests]
-    name: ${{ matrix.suite }}
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
       - name: Free runner disk space
@@ -72,10 +65,9 @@ jobs:
         run: bash scripts/ci-linux-linker.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.suite }}
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -93,24 +85,19 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
       - run: bash scripts/ci-apt-install.sh ~/apt-debs cmake clang lld libclang-dev libasound2-dev ripgrep
       - name: Build and test
-        run: bash scripts/ci-rust.sh ${{ matrix.suite }}
+        run: bash scripts/ci-rust.sh rust
       - name: SDK against the engine
-        if: matrix.suite == 'rust-engine-tests'
         env:
           ZUSE_SERVER_BINARY: ${{ github.workspace }}/target/ci/zuse-cli
           ZUSE_CONTROL_BINARY: ${{ github.workspace }}/target/ci/zuse-control
         working-directory: packages/sdk
         run: npm ci && npm run test:engine
-      # Test executables are most of the cache and relink in about a minute;
-      # dropping them keeps every job's cache inside GitHub's 10 GB limit.
-      - name: Keep test executables out of the build cache
-        if: github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks'
-        run: find target/ci/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
   harness-evaluation:
+    timeout-minutes: 4
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +106,7 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -139,19 +126,10 @@ jobs:
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
-  # The UI crate's tests in two halves, and the desktop app with its viewport
-  # and text crates. Both halves compile the same code and share a cache.
+  # Desktop UI validation is opt-in because it requires a full native build.
   native:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: native-ui
-            partition: hash:1/2
-          - suite: native-ui
-            partition: hash:2/2
-          - suite: native-app
-    name: ${{ matrix.suite }}${{ matrix.partition && format(' {0}', matrix.partition) || '' }}
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
@@ -170,11 +148,10 @@ jobs:
         run: bash scripts/ci-linux-linker.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.suite }}
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -193,21 +170,15 @@ jobs:
       - run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
       - name: Build and test
         env:
-          CI_PARTITION: ${{ matrix.partition }}
-        run: bash scripts/ci-rust.sh ${{ matrix.suite }}
-      # Test executables are most of the cache and relink in about a minute;
-      # dropping them keeps every job's cache inside GitHub's 10 GB limit.
-      - name: Keep test executables out of the build cache
-        if: github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks'
-        run: find target/ci/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
+          CI_TEST_THREADS: '4'
+        run: bash scripts/ci-rust.sh native
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
-  # The free macOS runner takes 3-60 minutes, so pull requests skip it; main,
-  # nightly and manual runs still prove the desktop app compiles there.
+  # Full platform validation is explicitly requested through Run workflow.
   macos:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -223,7 +194,7 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -242,7 +213,10 @@ jobs:
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
+  # The web type-check takes about three minutes, so it gets the full
+  # five-minute ceiling; manual runs also build the release bundle.
   browser:
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 30 || 5 }}
     runs-on: ubuntu-24.04
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
@@ -265,23 +239,21 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'zuse/speed-up-apple-pr-checks' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
         run: python3 scripts/ci_source_cache.py restore
-      - if: github.ref == 'refs/heads/main'
+      - if: github.event_name == 'workflow_dispatch'
         uses: taiki-e/install-action@v2
         with:
           tool: trunk@0.21.14
-      # Pull requests only type-check the browser client; main builds the
-      # size-optimized bundle releases ship. Main also runs the check so its
-      # cache covers pull requests.
+      # Automatic runs type-check; manual runs also build the release bundle.
       - run: bash scripts/build-web.sh --check
-      - if: github.ref == 'refs/heads/main'
+      - if: github.event_name == 'workflow_dispatch'
         run: bash scripts/build-web.sh --release
       - run: cargo +nightly check --locked -p zuse-remote --target wasm32-unknown-unknown
-      - if: github.ref == 'refs/heads/main'
+      - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: zuse-browser

@@ -1,5 +1,4 @@
 //! zuse-protocol — wire types shared by engine, UI, and RPC.
-//! (CI timing probe: forces a near-full workspace rebuild; reverted before merge.)
 //!
 //! Ported from zuse's `packages/control/src/wire.ts` + `packages/harness/src/types.ts`.
 //! Context occupancy is replicated per chat; billing `Usage` remains a harness passthrough.
