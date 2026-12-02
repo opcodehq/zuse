@@ -919,7 +919,8 @@ pub struct Pickers {
     /// [`Self::toggle`]'s programmatic clear (see the subscription).
     search_reset_muted: bool,
     focus: FocusHandle,
-    notice_focus: FocusHandle,
+    retry_focus: FocusHandle,
+    proxy_settings_focus: FocusHandle,
     /// `ZUSE_OPEN_PICKER` boot: keep claiming focus until it sticks, so
     /// keyboard nav drives the data-side-opened popover (headless rigs have
     /// no synthetic pointer, but synthetic keys do arrive).
@@ -1200,7 +1201,8 @@ impl Pickers {
             search,
             search_reset_muted: false,
             focus: cx.focus_handle(),
-            notice_focus: cx.focus_handle().tab_stop(true),
+            retry_focus: cx.focus_handle().tab_stop(true),
+            proxy_settings_focus: cx.focus_handle().tab_stop(true),
             boot_focus_pending: boot_open.is_some(),
             focus_on_mount: false,
             load_task: None,
@@ -4510,29 +4512,51 @@ impl Pickers {
             .into_any_element()
     }
 
+    fn notice_control(
+        &self,
+        id: &'static str,
+        focus: &FocusHandle,
+        theme: &Theme,
+        window: &Window,
+    ) -> gpui::Stateful<gpui::Div> {
+        let keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .id(id)
+            .debug_selector(move || match keyboard_focus {
+                true => format!("{id} focused"),
+                false => id.into(),
+            })
+            .role(gpui::Role::Button)
+            .track_focus(focus)
+            .tab_index(0)
+            .flex_none()
+            .px(px(Theme::SPACE_SM))
+            .py(px(3.0))
+            .rounded(px(Theme::CONTROL_RADIUS))
+            .border_1()
+            .border_color(if keyboard_focus {
+                theme.accent
+            } else {
+                theme.border
+            })
+            .text_color(theme.text)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.element_hover))
+            .when(keyboard_focus, |el| el.bg(theme.muted_fill().opacity(0.6)))
+    }
+
     fn retry_row(
         &self,
         id: &'static str,
         message: &str,
         kind: PickerKind,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         popover::error_row(theme, message)
             .child(
-                div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .track_focus(&self.notice_focus)
-                    .tab_index(0)
-                    .px(px(Theme::SPACE_SM))
-                    .py(px(3.0))
-                    .rounded(px(Theme::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.element_hover))
+                self.notice_control(id, &self.retry_focus, theme, window)
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                             cx.stop_propagation();
@@ -4597,7 +4621,11 @@ impl Pickers {
 
     /// Model picker with a provider rail beside a scoped search.
     /// Existing chats show only their own harness tab and models.
-    fn render_harness_model_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_harness_model_popover(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let height = self.menu_geometry().height.min(self.open_model_height);
         let (list_height, tray_height) = model_menu_budgets(height, self.tray_group_count(cx));
 
@@ -4629,6 +4657,7 @@ impl Pickers {
                         &message,
                         PickerKind::HarnessModel,
                         &theme,
+                        window,
                         cx,
                     ))
                     .into_any_element();
@@ -4819,7 +4848,7 @@ impl Pickers {
         //    (field report: the un-virtualized stack was the picker's lag).
         //    Keyboard nav scrolls via the UniformListScrollHandle.
         let effective_models = effective.and_then(|h| self.model_catalog(cx).get(&h));
-        let proxy_down = self.proxy_down_note(effective, &theme, cx);
+        let proxy_down = self.proxy_down_note(effective, &theme, window, cx);
         // The compact list interleaves its section label and provider
         // headings with the rows (`compact::CompactItem`).
         let items = self
@@ -4875,6 +4904,7 @@ impl Pickers {
                         &message,
                         PickerKind::HarnessModel,
                         &theme,
+                        window,
                         cx,
                     )]
                 }
@@ -4899,6 +4929,7 @@ impl Pickers {
                         &model_catalog_notice(&message),
                         PickerKind::HarnessModel,
                         &theme,
+                        window,
                         cx,
                     )
                 })
@@ -6879,13 +6910,18 @@ impl Render for Pickers {
         if self.is_open() {
             let search = self.search.focus_handle(cx);
             let frame = self.focus.clone();
+            let notices = [self.retry_focus.clone(), self.proxy_settings_focus.clone()];
             let autofocus_search = self.open_kind() != Some(PickerKind::HarnessModel);
             window.defer(cx, move |window, cx| {
                 let has_search = frame.contains(&search, window);
                 if autofocus_search && focus_on_mount && frame.is_focused(window) && has_search {
                     // Transfer to the filter only once it is actually mounted.
                     window.focus(&search, cx);
-                } else if search.is_focused(window) && !has_search {
+                } else if (search.is_focused(window) && !has_search)
+                    || notices
+                        .iter()
+                        .any(|notice| notice.is_focused(window) && !frame.contains(notice, window))
+                {
                     // Loading, empty, and error states can omit the search box.
                     // Keep Escape/arrow keys on the mounted menu in those states.
                     window.focus(&frame, cx);
@@ -6995,7 +7031,7 @@ impl Render for Pickers {
                 let menu = if self.compact_model_picker(cx) {
                     self.render_compact_menu(window, cx)
                 } else {
-                    let content = self.render_harness_model_popover(cx);
+                    let content = self.render_harness_model_popover(window, cx);
                     self.popover_frame_flush(380.0, content, cx)
                 };
                 Some((PickerKind::HarnessModel, menu))
@@ -7815,10 +7851,10 @@ mod tests {
             bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
         }
         impl Render for Fixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.bounds.clone();
                 let menu = self.pickers.update(cx, |pickers, cx| {
-                    let content = pickers.render_harness_model_popover(cx);
+                    let content = pickers.render_harness_model_popover(window, cx);
                     pickers.popover_frame_flush(304.0, content, cx)
                 });
                 div().size_full().relative().child(
@@ -8750,10 +8786,10 @@ mod tests {
             bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
         }
         impl Render for CardFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.bounds.clone();
                 let menu = self.pickers.update(cx, |pickers, cx| {
-                    let content = pickers.render_harness_model_popover(cx);
+                    let content = pickers.render_harness_model_popover(window, cx);
                     pickers.popover_frame_flush(304.0, content, cx)
                 });
                 div().size_full().relative().child(
@@ -8946,10 +8982,10 @@ mod tests {
             bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
         }
         impl Render for MouseFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.bounds.clone();
                 let menu = self.pickers.update(cx, |pickers, cx| {
-                    let content = pickers.render_harness_model_popover(cx);
+                    let content = pickers.render_harness_model_popover(window, cx);
                     pickers.popover_frame_flush(304.0, content, cx)
                 });
                 div().size_full().relative().child(
@@ -12670,6 +12706,8 @@ mod tests {
         #[derive(Default)]
         struct Host {
             list_fails: std::sync::atomic::AtomicBool,
+            list_held: std::sync::atomic::AtomicBool,
+            proxy_up: std::sync::atomic::AtomicBool,
             lists: std::sync::atomic::AtomicUsize,
         }
         #[async_trait::async_trait]
@@ -12682,6 +12720,9 @@ mod tests {
                 let reply = match method {
                     methods::LIST_HARNESSES => {
                         self.lists.fetch_add(1, SeqCst);
+                        while self.list_held.load(SeqCst) {
+                            tokio::task::yield_now().await;
+                        }
                         if self.list_fails.load(SeqCst) {
                             return Err(zuse_rpc::RpcError::Failed(
                                 "The agent list failed to load".into(),
@@ -12692,7 +12733,9 @@ mod tests {
                             descriptor(HarnessId::ClaudeProxy, "CLIProxyAPI")
                         ])
                     }
-                    methods::LIST_MODELS if params["harness"] == "cliproxyapi" => {
+                    methods::LIST_MODELS
+                        if params["harness"] == "cliproxyapi" && !self.proxy_up.load(SeqCst) =>
+                    {
                         return Err(zuse_rpc::RpcError::Failed(
                             "CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model.".into(),
                         ));
@@ -12780,29 +12823,55 @@ mod tests {
                 );
             }
         };
-        let tab_to_notice = |cx: &mut gpui::TestAppContext, what: &str| {
-            for _ in 0..40 {
-                cx.update_window(picker.into(), |_, window, cx| {
-                    window.focus_next(cx);
-                    window.draw(cx).clear();
-                })
-                .unwrap();
-                let focused = picker
-                    .update(cx, |p, window, _| p.notice_focus.is_focused(window))
+        let tab_to_notice =
+            |cx: &mut gpui::TestAppContext, what: &str, notice: fn(&Pickers) -> &FocusHandle| {
+                for _ in 0..40 {
+                    cx.simulate_keystrokes(picker.into(), "tab");
+                    cx.update_window(picker.into(), |_, window, cx| {
+                        window.focus_next(cx);
+                        window.draw(cx).clear();
+                    })
                     .unwrap();
-                if focused {
-                    return;
+                    let focused = picker
+                        .update(cx, |p, window, _| notice(p).is_focused(window))
+                        .unwrap();
+                    if focused {
+                        return;
+                    }
                 }
-            }
-            panic!("Tab never reaches {what}");
-        };
+                panic!("Tab never reaches {what}");
+            };
         settle(cx, &|p, cx| {
             p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
                 && p.model_refresh_errors.contains_key(&HarnessId::ClaudeProxy)
         });
+        let in_picker = |cx: &mut gpui::TestAppContext| {
+            picker
+                .update(cx, |p, window, cx| p.focus.contains_focused(window, cx))
+                .unwrap()
+        };
+        let point_away = |cx: &mut gpui::TestAppContext| {
+            gpui::VisualTestContext::from_window(picker.into(), cx).simulate_mouse_move(
+                gpui::point(px(1.0), px(1.0)),
+                None,
+                gpui::Modifiers::default(),
+            );
+        };
         for key in ["enter", "space"] {
             open(cx, "model-menu-proxy-settings");
-            tab_to_notice(cx, "the CLIProxyAPI note's Settings");
+            tab_to_notice(cx, "the CLIProxyAPI note's Settings", |p| {
+                &p.proxy_settings_focus
+            });
+            assert!(
+                shown(cx, "model-menu-proxy-settings focused").is_some(),
+                "the note's Settings shows its keyboard focus"
+            );
+            point_away(cx);
+            assert!(
+                shown(cx, "model-menu-proxy-settings focused").is_none()
+                    && shown(cx, "model-menu-proxy-settings").is_some(),
+                "the focus style follows the keyboard, not the pointer"
+            );
             let before = opened.borrow().len();
             cx.simulate_keystrokes(picker.into(), key);
             settle(cx, &|_, _| true);
@@ -12812,13 +12881,68 @@ mod tests {
                 "{key} on the note's Settings opens this computer's CLIProxyAPI settings"
             );
         }
+        open(cx, "model-menu-proxy-settings");
+        tab_to_notice(cx, "the CLIProxyAPI note's Settings", |p| {
+            &p.proxy_settings_focus
+        });
+        host.proxy_up.store(true, SeqCst);
+        picker
+            .update(cx, |p, _, cx| {
+                p.model_refresh_errors.remove(&HarnessId::ClaudeProxy);
+                cx.notify();
+            })
+            .unwrap();
+        for _ in 0..3 {
+            settle(cx, &|_, _| true);
+        }
+        assert!(
+            shown(cx, "model-menu-proxy-settings").is_none() && in_picker(cx),
+            "focus stays in the picker when the CLIProxyAPI note goes away under it"
+        );
+        host.proxy_up.store(false, SeqCst);
         host.list_fails.store(true, SeqCst);
-        for key in ["enter", "space"] {
+        for press in ["enter", "space", "click"] {
             open(cx, "model-menu-retry");
-            tab_to_notice(cx, "the agent list's Retry");
             let before = host.lists.load(SeqCst);
-            cx.simulate_keystrokes(picker.into(), key);
+            host.list_held.store(true, SeqCst);
+            if press == "click" {
+                let retry = shown(cx, "model-menu-retry").unwrap();
+                gpui::VisualTestContext::from_window(picker.into(), cx)
+                    .simulate_click(retry.center(), gpui::Modifiers::default());
+            } else {
+                tab_to_notice(cx, "the agent list's Retry", |p| &p.retry_focus);
+                assert!(
+                    shown(cx, "model-menu-retry focused").is_some(),
+                    "the agent list's Retry shows its keyboard focus"
+                );
+                cx.simulate_keystrokes(picker.into(), press);
+            }
             settle(cx, &|_, _| host.lists.load(SeqCst) > before);
+            for _ in 0..3 {
+                settle(cx, &|_, _| true);
+            }
+            assert!(
+                shown(cx, "model-menu-retry").is_none()
+                    && picker
+                        .update(cx, |p, window, _| p.focus.is_focused(window))
+                        .unwrap(),
+                "a {press} on Retry leaves focus on the picker, not another control, while the list reloads"
+            );
+            host.list_held.store(false, SeqCst);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while shown(cx, "model-menu-retry").is_none() {
+                settle(cx, &|_, _| true);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Retry never came back"
+                );
+            }
+            assert!(
+                in_picker(cx),
+                "after a {press} on Retry, focus is still in the picker when the list fails again"
+            );
+            cx.simulate_keystrokes(picker.into(), "escape");
+            settle(cx, &|p, _| !p.is_open());
         }
     }
 

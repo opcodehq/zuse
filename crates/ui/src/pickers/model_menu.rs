@@ -168,6 +168,7 @@ impl Pickers {
         &self,
         in_view: Option<HarnessId>,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if in_view != Some(HarnessId::ClaudeProxy) || self.cloud_models_active(cx) {
@@ -202,33 +203,25 @@ impl Pickers {
                 .text_color(theme.danger)
                 .child(div().flex_1().min_w_0().flex().flex_col().children(lines))
                 .child(
-                    div()
-                        .id("model-menu-proxy-settings")
-                        .debug_selector(|| "model-menu-proxy-settings".into())
-                        .flex_none()
-                        .px(px(Theme::SPACE_SM))
-                        .py(px(3.0))
-                        .rounded(px(Theme::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.element_hover))
-                        .track_focus(&self.notice_focus)
-                        .tab_index(0)
-                        .on_key_down(cx.listener({
-                            let device = device.clone();
-                            move |this, event: &KeyDownEvent, window, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    cx.stop_propagation();
-                                    this.open_proxy_settings_from_note(device.clone(), window, cx);
-                                }
+                    self.notice_control(
+                        "model-menu-proxy-settings",
+                        &self.proxy_settings_focus,
+                        theme,
+                        window,
+                    )
+                    .on_key_down(cx.listener({
+                        let device = device.clone();
+                        move |this, event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.open_proxy_settings_from_note(device.clone(), window, cx);
                             }
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_proxy_settings_from_note(device.clone(), window, cx)
-                        }))
-                        .child("Settings"),
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_proxy_settings_from_note(device.clone(), window, cx)
+                    }))
+                    .child("Settings"),
                 )
                 .into_any_element(),
         )
@@ -795,6 +788,7 @@ impl Pickers {
                 self.proxy_down_note(
                     self.model_scope.or_else(|| self.effective_harness(cx)),
                     &theme,
+                    window,
                     cx,
                 )
             })
@@ -914,6 +908,7 @@ impl Pickers {
                     &message,
                     PickerKind::HarnessModel,
                     &theme,
+                    window,
                     cx,
                 ))
             })
