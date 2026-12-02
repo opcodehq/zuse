@@ -1945,7 +1945,7 @@ mod tests {
         assert_eq!(title, "Couldn't reach GitHub from the cloud computer");
         assert!(detail.contains("Network problem"));
         assert!(!detail.contains("Reconnecting"));
-        // Older servers still send the generic code from the stage alone.
+        // A summary status without the code still finds it on the failed stage.
         let stage_only = json!({"state":"setup","statusCode":"repository-syncing",
             "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}}});
         assert_eq!(issue(&stage_only).unwrap().0, title);
