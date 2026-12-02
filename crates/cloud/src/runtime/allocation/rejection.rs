@@ -495,7 +495,7 @@ impl RuntimeControl {
             .as_object_mut()
             .ok_or_else(|| ApiError::conflict("cloud_allocation_retry_fenced"))?
             .remove("rustAllocationRejection");
-        let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='pending',due_at=$4,last_error_code=NULL,max_attempts=GREATEST(max_attempts,attempts+12),updated_at=$4 WHERE resource_id=$1 AND resource_generation=$2 AND kind='workspace-allocate' AND payload->>'operationId'=$3 AND state='failed' AND last_error_code='cloud_provider_rejected' AND lease_token IS NULL AND lease_expires_at IS NULL")
+        let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='pending',due_at=$4,last_error_code=NULL,payload=payload-'launchedAt',max_attempts=GREATEST(max_attempts,attempts+12),updated_at=$4 WHERE resource_id=$1 AND resource_generation=$2 AND kind='workspace-allocate' AND payload->>'operationId'=$3 AND state='failed' AND last_error_code='cloud_provider_rejected' AND lease_token IS NULL AND lease_expires_at IS NULL")
             .bind(id).bind(generation).bind(operation).bind(now).execute(&mut *tx).await?;
         if changed.rows_affected() != 1 {
             return Err(ApiError::conflict("cloud_allocation_retry_not_required"));

@@ -216,6 +216,10 @@ impl RuntimeControl {
             // Kept queued; sent once the recreation is ready.
             return Err(error(zuse_protocol::cloud_runtime_updates::RECREATING));
         }
+        if super::super::repair::restarting(&workspace) {
+            // Kept queued; sent once the restart is done.
+            return Err(error(zuse_protocol::cloud_runtime_updates::RESTARTING));
+        }
         if super::super::repair::leases_blocked(&workspace)
             || super::super::lifecycle::valid_memory_recovery(&workspace)
         {
