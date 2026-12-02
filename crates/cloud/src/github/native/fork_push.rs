@@ -81,13 +81,13 @@ fn valid_repository(repository: &str) -> bool {
 }
 
 /// The user's token is not narrowed, so its own expiry is the provider's.
-/// `credentials` refreshes a token a minute before it expires; one closer
-/// than that has failed to refresh.
+/// `credentials` refreshes a token a minute before it expires, so one that
+/// ran short during the checks is refreshed on the next try.
 fn user_token_expiry(expires_at: Option<i64>, at: i64) -> Result<ScopedTokenExpiry, ApiError> {
     let lease = at.saturating_add(GUEST_LEASE_MS);
     let provider_expires_at = expires_at.unwrap_or(lease);
-    if provider_expires_at <= at.saturating_add(60_000) {
-        return Err(reconnect());
+    if provider_expires_at <= at.saturating_add(10_000) {
+        return Err(unavailable());
     }
     Ok(ScopedTokenExpiry {
         authority_expires_at: provider_expires_at.min(lease),
@@ -135,6 +135,7 @@ pub(super) async fn fork_pull(
             break;
         }
     }
+    let mut locked = false;
     for number in candidates.iter().take(MAX_CANDIDATES) {
         let pull = get(
             http,
@@ -143,21 +144,22 @@ pub(super) async fn fork_pull(
             token,
         )
         .await?;
-        if pull["state"] == "open"
-            && pull["maintainer_can_modify"] == true
-            && from_fork(&pull, fork)
-        {
+        if pull["state"] != "open" || !from_fork(&pull, fork) {
+            continue;
+        }
+        if pull["maintainer_can_modify"] == true {
             return Ok(ForkPull::Editable);
         }
+        locked = true;
     }
     // A list cut short, or candidates left unread, may hide the pull request.
     if !complete || candidates.len() > MAX_CANDIDATES {
         return Err(unavailable());
     }
-    Ok(if candidates.is_empty() {
-        ForkPull::Missing
-    } else {
+    Ok(if locked {
         ForkPull::Locked
+    } else {
+        ForkPull::Missing
     })
 }
 
@@ -305,7 +307,7 @@ mod tests {
         // The detail says closed even though the list still had it.
         assert_eq!(
             ask(&api, token, "closed/project").await.unwrap(),
-            ForkPull::Locked
+            ForkPull::Missing
         );
         // A head that is not a fork never opens a push.
         assert_eq!(
@@ -379,9 +381,11 @@ mod tests {
         assert_eq!(later.provider_expires_at, at + 8 * 3_600_000);
         let unbounded = user_token_expiry(None, at).unwrap();
         assert_eq!(unbounded.authority_expires_at, at + GUEST_LEASE_MS);
+        // A token that ran short during the checks is refreshed next time.
+        assert!(user_token_expiry(Some(at + 30_000), at).is_ok());
         assert_eq!(
-            user_token_expiry(Some(at + 30_000), at).err().unwrap().code,
-            "github_reconnect_required"
+            user_token_expiry(Some(at + 5_000), at).err().unwrap().code,
+            "cloud_github_unavailable"
         );
     }
 

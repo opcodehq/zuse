@@ -213,15 +213,19 @@ impl Broker {
     }
     /// The server hands out a token for a fork only while an open pull request
     /// on the task's repository comes from it and allows maintainer edits.
+    /// The cache is not held during the grant, so a slow grant for one fork
+    /// never delays another past the helper's deadline.
     async fn fork_credential(&self, fork: &str) -> Result<Arc<Credential>> {
         let key = fork.to_ascii_lowercase();
-        let mut forks = self.forks.lock().await;
-        forks.retain(|_, credential| fresh(credential));
-        if let Some(known) = forks.get(&key) {
-            return Ok(known.clone());
+        {
+            let mut forks = self.forks.lock().await;
+            forks.retain(|_, credential| fresh(credential));
+            if let Some(known) = forks.get(&key) {
+                return Ok(known.clone());
+            }
         }
         let credential = self.grant(Some(fork)).await?;
-        forks.insert(key, credential.clone());
+        self.forks.lock().await.insert(key, credential.clone());
         Ok(credential)
     }
     async fn grant(&self, fork: Option<&str>) -> Result<Arc<Credential>> {
@@ -731,7 +735,8 @@ mod tests {
         assert!(config.contains("github-credential"));
         let broker = Broker {
             recipient: recipient_key,
-            authority: Authority::new("https://api.example.test/").unwrap(),
+            // Nothing listens here: a fork grant fails closed, fast.
+            authority: Authority::new("http://127.0.0.1:9/").unwrap(),
             bootstrap: updates,
             repository: "team/project".into(),
             cached: Mutex::new(Some(credential())),
