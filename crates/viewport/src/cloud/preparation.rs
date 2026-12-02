@@ -233,6 +233,8 @@ pub(crate) enum Recovery {
     Agent,
     Environment,
     Operator,
+    /// The cloud computer could not reach GitHub; nothing to review.
+    Network,
 }
 impl Recovery {
     pub(crate) fn label(self) -> Option<&'static str> {
@@ -241,7 +243,7 @@ impl Recovery {
             Self::Github => Some("Review GitHub access"),
             Self::Agent => Some("Reconnect coding agent"),
             Self::Environment => Some("Review environment"),
-            Self::Operator => None,
+            Self::Operator | Self::Network => None,
         }
     }
 }
@@ -269,6 +271,9 @@ impl Issue {
             }
             Recovery::Environment => {
                 "Review the environment recipe and command output. Your draft remains in this app; a task has not been confirmed."
+            }
+            Recovery::Network => {
+                "The cloud computer couldn't reach GitHub. Your draft remains in this app; a task has not been confirmed."
             }
             Recovery::Operator => {
                 "An operator must correct the server configuration or staging allowance. Your draft remains in this app; a task has not been confirmed. Retrying a connection cannot repair missing configuration."
@@ -322,6 +327,12 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
             "Repository setup needs attention",
             "Review GitHub authorization, repository access and the selected ref. Your task and first message are saved.",
             Recovery::Github,
+        ),
+        "repository_network_unavailable" => (
+            "Repository sync",
+            "Couldn't reach GitHub from the cloud computer",
+            "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on the same computer; your task and messages are saved.",
+            Recovery::Network,
         ),
         "environment_setup_failed" => (
             "Environment setup",
@@ -579,6 +590,17 @@ mod tests {
             assert!(detail.contains("draft remains in this app"));
             assert!(detail.contains("task has not been confirmed"));
             assert!(!detail.contains("task is saved"));
+        }
+    }
+    #[test]
+    fn a_network_failure_never_sends_the_user_to_github_access() {
+        let failure = issue("repository_network_unavailable").unwrap();
+        assert_eq!(failure.recovery, Recovery::Network);
+        assert_eq!(failure.recovery.label(), None);
+        assert!(failure.title.contains("Couldn't reach GitHub"));
+        for detail in [failure.detail, failure.detail_for_admission(false)] {
+            assert!(!detail.contains("authorization"), "{detail}");
+            assert!(!detail.contains("permission"), "{detail}");
         }
     }
     #[test]

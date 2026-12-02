@@ -35,12 +35,22 @@ pub const BACKSTOP_GRACE_MS: i64 = 3_600_000;
 pub const LOST_RUNTIME_GRACE_MS: i64 = 180_000;
 
 /// When the backstop may act on a computer (`$2` the max quiet bound): the
-/// quiet bound, or soon after a lost runtime (see awake.sql's `lost_at`).
+/// quiet bound, or soon after a lost runtime or a failed setup (see
+/// awake.sql's `lost_at` and `failed_at`).
 fn due() -> String {
+    // LEAST ignores the NULL terms of computers without a lost turn or a
+    // failed setup.
     format!(
-        "CASE WHEN lost_at IS NULL THEN quiet_since+$2 ELSE LEAST(quiet_since+$2,lost_at+{LOST_RUNTIME_GRACE_MS}) END"
+        "LEAST(quiet_since+$2,lost_at+{LOST_RUNTIME_GRACE_MS},failed_at+{FAILED_SETUP_GRACE_MS})"
     )
 }
+
+/// How long after its last activity a computer whose first setup failed
+/// (status repository/environment/credential preparation failed) sleeps.
+/// Nothing on it progresses until Retry; it used to stay awake, billed, for
+/// the full quiet bound (2026-12-02). Ten minutes leaves time to press Retry
+/// on the still-running computer; after that Retry wakes it first.
+pub const FAILED_SETUP_GRACE_MS: i64 = 600_000;
 
 /// Status a superseded or force-slept computer shows until it is resumed.
 pub const BACKSTOP_REASON: &str = "idle-backstop";
@@ -246,7 +256,7 @@ impl RuntimeControl {
 /// on this computer as lost (`outcome-unknown`, `runtime-process-lost`), as
 /// the next runtime would on its cold start, and tell open apps so each shows
 /// the message for review.
-async fn settle_lost_turns_tx(
+pub(super) async fn settle_lost_turns_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
     now: i64,

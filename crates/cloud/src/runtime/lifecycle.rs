@@ -222,6 +222,20 @@ fn first_start_pending(row: &Value) -> bool {
         && config["rustLifecycleOperation"].is_null()
         && config["recoveryArchive"].is_null()
 }
+/// Archiving a computer still in its first setup ends that setup: its
+/// allocation job stops (no more preparation-hold rechecks or start retries)
+/// and any turn its early agent recorded is settled as lost, since the
+/// computer is slept without guest quiescence.
+async fn settle_setup_for_archive(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &Value,
+    now: i64,
+) -> Result<(), ApiError> {
+    let id = required(row, "workspace_id")?;
+    sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_allocation_superseded_by_archive',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind=$2 AND resource_id=$1 AND state IN ('pending','running')")
+        .bind(id).bind(super::allocation::JOB_KIND).bind(now).execute(&mut **tx).await?;
+    backstop::settle_lost_turns_tx(tx, row, now).await
+}
 pub(super) fn deleted(row: &Value) -> bool {
     row["desired_state"] == "deleted"
         || matches!(row["state"].as_str(), Some("deleting" | "deleted"))
@@ -422,6 +436,10 @@ impl RuntimeControl {
             Action::Unarchive if row["state"] == "archived" => ("paused", "paused", "paused"),
             Action::Archive if asleep => ("archived", "archived", "paused"),
             Action::Archive if row["state"] == "ready" => ("archiving", "archived", "quiescing"),
+            // A first setup that failed or stalled after storage enrolled
+            // (e.g. a checkout that never finished): nothing on it is worth a
+            // guest quiescence round trip, and Archive must always work.
+            Action::Archive if row["state"] == "setup" => ("archiving", "archived", "quiesced"),
             Action::Pause if row["state"] == "paused" => ("paused", "paused", "paused"),
             Action::Pause if row["state"] == "ready" => ("pausing", "paused", "quiescing"),
             Action::Resume if row["state"] == "paused" => ("provisioning", "ready", "waking"),
@@ -441,6 +459,9 @@ impl RuntimeControl {
         }
         if action == Action::Resume {
             require_resume_capacity(self.staging_candidate.as_deref(), &mut tx, &row, now).await?;
+        }
+        if action == Action::Archive && row["state"] == "setup" {
+            settle_setup_for_archive(&mut tx, &row, now).await?;
         }
         let operation = uuid::Uuid::new_v4().to_string();
         let mut config = config.clone();

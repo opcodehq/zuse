@@ -19,6 +19,10 @@
 -- runtime was last known alive: the end of its credential's lifetime, or the
 -- latest activity if later. The backstop sleeps such a computer shortly after
 -- instead of a full quiet bound later. NULL without such a turn.
+-- failed_at: a computer whose first setup stopped at a failed preparation
+-- stage (checkout, environment, agent access) waits for Retry and does
+-- nothing else; it sleeps shortly after its last activity rather than a full
+-- quiet bound later. NULL otherwise.
 SELECT w.workspace_id,
   GREATEST(w.last_activity_at, COALESCE(e.updated_at,0), COALESCE(l.created_at,0), COALESCE(i.created_at,0))::bigint AS quiet_since,
   CASE
@@ -40,7 +44,11 @@ SELECT w.workspace_id,
        AND x.state IN('starting','running','waiting-input'))
       THEN GREATEST(w.last_activity_at, COALESCE(e.updated_at,0), COALESCE(l.created_at,0), COALESCE(i.created_at,0),
         COALESCE((w.request_config->>'runtimeCredentialExpiresAtMs')::bigint,0))::bigint
-  END AS lost_at
+  END AS lost_at,
+  CASE
+    WHEN w.state='setup' AND w.status_code IN ('repository_preparation_failed','repository_network_unavailable','environment_setup_failed','credential_preparation_failed')
+      THEN GREATEST(w.last_activity_at, COALESCE(e.updated_at,0), COALESCE(l.created_at,0), COALESCE(i.created_at,0))::bigint
+  END AS failed_at
 FROM api_cloud_workspaces w
 JOIN zuse_rust_control_owners o
   ON o.resource_kind='workspace' AND o.resource_id=w.workspace_id

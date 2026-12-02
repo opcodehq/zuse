@@ -643,6 +643,92 @@ async fn archive_or_delete_cancels_a_stuck_first_start() {
     }
 }
 
+/// The 2026-12-02 stuck chat: storage enrolled, the fast start's early agent
+/// online, the checkout failed, the allocation still `launching` and held.
+/// Archive used to be refused until the start deadline; it must settle the
+/// allocation and sleep the computer at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn archive_settles_a_failed_setup_and_sleeps_its_computer_at_once() {
+    let f = Fixture::new(false).await;
+    let fake = Fake::new(Create::Ok, Find::Works);
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+        .execute(&f.pool).await.unwrap();
+    let disk: String = sqlx::query_scalar("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE operation_id=$1 RETURNING storage_incarnation_id")
+        .bind(&f.op).fetch_one(&f.pool).await.unwrap();
+    let config = json!({
+        "runtimeGeneration":1,"gatewayEpoch":1,
+        "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+        "rustPreparationVersion":1,"rustAllocationOperationId":f.op,
+        "rustFastStartVersion":1,"rustAgentPreparationReady":true,
+        "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+        "runtimeBootstrapReceipt":{"workspaceId":f.id,"generation":1,"gatewayEpoch":1},
+        "rustRuntimeStorage":{"storageIncarnationId":disk},
+        "rustStorageEnrollment":{"phase":"committed","generation":1,"sourceSandboxId":"machine-1",
+            "storageIncarnationId":disk,"credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key",
+            "capabilities":[zuse_protocol::cloud_lifecycle::CAPABILITY]},
+        "rustPreparationIngress":{"version":1,"operationId":f.op,"generation":1,
+            "sourceMachineId":"machine-1","storageIncarnationId":disk},
+        "preparation":{"repository":{"state":"failed","operationId":f.op,
+            "errorCode":"repository_network_unavailable","updatedAt":clock_ms()}}
+    });
+    sqlx::query("UPDATE api_cloud_workspaces SET state='setup',runtime_state='online',status_code='repository_network_unavailable',provider_sandbox_id='machine-1',runtime_credential_hash='enrolled',request_config=$2 WHERE workspace_id=$1")
+        .bind(&f.id).bind(config).execute(&f.pool).await.unwrap();
+    // The preparation hold keeps rechecking it.
+    assert!(f.attempt(&fake).await.unwrap());
+    assert_eq!(f.job_state().await, "pending");
+    let body = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Archive,
+            Some("archive-stuck-setup"),
+            clock_ms(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("archive refused: {}", e.code));
+    assert_eq!(body["state"], "archiving");
+    let row = f.row().await;
+    assert_eq!(row["desired_state"], "archived");
+    let operation = row["request_config"]["rustLifecycleOperation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Slept without waiting on the failed guest: the pause starts quiesced
+    // and its lifecycle job is queued.
+    let phase: String = sqlx::query_scalar("SELECT phase FROM zuse_rust_lifecycle_operations WHERE operation_id=$1 AND action='archive' AND source_machine_id='machine-1'")
+        .bind(&operation).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(phase, "quiesced");
+    let lifecycle: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2 AND state='pending'",
+    )
+    .bind(&f.id)
+    .bind(super::super::lifecycle::JOB_KIND)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(lifecycle, 1);
+    // The allocation is settled: nothing claims it again, nothing is created.
+    assert_eq!(f.job_state().await, "failed");
+    assert!(!f.attempt(&fake).await.unwrap());
+    assert_eq!(fake.creates(), 0);
+    // A replay returns the same archive.
+    let replay = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Archive,
+            Some("archive-stuck-setup"),
+            clock_ms(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay["state"], "archiving");
+    f.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_started_machine_that_never_enrolls_stops_visibly_and_retry_restarts_it() {

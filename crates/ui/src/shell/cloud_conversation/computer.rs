@@ -365,6 +365,17 @@ fn allowed(row: &Value, action: Action) -> bool {
         }
     }
 }
+/// The repair the status line's Retry asks to confirm, when the server offers one.
+fn retry_action(row: &Value) -> Option<Action> {
+    [
+        Action::RetryRestart,
+        Action::RetryRecreate,
+        Action::Restart,
+        Action::Recreate,
+    ]
+    .into_iter()
+    .find(|action| allowed(row, *action))
+}
 pub(super) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
     issue_code(row["statusCode"].as_str().unwrap_or_default()).or_else(|| {
         zuse_viewport::cloud_preparation_progress(row,false).steps.into_iter()
@@ -383,6 +394,10 @@ fn issue_code(code: &str) -> Option<(&'static str, &'static str)> {
         "cloud_retained_machine_missing" => Some((
             "This computer no longer exists",
             "This computer no longer exists in Cloud, so it can't wake. Recreate it from this menu, or start a new chat. This conversation is saved.",
+        )),
+        "repository_network_unavailable" => Some((
+            "Couldn't reach GitHub from the cloud computer",
+            "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on this computer; your message stays saved and is sent once setup finishes.",
         )),
         "repository_preparation_failed"
         | "github_repository_access_denied"
@@ -988,14 +1003,16 @@ impl CloudConversation {
     /// repair the server offers for it, confirmed in the computer menu.
     pub(super) fn retry_failed_computer(&mut self, cx: &mut Context<Self>) {
         self.open_computer(cx);
-        self.computer.confirm = [
-            Action::RetryRestart,
-            Action::RetryRecreate,
-            Action::Restart,
-            Action::Recreate,
-        ]
-        .into_iter()
-        .find(|action| allowed(&self.computer.metadata, *action));
+        self.computer.confirm = retry_action(&self.computer.metadata);
+        // A computer whose setup failed is put to sleep after a while; Retry
+        // then wakes it, and waking re-runs the interrupted setup.
+        if self.computer.confirm.is_none()
+            && (self.domain_sleeping()
+                || self.status["state"] == "paused"
+                || self.computer.metadata["state"] == "paused")
+        {
+            self.toggle_sleep(cx);
+        }
         cx.notify();
     }
     /// The status line's Delete: confirmed in the computer menu, like Delete
@@ -1916,6 +1933,27 @@ mod tests {
             "state":"attention-required","errorCode":"outcome_unknown"});
         assert!(!allowed(&row, Action::RetryRestart));
         assert!(allowed(&row, Action::Continue));
+    }
+    #[test]
+    fn a_checkout_that_could_not_reach_github_reads_as_a_network_problem_and_retry_restarts_it() {
+        let row = json!({
+            "state":"setup","statusCode":"repository_network_unavailable",
+            "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}},
+            "runtimeRepairCanEdit":true,"runtimeRepairAvailable":true,
+        });
+        let (title, detail) = issue(&row).unwrap();
+        assert_eq!(title, "Couldn't reach GitHub from the cloud computer");
+        assert!(detail.contains("Network problem"));
+        assert!(!detail.contains("Reconnecting"));
+        // A summary status without the code still finds it on the failed stage.
+        let stage_only = json!({"state":"setup","statusCode":"repository-syncing",
+            "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}}});
+        assert_eq!(issue(&stage_only).unwrap().0, title);
+        // Retry offers the runtime restart the server now permits for it.
+        assert_eq!(retry_action(&row), Some(Action::Restart));
+        let mut unavailable = row.clone();
+        unavailable["runtimeRepairAvailable"] = json!(false);
+        assert_eq!(retry_action(&unavailable), None);
     }
     #[test]
     fn repository_and_environment_failures_have_specific_saved_message_guidance() {

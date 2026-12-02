@@ -129,6 +129,63 @@ pub struct RuntimePreparationUpdate {
     pub log: Option<PreparationLog>,
 }
 
+/// A repository step that failed only because the cloud computer could not
+/// reach GitHub (DNS not ready, a dropped connection, GitHub 5xx/429). The
+/// guest retries these itself; one still failing after that is shown with this
+/// code instead of the GitHub-access failure, so nobody is sent to check
+/// permissions that are fine.
+pub const REPOSITORY_NETWORK_UNAVAILABLE: &str = "repository_network_unavailable";
+
+/// Whether git's (scrubbed) stderr describes a transient network failure
+/// rather than an access, ref or repository problem. Access and missing-ref
+/// answers always win: a 403 followed by a dropped connection is still a 403.
+pub fn repository_network_failure(stderr: &str) -> bool {
+    let text = stderr.to_ascii_lowercase();
+    const PERMANENT: &[&str] = &[
+        "repository not found",
+        "authentication failed",
+        "permission denied",
+        "access denied",
+        "couldn't find remote ref",
+        "could not find remote ref",
+        "not our ref",
+        "invalid username or password",
+        "returned error: 400",
+        "returned error: 401",
+        "returned error: 403",
+        "returned error: 404",
+    ];
+    const TRANSIENT: &[&str] = &[
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "failed to connect to",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "operation timed out",
+        "network is unreachable",
+        "no route to host",
+        "ssl connection timeout",
+        "tls handshake timeout",
+        "gnutls_handshake() failed",
+        "ssl_connect",
+        "ssl_error_syscall",
+        "early eof",
+        "the remote end hung up unexpectedly",
+        "rpc failed",
+        "transfer closed with outstanding read data remaining",
+        "http/2 stream",
+        "returned error: 429",
+        "returned error: 500",
+        "returned error: 502",
+        "returned error: 503",
+        "returned error: 504",
+    ];
+    !PERMANENT.iter().any(|marker| text.contains(marker))
+        && TRANSIENT.iter().any(|marker| text.contains(marker))
+}
+
 /// Private setup output. Debug deliberately reports sizes rather than content.
 pub const MAX_PREPARATION_LOG_BYTES: usize = 16 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
@@ -793,5 +850,83 @@ mod machine_recipe_tests {
             content: String::new(),
         }];
         assert_eq!(delivery.validate(), Err("invalid_machine_file"));
+    }
+}
+
+#[cfg(test)]
+mod repository_network_tests {
+    use super::repository_network_failure;
+
+    #[test]
+    fn transient_network_failures_are_told_apart_from_access_and_ref_failures() {
+        let table: &[(&str, bool)] = &[
+            // The 2026-12-02 production failure, verbatim.
+            (
+                "fatal: unable to access 'https://github.com/opcodehq/zuse.git/': Could not resolve host: github.com\nfatal: could not fetch f88f0f5a4b9acf17e23b57b1dcc8f2e4c0d61038 from promisor remote",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to github.com port 443 after 3 ms: Connection refused",
+                true,
+            ),
+            (
+                "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: early EOF",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': Connection timed out after 30001 milliseconds",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': Network is unreachable",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': SSL connection timeout",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': Temporary failure in name resolution",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 503",
+                true,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 429",
+                true,
+            ),
+            ("fatal: the remote end hung up unexpectedly", true),
+            (
+                "remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found",
+                false,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403",
+                false,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 404",
+                false,
+            ),
+            (
+                "fatal: Authentication failed for 'https://github.com/o/r.git/'",
+                false,
+            ),
+            ("fatal: couldn't find remote ref refs/heads/missing", false),
+            (
+                "error: The requested URL returned error: 403\nfatal: early EOF",
+                false,
+            ),
+            (
+                "fatal: not a git repository (or any of the parent directories): .git",
+                false,
+            ),
+            ("", false),
+        ];
+        for (stderr, network) in table {
+            assert_eq!(repository_network_failure(stderr), *network, "{stderr}");
+        }
     }
 }

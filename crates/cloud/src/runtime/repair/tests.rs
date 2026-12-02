@@ -129,10 +129,17 @@ static REPAIR_FIXTURE_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 async fn runtime_repair_retries_failed_credentials_without_replacing_initial_message() {
     run_repair_fixture(false, "credentials").await;
 }
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn runtime_repair_retries_a_checkout_that_could_not_reach_github_without_replacing_initial_message()
+ {
+    run_repair_fixture(false, "repository-network").await;
+}
 async fn run_repair_fixture(real: bool, stage: &str) {
-    let failure_code = match stage {
-        "repository" => "repository_preparation_failed",
-        "credentials" => "credential_preparation_failed",
+    let (stage, failure_code) = match stage {
+        "repository" => ("repository", "repository_preparation_failed"),
+        "repository-network" => ("repository", "repository_network_unavailable"),
+        "credentials" => ("credentials", "credential_preparation_failed"),
         _ => panic!("unsupported fixture preparation stage"),
     };
     let _serial = REPAIR_FIXTURE_SERIAL.lock().await;
@@ -428,8 +435,16 @@ async fn run_repair_fixture(real: bool, stage: &str) {
         let ingress = json!({"version":1,"operationId":allocation,"generation":1,"sourceMachineId":"machine-bob","storageIncarnationId":"disk","connectedAt":now});
         let mut stages = json!({});
         stages[stage] = json!({"operationId":allocation,"state":"failed","errorCode":failure_code,"startedAt":now,"updatedAt":now+1});
-        sqlx::query("UPDATE api_cloud_workspaces SET state='setup',desired_state='ready',runtime_state='connecting',status_code=$2,request_config=request_config||$1 WHERE workspace_id='ws-bob'")
-            .bind(json!({"rustPreparationVersion":1,"rustAllocationOperationId":allocation,"rustPreparationIngress":ingress,"preparation":stages})).bind(failure_code).execute(&pool).await.unwrap();
+        // The network case is the 2026-12-02 shape: a fast start whose early
+        // agent was already online when the checkout failed.
+        let early_online = failure_code == "repository_network_unavailable";
+        let mut patch = json!({"rustPreparationVersion":1,"rustAllocationOperationId":allocation,"rustPreparationIngress":ingress,"preparation":stages});
+        if early_online {
+            patch["rustFastStartVersion"] = json!(1);
+            patch["rustAgentPreparationReady"] = json!(true);
+        }
+        sqlx::query("UPDATE api_cloud_workspaces SET state='setup',desired_state='ready',runtime_state=$3,status_code=$2,request_config=request_config||$1 WHERE workspace_id='ws-bob'")
+            .bind(patch).bind(failure_code).bind(if early_online { "online" } else { "connecting" }).execute(&pool).await.unwrap();
         let original: Value = sqlx::query_scalar(
             "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id='ws-bob'",
         )
