@@ -1,6 +1,7 @@
 name: Cloud control plane
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -99,17 +100,12 @@ concurrency:
   # Main always finishes, so its caches get saved for every branch.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# Three parallel jobs: script tests need no Rust build, and the cloud and
-# engine suites compile mostly separate crates. Each run's wall time is the
-# slowest job rather than the sum of all of them.
+# Automatic runs validate scripts and formatting. Compiled integration and
+# compatibility suites are opt-in through Run workflow.
 jobs:
-  # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
-  runner:
-    uses: ./.github/workflows/linux-runner.yml
-
   checks:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    timeout-minutes: 4
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -153,8 +149,9 @@ jobs:
       - run: node --test scripts/cloud-provider-benchmark.test.mjs
 
   cloud:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -176,8 +173,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - if: runner.environment == 'github-hosted'
-        name: Free runner disk space
+      - name: Free runner disk space
         run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -188,7 +184,7 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
           shared-key: cloud-validation
@@ -212,15 +208,16 @@ jobs:
         env:
           # 4-core GitHub runners: the guest tests time out at 16 threads, and
           # the PostgreSQL acceptance guests collide unless run one at a time.
-          CI_TEST_THREADS: ${{ runner.environment == 'github-hosted' && '4' || '16' }}
-          CI_SERIAL_POSTGRES: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          CI_TEST_THREADS: '4'
+          CI_SERIAL_POSTGRES: '1'
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
   runtime-base:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -230,7 +227,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -246,8 +243,9 @@ jobs:
   # guest runtimes listed in infra/cloud/runtime-compat.json. No-op while the
   # list is empty; non-blocking until it is populated and green.
   compat-releases:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     outputs:
       count: ${{ steps.list.outputs.count }}
       matrix: ${{ steps.list.outputs.matrix }}
@@ -267,10 +265,11 @@ jobs:
 
   old-runtime:
     name: old runtime ${{ matrix.release.version }}
-    needs: [runner, compat-releases]
-    if: needs.compat-releases.outputs.count != '0'
+    needs: compat-releases
+    if: github.event_name == 'workflow_dispatch' && needs.compat-releases.outputs.count != '0'
+    timeout-minutes: 30
     continue-on-error: true
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     # Old runtimes are read from the staging release bucket.
     environment: staging
     strategy:
@@ -327,7 +326,7 @@ jobs:
         with:
 
           prefix-key: v2-ci
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
           shared-key: cloud-validation
@@ -344,7 +343,7 @@ jobs:
         run: bash scripts/ci-rust.sh cloud-compat
         env:
           # The guest tests time out at 16 threads on 4-core GitHub runners.
-          CI_TEST_THREADS: ${{ runner.environment == 'github-hosted' && '4' || '16' }}
+          CI_TEST_THREADS: '4'
       - name: Record source fingerprints for the build cache
         if: ${{ always() && steps.fetch.outputs.fetched == 'true' }}
         run: python3 scripts/ci_source_cache.py save

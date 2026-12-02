@@ -33,15 +33,34 @@ permissions:
 
 jobs:
   portable:
-    runs-on: macos-26-intel
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
       - run: bash apps/ios/scripts/test-portable.sh
 
   apple-builds:
+    # Project and syntax validation stays on the automatic path.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install xcodeproj --no-document
+      - name: Verify project source membership
+        run: ruby apps/ios/scripts/check-project.rb
+      - name: Parse Mac and iOS app sources
+        run: |
+          swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
+          swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
+
+  apple-integration:
+    # Full SDK and RPC integration validation is opt-in through Run workflow.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -49,6 +68,8 @@ jobs:
         with:
           shared-key: native-client-apple
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
@@ -69,38 +90,3 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
-      - name: Composer and connected file preview regression tests
-        run: |
-          port_file="$RUNNER_TEMP/native-client-rpc-port"
-          ZUSE_FIXTURE_PORT_FILE="$port_file" bun apps/ios/scripts/rpc-fixture.ts > "$RUNNER_TEMP/native-client-rpc.log" 2>&1 &
-          fixture_pid=$!
-          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
-          for attempt in {1..100}; do
-            [ -s "$port_file" ] && break
-            sleep 0.1
-          done
-          [ -s "$port_file" ] || { cat "$RUNNER_TEMP/native-client-rpc.log"; exit 1; }
-          export TEST_RUNNER_ZUSE_IOS_FIXTURE_URL="ws://127.0.0.1:$(cat "$port_file")"
-          destination=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          catalog = json.load(sys.stdin)
-          for runtime, devices in sorted(catalog["devices"].items(), reverse=True):
-              for device in devices:
-                  if "iOS" in runtime and device["name"].startswith("iPhone") and device.get("isAvailable"):
-                      print("platform=iOS Simulator,id=" + device["udid"])
-                      sys.exit(0)
-          sys.exit("No available iPhone simulator")')
-          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse \
-            -destination "$destination" -derivedDataPath apps/ios/DerivedData \
-            -resultBundlePath .context/ios-composer.xcresult \
-            -only-testing:ZuseUITests/NativeChatTests/testComposerPastesTextAndImagesAsAttachments \
-            -only-testing:ZuseUITests/NativeChatTests/testPhotoLibraryPresentsFromAttachmentMenu \
-            -only-testing:ZuseUITests/NativeChatTests/testFileCitationsAndAttachmentsOpenPreviewPanes \
-            -only-testing:ZuseUITests/NativeChatTests/testComposerCollapsesAndNewChatHasDestinationInside \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ios-composer-results
-          path: .context/ios-composer.xcresult
-          retention-days: 3

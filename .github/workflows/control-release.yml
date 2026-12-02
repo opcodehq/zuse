@@ -9,16 +9,11 @@ on:
 permissions:
   contents: read
 jobs:
-  # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
-  runner:
-    uses: ./.github/workflows/linux-runner.yml
-
   bundle:
-    needs: runner
     strategy:
       matrix:
         include:
-          - os: ${{ needs.runner.outputs.label }}
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: macos-14
             target: aarch64-apple-darwin
@@ -45,9 +40,9 @@ jobs:
           name: zuse-control-${{ matrix.target }}
           path: .context/control
   publish:
-    needs: [runner, bundle]
+    needs: bundle
     if: inputs.publish_sdk
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     environment: npm
     steps:
       - uses: actions/checkout@v4

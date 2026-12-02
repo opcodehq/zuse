@@ -51,6 +51,13 @@ Output is deterministic: rerunning it without source changes leaves
 
 On Linux, `check.sh` runs the lint, project check, syntax parsing and portable tests.
 
+Pull requests run portable core tests and project consistency / Mac and iOS syntax
+checks in parallel on Linux, each with a four-minute job limit. Full Apple SDK builds
+and core/RPC integration tests run only through the **Native client core**
+workflow's manual trigger. PR syntax checks do not
+type-check the app against Apple SDKs. CI doesn't run the simulator UI tests; run
+them from Xcode before changing the composer, attachments or file previews.
+
 Automated checks don't cover a live account or device, visual comparison,
 accessibility or rendering performance. Check those by hand before a release.
 
