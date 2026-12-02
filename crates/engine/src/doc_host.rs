@@ -6551,7 +6551,13 @@ impl DocHost {
             _ => None,
         };
         if let Some(state) = state {
-            sessions.observe_command_execution(&handle.chat_id, &entry.id, message, state, reason)?;
+            sessions.observe_command_execution(
+                &handle.chat_id,
+                &entry.id,
+                message,
+                state,
+                reason,
+            )?;
         }
         result
     }
