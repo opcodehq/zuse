@@ -34,19 +34,32 @@ describe("resolveDownloadTarget", () => {
 		).toBe("linux-deb");
 	});
 
-	test("does not send mobile or unsupported clients a desktop installer", () => {
-		expect(
-			resolveDownloadTarget({
-				platform: null,
-				format: null,
-				userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10)",
-			}),
-		).toBeNull();
+	test("selects the Windows installer for a desktop Windows browser", () => {
 		expect(
 			resolveDownloadTarget({
 				platform: null,
 				format: null,
 				userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+			}),
+		).toBe("windows");
+	});
+
+	test("supports an explicit Windows request", () => {
+		expect(
+			resolveDownloadTarget({
+				platform: "windows",
+				format: null,
+				userAgent: null,
+			}),
+		).toBe("windows");
+	});
+
+	test("does not send mobile clients a desktop installer", () => {
+		expect(
+			resolveDownloadTarget({
+				platform: null,
+				format: null,
+				userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10)",
 			}),
 		).toBeNull();
 	});
@@ -70,6 +83,18 @@ describe("selectReleaseAsset", () => {
 			name: "Zuse-0.16.0-linux-amd64.deb",
 			browser_download_url: "https://example.com/linux.deb",
 		},
+		{
+			name: "zuse-0.27.14-windows-x86_64.zip",
+			browser_download_url: "https://example.com/windows.zip",
+		},
+		{
+			name: "zuse-cli-0.27.14-windows-x86_64.zip",
+			browser_download_url: "https://example.com/windows-cli.zip",
+		},
+		{
+			name: "zuse-0.27.14-windows-x86_64-setup.exe",
+			browser_download_url: "https://example.com/windows-setup.exe",
+		},
 	];
 
 	test("selects the requested installer format", () => {
@@ -78,6 +103,18 @@ describe("selectReleaseAsset", () => {
 			/\.AppImage$/,
 		);
 		expect(selectReleaseAsset(assets, "linux-deb")?.name).toMatch(/\.deb$/);
+		expect(selectReleaseAsset(assets, "windows")?.name).toBe(
+			"zuse-0.27.14-windows-x86_64-setup.exe",
+		);
+	});
+
+	test("does not select the Windows portable zip or CLI zip", () => {
+		expect(
+			selectReleaseAsset(
+				assets.filter((asset) => !asset.name.endsWith("-setup.exe")),
+				"windows",
+			),
+		).toBeNull();
 	});
 
 	test("returns null when the release does not contain the requested format", () => {
