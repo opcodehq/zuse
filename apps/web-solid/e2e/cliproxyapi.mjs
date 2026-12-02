@@ -88,7 +88,7 @@ const launch = async (matches, what) => {
   throw new Error(`${what} never launched`);
 };
 const launched = (text) => launch((run) => run.prompt.includes(text), `"${text}"`);
-const runIn = (cwd) => launch((run) => run.cwd === cwd, `nothing in ${cwd}`);
+const runOf = (chat) => launch((run) => run.args.includes(`"ZUSE_CHAT_ID":"${chat}"`), `nothing for ${chat}`);
 const clickText = async (selector, text) => {
   await page.waitFor(`[...document.querySelectorAll(${q(selector)})].some((e) => e.innerText.includes(${q(text)}))`);
   await E(`[...document.querySelectorAll(${q(selector)})].find((e) => e.innerText.includes(${q(text)})).click()`);
@@ -290,7 +290,7 @@ try {
     await page.waitFor(`!!window.__zuse.state.chats[${q(worker)}]?.cwd`);
     const config = JSON.parse(await E(`JSON.stringify(window.__zuse.state.chats[${q(worker)}].config)`));
     expect(config.modelOptions?.zuseClaudeConnection === "proxy", `worker ${q(config)}`);
-    expect((await runIn(await E(`window.__zuse.state.chats[${q(worker)}].cwd`))).url === proxyUrl, "the worker ran through the proxy");
+    expect((await runOf(worker)).url === proxyUrl, "the worker ran through the proxy");
   });
   await step("a saved Claude account and CLIProxyAPI replace each other in a chat, side by side in the rail", async () => {
     const saved = join(engine.root, "profile/agent-accounts/claude-code");
@@ -722,7 +722,7 @@ try {
     await page.waitFor(`!!window.__zuse.state.chats[${q(worker)}]?.cwd`);
     const config = JSON.parse(await E(`JSON.stringify(window.__zuse.state.chats[${q(worker)}].config)`));
     expect(config.model === "claude-haiku-4-5" && q(config.modelOptions) === q({ zuseAgentAccount: work }), `a model change on the same agent keeps the saved account: ${q(config)}`);
-    const run = await runIn(await E(`window.__zuse.state.chats[${q(worker)}].cwd`));
+    const run = await runOf(worker);
     expect(run.url === "account" && run.home.endsWith(`chat-homes/claude-code/${work}`), `the worker ran on the work account: ${q(run)}`);
     await delegate("Elsewhere");
     await E(`(() => { const e = document.querySelector("[role=dialog] select"); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); return true })()`);
