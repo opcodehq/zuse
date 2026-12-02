@@ -1,4 +1,4 @@
-export type DownloadTarget = "macos" | "linux-appimage" | "linux-deb";
+export type DownloadTarget = "macos" | "windows" | "linux-appimage" | "linux-deb";
 
 export type ReleaseAsset = {
 	name: string;
@@ -24,6 +24,10 @@ export const resolveDownloadTarget = ({
 		return "macos";
 	}
 
+	if (["windows", "win", "win32"].includes(requestedPlatform ?? "")) {
+		return "windows";
+	}
+
 	if (requestedPlatform === "linux") {
 		return requestedFormat === "deb" ? "linux-deb" : "linux-appimage";
 	}
@@ -31,37 +35,52 @@ export const resolveDownloadTarget = ({
 	if (isMobileUserAgent(userAgent ?? "")) return null;
 	if (/linux|x11/i.test(userAgent ?? "")) return "linux-appimage";
 	if (/macintosh|mac os x/i.test(userAgent ?? "")) return "macos";
+	if (/windows|win32|win64/i.test(userAgent ?? "")) return "windows";
 
 	return null;
 };
 
-const extensionForTarget: Record<DownloadTarget, string> = {
+const extensionForTarget: Record<Exclude<DownloadTarget, "windows">, string> = {
 	macos: ".dmg",
 	"linux-appimage": ".appimage",
 	"linux-deb": ".deb",
+};
+
+const isWindowsSetupExe = (name: string) =>
+	/windows/i.test(name) && /-setup\.exe$/i.test(name) && !/cli/i.test(name);
+
+const asReleaseAsset = (asset: unknown): ReleaseAsset | null => {
+	if (asset === null || typeof asset !== "object") return null;
+
+	const { name, browser_download_url } = asset as {
+		name?: unknown;
+		browser_download_url?: unknown;
+	};
+
+	if (typeof name !== "string" || typeof browser_download_url !== "string") {
+		return null;
+	}
+
+	return { name, browser_download_url };
 };
 
 export const selectReleaseAsset = (
 	assets: unknown[],
 	target: DownloadTarget,
 ): ReleaseAsset | null => {
+	if (target === "windows") {
+		for (const asset of assets) {
+			const release = asReleaseAsset(asset);
+			if (release && isWindowsSetupExe(release.name)) return release;
+		}
+		return null;
+	}
+
 	const extension = extensionForTarget[target];
 
 	for (const asset of assets) {
-		if (asset === null || typeof asset !== "object") continue;
-
-		const { name, browser_download_url } = asset as {
-			name?: unknown;
-			browser_download_url?: unknown;
-		};
-
-		if (
-			typeof name === "string" &&
-			typeof browser_download_url === "string" &&
-			name.toLowerCase().endsWith(extension)
-		) {
-			return { name, browser_download_url };
-		}
+		const release = asReleaseAsset(asset);
+		if (release?.name.toLowerCase().endsWith(extension)) return release;
 	}
 
 	return null;
