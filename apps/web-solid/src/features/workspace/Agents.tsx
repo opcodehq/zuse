@@ -6,6 +6,7 @@ import { state } from "@/core/store";
 import { applyTranscriptFrame } from "@/core/transcript";
 import { Entry } from "@/features/transcript/Entry";
 import { agentStatus, callOf, isSubagentSpawn, type ToolPart } from "@/features/transcript/model";
+import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createSignal, createStore, For, Show, untrack } from "solid-js";
 import { openSubagent, selectedSubagent, setSelectedSubagent } from "./agents";
@@ -70,7 +71,7 @@ export function Agents(props: { chatId: string; active: boolean; docId?: string 
         <Show when={error()}>{message => <div role="alert" class="ws-empty">{message()} <button type="button" onClick={() => setRetry(value => value + 1)}>Try again</button></div>}</Show>
         <Show when={ready()} fallback={<Show when={!error()}><div class="ws-empty" role="status">Loading agent conversation…</div></Show>}>
           <div class="t-root ws-agent-transcript">
-            <For each={history.messages}>{entry => <Entry entry={entry} ctx={{ chatId: props.chatId, device: () => state.chats[props.chatId]?.deviceId ?? null, harness: () => state.chats[props.chatId]?.config?.harness, last: () => history.messages.at(-1)?.id === entry.id }} />}</For>
+            <For each={history.messages}>{entry => <Entry entry={entry} ctx={{ chatId: props.chatId, device: () => state.chats[props.chatId]?.deviceId ?? null, harness: () => chatProvider(state.chats[props.chatId]?.config) ?? undefined, last: () => history.messages.at(-1)?.id === entry.id }} />}</For>
             <Show when={!history.messages.length}><p class="ws-empty ws-muted">Waiting for the agent’s first message…</p></Show>
           </div>
         </Show>

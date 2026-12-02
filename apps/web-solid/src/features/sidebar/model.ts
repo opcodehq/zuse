@@ -8,6 +8,7 @@ import { isCollapsed, option, organization } from "./prefs";
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
 import { isZapperChat } from "@/core/zappers";
+import { chatProvider } from "@/ui/harness";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
 
@@ -103,7 +104,7 @@ export function branchOf(chat: Chat) {
   return (source?.branch ?? chat.branch ?? "").trim();
 }
 
-export const harnessOf = (chat: Chat) => chat.config?.harness ?? null;
+export const harnessOf = (chat: Chat) => chatProvider(chat.config);
 
 export function inProjectFilter(chat: Chat, filter: string | null) {
   if (!filter) return true;

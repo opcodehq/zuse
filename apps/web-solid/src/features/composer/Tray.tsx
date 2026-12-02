@@ -123,6 +123,16 @@ function latestError(): { id: string; message: string } | null {
 }
 const firstLine = (text: string) => text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 
+const CHECK_PROXY = "Check CLIProxyAPI in Settings > Providers.";
+function proxyErrorCopy(kind: ErrorKind, message: string): [string, string] | null {
+  if (kind === "signIn") return ["CLIProxyAPI refused this chat", CHECK_PROXY];
+  const at = message.indexOf(": CLIProxyAPI refused this chat.");
+  if (at >= 0) return [message.slice(0, at), CHECK_PROXY];
+  if (message.includes("CLIProxyAPI isn't answering")) return ["CLIProxyAPI isn't answering", "Start it, or check it in Settings."];
+  if (message.includes("No CLIProxyAPI is set up")) return ["CLIProxyAPI isn't set up", "Add it in Settings."];
+  return null;
+}
+
 /** The chat's host is offline while the engine link is up. A down link has the window's connection strip instead. */
 function deliveryDegraded() {
   if (state.connection.kind !== "connected") return false;
@@ -230,14 +240,15 @@ function ProviderRows() {
         {(current) => {
           const e = current;
           const k = () => kind()!;
+          const proxy = () => (harness() === "cliproxyapi" ? proxyErrorCopy(k(), e().message) : null);
           const prompt = () => (k() !== "reconnecting" && !hasContent() ? lastPrompt() : null);
           return (
             <TrayPill
               role="alert"
               tone={k() === "usage" ? "warning" : k() === "reconnecting" ? "default" : "danger"}
               icon={k() === "usage" ? "dashboard-speed" : k() === "reconnecting" ? "refresh" : "alert-circle"}
-              title={k() === "usage" && pending()?.enabled && resetTime() ? `Usage limit reached. Resuming at ${resetTime()}` : ERROR_COPY[k()]}
-              subtitle={recovery.error() ?? (k() === "usage" && pending() && !resetTime() ? "The provider hasn't supplied a reset time. Resume when your limit resets." : firstLine(e().message))}
+              title={proxy()?.[0] ?? (k() === "usage" && pending()?.enabled && resetTime() ? `Usage limit reached. Resuming at ${resetTime()}` : ERROR_COPY[k()])}
+              subtitle={recovery.error() ?? proxy()?.[1] ?? (k() === "usage" && pending() && !resetTime() ? "The provider hasn't supplied a reset time. Resume when your limit resets." : firstLine(e().message))}
               details={e().message}
             >
               <Show when={k() === "usage" && pending()}>
@@ -264,8 +275,8 @@ function ProviderRows() {
                   </button>
                 )}
               </Show>
-              <Show when={k() === "usage" || k() === "signIn"}>
-                <button type="button" class="cmp-text-action" onClick={() => navigate({ kind: "settings", section: "providers" })}>Settings</button>
+              <Show when={k() === "usage" || k() === "signIn" || proxy()}>
+                <button type="button" class="cmp-text-action" onClick={() => navigate(harness() === "cliproxyapi" ? { kind: "settings", section: "providers", device: selectedChat()?.deviceId, focus: "cliproxyapi" } : { kind: "settings", section: "providers" })}>Settings</button>
               </Show>
               <CopyDismiss copy={e().message} onDismiss={() => {
                 if (k() === "usage" && pending()?.enabled) {

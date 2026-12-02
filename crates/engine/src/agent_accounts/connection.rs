@@ -50,7 +50,7 @@ const NO_KEY: &str = "zuse-no-key";
 const LAUNCH_PROBE: Duration = Duration::from_millis(400);
 const LIST_PROBE: Duration = Duration::from_secs(5);
 const NO_PROXY: &str =
-    "No CLIProxyAPI is set up on this computer. Add it in Settings, or pick Claude Code.";
+    "No CLIProxyAPI is set up on this computer. Add it in Settings, or pick another model.";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +139,13 @@ pub(super) struct Endpoint {
 }
 
 impl Endpoint {
+    fn not_answering(&self) -> String {
+        format!(
+            "CLIProxyAPI isn't answering at {}. Start it, or pick another model.",
+            self.base_url
+        )
+    }
+
     /// Changes whenever the address or key does, so a live process launched
     /// against the old one is replaced. The key itself is hashed, not stamped.
     fn stamp(&self) -> String {
@@ -267,10 +274,7 @@ impl AgentAccounts {
         }
         let proxy = self.claude_proxy().await.0.ok_or(NO_PROXY)?;
         if !accepts_connections(&proxy).await {
-            return Err(format!(
-                "CLIProxyAPI isn't answering at {}. Start it, or pick Claude Code.",
-                proxy.base_url
-            ));
+            return Err(proxy.not_answering());
         }
         Ok(Some(proxy.environment()))
     }
@@ -376,10 +380,12 @@ impl AgentAccounts {
     pub async fn claude_proxy_models(&self) -> Result<Vec<Model>, EngineError> {
         let (proxy, _) = self.claude_proxy().await;
         let proxy = proxy.ok_or_else(|| EngineError::Other(NO_PROXY.into()))?;
-        let listing = self
-            .check_endpoint(&proxy)
-            .await
-            .map_err(|c| EngineError::Other(c.message()))?;
+        let listing = self.check_endpoint(&proxy).await.map_err(|c| {
+            EngineError::Other(match c {
+                Check::Unreachable(_) => proxy.not_answering(),
+                c => c.message(),
+            })
+        })?;
         Ok(zuse_providers::claude::proxy_models(&listing))
     }
 

@@ -23,6 +23,10 @@ impl DefaultsPage {
             scroll: Default::default(),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn picker(&self) -> Entity<Pickers> {
+        self.picker.clone()
+    }
     pub fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self
             .picker
