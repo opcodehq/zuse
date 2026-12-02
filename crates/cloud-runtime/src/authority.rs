@@ -242,6 +242,8 @@ impl Authority {
             .request(method, url)
             // Native OAuth refresh may take fifteen seconds plus checkpoint writes.
             // A command lease may long-poll for the server's 25s maximum.
+            // A Git grant may refresh the user's GitHub token and read pull
+            // requests; it stays under the credential helper's 30s deadline.
             // Keep unrelated control calls at the original ten-second budget.
             .timeout(Duration::from_secs(
                 if (suffix.len() == 4
@@ -251,6 +253,8 @@ impl Authority {
                     || suffix == ["runtime", "commands", "lease"]
                 {
                     35
+                } else if suffix == ["runtime", "github", "grant"] {
+                    25
                 } else {
                     10
                 },
@@ -301,6 +305,10 @@ impl Authority {
                 "launch_intent_receipt_rejected",
                 "github_runtime_update_required",
                 "project_cache_runtime_update_required",
+                // Why a push to a contributor's fork was refused.
+                "github_fork_pull_request_missing",
+                "github_fork_edits_not_allowed",
+                "github_fork_reconnect_required",
                 // Why a computer command can't be taken; the agent relays it.
                 "no_primary_computer",
                 "computer_offline",
