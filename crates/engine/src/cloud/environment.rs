@@ -255,6 +255,9 @@ async fn grant(
         ));
     }
     if let Some(message) = match row.status_code.as_str() {
+        "repository_network_unavailable" => Some(
+            "The cloud computer couldn't reach GitHub. Retry to restart its setup; repository access is not the problem.",
+        ),
         "repository_preparation_failed" => Some(
             "Repository syncing failed. Check repository access before retrying this computer.",
         ),

@@ -60,6 +60,9 @@ enum Expect {
     /// A turn whose runtime is gone: the backstop marks it lost (for review)
     /// and sleeps the computer soon after the runtime was last alive.
     Lost,
+    /// A first setup that stopped at a failed preparation stage: slept by
+    /// the backstop shortly after its last activity, not a full bound later.
+    FailedSetup,
     /// A genuinely running turn: never slept.
     Never,
     /// Reported to operators with this hold, never raced.
@@ -163,7 +166,28 @@ fn matrix() -> Vec<Case> {
         Case {
             state: "setup",
             status: "repository_preparation_failed",
-            ..case("setup failed preparing the repository", Backstop)
+            ..case("setup failed preparing the repository", FailedSetup)
+        },
+        Case {
+            state: "setup",
+            status: "repository_network_unavailable",
+            patch: json!({"rustFastStartVersion":1,"rustAgentPreparationReady":true}),
+            ..case(
+                "fast start online, checkout could not reach GitHub (2026-12-02)",
+                FailedSetup,
+            )
+        },
+        Case {
+            state: "setup",
+            runtime: "connecting",
+            status: "environment_setup_failed",
+            ..case("setup failed running the environment recipe", FailedSetup)
+        },
+        Case {
+            state: "setup",
+            status: "credential_preparation_failed",
+            command: Some(("running", 2)),
+            ..case("failed setup with a live early turn", Never)
         },
         Case {
             state: "setup",
@@ -401,6 +425,38 @@ async fn regression_guard_no_computer_stays_awake_past_max_quiet() {
             check(events == 1, &format!("{events} review events"));
             continue;
         }
+        if row.expect == FailedSetup {
+            let failed = T0 + FAILED_SETUP_GRACE_MS;
+            assert!(failed < T0 + quiet);
+            let due = control.idle_sleep_due(recent).await.unwrap();
+            check(
+                due == Some(failed),
+                &format!("failed-setup deadline {due:?}"),
+            );
+            check(
+                !control.idle_sleep_once(failed - 1_000).await.unwrap(),
+                "slept before the failed-setup grace",
+            );
+            check(
+                control.idle_sleep_once(failed + 1_000).await.unwrap(),
+                "failed setup left awake",
+            );
+            let Some(workspace) = slept(&pool).await else {
+                check(false, "workspace not pausing");
+                continue;
+            };
+            let operation = workspace["request_config"]["rustLifecycleOperation"]["id"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let phase: Option<String> = sqlx::query_scalar("SELECT phase FROM zuse_rust_lifecycle_operations WHERE operation_id=$1 AND action='pause'")
+                .bind(&operation).fetch_optional(&pool).await.unwrap();
+            check(
+                phase.as_deref() == Some("quiesced"),
+                &format!("failed setup pause phase {phase:?}"),
+            );
+            continue;
+        }
         let normal = control.idle_sleep_once(after_idle).await.unwrap();
         check(
             normal == (row.expect == Normal),
@@ -481,7 +537,7 @@ async fn regression_guard_no_computer_stays_awake_past_max_quiet() {
                     &format!("holds {holds:?}"),
                 );
             }
-            Normal | Lost => unreachable!(),
+            Normal | Lost | FailedSetup => unreachable!(),
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");

@@ -139,6 +139,7 @@ async fn preparation_holds_preserve_errors_retry_budget_and_fence_inflight_inspe
         ("existing", "delete"),
         ("existing", "generation"),
         ("existing", "abandoned"),
+        ("existing", "failed-online"),
     ] {
         let unique = uuid::Uuid::new_v4().simple().to_string();
         let schema = format!("preparation_{unique}");
@@ -219,15 +220,48 @@ async fn preparation_holds_preserve_errors_retry_budget_and_fence_inflight_inspe
         if inject_at == "existing" {
             fixture.inject().await;
         }
-        if fault == "abandoned" {
-            // Offline since a failed stage, unchanged past the bound: stop
-            // rechecking, keep the failure visible, never relaunch.
-            sqlx::query("UPDATE api_cloud_workspaces SET updated_at=$2 WHERE workspace_id=$1")
+        if fault == "failed-online" {
+            // The 2026-12-02 loop: a fast start's early agent is online, its
+            // checkout failed. A recent failure is still held (Retry may come)...
+            let failed_at = |at: i64| {
+                json!({"rustFastStartVersion":1,"rustAgentPreparationReady":true,
+                "preparation":{"repository":{"state":"failed","operationId":operation,"updatedAt":at}}})
+            };
+            sqlx::query("UPDATE api_cloud_workspaces SET runtime_state='online',updated_at=$3,request_config=request_config||$2 WHERE workspace_id=$1")
+                .bind(&workspace).bind(failed_at(clock_ms() - 1_000)).bind(clock_ms()).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE zuse_rust_jobs SET due_at=0 WHERE resource_id=$1")
                 .bind(&workspace)
-                .bind(clock_ms() - ABANDON_AFTER_MS - 60_000)
                 .execute(&pool)
                 .await
                 .unwrap();
+            assert!(control.allocate_once(&fixture, clock_ms()).await.unwrap());
+            assert_eq!(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT state FROM zuse_rust_jobs WHERE resource_id=$1"
+                )
+                .bind(&workspace)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+                "pending",
+                "a recent failure keeps the hold"
+            );
+            // ...but an old one ends it, even though the guest stays online
+            // and keeps touching the row.
+            sqlx::query("UPDATE api_cloud_workspaces SET updated_at=$3,request_config=request_config||$2 WHERE workspace_id=$1")
+                .bind(&workspace).bind(failed_at(clock_ms() - FAILED_STAGE_ABANDON_AFTER_MS - 60_000)).bind(clock_ms()).execute(&pool).await.unwrap();
+        }
+        if fault == "abandoned" || fault == "failed-online" {
+            // Offline since a failed stage, unchanged past the bound: stop
+            // rechecking, keep the failure visible, never relaunch.
+            if fault == "abandoned" {
+                sqlx::query("UPDATE api_cloud_workspaces SET updated_at=$2 WHERE workspace_id=$1")
+                    .bind(&workspace)
+                    .bind(clock_ms() - ABANDON_AFTER_MS - 60_000)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
             sqlx::query("UPDATE zuse_rust_jobs SET due_at=0 WHERE resource_id=$1")
                 .bind(&workspace)
                 .execute(&pool)

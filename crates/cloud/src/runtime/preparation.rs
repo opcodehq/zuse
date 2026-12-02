@@ -53,6 +53,20 @@ fn apply(
     {
         return Err(ApiError::bad_request("invalid_runtime_preparation_error"));
     }
+    // Runtimes report every failed checkout with the one allowlisted code.
+    // When git's own output shows GitHub was simply unreachable (after the
+    // guest's retries), record that instead: it is not an access problem.
+    let network = update.stage == PreparationStage::Repository
+        && update.state == PreparationStepState::Failed
+        && update.log.as_ref().is_some_and(|log| {
+            zuse_protocol::cloud_computers::repository_network_failure(&log.stderr)
+        });
+    let failure = if network {
+        zuse_protocol::cloud_computers::REPOSITORY_NETWORK_UNAVAILABLE
+    } else {
+        failure
+    };
+    let error_code = (update.state == PreparationStepState::Failed).then_some(failure);
     let repository_complete = update.stage == PreparationStage::Repository
         && update.state == PreparationStepState::Completed;
     if repository_complete != update.source_commit.is_some()
@@ -89,7 +103,7 @@ fn apply(
     };
     if prior["state"] == state
         && prior["sourceCommit"] == json!(update.source_commit)
-        && prior["errorCode"] == json!(update.error_code)
+        && prior["errorCode"] == json!(error_code)
     {
         return Ok(None);
     }
@@ -105,7 +119,7 @@ fn apply(
     if !config["preparation"].is_object() {
         config["preparation"] = json!({});
     }
-    config["preparation"][stage] = json!({"operationId":update.operation_id,"state":state,"sourceCommit":update.source_commit,"errorCode":update.error_code,"startedAt":started,"updatedAt":now});
+    config["preparation"][stage] = json!({"operationId":update.operation_id,"state":state,"sourceCommit":update.source_commit,"errorCode":error_code,"startedAt":started,"updatedAt":now});
     // These are server-received stage boundaries, not isolated Git/setup CPU
     // timers. A terminal report without Running has no measured duration.
     if !config["startupTimings"].is_object() {
@@ -136,6 +150,14 @@ fn apply(
         ("credentials", "credential_preparation_failed"),
     ] {
         if config["preparation"][key]["state"] == "failed" {
+            if key == "repository"
+                && config["preparation"][key]["errorCode"]
+                    == zuse_protocol::cloud_computers::REPOSITORY_NETWORK_UNAVAILABLE
+            {
+                return Ok(Some(
+                    zuse_protocol::cloud_computers::REPOSITORY_NETWORK_UNAVAILABLE,
+                ));
+            }
             return Ok(Some(code));
         }
     }
@@ -450,6 +472,69 @@ mod tests {
         assert_eq!(
             apply(&mut config.clone(), &oversized, 10).unwrap_err().code,
             "invalid_preparation_log"
+        );
+    }
+
+    #[test]
+    fn a_checkout_that_could_not_reach_github_gets_the_network_code_not_the_access_code() {
+        let failed = |stderr: &str| RuntimePreparationUpdate {
+            operation_id: "operation".into(),
+            stage: PreparationStage::Repository,
+            state: PreparationStepState::Failed,
+            source_commit: None,
+            error_code: Some("repository_preparation_failed".into()),
+            log: Some(zuse_protocol::cloud_computers::PreparationLog {
+                stdout: String::new(),
+                stderr: stderr.into(),
+                success: false,
+                truncated: false,
+            }),
+        };
+        let fresh = || json!({"rustAllocationOperationId":"operation","rustPreparationVersion":1});
+        let mut config = fresh();
+        let network = failed(
+            "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com\nfatal: could not fetch f88f0f5a4b9acf17e23b57b1dcc8f2e4c0d61038 from promisor remote",
+        );
+        assert_eq!(
+            apply(&mut config, &network, 10).unwrap(),
+            Some("repository_network_unavailable")
+        );
+        assert_eq!(
+            config["preparation"]["repository"]["errorCode"],
+            "repository_network_unavailable"
+        );
+        // A repeated report is idempotent, and a later credential report keeps
+        // the network summary.
+        assert_eq!(apply(&mut config, &network, 11).unwrap(), None);
+        let credentials = RuntimePreparationUpdate {
+            stage: PreparationStage::Credentials,
+            state: PreparationStepState::Completed,
+            error_code: None,
+            log: None,
+            ..network.clone()
+        };
+        assert_eq!(
+            apply(&mut config, &credentials, 12).unwrap(),
+            Some("repository_network_unavailable")
+        );
+        // Access failures, or failures without git output, keep the old code.
+        for stderr in ["remote: Repository not found.", ""] {
+            let mut config = fresh();
+            let mut update = failed(stderr);
+            if stderr.is_empty() {
+                update.log = None;
+            }
+            assert_eq!(
+                apply(&mut config, &update, 10).unwrap(),
+                Some("repository_preparation_failed")
+            );
+        }
+        // The runtime still may not invent the code itself.
+        let mut invented = failed("Could not resolve host: github.com");
+        invented.error_code = Some("repository_network_unavailable".into());
+        assert_eq!(
+            apply(&mut fresh(), &invented, 10).unwrap_err().code,
+            "invalid_runtime_preparation_error"
         );
     }
 

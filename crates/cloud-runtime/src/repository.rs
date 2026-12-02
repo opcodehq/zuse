@@ -3,8 +3,10 @@ use crate::identity::atomic_write;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    net::ToSocketAddrs,
     path::Path,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 pub mod git_output;
 use git_output::GitFailure;
@@ -84,7 +86,12 @@ pub fn prepare(
         incarnation,
         plan,
         &fetch_remote,
+        &plain_sleep,
     )
+}
+fn plain_sleep(delay: Duration) -> Result<()> {
+    std::thread::sleep(delay);
+    Ok(())
 }
 /// The helper contains only a runtime executable/socket path. Credentials are
 /// delivered over its private pipe, never appended to this command or URL.
@@ -103,6 +110,7 @@ pub fn prepare_authenticated(
         incarnation,
         plan,
         &|root, plan| fetch_remote_with_helper(root, plan, Some(helper)),
+        &plain_sleep,
     )
 }
 /// Keep the blocking checkout worker owned until any cancelled fetch has been
@@ -117,6 +125,27 @@ pub fn prepare_cancellable(
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     ensure!(!cancel.is_cancelled(), "runtime_repository_fetch_cancelled");
+    let sleep = |delay: Duration| {
+        let until = Instant::now() + delay;
+        while Instant::now() < until {
+            ensure!(!cancel.is_cancelled(), "runtime_repository_fetch_cancelled");
+            std::thread::sleep(Duration::from_millis(50).min(until - Instant::now()));
+        }
+        Ok(())
+    };
+    if install_pending(directory, plan) {
+        // A new computer can run this before its DNS is up; give the network a
+        // short, bounded moment instead of failing the first fetch.
+        wait_for_github(
+            NETWORK_READY_DEADLINE,
+            &|| {
+                ("github.com", 443)
+                    .to_socket_addrs()
+                    .is_ok_and(|mut addresses| addresses.next().is_some())
+            },
+            &sleep,
+        )?;
+    }
     prepare_with_fetch(
         directory,
         checkout,
@@ -124,7 +153,101 @@ pub fn prepare_cancellable(
         incarnation,
         plan,
         &|root, plan| fetch_remote_with_helper_cancellable(root, plan, helper, Some(cancel)),
+        &sleep,
     )
+}
+/// The longest a new checkout keeps retrying transient network failures
+/// (1 s, 2 s, 4 s … capped at 16 s between attempts) before reporting one.
+pub const NETWORK_RETRY_BUDGET: Duration = Duration::from_secs(90);
+/// The longest preparation waits for github.com to resolve before its first
+/// fetch. Never a gate: the fetch runs (and retries) either way.
+pub const NETWORK_READY_DEADLINE: Duration = Duration::from_secs(30);
+const NETWORK_RETRY_MAX_DELAY: Duration = Duration::from_secs(16);
+
+/// Whether a repository step failed only because GitHub was unreachable.
+pub fn transient_network(error: &anyhow::Error) -> bool {
+    git_output::failure_stderr(error)
+        .is_some_and(zuse_protocol::cloud_computers::repository_network_failure)
+}
+
+fn install_pending(directory: &Path, plan: &CheckoutPlan) -> bool {
+    (plan.cache_path.is_some() || plan.fetch_remote)
+        && !directory.join("rust-repository-ready.json").exists()
+}
+
+/// Polls `resolves` until it succeeds or `deadline` passes. Returns whether
+/// the network looked ready; only cancellation is an error.
+fn wait_for_github(
+    deadline: Duration,
+    resolves: &dyn Fn() -> bool,
+    sleep: &dyn Fn(Duration) -> Result<()>,
+) -> Result<bool> {
+    let step = Duration::from_millis(250);
+    let mut waited = Duration::ZERO;
+    let started = Instant::now();
+    loop {
+        if resolves() {
+            if !waited.is_zero() {
+                tracing::info!(
+                    waited_ms = started.elapsed().as_millis() as u64,
+                    "Cloud network ready for repository preparation"
+                );
+            }
+            return Ok(true);
+        }
+        if waited.max(started.elapsed()) >= deadline {
+            tracing::warn!(
+                waited_ms = started.elapsed().as_millis() as u64,
+                "github.com still does not resolve; preparing the repository anyway"
+            );
+            return Ok(false);
+        }
+        sleep(step)?;
+        waited += step;
+    }
+}
+
+/// Runs `attempt` again after transient network failures, with exponential
+/// backoff, until it succeeds, fails another way, or `budget` is spent. Time
+/// spent counts both the wall clock and the requested delays, so the budget
+/// holds even when `sleep` returns early.
+fn retry_network<T>(
+    budget: Duration,
+    sleep: &dyn Fn(Duration) -> Result<()>,
+    mut attempt: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let started = Instant::now();
+    let mut waited = Duration::ZERO;
+    let mut delay = Duration::from_secs(1);
+    let mut attempts = 1u32;
+    loop {
+        match attempt() {
+            Ok(value) => {
+                if attempts > 1 {
+                    tracing::info!(
+                        attempts,
+                        "Cloud repository preparation recovered after a network failure"
+                    );
+                }
+                return Ok(value);
+            }
+            Err(error)
+                if transient_network(&error) && waited.max(started.elapsed()) + delay <= budget =>
+            {
+                tracing::warn!(
+                    attempts,
+                    retry_in_ms = delay.as_millis() as u64,
+                    stderr = git_output::failure_stderr(&error).unwrap_or_default(),
+                    "Cloud repository preparation could not reach GitHub; retrying"
+                );
+                sleep(delay)?;
+                waited += delay;
+                delay = (delay * 2).min(NETWORK_RETRY_MAX_DELAY);
+                attempts += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 fn prepare_with_fetch(
     directory: &Path,
@@ -133,11 +256,14 @@ fn prepare_with_fetch(
     incarnation: &str,
     plan: &CheckoutPlan,
     fetch: &dyn Fn(&Path, &CheckoutPlan) -> Result<String>,
+    sleep: &dyn Fn(Duration) -> Result<()>,
 ) -> Result<()> {
-    if (plan.cache_path.is_some() || plan.fetch_remote)
-        && !directory.join("rust-repository-ready.json").exists()
-    {
-        install_cached_checkout(directory, checkout, workspace, incarnation, plan, fetch)?;
+    if install_pending(directory, plan) {
+        // A failed attempt removes its private staging checkout before the
+        // install receipt exists, so each retry starts from a clean slate.
+        retry_network(NETWORK_RETRY_BUDGET, sleep, || {
+            install_cached_checkout(directory, checkout, workspace, incarnation, plan, fetch)
+        })?;
     }
     let checkout = std::fs::canonicalize(checkout)?;
     let root = git(&checkout, &["rev-parse", "--show-toplevel"])?;
@@ -576,8 +702,16 @@ mod tests {
                     )?;
                     git(stage, &["rev-parse", "FETCH_HEAD^{commit}"])
                 };
-                prepare_with_fetch(&data, &checkout, "workspace", "storage", &plan, &fetch)
-                    .unwrap();
+                prepare_with_fetch(
+                    &data,
+                    &checkout,
+                    "workspace",
+                    "storage",
+                    &plan,
+                    &fetch,
+                    &plain_sleep,
+                )
+                .unwrap();
                 assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), current);
                 assert_eq!(
                     prepared_source(&data, "workspace", "storage").unwrap(),
@@ -602,8 +736,16 @@ mod tests {
                 std::fs::write(checkout.join("untracked"), "new user file").unwrap();
                 std::fs::write(remote.join("tracked"), "later remote").unwrap();
                 git(&remote, &["commit", "-am", "Later remote"]).unwrap();
-                prepare_with_fetch(&data, &checkout, "workspace", "storage", &plan, &fetch)
-                    .unwrap();
+                prepare_with_fetch(
+                    &data,
+                    &checkout,
+                    "workspace",
+                    "storage",
+                    &plan,
+                    &fetch,
+                    &plain_sleep,
+                )
+                .unwrap();
                 assert_eq!(calls.get(), 1);
                 assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), current);
                 assert_eq!(
@@ -616,6 +758,165 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn unreachable_github() -> anyhow::Error {
+        GitFailure::new(
+            "runtime_repository_fetch_failed",
+            b"fatal: unable to access 'https://github.com/example/app.git/': Could not resolve host: github.com\n",
+            &[],
+        )
+        .into()
+    }
+
+    /// A fetch-remote plan against a local repository standing in for GitHub,
+    /// whose first `failures` fetches fail like the 2026-12-02 boot race.
+    fn flaky_checkout(
+        failures: usize,
+        permanent: bool,
+    ) -> (
+        Result<()>,
+        usize,
+        Vec<Duration>,
+        tempfile::TempDir,
+        std::path::PathBuf,
+    ) {
+        let (root, remote, data) = repository();
+        let checkout = root.path().join("task-checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let plan = CheckoutPlan {
+            fetch_remote: true,
+            branch: "cloud/task".into(),
+            base_ref: "main".into(),
+            cache_path: None,
+            source_commit: None,
+            repository_url: Some("https://github.com/example/app.git".into()),
+        };
+        let calls = std::cell::Cell::new(0);
+        let fetch = |stage: &Path, requested: &CheckoutPlan| {
+            calls.set(calls.get() + 1);
+            if calls.get() <= failures {
+                return Err(if permanent {
+                    GitFailure::new(
+                        "runtime_repository_fetch_failed",
+                        b"remote: Repository not found.\n",
+                        &[],
+                    )
+                    .into()
+                } else {
+                    unreachable_github()
+                });
+            }
+            git(
+                stage,
+                &[
+                    "fetch",
+                    "--quiet",
+                    remote.to_str().unwrap(),
+                    &requested.base_ref,
+                ],
+            )?;
+            git(stage, &["rev-parse", "FETCH_HEAD^{commit}"])
+        };
+        let slept = std::cell::RefCell::new(vec![]);
+        let sleep = |delay: Duration| {
+            slept.borrow_mut().push(delay);
+            Ok(())
+        };
+        let result = prepare_with_fetch(
+            &data,
+            &checkout,
+            "workspace",
+            "storage",
+            &plan,
+            &fetch,
+            &sleep,
+        );
+        drop((fetch, sleep));
+        (result, calls.get(), slept.into_inner(), root, checkout)
+    }
+
+    fn leftover_stages(root: &Path) -> usize {
+        std::fs::read_dir(root)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".rust-checkout-")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_checkout_that_cannot_reach_github_at_boot_retries_then_succeeds() {
+        let (result, calls, slept, root, checkout) = flaky_checkout(3, false);
+        result.unwrap();
+        assert_eq!(calls, 4);
+        assert_eq!(
+            slept,
+            [1, 2, 4].map(Duration::from_secs).to_vec(),
+            "exponential backoff between attempts"
+        );
+        assert_eq!(
+            git(&checkout, &["branch", "--show-current"]).unwrap(),
+            "cloud/task"
+        );
+        assert_eq!(leftover_stages(root.path()), 0);
+    }
+
+    #[test]
+    fn a_network_failure_that_outlasts_the_budget_is_reported_as_a_network_failure() {
+        let (result, calls, slept, root, checkout) = flaky_checkout(usize::MAX, false);
+        let error = result.unwrap_err();
+        assert!(transient_network(&error), "{error:#}");
+        let total: Duration = slept.iter().sum();
+        assert!(total <= NETWORK_RETRY_BUDGET, "{total:?}");
+        assert!(total >= NETWORK_RETRY_BUDGET / 2, "{total:?}");
+        assert_eq!(calls, slept.len() + 1);
+        assert!(slept.iter().all(|delay| *delay <= NETWORK_RETRY_MAX_DELAY));
+        // Every failed attempt removed its staging copy; nothing was installed.
+        assert_eq!(leftover_stages(root.path()), 0);
+        assert!(std::fs::read_dir(&checkout).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn access_failures_are_not_retried() {
+        let (result, calls, slept, _root, _checkout) = flaky_checkout(usize::MAX, true);
+        let error = result.unwrap_err();
+        assert!(!transient_network(&error));
+        assert_eq!((calls, slept.len()), (1, 0));
+    }
+
+    #[test]
+    fn the_boot_network_wait_is_short_and_never_a_gate() {
+        let probes = std::cell::Cell::new(0);
+        let slept = std::cell::Cell::new(Duration::ZERO);
+        let sleep = |delay: Duration| {
+            slept.set(slept.get() + delay);
+            Ok(())
+        };
+        let ready = wait_for_github(
+            NETWORK_READY_DEADLINE,
+            &|| {
+                probes.set(probes.get() + 1);
+                probes.get() > 3
+            },
+            &sleep,
+        )
+        .unwrap();
+        assert!(ready);
+        assert_eq!(probes.get(), 4);
+        slept.set(Duration::ZERO);
+        assert!(!wait_for_github(NETWORK_READY_DEADLINE, &|| false, &sleep).unwrap());
+        assert!(slept.get() >= NETWORK_READY_DEADLINE);
+        assert!(slept.get() <= NETWORK_READY_DEADLINE + Duration::from_secs(1));
+        let cancelled = wait_for_github(NETWORK_READY_DEADLINE, &|| false, &|_| {
+            anyhow::bail!("runtime_repository_fetch_cancelled")
+        });
+        assert!(cancelled.is_err());
     }
 
     #[test]
