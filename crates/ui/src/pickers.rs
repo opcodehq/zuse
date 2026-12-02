@@ -921,6 +921,7 @@ pub struct Pickers {
     focus: FocusHandle,
     retry_focus: FocusHandle,
     proxy_settings_focus: FocusHandle,
+    drawn_notices: std::cell::RefCell<Vec<FocusHandle>>,
     /// `ZUSE_OPEN_PICKER` boot: keep claiming focus until it sticks, so
     /// keyboard nav drives the data-side-opened popover (headless rigs have
     /// no synthetic pointer, but synthetic keys do arrive).
@@ -1203,6 +1204,7 @@ impl Pickers {
             focus: cx.focus_handle(),
             retry_focus: cx.focus_handle().tab_stop(true),
             proxy_settings_focus: cx.focus_handle().tab_stop(true),
+            drawn_notices: Default::default(),
             boot_focus_pending: boot_open.is_some(),
             focus_on_mount: false,
             load_task: None,
@@ -1866,6 +1868,11 @@ impl Pickers {
     /// The picker that's open AND interactive — `None` while one animates out.
     fn open_kind(&self) -> Option<PickerKind> {
         self.open.as_open().copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Whether any picker popover is open (shell-side: session-nav shortcuts
@@ -4519,6 +4526,7 @@ impl Pickers {
         theme: &Theme,
         window: &Window,
     ) -> gpui::Stateful<gpui::Div> {
+        self.drawn_notices.borrow_mut().push(focus.clone());
         let keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
         div()
             .id(id)
@@ -6910,18 +6918,13 @@ impl Render for Pickers {
         if self.is_open() {
             let search = self.search.focus_handle(cx);
             let frame = self.focus.clone();
-            let notices = [self.retry_focus.clone(), self.proxy_settings_focus.clone()];
             let autofocus_search = self.open_kind() != Some(PickerKind::HarnessModel);
             window.defer(cx, move |window, cx| {
                 let has_search = frame.contains(&search, window);
                 if autofocus_search && focus_on_mount && frame.is_focused(window) && has_search {
                     // Transfer to the filter only once it is actually mounted.
                     window.focus(&search, cx);
-                } else if (search.is_focused(window) && !has_search)
-                    || notices
-                        .iter()
-                        .any(|notice| notice.is_focused(window) && !frame.contains(notice, window))
-                {
+                } else if search.is_focused(window) && !has_search {
                     // Loading, empty, and error states can omit the search box.
                     // Keep Escape/arrow keys on the mounted menu in those states.
                     window.focus(&frame, cx);
@@ -7038,6 +7041,14 @@ impl Render for Pickers {
             }
             None => None,
         };
+        let drawn = std::mem::take(self.drawn_notices.get_mut());
+        if self.is_open()
+            && [&self.retry_focus, &self.proxy_settings_focus]
+                .into_iter()
+                .any(|notice| notice.is_focused(window) && !drawn.contains(notice))
+        {
+            window.focus(&self.focus, cx);
+        }
 
         // The composer places this model chip beside microphone and Send:
         // brand icon + model name, then the effort as the chip's muted second

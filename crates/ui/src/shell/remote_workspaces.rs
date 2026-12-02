@@ -4530,4 +4530,174 @@ mod tests {
             "Default models' note opens this computer's CLIProxyAPI, in Claude Code's accounts"
         );
     }
+
+    #[gpui::test]
+    fn retry_in_the_shell_keeps_focus_in_the_open_model_picker(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        #[derive(Default)]
+        struct ListEngine {
+            held: std::sync::atomic::AtomicBool,
+            lists: std::sync::atomic::AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for ListEngine {
+            async fn handle(
+                &self,
+                method: &str,
+                _: serde_json::Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                match method {
+                    zuse_rpc::methods::LIST_HARNESSES => {
+                        self.lists.fetch_add(1, SeqCst);
+                        while self.held.load(SeqCst) {
+                            tokio::task::yield_now().await;
+                        }
+                        Err(zuse_rpc::RpcError::Failed(
+                            "The agent list failed to load".into(),
+                        ))
+                    }
+                    _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+                }
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let host = std::sync::Arc::new(ListEngine::default());
+        let engine = host.clone();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot, cx);
+                seed_computer(&mut shell, "local", cx);
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.state.update(cx, |state, _| {
+                    state.chats = vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id": "chat", "title": "chat", "spaceId": "project",
+                            "deviceId": "local", "archived": false, "createdAt": Utc::now(),
+                            "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                                "reasoning": null, "sandbox": "read-only"}
+                        }))
+                        .unwrap(),
+                    ];
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::memory_client(engine),
+                    ));
+                });
+                shell
+            });
+            SidebarHost(root, true)
+        });
+        let root = root.read_with(cx, |host, _| host.0.clone());
+        root.update(cx, |root, cx| root.open_chat("chat".into(), cx));
+        let frame = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            runtime.block_on(tokio::task::yield_now());
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        let shown = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            frame(cx);
+            cx.debug_bounds(selector)
+        };
+        let wait = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(bounds) = shown(cx, selector) {
+                    return bounds;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{selector} never showed"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let (pickers, composer) = cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                let composer = root.shortcut_conversation(window, cx).2;
+                let pickers = composer.read(cx).pickers().clone();
+                (pickers, composer)
+            })
+        });
+        let focus_in = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                (
+                    pickers.read(cx).holds_focus(window, cx),
+                    composer.focus_handle(cx).contains_focused(window, cx),
+                )
+            })
+        };
+        cx.update(|window, cx| pickers.update(cx, |p, cx| p.open_model_menu(window, cx)));
+        for press in ["enter", "space", "click"] {
+            let retry = wait(cx, "model-menu-retry");
+            let before = host.lists.load(SeqCst);
+            host.held.store(true, SeqCst);
+            if press == "click" {
+                cx.simulate_click(retry.center(), gpui::Modifiers::default());
+            } else {
+                let mut reached = false;
+                for _ in 0..40 {
+                    cx.simulate_keystrokes("tab");
+                    if shown(cx, "model-menu-retry focused").is_some() {
+                        reached = true;
+                        break;
+                    }
+                }
+                assert!(reached, "Tab reaches the agent list's Retry in the shell");
+                cx.simulate_keystrokes(press);
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while host.lists.load(SeqCst) <= before {
+                frame(cx);
+                assert!(std::time::Instant::now() < deadline, "Retry never reloaded");
+            }
+            for _ in 0..3 {
+                frame(cx);
+            }
+            assert!(cx.debug_bounds("model-menu-retry").is_none());
+            assert_eq!(
+                focus_in(cx),
+                (true, false),
+                "a {press} on Retry keeps focus in the open picker, not the composer, while the list reloads"
+            );
+            host.held.store(false, SeqCst);
+            wait(cx, "model-menu-retry");
+            assert_eq!(
+                focus_in(cx),
+                (true, false),
+                "after a {press} on Retry, focus is still in the open picker when the list fails again"
+            );
+        }
+    }
 }
