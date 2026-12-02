@@ -2,13 +2,13 @@ import { useReport, WorkerUsage } from "@/features/settings/usage/ScopedUsage";
 import { finishedThreads, workerRank, workerStatus } from "./threads-model";
 import { ZapperModelPicker } from "./Controls";
 import { ACCOUNT_OPTION } from "@/features/composer/catalog";
-import { CONNECTION } from "@/ui/harness";
+import { without } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { state } from "@/core/store";
 import { openChat } from "@/core/view";
 import { isZapperChat } from "@/core/zappers";
-import type { Zapper, ZapperModel } from "@/core/zapper-types";
+import type { Zapper } from "@/core/zapper-types";
 import { Button, Dialog, Menu } from "@/ui/primitives";
 import {
   act,
@@ -187,11 +187,6 @@ export function Threads(props: { zapper: Zapper }) {
     </>
   );
 }
-function elsewhere(model: ZapperModel): ZapperModel {
-  const { [ACCOUNT_OPTION]: account, ...options } = model.modelOptions ?? {};
-  if (account === undefined) return model;
-  return { ...model, modelOptions: model.harness === "claude-code" ? { ...options, [CONNECTION]: "computer" } : options };
-}
 export function WorkerDialog(props: {
   zapper: Zapper;
   mode: "delegate" | "adopt";
@@ -243,7 +238,7 @@ export function WorkerDialog(props: {
               type: "delegate",
               worker,
               issueId: props.issueId,
-              model: r.deviceId === props.zapper.config.homeDeviceId ? model() : elsewhere(model()),
+              model: r.deviceId === props.zapper.config.homeDeviceId ? model() : { ...model(), modelOptions: without(model().modelOptions ?? {}, ACCOUNT_OPTION) },
               base: base(),
             },
       );

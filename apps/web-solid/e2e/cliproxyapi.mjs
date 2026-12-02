@@ -724,12 +724,22 @@ try {
     expect(config.model === "claude-haiku-4-5" && q(config.modelOptions) === q({ zuseAgentAccount: work }), `a model change on the same agent keeps the saved account: ${q(config)}`);
     const run = await runOf(worker);
     expect(run.url === "account" && run.home.endsWith(`chat-homes/claude-code/${work}`), `the worker ran on the work account: ${q(run)}`);
-    await delegate("Elsewhere");
-    await E(`(() => { const e = document.querySelector("[role=dialog] select"); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); return true })()`);
-    await page.click("[role=dialog] button[type=submit]");
-    await page.waitFor(`window.__delegated.length === 1 && !document.querySelector("[role=dialog] textarea")`);
-    const sent = JSON.parse(await E(`JSON.stringify(window.__delegated[0].model)`));
-    expect(sent.harness === "claude-code" && q(sent.modelOptions) === q({ zuseClaudeConnection: "computer" }), `a worker on another computer leaves this computer's saved account behind and runs on that computer's own Claude default: ${q(sent)}`);
+    const elsewhere = async (objective, provider) => {
+      await delegate(objective);
+      await E(`(() => { const e = document.querySelector("[role=dialog] select"); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); return true })()`);
+      await pressWhenShown('button[aria-label="Worker model"]');
+      await pressWhenShown(`.model-select-provider[aria-label="${provider}"]`);
+      await clickText(".model-select-row", "Agent default");
+      await page.waitFor(`!document.querySelector(".model-select-popover")`);
+      const before = await E(`window.__delegated.length`);
+      await page.click("[role=dialog] button[type=submit]");
+      await page.waitFor(`window.__delegated.length === ${before + 1} && !document.querySelector("[role=dialog] textarea")`);
+      return JSON.parse(await E(`JSON.stringify(window.__delegated.at(-1).model)`));
+    };
+    const direct = await elsewhere("Elsewhere on Claude Code", "Claude Code");
+    expect(direct.harness === "claude-code" && q(direct.modelOptions) === q({}), `a Claude Code worker on another computer leaves this computer's saved account behind and names no proxy: ${q(direct)}`);
+    const proxied = await elsewhere("Elsewhere on CLIProxyAPI", "CLIProxyAPI");
+    expect(proxied.harness === "claude-code" && q(proxied.modelOptions) === q({ zuseClaudeConnection: "proxy" }), `a CLIProxyAPI worker on another computer stays on its proxy: ${q(proxied)}`);
   });
   expect(page.errors.length === 0, `page errors: ${page.errors.join("\n")}`);
   await page.close();
