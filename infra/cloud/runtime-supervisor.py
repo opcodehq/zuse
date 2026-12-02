@@ -121,7 +121,7 @@ def child_session(parent):
     # process group. If the supervisor dies, its child must not become an orphan.
     os.setsid()
     libc=ctypes.CDLL(None)
-    libc.prctl(1,signal.SIGTERM,0,0,0)
+    if sys.platform == 'linux':libc.prctl(1,signal.SIGTERM,0,0,0)
     if os.getppid()!=parent:os.kill(os.getpid(),signal.SIGTERM)
 
 class Supervisor:
@@ -507,7 +507,12 @@ class Supervisor:
                 with connection:
                     connection.settimeout(10)
                     try:
-                        _,uid,_=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                        if sys.platform == 'darwin':
+                            uid_value=ctypes.c_uint();gid_value=ctypes.c_uint()
+                            require(ctypes.CDLL(None).getpeereid(connection.fileno(),ctypes.byref(uid_value),ctypes.byref(gid_value))==0,'supervisor_peer_unavailable')
+                            uid=uid_value.value
+                        else:
+                            _,uid,_=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
                         require(uid in (0,os.getuid()),'supervisor_peer_rejected')
                         payload=bytearray()
                         while b'\n' not in payload:

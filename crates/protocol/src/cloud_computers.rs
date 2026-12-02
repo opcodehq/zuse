@@ -10,14 +10,16 @@ pub enum ProviderId {
     E2b,
     Daytona,
     Prized,
+    Scaleway,
 }
 impl ProviderId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Boat,
         Self::Boxd,
         Self::E2b,
         Self::Daytona,
         Self::Prized,
+        Self::Scaleway,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -26,6 +28,7 @@ impl ProviderId {
             Self::E2b => "e2b",
             Self::Daytona => "daytona",
             Self::Prized => "prized",
+            Self::Scaleway => "scaleway",
         }
     }
     /// The worker-only environment variable holding this provider's API key.
@@ -37,6 +40,7 @@ impl ProviderId {
             Self::E2b => "E2B_API_KEY",
             Self::Daytona => "DAYTONA_API_KEY",
             Self::Prized => "PRIZED_API_KEY",
+            Self::Scaleway => "SCW_SECRET_KEY",
         }
     }
     pub fn is_api_key_env(name: &str) -> bool {

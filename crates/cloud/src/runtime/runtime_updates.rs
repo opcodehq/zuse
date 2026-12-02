@@ -242,6 +242,13 @@ impl RuntimeControl {
         conn: &mut PgConnection,
         row: &Value,
     ) -> Result<Option<Target>, ApiError> {
+        // The release catalog currently distinguishes CPU architecture only.
+        // A Linux aarch64 artifact cannot be offered to a macOS arm64 guest.
+        // Scaleway stays on its operator-verified bootstrap release until the
+        // signed catalog can select an operating system as well.
+        if row["provider"].as_str() == Some("scaleway") {
+            return Ok(None);
+        }
         let id = required(row, "workspace_id")?;
         let config = &row["request_config"];
         let base: Option<(String, Option<String>, Option<String>)> = match (

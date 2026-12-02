@@ -15,6 +15,7 @@ pub mod daytona;
 pub mod e2b;
 pub mod prized;
 pub mod registry;
+pub mod scaleway;
 mod transport;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

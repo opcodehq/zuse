@@ -27,6 +27,29 @@ impl Registry {
                 continue;
             };
             let provider: Result<Arc<dyn Provider>, ProviderError> = match id {
+                ProviderId::Scaleway => (|| {
+                    let api = super::scaleway::Scaleway::new(
+                        secret,
+                        env("SCW_DEFAULT_PROJECT_ID").ok_or(ProviderError::Rejected)?,
+                        env("SCW_DEFAULT_ZONE").unwrap_or_else(|| "fr-par-1".into()),
+                    )?;
+                    let mut provider = super::scaleway::WorkspaceMac::new(
+                        api,
+                        env("SCW_SSH_KEY_FILE")
+                            .ok_or(ProviderError::Rejected)?
+                            .into(),
+                        env("SCW_KNOWN_HOSTS_FILE")
+                            .ok_or(ProviderError::Rejected)?
+                            .into(),
+                    )?;
+                    if let Some(path) = env("SCW_RUNTIME_BINARY_FILE") {
+                        provider = provider.with_bootstrap(
+                            path.into(),
+                            &env("SCW_RUNTIME_BINARY_SHA256").ok_or(ProviderError::Rejected)?,
+                        )?;
+                    }
+                    Ok(Arc::new(provider) as Arc<dyn Provider>)
+                })(),
                 ProviderId::Boat => Boat::new(secret).map(|p| Arc::new(p) as Arc<dyn Provider>),
                 ProviderId::Boxd => Boxd::new(secret, env("BOXD_ORG"))
                     .and_then(|p| match env("BOXD_BASE_URL") {
