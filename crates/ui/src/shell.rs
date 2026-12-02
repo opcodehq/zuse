@@ -22681,7 +22681,19 @@ mod right_tab_mouse_regressions {
     #[gpui::test]
     fn subagent_close_press_does_not_start_parent_drag(cx: &mut TestAppContext) {
         let (shell, cx) = setup(cx);
-        let start = cx.debug_bounds("right-surface-close-0").unwrap().center();
+        let close_bounds =
+            |cx: &mut VisualTestContext| cx.debug_bounds("right-surface-close-0").unwrap();
+        assert_eq!(close_bounds(cx).size.width, px(0.));
+        let tab = cx.debug_bounds("right-surface-tab-0").unwrap();
+        cx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let close = close_bounds(cx);
+        assert!(
+            close.size.width > px(0.),
+            "hover must reveal the close button"
+        );
+        assert_eq!(cx.debug_bounds("right-surface-tab-0").unwrap(), tab);
+        let start = close.center();
         let end = start + gpui::point(px(6.), px(0.));
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
         cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
