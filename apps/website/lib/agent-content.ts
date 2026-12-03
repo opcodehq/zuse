@@ -79,6 +79,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - Compare cloud coding agents: ${siteConfig.url}/cloud-coding-agents
 - Journal: ${siteConfig.url}/blog
 - Jules alternative: ${siteConfig.url}/blog/jules-alternative
+- T3 Code alternative: ${siteConfig.url}/blog/t3-code-alternative
 - Changelog: ${siteConfig.url}/changelog
 - Download: ${siteConfig.url}/download
 - Developer resources: ${siteConfig.url}/developers
