@@ -55,6 +55,7 @@
 - The model picker shows one recovery note at a time, Tab reaches its Retry and Settings buttons, and Retry keeps focus in the picker.
 - Forgetting CLIProxyAPI can't be undone by a save that started earlier, and a model switch made on another device wins over an older pick on this one.
 - The cost bar keeps its last model's segment visible.
+- Reopening a cloud chat moves its open file tabs to the reopened chat instead of leaving them waiting for a connection that never comes.
 - Pairing a device with a Windows computer no longer fails with "Pairing authority is closed".
 
 ## 0.27.14 - 2026-12-01
