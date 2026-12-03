@@ -5074,7 +5074,10 @@ impl Shell {
         let stale = self
             .file_surface_keys
             .iter()
-            .filter(|((panel, _, _), _)| panel == chat)
+            // Match the tab's owning chat, not its panel: conversation tabs
+            // share their thread's panel key, so a cloud chat's tabs sit
+            // under its `cloud-panel:` key rather than the session id.
+            .filter(|((_, owner, _), _)| owner == chat)
             .filter_map(|(_, id)| self.file_surfaces.get(id).cloned())
             .filter(|file| {
                 let current = file.read(cx).state();
@@ -23893,6 +23896,9 @@ mod settings_modal_regressions {
         let (_server_out, inbound) = tokio::sync::mpsc::channel::<String>(64);
         let dir = tempfile::tempdir().unwrap();
         init_settings_test(settings::UiSettings::default(), dir.path(), cx);
+        // A selected chat with an engine draws the chat-usage button, which
+        // fetches its report on the app's Tokio runtime.
+        cx.update(gpui_tokio::init);
         let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
         let input_focus = cx.update(|window, cx| {
             shell.update(cx, |shell, cx| {
