@@ -27,4 +27,17 @@ export const blogPosts = defineCollections({
 	schema: blogMetadataSchema,
 });
 
+/** Chinese translations of selected posts; same slugs and schema as content/blog. */
+export const blogPostsZhHans = defineCollections({
+	type: "doc",
+	dir: "content/blog-zh-Hans",
+	schema: blogMetadataSchema,
+});
+
+export const blogPostsZhHant = defineCollections({
+	type: "doc",
+	dir: "content/blog-zh-Hant",
+	schema: blogMetadataSchema,
+});
+
 export default defineConfig();

@@ -74,8 +74,21 @@ describe("website localization", () => {
 		expect(Object.keys(alternates)).toHaveLength(8);
 		expect(alternates["x-default"]).toBe(alternates.en);
 		const entries = sitemap().filter((entry) => entry.alternates?.languages);
-		expect(entries).toHaveLength(7);
-		for (const entry of entries)
+		const home = entries.filter(
+			(entry) => entry.alternates?.languages?.["x-default"] === alternates.en,
+		);
+		expect(home).toHaveLength(7);
+		for (const entry of home)
 			expect(entry.alternates?.languages).toEqual(alternates);
+		// Every other translated page: English plus zh-Hans and zh-Hant.
+		const others = entries.filter((entry) => !home.includes(entry));
+		expect(others).toHaveLength(6 * 3);
+		for (const entry of others)
+			expect(Object.keys(entry.alternates?.languages ?? {})).toEqual([
+				"en",
+				"zh-Hans",
+				"zh-Hant",
+				"x-default",
+			]);
 	});
 });

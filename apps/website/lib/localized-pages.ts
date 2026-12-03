@@ -3,6 +3,15 @@ import {
 	type WebsiteLocale,
 	websiteLocales,
 } from "@zuse/i18n/registry";
+import { CHINESE_LOCALES } from "./chinese-locales";
+
+/** Journal posts translated into Chinese (content/blog-zh-Hans, content/blog-zh-Hant). */
+export const CHINESE_BLOG_SLUGS = [
+	"t3-code-alternative",
+	"devin-alternatives",
+	"conductor-alternative",
+	"switch-coding-agents-mid-task",
+] as const;
 
 /**
  * English paths that also have a translated version, and the locales that
@@ -12,6 +21,11 @@ import {
  */
 const LOCALIZED_PAGES: Readonly<Record<string, readonly WebsiteLocale[]>> = {
 	"/": websiteLocales,
+	"/pricing": CHINESE_LOCALES,
+	"/cloud-coding-agents": CHINESE_LOCALES,
+	...Object.fromEntries(
+		CHINESE_BLOG_SLUGS.map((slug) => [`/blog/${slug}`, CHINESE_LOCALES]),
+	),
 };
 
 const normalize = (path: string) =>

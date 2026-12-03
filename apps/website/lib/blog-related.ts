@@ -14,11 +14,12 @@ export function getRelatedPosts<T extends RelatablePost>(
 	currentUrl: string,
 	pages: T[],
 	limit = RELATED_POST_LIMIT,
+	basePath = "/blog",
 ): T[] {
 	const current = pages.find((page) => page.url === currentUrl);
 	const others = pages.filter((page) => page.url !== currentUrl);
 	const curated = (current?.data.related ?? []).flatMap((slug) => {
-		const match = others.find((page) => page.url === `/blog/${slug}`);
+		const match = others.find((page) => page.url === `${basePath}/${slug}`);
 		return match ? [match] : [];
 	});
 	const fallback = others

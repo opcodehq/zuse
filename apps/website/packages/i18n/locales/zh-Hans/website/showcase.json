@@ -8,7 +8,7 @@
 	"every_task_gets_an_isolated_branch_and_working_tree_run_several_agents": "每个任务都有独立的分支和 Git worktree。多个智能体同时工作，代码改动互不干扰。",
 	"inspect_the_complete_branch_commit_deliberately_push_when_it_is_ready": "审查整个分支，选择要提交的改动，确认无误后推送，并让当前智能体处理未通过的检查。",
 	"parallel_work_without_branch_chaos": "多任务并行，<part0/>分支互不干扰。",
-	"from_changed_files_to_a_verified_pull_request": "检查代码改动，确认无误后提交合并请求",
+	"from_changed_files_to_a_verified_pull_request": "检查代码改动，确认无误后提交拉取请求",
 	"hand_off_the_complete_context": "完整交接任务信息",
 	"reclaim_disk_without_losing_work": "清理磁盘空间，同时保留工作记录",
 	"plan_with_one_model_continue_with_another": "用一个模型规划，换另一个模型执行",

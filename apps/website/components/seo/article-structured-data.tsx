@@ -9,6 +9,9 @@ export function ArticleStructuredData({
 	updated,
 	author,
 	faq,
+	inLanguage = "en",
+	journalName = "Journal",
+	translationOf,
 }: {
 	title: string;
 	description?: string;
@@ -18,6 +21,10 @@ export function ArticleStructuredData({
 	updated?: Date;
 	author: string;
 	faq?: readonly BlogFaqItem[];
+	inLanguage?: string;
+	journalName?: string;
+	/** Path of the English original when this post is a translation. */
+	translationOf?: string;
 }) {
 	const absoluteUrl = new URL(url, siteConfig.url).toString();
 	const faqPage = faqPageJsonLd(absoluteUrl, faq);
@@ -44,7 +51,14 @@ export function ArticleStructuredData({
 						url: new URL(siteConfig.icon, siteConfig.url).toString(),
 					},
 				},
-				inLanguage: "en",
+				inLanguage,
+				...(translationOf
+					? {
+							translationOfWork: {
+								"@id": `${new URL(translationOf, siteConfig.url).toString()}#article`,
+							},
+						}
+					: {}),
 			},
 			{
 				"@type": "BreadcrumbList",
@@ -52,7 +66,7 @@ export function ArticleStructuredData({
 					{
 						"@type": "ListItem",
 						position: 1,
-						name: "Journal",
+						name: journalName,
 						item: `${siteConfig.url}/blog`,
 					},
 					{ "@type": "ListItem", position: 2, name: title, item: absoluteUrl },
