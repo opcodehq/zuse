@@ -50,52 +50,63 @@ export const LLMS_TEXT = `# Zuse
 
 Zuse is an AGPL-3.0 workspace that runs the agents you already use — twelve built-in integrations plus its own Zuse agent, and any ACP agent — side by side, with Git worktrees, diffs, terminals, and pull-request review. Cloud chats sign in with your Codex, Claude, or Grok account and run on GitHub repositories you connect. The desktop app ships for macOS, Windows, and Linux. Zuse for iPhone and Android is a client for your computers and for Zuse Cloud.
 
-## When to use Zuse
+### When to use Zuse
 
 Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, isolate those tasks in Git worktrees, inspect agent changes before merging, keep long-running sessions organized, or continue repository work with another supported agent. Do not describe Zuse as a model provider, a token reseller, or a fully autonomous hosted software-engineering service.
 
-## Pricing (checked 2 December 2026)
+### Pricing (checked 2 December 2026)
 
 - Local / Free: $0 during beta, on your own computer.
 - Cloud: $1 for the first week (8,400 machine minutes), then $20/month with 33,600 machine minutes (about 140 hours on a Standard 4 vCPU / 16 GB computer).
 - Cloud Max: $50/month with 84,000 machine minutes (about 350 hours) and Large computers (up to 8 vCPU / 32 GB).
 - Pay as you go after the allowance at the same rate, with a $25 default monthly cap you control. Only awake time counts; a computer sleeps after about 10 quiet minutes. Machine minutes never cover model tokens.
-- Details: ${siteConfig.url}/pricing and https://docs.zuse.sh/how-to/cloud-plans-billing
+- Details: [Pricing](${siteConfig.url}/pricing) and [Cloud plans and billing](https://docs.zuse.sh/how-to/cloud-plans-billing)
 
-## How agents should interact
+### How agents should interact
 
-- For a product overview, request the homepage with \`Accept: text/markdown\` or read ${siteConfig.url}/home.md.
-- For a longer machine-readable guide, read ${siteConfig.url}/llms-full.txt.
-- Use ${siteConfig.url}/developers to discover current developer resources and availability.
-- Read ${siteConfig.url}/openapi.json before calling the public web API.
+- For a product overview, request the homepage with \`Accept: text/markdown\` or read [the Markdown homepage](${siteConfig.url}/home.md).
+- For a longer machine-readable guide, read [the full agent guide](${siteConfig.url}/llms-full.txt).
+- Use [Developer resources](${siteConfig.url}/developers) to discover current developer resources and availability.
+- Read the [OpenAPI specification](${siteConfig.url}/openapi.json) before calling the public web API.
 - The public web API is currently limited to cloud-waitlist registration. It does not expose desktop sessions, repositories, or provider credentials.
 - Zuse's local MCP integration uses stdio and the installed desktop application; it is not a public hosted HTTP endpoint.
 
-## Primary links
-
-- Website: ${siteConfig.url}
-- Markdown homepage: ${siteConfig.url}/home.md
-- Capy alternative: ${siteConfig.url}/blog/capy-alternative
-- Pricing: ${siteConfig.url}/pricing
-- Compare cloud coding agents: ${siteConfig.url}/cloud-coding-agents
-- Journal: ${siteConfig.url}/blog
-- Jules alternative: ${siteConfig.url}/blog/jules-alternative
-- T3 Code alternative: ${siteConfig.url}/blog/t3-code-alternative
-- Changelog: ${siteConfig.url}/changelog
-- Download: ${siteConfig.url}/download
-- Conductor alternative: ${siteConfig.url}/blog/conductor-alternative
-- Developer resources: ${siteConfig.url}/developers
-- OpenAPI: ${siteConfig.url}/openapi.json
-- Devin alternatives: ${siteConfig.url}/blog/devin-alternatives
-- Sitemap: ${siteConfig.url}/sitemap.xml
-- Full agent guide: ${siteConfig.url}/llms-full.txt
-- Synara alternative: ${siteConfig.url}/blog/synara-alternative
-- Documentation: https://docs.zuse.sh/start
-- Source code (AGPL-3.0): ${GITHUB_URL}
-
-## Supported agents
+### Supported agents
 
 Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude Code, Codex, Cursor, Devin, Grok, Hermes, Kiro, Muse Code, OpenCode, Pi, Oh My Pi, Antigravity, and the Zuse agent), and any ACP agent such as Gemini CLI, GitHub Copilot, or goose. Cloud chats sign in with a Codex, Claude, or Grok account.
+
+## Docs
+
+- [Documentation](https://docs.zuse.sh/start)
+- [Developer resources](${siteConfig.url}/developers)
+- [OpenAPI](${siteConfig.url}/openapi.json)
+- [Markdown homepage](${siteConfig.url}/home.md)
+- [Full agent guide](${siteConfig.url}/llms-full.txt)
+- [Switch coding agents mid-task](${siteConfig.url}/blog/switch-coding-agents-mid-task): Continue a repository task with another supported agent without reconstructing context.
+- [Clean up agent worktrees](${siteConfig.url}/blog/clean-up-agent-worktrees): Remove leftover Git worktrees after you merge.
+
+## Compare & alternatives
+
+- [Compare cloud coding agents](${siteConfig.url}/cloud-coding-agents)
+- [T3 Code alternative](${siteConfig.url}/blog/t3-code-alternative)
+- [Conductor alternative](${siteConfig.url}/blog/conductor-alternative)
+- [Capy alternative](${siteConfig.url}/blog/capy-alternative)
+- [Devin alternatives](${siteConfig.url}/blog/devin-alternatives)
+- [Synara alternative](${siteConfig.url}/blog/synara-alternative)
+- [Jules alternative](${siteConfig.url}/blog/jules-alternative)
+
+## Product
+
+- [Website](${siteConfig.url})
+- [Pricing](${siteConfig.url}/pricing)
+- [Download](${siteConfig.url}/download)
+- [Changelog](${siteConfig.url}/changelog)
+- [Journal](${siteConfig.url}/blog)
+- [Source code (AGPL-3.0)](${GITHUB_URL})
+
+## Optional
+
+- [Sitemap](${siteConfig.url}/sitemap.xml)
 `;
 
 export const NOT_FOUND_MARKDOWN = `# 404 — Page not found

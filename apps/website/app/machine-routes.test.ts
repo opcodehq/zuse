@@ -54,4 +54,21 @@ describe("machine-readable routes", () => {
 			expect.arrayContaining(LEGAL_PAGES.map((page) => page.path)),
 		);
 	});
+
+	it("serves llms.txt with a single H1 and markdown links", async () => {
+		const text = await getLlmsText().text();
+		expect(text.match(/^# /gm)).toHaveLength(1);
+		expect(text).toMatch(/^# Zuse$/m);
+		const links = text.match(/\[[^\]]+\]\(https?:\/\/[^)\s]+\)/g) ?? [];
+		expect(links.length).toBeGreaterThanOrEqual(1);
+	});
+
+	it("serves llms-full.txt with markdown links and no bare primary-link labels", async () => {
+		const text = await getLlmsFull().text();
+		expect(text.match(/^# /gm)).toHaveLength(1);
+		const links = text.match(/\[[^\]]+\]\(https?:\/\/[^)\s]+\)/g) ?? [];
+		expect(links.length).toBeGreaterThanOrEqual(1);
+		expect(text).not.toMatch(/^- Website: https?:\/\//m);
+		expect(text).toContain("[Compare cloud coding agents](");
+	});
 });
