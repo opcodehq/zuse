@@ -151,7 +151,7 @@ function xtermTheme(dark: boolean): ITheme {
   };
 }
 
-export function Terminal(props: { target: Target; active: boolean }) {
+export function Terminal(props: { target: Target; active: boolean; onHide?: () => void }) {
   // eslint-disable-next-line solid/reactivity -- RightPanel remounts this per chat
   const chatId = props.target.chatId;
   const data = () => terminals[chatId];
@@ -223,6 +223,7 @@ export function Terminal(props: { target: Target; active: boolean }) {
           </For>
         </div>
         <IconButton icon="plus" label="New terminal" size="sm" iconSize={14} disabled={!connected() || props.target.archived} onClick={() => newTab(chatId)} />
+        <Show when={props.onHide}><IconButton icon="close" label="Hide terminal" size="sm" iconSize={14} onClick={() => props.onHide?.()} /></Show>
       </div>
       <Show when={data()?.error}>
         <Empty icon="terminal" title="Terminal unavailable" detail={data()?.error ?? undefined}>

@@ -378,7 +378,7 @@ try {
     await page.waitFor(`[...document.querySelectorAll("#actions-host .pj-action-name")].some((n) => n.textContent === "Build it (setup)")`, 10000);
     // Run.
     await page.eval(`document.querySelector('[aria-label="Run Hello"]').click()`);
-    await page.waitFor(`window.__zuse.actions.actionTerminals().length === 1 && window.__zuse.view.rightPanel === "terminal"`, 10000);
+    await page.waitFor(`window.__zuse.actions.actionTerminals().length === 1 && window.__zuse.workspace.bottomTerminalOpen`, 10000);
     const terminalId = await page.eval(`window.__zuse.actions.actionTerminals()[0].terminalId`);
     const first = await engine.rpc("SubscribeTerminal", { terminalId });
     if (!first) throw new Error("action terminal has no output stream");

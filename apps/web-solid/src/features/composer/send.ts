@@ -5,6 +5,7 @@ import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
+import { openPanel } from "@/features/workspace/store";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
 import { catalog, chatConfig, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
@@ -116,7 +117,7 @@ export function runWorkspaceCommand(command: WorkspaceCommand, openModelPicker: 
     case "settings": return navigate({ kind: "settings" });
     case "diff": return setView(draft => { draft["rightPanel"] = "changes"; });
     case "files": return setView(draft => { draft["rightPanel"] = "files"; });
-    case "terminal": return setView(draft => { draft["rightPanel"] = "terminal"; });
+    case "terminal": return openPanel("terminal");
     case "stop": return void interrupt();
   }
 }

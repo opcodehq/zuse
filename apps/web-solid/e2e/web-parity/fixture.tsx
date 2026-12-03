@@ -14,6 +14,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
 import { Agents } from "@/features/workspace/AgentsPanel";
+import { openPanel } from "@/features/workspace/store";
 import { openSubagent } from "@/features/workspace/agents";
 import { Icon, hasIcon } from "@/ui/Icon";
 import "@/ui/tokens.css";
@@ -42,6 +43,13 @@ const message = { id: "reply", role: "assistant", deviceId: "remote", createdAt:
 Object.assign(rpc, {
   call: async (method: string, params: unknown) => {
     requests.push({ method, params });
+    if (method === M.GET_CHECKOUT_DIFF) return { checkoutId: "fixture", deviceId: "remote", cwd: "/workspace/zuse", patch: "", files: [], additions: 0, deletions: 0, truncated: false, checksum: "empty", updatedAt: new Date().toISOString() };
+    if (method === M.LIST_TERMINALS) return [];
+    if (method === M.OPEN_TERMINAL) return { id: "terminal-fixture", shell: "/bin/zsh", title: "Terminal 1" };
+    if (method === M.RESIZE_TERMINAL || method === M.WRITE_TERMINAL) return null;
+    if (method === M.LIST_BRANCHES) return ["web-parity", "main"];
+    if (method === M.GET_CHANGE_REQUEST_REPOSITORY) return "opcodehq/zuse";
+    if (method === M.LIST_CHANGE_REQUEST_PAGE) return { items: [{ number: 42, title: "Match the desktop workspace", url: "https://github.com/opcodehq/zuse/pull/42", repository: "opcodehq/zuse", state: "open", isDraft: false, author: { login: "developer" }, additions: 24, deletions: 8, updatedAt: new Date().toISOString() }], totalCount: 1, nextCursor: null };
     if (method === "ZotEvents") return [];
     if (method === "ZotFiles") return [{path:"INSTRUCTIONS.md",version:1,content:"Generated instructions"},{path:"notes/plan.md",version:1,content:"# First version"},{path:"notes/plan.md",version:2,content:"# Current plan\n\nShip the desktop-aligned Zapper panel."}];
     if (method === "ZotCommand") {
@@ -93,6 +101,7 @@ function Fixture() {
     agents: () => { setMode("agents"); openSubagent("parent", "parent--sub--worker"); flush(); },
     models: () => { setMode("models"); flush(); },
     model: () => model(),
+    theme: (theme: "dark" | "light") => { setView(draft => { draft.preferences.theme = theme; }); flush(); },
     workspace: () => {
       preview = true; snapshot = false;
       setHostedBrowser(false);
@@ -135,6 +144,7 @@ function Fixture() {
     openAgentPage: () => {openSubagent("parent","parent--sub--worker");flush();},
     reviewChanges: () => {setView(draft=>{draft.rightPanel="changes";});flush();},
     configureZapper: () => {setView(draft=>{draft.route={kind:"newZapper",zapperId:"captain"};});flush();},
+    actionTerminal: () => { openPanel("terminal"); flush(); },
     panels: () => { setView(draft => { draft.rightPanel="files"; }); flush(); },
     newChatPicker: () => { setView(draft => { draft.selectedChatId=null; draft.route={kind:"chat"}; draft.draftProjectPath="/workspace/zuse"; draft.rightPanel=null; }); flush(); },
     pickerAccounts: (accounts: ChatAccount[]) => { pickerAccounts = accounts; },

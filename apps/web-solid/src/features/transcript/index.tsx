@@ -55,10 +55,10 @@ for (let n = 1; n <= 9; n++)
     },
   });
 
-export function Transcript() {
+export function Transcript(props: { showTabs?: boolean }) {
   return (
     <div class="t-root">
-      <ConversationTabs />
+      <Show when={props.showTabs !== false}><ConversationTabs /></Show>
       <Show when={state.transcript?.chatId} keyed>
         {(chatId) => <ChatTranscript chatId={chatId} />}
       </Show>

@@ -19,6 +19,7 @@
     "e2e:zapper-polish": "node e2e/zapper-polish.mjs",
     "e2e:model-picker": "node e2e/model-picker-parity.mjs",
     "e2e:web-parity": "node e2e/web-parity.mjs",
+    "e2e:desktop": "node e2e/desktop-shell.mjs",
     "e2e:zappers": "node e2e/zappers.mjs",
     "e2e:references": "node e2e/transcript/references.mjs",
     "e2e:pr-tab": "node e2e/pr-tab.mjs",

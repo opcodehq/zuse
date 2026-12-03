@@ -3,7 +3,7 @@
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
 import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
-import { setSidebarVisible, view } from "@/core/view";
+import { navigate, setSidebarVisible, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
@@ -48,9 +48,10 @@ function Nav() {
   );
   return (
     <nav class="sb-nav" aria-label="Main">
-      {row("New chat", "dither-chat", () => newChat())}
+      {row("New thread", "dither-chat", () => newChat())}
       {row("New project", "dither-folder", newProject, () => view.route.kind === "newProject")}
       <Show when={signedIn()}>{row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}</Show>
+      {row("Pull requests", "pull-request", () => navigate({ kind: "pullRequests" }), () => view.route.kind === "pullRequests")}
     </nav>
   );
 }
@@ -281,6 +282,7 @@ function Search() {
 function TitleStrip() {
   return (
     <div class="sb-title">
+      <Icon name="zuse-logo" size={16} />
       <span class="sb-title-text">Zuse (Beta)</span>
       <Tooltip content={`Hide projects panel · ${formatKeys("mod+b")}`}>
         <button type="button" class="sb-fbtn" aria-label="Hide projects panel" onClick={() => setSidebarVisible(false)}>
