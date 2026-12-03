@@ -11348,10 +11348,7 @@ mod tests {
                     "active":false,"switchable":true}],"warnings":[]}),
         );
         let on_work = serde_json::json!({ (accounts::OPTION): "work" });
-        chat.click(
-            cx,
-            "model-row-Claude Code 2 · work@example.test-claude-opus-5-5",
-        );
+        chat.click(cx, "model-row-Claude Code · work-claude-opus-5-5");
         let picked = chat.written(cx, &|c| c.model_options.contains_key(accounts::OPTION));
         assert_eq!(
             serde_json::Value::Object(picked.model_options),
@@ -11426,10 +11423,7 @@ mod tests {
                 {"id":"work","harness":"claude-code","email":"work@example.test",
                     "active":false,"switchable":true}],"warnings":[]}),
         );
-        chat.click(
-            cx,
-            "model-row-Claude Code 2 · work@example.test-claude-opus-5-5",
-        );
+        chat.click(cx, "model-row-Claude Code · work-claude-opus-5-5");
         let picked = chat.written(cx, &|c| {
             c.model_options.get(accounts::OPTION) == Some(&"work".into())
         });
