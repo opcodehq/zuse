@@ -16,6 +16,86 @@ fn selectable(account: &AgentAccount) -> bool {
     matches!(account.harness, HarnessId::ClaudeCode | HarnessId::Codex) && account.switchable
 }
 
+/// A short name for a saved account: its display name, else the part of its
+/// email before the `@`.
+fn handle(account: &AgentAccount) -> String {
+    account
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            account
+                .email
+                .as_deref()
+                .and_then(|email| email.split('@').next())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&account.id)
+        .to_owned()
+}
+
+/// The full identity a group heading and tooltip show for an account.
+fn identity(account: &AgentAccount) -> &str {
+    account
+        .email
+        .as_deref()
+        .or(account.display_name.as_deref())
+        .unwrap_or(&account.id)
+}
+
+/// The rail tab's tooltip and accessible name for a saved account.
+pub(super) fn tab_label(provider: &str, account: &AgentAccount) -> SharedString {
+    format!("{provider} · {}", identity(account)).into()
+}
+
+/// The names that tell a provider's saved accounts apart: short names,
+/// else full identities when two accounts share a short name.
+fn names(accounts: &[&AgentAccount]) -> Vec<String> {
+    let short: Vec<_> = accounts.iter().map(|a| handle(a)).collect();
+    if unique(&short) {
+        return short;
+    }
+    accounts.iter().map(|a| identity(a).to_owned()).collect()
+}
+
+fn unique(tags: &[String]) -> bool {
+    tags.iter()
+        .enumerate()
+        .all(|(i, tag)| !tag.is_empty() && !tags[..i].contains(tag))
+}
+
+/// One-letter rail badges for a provider's saved accounts: the name's first
+/// letter, else its last part's ("alex" A, "alex.work" W), else two-letter
+/// initials, numbering them only when nothing else differs.
+pub(super) fn badges(accounts: &[&AgentAccount]) -> Vec<SharedString> {
+    let names = names(accounts);
+    // An email's parts end with its domain's name, not its top-level domain.
+    let parts = |name: &String| -> Vec<char> {
+        let (local, domain) = name.split_once('@').unwrap_or((name, ""));
+        local
+            .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+            .chain(domain.split('.').next())
+            .filter_map(|part| part.chars().next())
+            .collect()
+    };
+    let upper = |chars: &mut dyn Iterator<Item = char>| -> String {
+        chars.flat_map(char::to_uppercase).collect()
+    };
+    let candidates: [&dyn Fn(&String) -> String; 3] = [
+        &|name| upper(&mut name.chars().take(1)),
+        &|name| upper(&mut parts(name).into_iter().last().into_iter()),
+        &|name| upper(&mut parts(name).into_iter().take(2)),
+    ];
+    for candidate in candidates {
+        let tags: Vec<_> = names.iter().map(candidate).collect();
+        if unique(&tags) {
+            return tags.into_iter().map(Into::into).collect();
+        }
+    }
+    (1..=accounts.len()).map(|n| n.to_string().into()).collect()
+}
+
 pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) -> Vec<ModelRowData> {
     let mut result = Vec::new();
     let mut start = 0;
@@ -33,18 +113,13 @@ pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) ->
         if choices.is_empty() {
             result.extend_from_slice(&rows[start..end]);
         } else {
-            for (index, account) in choices.iter().enumerate() {
+            let names = names(&choices);
+            for (account, name) in choices.iter().zip(&names) {
                 for row in &rows[start..end] {
                     let mut row = row.clone();
                     row.account_id = Some(account.id.clone());
                     if choices.len() > 1 {
-                        let identity = account
-                            .email
-                            .as_deref()
-                            .or(account.display_name.as_deref())
-                            .unwrap_or(&account.id);
-                        row.harness_name =
-                            format!("{} {} · {}", row.harness_name, index + 1, identity).into();
+                        row.harness_name = format!("{} · {name}", row.harness_name).into();
                     }
                     result.push(row);
                 }
@@ -102,38 +177,25 @@ impl Pickers {
         self.active = self.selected_model_index(cx);
     }
 
-    pub(super) fn account_model_label(&self, row: &ModelRowData) -> String {
+    /// A provider's saved accounts the picker offers, when it has more than
+    /// one: each gets its own rail tab and model group.
+    pub(super) fn account_choices(&self, harness: HarnessId) -> Vec<&AgentAccount> {
         let choices: Vec<_> = self
-            .accounts
-            .rows
-            .iter()
-            .filter(|a| a.harness == row.harness && selectable(a))
-            .collect();
-        if choices.len() > 1
-            && let Some(index) = choices
-                .iter()
-                .position(|a| Some(a.id.as_str()) == row.account_id.as_deref())
-        {
-            return format!("{} · {}", row.model.label, index + 1);
-        }
-        row.model.label.clone()
-    }
-
-    pub(super) fn account_number(&self, harness: HarnessId, cx: &App) -> Option<usize> {
-        let accounts: Vec<_> = self
             .accounts
             .rows
             .iter()
             .filter(|a| a.harness == harness && selectable(a))
             .collect();
-        if accounts.len() < 2 {
-            return None;
-        }
-        let selected = self.effective_account_id(harness, cx)?;
-        accounts
-            .iter()
-            .position(|a| a.id == selected)
-            .map(|i| i + 1)
+        if choices.len() > 1 { choices } else { vec![] }
+    }
+
+    /// The account's short name beside a row whose list mixes accounts
+    /// (favorites, single-line lists); `None` when the provider has one.
+    pub(super) fn account_tag(&self, row: &ModelRowData) -> Option<SharedString> {
+        let id = row.account_id.as_deref()?;
+        let choices = self.account_choices(row.harness);
+        let index = choices.iter().position(|a| a.id == id)?;
+        names(&choices).into_iter().nth(index).map(Into::into)
     }
 
     pub(super) fn effective_account_id(&self, harness: HarnessId, cx: &App) -> Option<String> {
@@ -171,6 +233,35 @@ impl Pickers {
     }
 }
 
+/// Two saved Claude Code accounts for the isolated compact-picker fixture.
+#[cfg(feature = "compact-picker-fixture")]
+impl Pickers {
+    pub fn fixture_saved_accounts(&mut self, cx: &mut Context<Self>) {
+        let rows = ["alex@example.com", "alex.work@example.com"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, email)| {
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("account-{index}"), "harness": "claude-code", "email": email,
+                    "planLabel": null, "active": index == 0, "switchable": true
+                }))
+                .unwrap()
+            })
+            .collect();
+        self.accounts.loaded = true;
+        self.apply_account_rows(rows, cx);
+        cx.notify();
+    }
+
+    /// Fixture: click the rail tab of the saved account at `index`.
+    pub fn fixture_scope_account(&mut self, index: usize, cx: &mut Context<Self>) {
+        let id = self.account_choices(HarnessId::ClaudeCode)[index]
+            .id
+            .clone();
+        self.scope_model_account(Some(HarnessId::ClaudeCode), Some(id), cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn two_accounts_have_separate_numbered_model_groups() {
+    fn two_accounts_have_separate_model_groups_named_by_identity() {
         let rows = expand_rows(
             vec![model_row()],
             &[
@@ -208,15 +299,70 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].account_id.as_deref(), Some("personal"));
         assert_eq!(rows[1].account_id.as_deref(), Some("work"));
-        assert_eq!(
-            rows[0].harness_name.as_ref(),
-            "Claude Code 1 · personal@example.com"
-        );
-        assert_eq!(
-            rows[1].harness_name.as_ref(),
-            "Claude Code 2 · work@example.com"
-        );
+        assert_eq!(rows[0].harness_name.as_ref(), "Claude Code · personal");
+        assert_eq!(rows[1].harness_name.as_ref(), "Claude Code · work");
         assert_eq!(rows[0].model.id, rows[1].model.id);
+    }
+
+    #[test]
+    fn rail_badges_tell_accounts_apart_without_numbers_when_they_can() {
+        let named = |id: &str| account(id, HarnessId::ClaudeCode, false);
+        let tags = |ids: &[&str]| {
+            let accounts: Vec<_> = ids.iter().map(|id| named(id)).collect();
+            badges(&accounts.iter().collect::<Vec<_>>())
+                .into_iter()
+                .map(|tag| tag.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tags(&["personal", "work"]), ["P", "W"]);
+        assert_eq!(tags(&["alex", "alex.work"]), ["A", "W"]);
+        assert_eq!(tags(&["sam.one", "sam.two"]), ["O", "T"]);
+        assert_eq!(tags(&["sam.x", "sid.x"]), ["1", "2"]);
+        // One name on two domains: the emails tell them apart.
+        let mut home = named("home");
+        home.email = Some("sam@gmail.com".into());
+        let mut work = named("work");
+        work.email = Some("sam@acme.dev".into());
+        let accounts = [&home, &work];
+        assert_eq!(names(&accounts), ["sam@gmail.com", "sam@acme.dev"]);
+        assert_eq!(badges(&accounts), ["G", "A"].map(SharedString::from));
+    }
+
+    #[gpui::test]
+    fn account_tab_lists_only_that_accounts_models_under_plain_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Pickers::new(state, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                prepare_picker(picker);
+                picker.apply_account_rows(
+                    vec![
+                        account("personal", HarnessId::ClaudeCode, true),
+                        account("work", HarnessId::ClaudeCode, false),
+                    ],
+                    cx,
+                );
+                assert_eq!(picker.model_rows(cx).len(), 4);
+                picker.model_scope = Some(HarnessId::ClaudeCode);
+                picker.model_account = Some("work".into());
+                let rows = picker.model_rows(cx);
+                assert_eq!(rows.len(), 2);
+                for row in rows.iter() {
+                    assert_eq!(row.account_id.as_deref(), Some("work"));
+                    assert_eq!(row.harness_name.as_ref(), "Claude Code · work");
+                    assert_eq!(picker.account_tag(row).as_deref(), Some("work"));
+                }
+                assert_eq!(picker.model_name(cx), ModelName::Named("Opus".into()));
+            })
+            .unwrap();
     }
 
     #[test]
