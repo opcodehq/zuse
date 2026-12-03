@@ -26,6 +26,38 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.27.15 - 2026-12-03
+
+### Added
+
+- Snooze and Settle for chats, Zappers and cloud workspaces. Snooze hides one until a time you pick, and a new question, approval or failure brings it back early. Settle parks it until you reopen it. Undo, search and the context menu always bring it back.
+- An optional Activity sidebar, turned on from the sidebar's View options: Pinned and Active chats sit above Working, Snoozed and Settled shelves, and running chats move into Working by themselves. The Standard sidebar stays the default, with Zappers in their usual place.
+- CLIProxyAPI is one of Claude Code's ways to run: if you run one, it shows under Claude Code in the model picker, after your saved accounts, and gets its own place under Claude Code in Settings → Providers (address, status, Check, Edit, Forget, On/Off). A chat runs on exactly one of the device login, a saved account or the proxy, and a proxy chat that can't reach its proxy fails instead of quietly running on your account. The web client has the same entry, settings and errors.
+- A cloud turn that failed for a known reason gets a row naming it, for example "Model at capacity", with Retry and Dismiss. Retry resends the same text, files and settings.
+- Prepare handoff in the conversation summary menu packages a local chat's history, commits and uncommitted changes as a checkpoint for moving it to another machine. Moving the checkpoint isn't available yet.
+
+### Changed
+
+- A message is never refused because of what the cloud computer is doing. While it's setting up, restarting, going to sleep or recovering from a failed wake, the message waits and is sent once the computer is ready.
+- A cloud turn that makes no progress for 20 minutes ends as stalled instead of showing as running for hours, and the messages queued behind it move on.
+- Queued messages say why they're waiting: "Waiting: sends when the computer wakes" or "Waiting: retry or discard the earlier message".
+- When Cloud refuses an action, the desktop says why (machine minutes used up, plan ended, a billing problem, credit used up, the chat's account not available, GitHub account changed, repository no longer reachable) instead of "no access". A send refused for billing offers Open Billing next to Retry and Edit.
+- A repository setup that can't reach GitHub says "Couldn't reach GitHub from the cloud computer" instead of asking you to check GitHub access. Retry restarts setup on the same computer and the waiting message is sent once it finishes. Archive works while a computer is still setting up.
+- Each saved Claude Code or Codex account gets its own tab in the model picker, with a letter badge and the email in its tooltip, instead of numbered model names like "Opus 5.5 · 1".
+- A chat's cost covers the whole thread, including closed tabs and subagents, and its tabs share open panels and review state. Separate chats keep their own layouts.
+- Remote browser access opens the same sidebar, conversation tabs, settings and pages as the desktop app.
+
+### Fixed
+
+- Cloud chats keep the model you switched to when you reopen them or come back to them.
+- Chat visuals load in local, remote and cloud chats. A cloud chat's visuals load once the computer wakes, failed reads retry by themselves, and "Visual unavailable" offers Retry.
+- A billing refusal no longer deletes a cloud chat's saved history or clears the sidebar's cloud chats; only lost access does.
+- The model picker shows one recovery note at a time, Tab reaches its Retry and Settings buttons, and Retry keeps focus in the picker.
+- Forgetting CLIProxyAPI can't be undone by a save that started earlier, and a model switch made on another device wins over an older pick on this one.
+- The cost bar keeps its last model's segment visible.
+- Reopening a cloud chat moves its open file tabs to the reopened chat instead of leaving them waiting for a connection that never comes.
+- Pairing a device with a Windows computer no longer fails with "Pairing authority is closed".
+
 ## 0.27.14 - 2026-12-01
 
 ### Added

@@ -252,7 +252,7 @@ fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
 
 /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
 #[cfg(test)]
-pub(super) const SCENES: [&str; 7] = [
+pub(super) const SCENES: [&str; 8] = [
     "update-channel",
     "model-picker",
     "computer-approval",
@@ -260,6 +260,7 @@ pub(super) const SCENES: [&str; 7] = [
     "image-build",
     "cloud-desktop",
     "pr-feedback",
+    "steady-chat",
 ];
 
 /// Sizes scaled for the dialog (`k = 1`), a narrow dialog, or the sidebar card.
@@ -1653,6 +1654,193 @@ fn pr_feedback_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Width and height of the steady-chat scene in scene units: the message,
+/// its failed turn's row and the composer with a queued message.
+const STEADY_WIDTH: f32 = 436.0;
+const STEADY_HEIGHT: f32 = 196.0;
+
+/// A cloud chat that doesn't get stuck: a turn that failed names why with
+/// Retry (like `composer::cloud::unknown`), and a message sent while the
+/// computer sleeps waits in the queue with its reason (`queue_render`)
+/// instead of being refused.
+fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let ghost = |label: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(26.0))
+            .px(k.px(8.0))
+            .flex()
+            .items_center()
+            .rounded(k.px(6.0))
+            .text_size(k.px(11.0))
+            .text_color(theme.text_muted)
+            .child(label)
+    };
+    let retry = popover::dither_key(
+        div()
+            .flex_none()
+            .h(k.px(26.0))
+            .px(k.px(12.0))
+            .flex()
+            .items_center()
+            .rounded(k.px(7.0))
+            .text_size(k.px(11.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(gpui::white()),
+        theme,
+        popover::DitherKey::Primary,
+        7.0 * k.0,
+    )
+    // Above the dither fill.
+    .child(div().relative().child("Retry"));
+    let failed = scene_panel(theme, k, STEADY_WIDTH, 10.0)
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(k.px(10.0))
+        .px(k.px(12.0))
+        .py(k.px(10.0))
+        .child(
+            icon(icons::DANGER_TRIANGLE)
+                .flex_none()
+                .size(k.px(16.0))
+                .text_color(theme.warning),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(k.px(12.5))
+                        .line_height(k.px(18.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_strong)
+                        .child("Model at capacity"),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(k.px(11.0))
+                        .line_height(k.px(16.0))
+                        .text_color(theme.text_muted)
+                        .child("Retry in a minute, or pick another model."),
+                ),
+        )
+        .child(ghost("Dismiss"))
+        .child(retry);
+    // The queued message, held with its reason above the composer.
+    let queued = div()
+        .flex_none()
+        .h(k.px(30.0))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.5))
+        .child(
+            icon(icons::CLOCK_CIRCLE)
+                .flex_none()
+                .size(k.px(13.0))
+                .text_color(theme.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text)
+                .child("Then update the changelog"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(10.5))
+                .text_color(theme.text_muted)
+                .child("Sends when the computer wakes"),
+        );
+    let send = popover::dither_key(
+        div()
+            .flex_none()
+            .size(k.px(28.0))
+            .rounded(k.px(8.0))
+            .flex()
+            .items_center()
+            .justify_center(),
+        theme,
+        popover::DitherKey::Primary,
+        8.0 * k.0,
+    )
+    .child(
+        icon(icons::DITHER_SEND)
+            .relative()
+            .size(k.px(13.0))
+            .text_color(gpui::white()),
+    );
+    let composer = scene_panel(theme, k, STEADY_WIDTH, 14.0)
+        .flex_none()
+        .overflow_hidden()
+        .child(queued)
+        .child(
+            div()
+                .h(k.px(48.0))
+                .px(k.px(12.0))
+                .flex()
+                .items_center()
+                .gap(k.px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(k.px(12.5))
+                        .text_color(theme.text_faint)
+                        .child("Ask for a change, or @ a file"),
+                )
+                .child(send),
+        );
+    // The message whose turn failed; a short stage crops it off the top.
+    let request = div()
+        .flex_none()
+        .self_end()
+        .px(k.px(12.0))
+        .py(k.px(5.0))
+        .rounded(k.px(12.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(12.0))
+        .line_height(k.px(18.0))
+        .text_color(theme.text)
+        .child("Fix the flaky login test");
+    div()
+        .w(k.px(STEADY_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(STEADY_HEIGHT))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .gap(k.px(8.0))
+                .child(request)
+                .child(failed)
+                .child(composer),
+        )
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -1685,6 +1873,10 @@ fn stage(
         ),
         "pr-feedback" => (
             pr_feedback_scene(theme, fit_scale(k, height, FEEDBACK_PANEL_HEIGHT)),
+            None,
+        ),
+        "steady-chat" => (
+            steady_chat_scene(theme, fit_scale(k, height, STEADY_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -2483,6 +2675,17 @@ mod tests {
         assert!(
             (FEEDBACK_PANEL_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
             "feedback panel overflows the sidebar thumbnail"
+        );
+    }
+
+    #[test]
+    fn steady_chat_scene_keeps_the_failed_row_and_composer_on_short_stages() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, STEADY_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, STEADY_HEIGHT).0;
+        assert!(compact < COMPACT_SCALE);
+        assert!(
+            (STEADY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "steady chat scene overflows the sidebar thumbnail"
         );
     }
 
