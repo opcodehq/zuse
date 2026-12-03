@@ -288,8 +288,9 @@ impl Pickers {
         };
         Some(Detail {
             favorite: self.defaults.is_favorite(row.harness, &row.model.id),
-            is_default: crate::settings::default_model(cx)
-                .is_some_and(|m| m.provider == row.harness && m.model == row.model.id),
+            is_default: crate::settings::default_model(cx).is_some_and(|m| {
+                super::entry(m.provider, &m.model_options) == row.harness && m.model == row.model.id
+            }),
             effort,
             fast,
             long_context: long,
@@ -454,11 +455,13 @@ impl Pickers {
         label: &str,
         cx: &mut Context<Self>,
     ) {
-        let selection = zuse_protocol::presentation::DefaultModelSelection {
+        let mut selection = zuse_protocol::presentation::DefaultModelSelection {
             provider: harness,
             model: model.to_owned(),
             label: label.to_owned(),
+            model_options: Default::default(),
         };
+        super::to_wire(&mut selection.provider, &mut selection.model_options);
         crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
             settings.default_model = Some(selection);
         });

@@ -183,6 +183,7 @@ enum TabletMeasure {
       if #available(iOS 26, *) {
         GlassEffectContainer {
           content.glassEffect(.regular.interactive(), in: Capsule())
+            .contentShape(.accessibility, Capsule())
         }
       } else {
         content

@@ -423,8 +423,16 @@ impl Uploads {
         if !lexically_allowed {
             return Err(outside());
         }
-        // Canonicalize BOTH sides so symlinks can't escape.
-        let resolved = std::fs::canonicalize(path).map_err(|_| outside())?;
+        // Canonicalize BOTH sides so symlinks can't escape. A path inside a
+        // root that no longer exists says so: readers show "expired" for a
+        // file that is gone rather than retrying it forever.
+        let resolved = std::fs::canonicalize(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                EngineError::Other(zuse_protocol::ATTACHMENT_NOT_FOUND.into())
+            } else {
+                outside()
+            }
+        })?;
         let allowed = roots
             .iter()
             .filter_map(|root| std::fs::canonicalize(root).ok())
@@ -439,15 +447,20 @@ impl Uploads {
         if meta.len() > MAX_BYTES {
             return Err(EngineError::Other("Attachment is too large".into()));
         }
-        // Files the user attached themselves read back whatever their type (a
-        // queued message restores them for editing); other roots stay image-only.
+        // Files in an uploads root read back whatever their type: the user's
+        // own attachments (a queued message restores them for editing) and
+        // the agent's visuals (`*-visual.luau` and its assets). Historical
+        // read-only roots count too, or visuals published before a profile
+        // switch read back as "Visual unavailable". Chat roots stay image-only.
+        let in_uploads = || {
+            std::iter::once(&self.inner.dir)
+                .chain(read_roots.iter())
+                .filter_map(|root| std::fs::canonicalize(root).ok())
+                .any(|root| resolved.starts_with(root))
+        };
         let mime_type = match mime_by_ext(&resolved) {
             Some(mime) => mime,
-            None if std::fs::canonicalize(&self.inner.dir)
-                .is_ok_and(|uploads| resolved.starts_with(uploads)) =>
-            {
-                "application/octet-stream"
-            }
+            None if in_uploads() => "application/octet-stream",
             None => {
                 return Err(EngineError::Other(
                     "Attachment is not a supported image".into(),
@@ -637,6 +650,67 @@ mod tests {
         );
         uploads.remove_visual("v:abc");
         assert_eq!(std::fs::read_dir(uploads.dir()).unwrap().count(), 0);
+    }
+
+    /// Clients read a visual back with `ReadAttachmentChunk`: the script and
+    /// its assets must come back from the current uploads root and from a
+    /// previous profile's (read-only) root alike. The latter refused
+    /// `.luau` as "not a supported image", so every visual published before
+    /// a profile switch showed "Visual unavailable".
+    #[test]
+    fn visuals_read_back_from_current_and_previous_upload_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let previous = Uploads::from_root(&root.path().join("previous"));
+        previous
+            .store_visual_assets("v:old", &[("sky.hdr".to_owned(), b"hdr".to_vec())])
+            .unwrap();
+        let old = previous
+            .store_visual("v:old", "return ui.text 'old'")
+            .unwrap();
+        let current = Uploads::from_root_with_fallback(
+            &root.path().join("current"),
+            Some(&root.path().join("previous")),
+        );
+        let new = current
+            .store_visual("v:new", "return ui.text 'new'")
+            .unwrap();
+        let read = |path: &str| {
+            let chunk = current.read_chunk(path, 0, &[]).unwrap();
+            assert!(chunk.done);
+            String::from_utf8(BASE64.decode(chunk.data).unwrap()).unwrap()
+        };
+        assert_eq!(read(&new), "return ui.text 'new'");
+        assert_eq!(read(&old), "return ui.text 'old'");
+        let stem = old.strip_suffix("-visual.luau").unwrap();
+        assert_eq!(read(&format!("{stem}-assets.json")), r#"["sky.hdr"]"#);
+        assert_eq!(read(&format!("{stem}-asset-sky.hdr")), "hdr");
+    }
+
+    /// A file gone from inside an attachment root says so (readers show an
+    /// expired visual); chat roots still only serve images.
+    #[test]
+    fn a_missing_attachment_is_not_found_and_chat_roots_stay_image_only() {
+        let root = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(&root.path().join("uploads"));
+        let gone = uploads
+            .store_visual("v:gone", "return ui.text 'x'")
+            .unwrap();
+        uploads.remove_visual("v:gone");
+        let error = uploads.read_chunk(&gone, 0, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains(zuse_protocol::ATTACHMENT_NOT_FOUND),
+            "{error}"
+        );
+
+        let chat = root.path().join("project");
+        std::fs::create_dir_all(&chat).unwrap();
+        let script = chat.join("chart-visual.luau");
+        std::fs::write(&script, "return ui.text 'x'").unwrap();
+        let error = uploads
+            .read_chunk(script.to_str().unwrap(), 0, std::slice::from_ref(&chat))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not a supported image"), "{error}");
     }
 
     #[test]

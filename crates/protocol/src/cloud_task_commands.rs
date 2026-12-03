@@ -8,6 +8,45 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 2;
 pub const CAPABILITY: &str = "rust-task-command-admission-v2";
 pub const MODE: &str = "server-admitted-v2";
+/// The computer reports a heartbeat for each live turn (a progress report in
+/// the same state with the next revision) at most every
+/// [`TURN_HEARTBEAT_MS`] while the turn shows progress, and reports a fixed,
+/// non-secret failure class as the error code of a failed or unknown turn.
+/// The server ends a turn that stops heartbeating only on such a computer.
+pub const LIVENESS_CAPABILITY: &str = "rust-turn-liveness-v1";
+pub const TURN_HEARTBEAT_MS: i64 = 60_000;
+/// Failure classes a turn's error code can carry (besides older codes such as
+/// `agent-turn-failed`, which read as `unknown`). None carries provider text.
+pub const FAILURE_CLASSES: &[&str] = &[
+    "model_capacity",
+    "auth_failed",
+    "harness_crash",
+    "runtime_lost",
+    "network",
+    "timeout",
+    "stalled",
+    "unknown",
+];
+/// Why a conversation's queued messages wait (its `queueError`): Stop paused
+/// the queue (Resume sends them), an earlier message's outcome is unknown
+/// (Retry or Discard it), or the computer is asleep (they send on its wake).
+pub const QUEUE_PAUSED: &str = "cloud_task_queue_paused";
+pub const QUEUE_REVIEW_REQUIRED: &str = "cloud_task_unknown_outcome_review_required";
+pub const QUEUE_COMPUTER_ASLEEP: &str = "cloud_task_queue_computer_asleep";
+/// The class an execution row's error code reads as.
+pub fn failure_class(error_code: Option<&str>) -> Option<&'static str> {
+    let code = error_code?;
+    if let Some(class) = FAILURE_CLASSES.iter().find(|class| **class == code) {
+        return Some(class);
+    }
+    Some(match code {
+        "runtime-process-lost" | "runtime-execution-replaced" | "delivery-outcome-unknown" => {
+            "runtime_lost"
+        }
+        "turn-interrupted" => return None,
+        _ => "unknown",
+    })
+}
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";

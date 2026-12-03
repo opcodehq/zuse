@@ -325,6 +325,41 @@ fn snapshot_base(id: &str) -> Option<&str> {
     (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }
 
+pub fn proxy_models(listing: &serde_json::Value) -> Vec<Model> {
+    let curated = static_models();
+    let rank = |id: &str| {
+        let base = snapshot_base(id).unwrap_or(id);
+        curated.iter().position(|m| m.id == id || m.id == base)
+    };
+    let mut models: Vec<Model> = Vec::new();
+    for id in listing
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("id")?.as_str())
+    {
+        if models.iter().any(|m| m.id == id) {
+            continue;
+        }
+        models.push(match rank(id) {
+            Some(row) => Model {
+                id: id.into(),
+                ..curated[row].clone()
+            },
+            None => Model {
+                id: id.into(),
+                label: id.into(),
+                description: None,
+                reasoning_levels: vec![],
+                options: vec![],
+            },
+        });
+    }
+    models.sort_by_key(|m| rank(&m.id).unwrap_or(usize::MAX));
+    models
+}
+
 pub fn static_models() -> Vec<Model> {
     vec![
         model(

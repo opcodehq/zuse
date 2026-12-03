@@ -308,6 +308,7 @@ impl Pickers {
                             can_install: false,
                             enabled: Some(true),
                             signed_in: None,
+                            claude_default: false,
                         })
                         .collect(),
                 );

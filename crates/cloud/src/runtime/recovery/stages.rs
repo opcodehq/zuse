@@ -437,6 +437,20 @@ impl RuntimeControl {
         job: &jobs::Job,
     ) -> Result<(), ApiError> {
         let (mut tx, row, op) = self.recovery_stage_locked(job, "uploading").await?;
+        // A backup that cannot be verified must not wake the computer. Its
+        // size is unknown until capture, so check the least any backup needs.
+        if op["provider_effects"]["capture"]["state"] != "launched"
+            && effects::scratch_preflight(effects::SCRATCH_FLOOR).is_err()
+        {
+            let woke = !op["provider_effects"]["wake"].is_null();
+            let source = required(&op, "source_machine_id")?.to_owned();
+            let code = "archive-verification-scratch-full";
+            let error = self.recovery_attention(tx, job, &row, code).await?;
+            if woke {
+                self.recovery_park_source(provider, &source, code).await;
+            }
+            return Err(error);
+        }
         let mut a = archive(&row)?;
         if a.expires_at_ms <= clock_ms() {
             a.expires_at_ms = clock_ms() + TTL;

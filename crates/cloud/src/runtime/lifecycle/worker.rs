@@ -128,6 +128,7 @@ impl RuntimeControl {
     ) -> Result<(), ApiError> {
         let (mut tx, row, op, d) = self.lifecycle_locked_with(connection, job).await?;
         let mut complete = matches!(d.phase.as_str(), "paused" | "ready");
+        let mut woke = false;
         let immediate =
             new_receipt || d.phase != observed_phase || next.is_some_and(|next| next != d.phase);
         if !complete {
@@ -141,6 +142,16 @@ impl RuntimeControl {
                     .bind(&job.resource_id).bind(if d.action==Action::Archive {"archived"} else {"paused"})
                     .bind(d.action==Action::Archive).execute(&mut *tx).await?;
                 complete = true;
+                // A message sent while this pause was in flight was queued
+                // for it; wake the computer for it now.
+                if d.action == Action::Pause
+                    && row["request_config"][super::task_wake::WAKE_AFTER_PAUSE]["pauseOperationId"]
+                        == d.operation_id.as_str()
+                {
+                    woke = self
+                        .wake_after_pause_tx(&mut tx, &job.resource_id, &d.operation_id, clock_ms())
+                        .await?;
+                }
             } else if let Some(next) = next {
                 if (next == "launching" && d.action != Action::Resume)
                     || (next == "pausing" && !matches!(d.action, Action::Pause | Action::Archive))
@@ -160,7 +171,7 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_lifecycle_fenced"));
         }
         tx.commit().await?;
-        if immediate && !complete {
+        if (immediate && !complete) || woke {
             super::wakeup::send();
         }
         Ok(())

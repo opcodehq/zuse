@@ -4,6 +4,8 @@ import { M } from "@/core/methods";
 import type { Chat, Harness, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { setView, view } from "@/core/view";
+import { area } from "@/features/connection/status";
+import { chatProvider, CONNECTION, toWire, wireHarness, without } from "@/ui/harness";
 import { createEffect, createRoot, createStore, reconcile, untrack } from "solid-js";
 
 export const ACCOUNT_OPTION = "zuseAgentAccount";
@@ -29,6 +31,7 @@ export const SANDBOXES: Sandbox[] = ["workspace-write", "auto", "danger-full-acc
 /** Composer memory for new chats, persisted with the web preferences. */
 export interface ComposerDefaults {
   harness?: string;
+  connection?: string;
   models: Record<string, { id: string; label: string }>;
   reasoning: Record<string, string>;
   options: Record<string, Record<string, string>>;
@@ -36,15 +39,38 @@ export interface ComposerDefaults {
   sandbox?: Sandbox;
 }
 const emptyDefaults: ComposerDefaults = { models: {}, reasoning: {}, options: {}, favorites: [] };
+const CLAUDE = "claude-code";
+const PROXY = "cliproxyapi";
 
 export function defaults(): ComposerDefaults {
   const raw = view.preferences.composerDefaults as Partial<ComposerDefaults> | undefined;
   return { ...emptyDefaults, ...(raw ?? {}) };
 }
 export function updateDefaults(change: (draft: ComposerDefaults) => void) {
-  const next = JSON.parse(JSON.stringify(defaults())) as ComposerDefaults;
-  change(next);
-  setView(draft => { draft["preferences"]!["composerDefaults"] = next; });
+  setView(draft => {
+    const next = JSON.parse(JSON.stringify({ ...emptyDefaults, ...(draft.preferences.composerDefaults ?? {}) })) as ComposerDefaults;
+    change(next);
+    draft["preferences"]!["composerDefaults"] = next;
+  });
+}
+export function rememberHarness(memory: ComposerDefaults, harness: string) {
+  memory.harness = harness;
+  if (harness === CLAUDE) memory.connection = "direct";
+  else delete memory.connection;
+}
+export const pinnedDefault = (provider: string, model: string, label: string) => ({ provider, model, label, ...(provider === CLAUDE ? { connection: "direct" } : {}) });
+
+function savedChoices() {
+  const pin = view.preferences.defaultModel;
+  const memory = defaults();
+  const saved = [pin && { harness: pin.provider, model: pin.model, connection: pin.connection }, memory.harness && { harness: memory.harness, model: memory.models[memory.harness]?.id, connection: memory.connection }];
+  return saved.flatMap((c) => (c ? [{ harness: c.harness, model: c.model, recorded: c.harness !== CLAUDE || !!c.connection }] : []));
+}
+
+function newChatChoices() {
+  const saved = savedChoices();
+  const picked = catalog.draft.harness ? [{ harness: catalog.draft.harness, model: undefined, recorded: true }] : [];
+  return [...picked, ...saved];
 }
 
 /** What the new-chat canvas has picked so far; existing chats read their saved config instead. */
@@ -81,20 +107,25 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 // Loads start outside the reading computation, once per key until the next connection.
 const requested = new Set<string>();
+const loads = new Map<string, number>();
 function load<T>(domain: "harnesses" | "models" | "accounts", key: string, method: string, params: Record<string, unknown>, force = false) {
-  if (state.connection.kind !== "connected" || (requested.has(`${domain}:${key}`) && !force)) return;
-  requested.add(`${domain}:${key}`);
+  const id = `${domain}:${key}`;
+  if (state.connection.kind !== "connected" || (requested.has(id) && !force)) return;
+  requested.add(id);
+  const call = (loads.get(id) ?? 0) + 1;
+  loads.set(id, call);
   // Revalidation keeps loaded rows on screen until the fresh list lands.
   const stale = untrack(() => catalog[domain][key]?.status === "ready");
   queueMicrotask(() => {
     if (!stale) setCatalog(draft => { draft[domain]![key] = { status: "loading" }; });
     rpc.call<T[] | { accounts: T[] }>(method, params).then(reply => Array.isArray(reply) ? reply : reply.accounts).then(
       (rows) =>
+        loads.get(id) !== call ? undefined :
         // Unchanged rows keep their identity so open lists and menus stay put.
         catalog[domain][key]?.status === "ready"
           ? setCatalog(draft => { { const next = rows as never; if (draft[domain]![key]!["value" as never] == null) draft[domain]![key]!["value" as never] = next; else reconcile(next, "id")(draft[domain]![key]!["value" as never]); } })
           : setCatalog(draft => { draft[domain]![key] = { status: "ready", value: rows as never }; }),
-      (error) => setCatalog(draft => { draft[domain]![key] = { status: "error", message: errorText(error) }; }),
+      (error) => loads.get(id) === call && setCatalog(draft => { draft[domain]![key] = { status: "error", message: errorText(error) }; }),
     );
   });
 }
@@ -108,7 +139,25 @@ createRoot(() => {
       setCatalog(draft => { { const next = {}; if (draft["models"] == null) draft["models"] = next; else reconcile(next)(draft["models"]); } });
     })();
   }, { defer: true });
+  createEffect(() => area.mode === "owner" && !view.preferences.claudeProxyAdopted && state.harnesses.some((h) => h.claudeDefault === true), (legacy) => {
+    if (legacy) adoptClaudeProxy();
+  });
 });
+
+function adoptClaudeProxy() {
+  const recorded = savedChoices().some((c) => c.harness === CLAUDE && c.recorded);
+  updateDefaults((d) => {
+    if (!recorded && (!d.harness || d.harness === CLAUDE)) d.harness = PROXY;
+    for (const memory of [d.models, d.reasoning, d.options] as Record<string, unknown>[]) {
+      for (const key of Object.keys(memory)) if (key === CLAUDE || key.startsWith(`${CLAUDE}|`)) memory[PROXY + key.slice(CLAUDE.length)] ??= memory === d.options ? without(d.options[key]!, ACCOUNT_OPTION) : memory[key];
+    }
+  });
+  setView(draft => {
+    const chosen = draft.preferences.defaultModel;
+    if (!recorded && chosen?.provider === CLAUDE) chosen.provider = PROXY;
+    draft.preferences.claudeProxyAdopted = true;
+  });
+}
 
 export function harnessList(deviceId: string | null | undefined, force = false): Loadable<HarnessInfo[]> {
   if (isLocal(deviceId)) {
@@ -171,20 +220,20 @@ export function offeredOptions(model: Model | undefined, picks: Record<string, u
   const out: Record<string, string> = {};
   for (const [id, value] of Object.entries(picks)) {
     if (typeof value !== "string") continue;
-    if (id === ACCOUNT_OPTION || !model || model.options?.some((o) => o.id === id && o.choices.some((c) => c.id === value))) out[id] = value;
+    if (id === ACCOUNT_OPTION || id === CONNECTION || !model || model.options?.some((o) => o.id === id && o.choices.some((c) => c.id === value))) out[id] = value;
   }
   return out;
 }
 
 /** "Approve for me" needs the agent's own automatic approver. */
 export function automaticReviewSupported(harness: string | undefined) {
-  return !harness || harness === "claude-code" || harness === "codex" || harness === "mock";
+  return !harness || ["claude-code", "codex", "mock"].includes(wireHarness(harness));
 }
 export function effectiveSandbox(level: Sandbox, harness: string | undefined): Sandbox {
   return level === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : level;
 }
 export function planAvailable(harness: string | undefined) {
-  return harness !== "pi" && harness !== "muse";
+  return !harness || !["pi", "muse"].includes(wireHarness(harness));
 }
 
 export const selectedChat = (): Chat | undefined => (view.selectedChatId ? state.chats[view.selectedChatId] : undefined);
@@ -222,6 +271,7 @@ export interface Resolved {
   plan: boolean;
   /** Nothing runnable once the catalog has loaded. */
   noAgents: boolean;
+  leftToComputer: boolean;
   loading: boolean;
   locked: boolean;
 }
@@ -237,15 +287,21 @@ export function resolve(): Resolved {
   const memory = defaults();
   const config = chat?.config ?? null;
   let harness: string | undefined;
-  if (chat) harness = config?.harness;
+  let choice: ReturnType<typeof newChatChoices>[number] | undefined;
+  let unrecordedClaude = false;
+  if (chat) harness = chatProvider(config) ?? undefined;
   else {
-    const draftPick = catalog.draft.harness;
-    harness = [draftPick, view.preferences.defaultModel?.provider, memory.harness].find((h) => h && (!ready || offered.some((o) => o.id === h))) ?? offered[0]?.id;
+    const choices = newChatChoices();
+    choice = choices.find((c) => !ready || offered.some((o) => o.id === c.harness));
+    harness = choice?.harness ?? offered[0]?.id;
+    const marked = offered.some((h) => h.id === PROXY && h.claudeDefault === true);
+    unrecordedClaude = choice ? choice.harness === CLAUDE && !choices.some((c) => c.harness === CLAUDE && c.recorded) : harness === CLAUDE || (harness === PROXY && marked);
+    if (unrecordedClaude && marked) harness = PROXY;
   }
   const harnessInfo = ready?.find((h) => h.id === harness);
   const models = harness ? modelList(device, harness) : undefined;
   const catalogModels = models?.status === "ready" ? models.value : undefined;
-  const explicit = chat ? config?.model ?? undefined : catalog.draft.model ?? (view.preferences.defaultModel?.provider === harness ? view.preferences.defaultModel?.model : undefined) ?? (harness ? memory.models[harness]?.id : undefined);
+  const explicit = chat ? config?.model ?? undefined : catalog.draft.model ?? (choice?.harness === harness ? choice?.model : undefined) ?? (view.preferences.defaultModel?.provider === harness ? view.preferences.defaultModel?.model : undefined) ?? (harness ? memory.models[harness]?.id : undefined);
   const model = catalogModels ? (explicit ? catalogModels.find((m) => m.id === explicit) : catalogModels[0]) : undefined;
   const modelId = model?.id ?? explicit;
   const modelLabel = model?.label ?? (harness && explicit ? memory.models[harness]?.label ?? explicit : undefined);
@@ -270,6 +326,7 @@ export function resolve(): Resolved {
     sandbox,
     plan: chat ? config?.plan === true : catalog.draft.plan,
     noAgents: !chat && !!ready && offered.length === 0,
+    leftToComputer: unrecordedClaude,
     loading: !ready || (!!harness && models?.status === "loading"),
     // Desktop lets a live chat hand off to another agent; only archived chats are fixed.
     locked: !!chat?.archived,
@@ -279,7 +336,8 @@ export function resolve(): Resolved {
 /** The ChatConfig recorded on createChat and setChatConfig. */
 export function chatConfig(r: Resolved) {
   if (!r.harness) return null;
-  return { harness: r.harness, model: r.modelId ?? null, reasoning: r.reasoning ?? null, modelOptions: r.options, sandbox: r.sandbox, plan: r.plan };
+  const wire = r.leftToComputer ? toWire(CLAUDE, { ...r.options, [CONNECTION]: "computer" }) : toWire(r.harness, r.options);
+  return { model: r.modelId ?? null, reasoning: r.reasoning ?? null, sandbox: r.sandbox, plan: r.plan, ...wire };
 }
 
 /** Persist a change to the selected chat's saved config, or remember it for the next new chat. */
@@ -288,9 +346,9 @@ export async function changeConfig(change: { accountId?: string | null; harness?
   const r = resolve();
   if (!chat) {
     const harness = change.harness ?? r.harness;
-    if (change.harness !== undefined && change.harness !== r.harness) setCatalog(draft => { Object.assign(draft["draft"]!, { harness: change.harness, model: undefined, reasoning: undefined, accountId: undefined }); });
+    if (change.harness !== undefined) setCatalog(draft => { Object.assign(draft["draft"]!, change.harness === r.harness ? { harness: change.harness } : { harness: change.harness, model: undefined, reasoning: undefined, accountId: undefined }); });
     if (change.accountId !== undefined) setCatalog(draft => { draft.draft.accountId = change.accountId ?? undefined; draft.draft.accountDeviceId = targetDeviceId(); draft.draft.accountHarness = harness; });
-    if (change.harness) updateDefaults((d) => (d.harness = change.harness));
+    if (change.harness) updateDefaults((d) => rememberHarness(d, change.harness!));
     if (change.model !== undefined && harness) {
       const models = modelList(targetDeviceId(), harness);
       const label = models.status === "ready" ? models.value.find((m) => m.id === change.model)?.label ?? change.model : change.model;
@@ -321,7 +379,7 @@ export async function changeConfig(change: { accountId?: string | null; harness?
   }
   const base = chatConfig(r);
   if (!base) throw new Error("Choose an agent before changing this chat's settings.");
-  const next = { ...base, modelOptions: { ...base.modelOptions } };
+  const next = { ...base, harness: r.harness!, modelOptions: { ...r.options } };
   if (change.harness !== undefined && change.harness !== next.harness) {
     next.harness = change.harness;
     next.model = null;
@@ -355,7 +413,7 @@ export async function changeConfig(change: { accountId?: string | null; harness?
       op: "setChatConfig",
       chatId: chat.id,
       targetDeviceId: chat.deviceId,
-      config: { ...(chat.config ?? {}), ...next },
+      config: { ...(chat.config ?? {}), ...next, ...toWire(next.harness, next.modelOptions) },
       expectedConfig: { deviceId: chat.deviceId, config: chat.config ?? null },
     });
   } finally {

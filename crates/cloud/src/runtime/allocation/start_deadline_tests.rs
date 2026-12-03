@@ -46,6 +46,7 @@ struct Fake {
     create: Mutex<Create>,
     find: Mutex<Find>,
     creates: AtomicUsize,
+    launches: AtomicUsize,
     machine: Mutex<Option<Machine>>,
 }
 impl Fake {
@@ -54,6 +55,7 @@ impl Fake {
             create: Mutex::new(create),
             find: Mutex::new(find),
             creates: AtomicUsize::new(0),
+            launches: AtomicUsize::new(0),
             machine: Mutex::new(None),
         }
     }
@@ -109,6 +111,7 @@ impl AllocationProvider for Fake {
         }
     }
     async fn launch(&self, _: &str, _: &RuntimeLaunch) -> Result<(), ProviderError> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -820,4 +823,87 @@ async fn relaunches_that_never_enroll_still_reach_the_start_deadline() {
         "deadline"
     );
     f.close().await;
+}
+
+/// workspace_6686af51 (2026-12-02): the runtime took longer than the two
+/// second readiness poll to enroll, so every following attempt uploaded the
+/// boot grant and ran the launch command again. The later runtime's
+/// enrollment fenced the first one in the middle of credential preparation.
+/// A launch that succeeded is never repeated while its runtime may still be
+/// coming online, and never once it enrolled.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_slow_to_enroll_runtime_is_launched_once() {
+    let f = Fixture::new(false).await;
+    let fake = Fake::new(Create::Ok, Find::Works);
+    let machine = Machine {
+        id: "machine-1".into(),
+        name: sqlx::query_scalar(
+            "SELECT machine_name FROM zuse_rust_allocations WHERE operation_id=$1",
+        )
+        .bind(&f.op)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        state: MachineState::Running,
+        vcpu: None,
+        memory_bytes: None,
+    };
+    *fake.machine.lock().unwrap() = Some(machine);
+    f.exec("UPDATE zuse_rust_allocations SET phase='allocated',machine_id='machine-1' WHERE workspace_id=$1 AND operation_id=$2").await;
+    f.exec("UPDATE api_cloud_workspaces SET state='provisioning',provider_sandbox_id='machine-1' WHERE workspace_id=$1").await;
+    let launches = || fake.launches.load(Ordering::SeqCst);
+    assert!(f.attempt(&fake).await.unwrap());
+    assert_eq!(launches(), 1, "the first attempt launches");
+    // The runtime has not enrolled yet: later polls wait for it.
+    for pass in 0..5 {
+        assert!(f.attempt(&fake).await.unwrap());
+        assert_eq!(
+            launches(),
+            1,
+            "pass {pass} relaunched a runtime coming online"
+        );
+        assert_eq!(f.job_state().await, "pending");
+    }
+    // Once it enrolls its credential is live: no relaunch, however long
+    // setup takes (the start deadline still applies).
+    f.exec("UPDATE api_cloud_workspaces SET runtime_state='connecting',runtime_credential_hash='live',request_config=request_config||'{\"runtimeBootstrapReceipt\":{\"generation\":1}}'::jsonb WHERE workspace_id=$1").await;
+    f.exec(&format!("UPDATE zuse_rust_jobs SET payload=jsonb_set(payload,'{{launchedAt}}',to_jsonb({}::bigint)) WHERE resource_id=$1 AND kind='{JOB_KIND}'", clock_ms() - 5 * MIN)).await;
+    for _ in 0..3 {
+        assert!(f.attempt(&fake).await.unwrap());
+    }
+    assert_eq!(launches(), 1, "an enrolled runtime was relaunched");
+    // A launch whose runtime never enrolled within the window is presumed
+    // dead and is repeated once per window, not on every poll.
+    f.exec("UPDATE api_cloud_workspaces SET runtime_state='offline',runtime_credential_hash=NULL,request_config=request_config-'runtimeBootstrapReceipt' WHERE workspace_id=$1").await;
+    assert!(f.attempt(&fake).await.unwrap());
+    assert_eq!(launches(), 2);
+    for _ in 0..3 {
+        assert!(f.attempt(&fake).await.unwrap());
+    }
+    assert_eq!(launches(), 2);
+    f.close().await;
+}
+
+#[test]
+fn relaunch_needs_a_dead_launch() {
+    let fresh = json!({"request_config":{}});
+    let now = 1_000_000;
+    // Never launched, or the launch command failed: launch now.
+    assert!(relaunch_allowed(&fresh, &json!({}), 1, now));
+    // Launched and still inside the enrollment window: wait.
+    let job = json!({"launchedAt": now - 2_000});
+    assert!(!relaunch_allowed(&fresh, &job, 1, now));
+    let old = json!({"launchedAt": now - RELAUNCH_AFTER_MS});
+    assert!(relaunch_allowed(&fresh, &old, 1, now));
+    // Enrolled: never, whatever the age.
+    for enrolled in [
+        json!({"runtime_credential_hash":"h","request_config":{}}),
+        json!({"request_config":{"runtimeBootstrapReceipt":{"generation":1}}}),
+    ] {
+        assert!(!relaunch_allowed(&enrolled, &old, 1, now));
+    }
+    // A receipt from an older generation is not this runtime's.
+    let stale = json!({"request_config":{"runtimeBootstrapReceipt":{"generation":0}}});
+    assert!(relaunch_allowed(&stale, &old, 1, now));
 }

@@ -626,6 +626,17 @@ impl Zappers {
         actor: Option<&str>,
         coordinator: bool,
     ) -> Result<Option<Zapper>> {
+        let input = serde_json::to_string(&command)?;
+        self.command_received(&input, command, actor, coordinator)
+    }
+
+    pub(crate) fn command_received(
+        &self,
+        input: &str,
+        command: ZapperCommand,
+        actor: Option<&str>,
+        coordinator: bool,
+    ) -> Result<Option<Zapper>> {
         let _admission = self
             .inner
             .admission
@@ -633,7 +644,6 @@ impl Zappers {
             .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
         valid_id(&command.zapper_id)?;
         valid_id(&command.command_id)?;
-        let input = serde_json::to_string(&command)?;
         let mut db = self
             .inner
             .db
@@ -2191,6 +2201,7 @@ mod tests {
             coordinator_model: ZapperModel {
                 harness: "mock".into(),
                 model: None,
+                model_options: Default::default(),
             },
             worker_device_id: "local".into(),
             max_concurrent_workers: 4,

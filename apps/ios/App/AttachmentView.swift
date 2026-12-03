@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
@@ -132,12 +133,41 @@ struct AttachmentView: View {
     do {
       let (data, _, _) = try await Attachments.read(attachment.id, sessionID: sessionID, rpc: rpc)
       try Task.checkCancellation()
-      guard let image = NativeImage(data: data) else { return }
+      // Decode and downsample off the main actor to the tile's pixel size: full-resolution
+      // screenshots otherwise hitch the main thread and waste memory behind a 104–200pt tile.
+      let maxPixel = Int(side * 3)
+      let decoded = await Task.detached(priority: .userInitiated) {
+        Self.downsample(data, maxPixel: maxPixel)
+      }.value
+      guard let image = decoded?.image else { return }
       ThumbnailCache.images.setObject(image, forKey: cacheKey)
       thumbnail = image
     } catch {
       self.error = error.localizedDescription
     }
+  }
+  /// Carries a decoded image across the actor boundary from the detached decode task.
+  private struct DecodedImage: @unchecked Sendable { let image: NativeImage }
+  nonisolated private static func downsample(_ data: Data, maxPixel: Int) -> DecodedImage? {
+    guard
+      let source = CGImageSourceCreateWithData(
+        data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+    else { return NativeImage(data: data).map(DecodedImage.init) }
+    let options =
+      [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+      ] as CFDictionary
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+      return NativeImage(data: data).map(DecodedImage.init)
+    }
+    #if os(macOS)
+      return DecodedImage(image: NSImage(cgImage: cgImage, size: .zero))
+    #else
+      return DecodedImage(image: UIImage(cgImage: cgImage))
+    #endif
   }
   @State private var temporaryDirectory: URL?
   private func open() async {
@@ -223,7 +253,6 @@ struct ChatFilePreviewPane: View {
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("file-preview-content")
       } else if let error {
         VStack(spacing: 14) {
           Image(systemName: "doc.badge.exclamationmark").font(.largeTitle).foregroundStyle(

@@ -68,6 +68,8 @@ pub struct HarnessInfo {
     pub installed: bool,
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub claude_default: bool,
 }
 
 fn default_true() -> bool {

@@ -151,7 +151,7 @@ pub(super) fn local_peek(
             chat,
             &state.spaces,
         )),
-        agent: chat.config.as_ref().map(|config| config.harness),
+        agent: chat.config.as_ref().map(crate::pickers::chat_provider),
         model: non_empty(chat.config.as_ref().and_then(|c| c.model.as_deref())),
         pull_request: state.change_request_for_chat(chat).cloned(),
         diff: state.diff_stat_for_chat(chat),

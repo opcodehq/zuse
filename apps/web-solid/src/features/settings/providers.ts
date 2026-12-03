@@ -1,8 +1,8 @@
 // Providers page actions: enable, install, updates. Replies refresh the shared harness list in the store.
-import { onConnected, rpc } from "@/core/connection";
+import { callHarnesses, onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { createStore } from "solid-js";
-import { data, harnessList, message, setHarnesses, uncertain } from "./data";
+import { data, harnessList, message, uncertain } from "./data";
 import { descriptorEnabled, type HarnessDescriptor, type UpdatePolicy } from "./harness";
 
 interface ProvidersState {
@@ -36,7 +36,7 @@ const failure = (error: unknown, prefix?: string) =>
 export async function loadHarnesses() {
   setProviders(draft => { Object.assign(draft, { loading: true }); });
   try {
-    setHarnesses(await rpc.call(M.LIST_HARNESSES));
+    await callHarnesses(M.LIST_HARNESSES);
     setProviders(draft => { Object.assign(draft, { listError: null }); });
   } catch (error) {
     setProviders(draft => { Object.assign(draft, { listError: message(error) }); });
@@ -58,7 +58,7 @@ export const effectiveEnabled = (d: HarnessDescriptor) =>
 export async function setEnabled(harness: string, enabled: boolean) {
   setProviders(draft => { Object.assign(draft, { error: null, pendingToggle: { harness, enabled } }); });
   try {
-    setHarnesses(await rpc.call(M.SET_HARNESS_ENABLED, { harness, enabled }));
+    await callHarnesses(M.SET_HARNESS_ENABLED, { harness, enabled });
   } catch (error) {
     setProviders(draft => { Object.assign(draft, { error: failure(error) }); });
   } finally {
@@ -70,7 +70,7 @@ export async function install(harness: string) {
   if (providers.installing) return;
   setProviders(draft => { Object.assign(draft, { installing: harness, error: null }); });
   try {
-    setHarnesses(await rpc.call(M.INSTALL_HARNESS, { harness }));
+    await callHarnesses(M.INSTALL_HARNESS, { harness });
   } catch (error) {
     setProviders(draft => { Object.assign(draft, { error: failure(error, "Installation failed") }); });
   } finally {

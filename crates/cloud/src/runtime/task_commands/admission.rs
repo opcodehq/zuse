@@ -313,7 +313,10 @@ impl RuntimeControl {
         if !recreating && super::super::lifecycle::valid_memory_recovery(row) {
             return Err(error("codex_memory_transport_recovery_required"));
         }
-        if !recreating && super::super::repair::leases_blocked(row) {
+        // A restart (Restart, or setup Retry, including one a send started)
+        // brings the runtime back by itself: the message waits for it.
+        let restarting = !recreating && waiting_run && super::super::repair::restarting(row);
+        if !recreating && !restarting && super::super::repair::leases_blocked(row) {
             return Err(error("runtime_repair_attention_required"));
         }
         // Every referenced asset is committed under this exact owner/workspace;
@@ -331,6 +334,9 @@ impl RuntimeControl {
         }
         let mut acceptance = if recreating {
             self.queue_waiting_run_tx(tx, row, access, request, updates::RECREATING, now)
+                .await?
+        } else if restarting {
+            self.queue_waiting_run_tx(tx, row, access, request, updates::RESTARTING, now)
                 .await?
         } else if let Some(value) = self
             .task_queue_action_tx(tx, row, access, request, now)
@@ -416,7 +422,7 @@ impl RuntimeControl {
         // A recreation brings the computer back up itself.
         if request.wake == wire::WakePolicy::ExplicitResume && !recreating {
             acceptance["wake"] = self
-                .task_command_wake_tx(tx, row, &request.command_id, now)
+                .task_command_wake_tx(tx, row, &access.actor.account_id, &request.command_id, now)
                 .await?;
         } else if !recreating
             && matches!(request.action, wire::Action::ReviewUnknown { .. })
@@ -430,7 +436,7 @@ impl RuntimeControl {
             // failed wake leaves the transaction usable).
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
-                .task_command_wake_tx(&mut attempt, row, &request.command_id, now)
+                .task_command_wake_tx(&mut attempt, row, &access.actor.account_id, &request.command_id, now)
                 .await
             {
                 Ok(wake) => {

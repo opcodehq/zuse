@@ -277,8 +277,8 @@ fn catalog() -> Vec<ToolDef> {
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
                     "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
-                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Defaults to claude-code when available." },
-                    "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit for the harness default." },
+                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Omitted: the Claude entry the device marks claudeDefault in list_harnesses (cliproxyapi on a device that uses CLIProxyAPI), else claude-code, else the first available harness." },
+                    "model": { "type": "string", "description": "Model id from list_models on the chosen device for the chosen harness (the omitted-harness default above when harness is omitted). Omit for the harness default." },
                     "reasoning": { "type": "string", "description": "Reasoning level the model supports (e.g. low, medium, high, max)." },
                     "sandbox": { "type": "string", "enum": ["workspace-write", "auto", "danger-full-access"], "default": "workspace-write" },
                     "plan": { "type": "boolean", "default": false, "description": "Start in plan mode: the agent inspects and proposes without changing files." },
@@ -1560,6 +1560,7 @@ impl Tools {
                 "installed": h.installed,
                 "steersMidTurn": h.steers_mid_turn(),
                 "reasoningLevels": h.reasoning_levels,
+                "claudeDefault": h.claude_default,
             })).collect::<Vec<_>>()
         }))
     }
@@ -2415,11 +2416,17 @@ impl Tools {
     }
 }
 
-/// claude-code when it is offered here, else the first available harness.
+/// The Claude entry the device marks as its Claude default, else claude-code
+/// when it is offered here, else the first available harness.
 fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
     harnesses
         .iter()
-        .find(|h| h.id == HarnessId::ClaudeCode && h.available())
+        .find(|h| h.claude_default && h.available())
+        .or_else(|| {
+            harnesses
+                .iter()
+                .find(|h| h.id == HarnessId::ClaudeCode && h.available())
+        })
         .or_else(|| {
             harnesses
                 .iter()
@@ -2651,6 +2658,7 @@ mod tests {
                 coordinator_model: ZapperModel {
                     harness: "mock".into(),
                     model: None,
+                    model_options: Default::default(),
                 },
                 worker_device_id: "d".into(),
                 max_concurrent_workers: 1,
@@ -2707,6 +2715,7 @@ mod tests {
     #[derive(Default)]
     struct World {
         writes: Mutex<Vec<(String, Value)>>,
+        proxy_default: bool,
         dispatch_barrier: Option<tokio::sync::Barrier>,
         beta_parent: Option<String>,
         beta_remote: bool,
@@ -2779,6 +2788,15 @@ mod tests {
                     {"id":"codex", "name":"Remote Codex", "installed":true},
                     {"id":"cursor", "name":"Disabled Cursor", "installed":true, "enabled":false}
                 ])),
+                methods::LIST_HARNESSES if self.proxy_default => RpcReply::Value(json!([
+                    {"id":"claude-code","name":"Claude Code","installed":true,"enabled":true},
+                    {"id":"cliproxyapi","name":"CLIProxyAPI","installed":true,"enabled":true,
+                     "signedIn":true,"claudeDefault":true},
+                    {"id":"codex","name":"Codex","installed":true,"enabled":true}
+                ])),
+                methods::LIST_MODELS if params["harness"] == "cliproxyapi" => {
+                    RpcReply::Value(json!([{"id":"claude-proxy-only","label":"Claude via proxy"}]))
+                }
                 methods::LIST_HARNESSES => RpcReply::Value(json!([
                     { "id": "claude-code", "name": "Claude Code", "supportsSteering": true,
                       "steeringMode": "step-boundary", "reasoningLevels": [], "installed": true, "enabled": true },
@@ -3543,6 +3561,58 @@ mod tests {
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].0, methods::QUEUE_COMMAND);
         assert_eq!(writes[0].1["command"]["kind"], "steer");
+    }
+
+    #[tokio::test]
+    async fn create_chat_without_an_agent_uses_the_computers_claude_default() {
+        let world = Arc::new(World {
+            proxy_default: true,
+            ..Default::default()
+        });
+        let tools = tools(world.clone(), Origin::default());
+        let listed = tools.call("list_harnesses", json!({})).await.unwrap();
+        let marked = listed["harnesses"].as_array().unwrap().iter();
+        let marked = marked.filter(|row| row["claudeDefault"] == true);
+        assert_eq!(
+            marked.map(|row| &row["id"]).collect::<Vec<_>>(),
+            ["cliproxyapi"]
+        );
+        let listing = tools.listing();
+        let create_chat = listing.iter().find(|tool| tool["name"] == "create_chat");
+        let harness = &create_chat.unwrap()["inputSchema"]["properties"]["harness"];
+        assert!(
+            harness["description"]
+                .as_str()
+                .unwrap()
+                .contains("claudeDefault"),
+            "the tool says what an omitted harness uses: {harness}"
+        );
+        let err = tools
+            .call(
+                "create_chat",
+                json!({ "project": "space-1", "model": "sonnet", "prompt": "hello" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("not offered"), "{err}");
+        tools
+            .call(
+                "create_chat",
+                json!({ "project": "space-1", "model": "claude-proxy-only", "prompt": "hello" }),
+            )
+            .await
+            .unwrap();
+        let writes = world.writes.lock().unwrap();
+        let (create, run) = (&writes[0].1["config"], &writes[1].1["command"]["request"]);
+        assert_eq!(
+            [&create["harness"], &run["harness"]],
+            [&json!("cliproxyapi"); 2],
+            "a chat that names no agent runs on the Claude entry its computer defaults to"
+        );
+        assert_eq!(
+            [&create["modelOptions"], &run["modelOptions"]],
+            [&json!({}); 2]
+        );
     }
 
     #[tokio::test]

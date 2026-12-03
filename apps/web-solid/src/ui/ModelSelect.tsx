@@ -16,7 +16,7 @@ export function ModelSelect(props: { options: ModelChoice[]; value: string; onCh
   const pick = (row: ModelChoice) => { if (row.disabled) return; props.onChange(row.key); setOpen(false); };
   return <Popover modal={props.modal ?? false} open={open()} onOpenChange={value => { setOpen(value); if (value) { setQuery(""); setProvider(""); } }} placement="bottom-start" gutter={6}>
     <Popover.Trigger class="model-select-trigger" aria-label={props.label} disabled={props.disabled} style={{ width: props.width ? `${props.width}px` : undefined }}>
-      <Icon name={harnessIcon(selected()?.provider, "tool-agent")} size={14} /><span>{selected()?.label ?? props.placeholder ?? "Choose a model"}</span><Icon name="alt-arrow-down" size={12} />
+      <Icon name={harnessIcon(selected()?.provider, "tool-agent")} size={14} style={{ color: harnessTint(selected()?.provider) }} /><span>{selected()?.label ?? props.placeholder ?? "Choose a model"}</span><Icon name="alt-arrow-down" size={12} />
     </Popover.Trigger>
     <Popover.Portal><Popover.Content class="model-select-popover" aria-label={props.label} onOpenAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => search?.focus()); }}>
       <div class="model-select-rail" aria-label="Filter by provider">
@@ -34,7 +34,7 @@ export function ModelSelect(props: { options: ModelChoice[]; value: string; onCh
         }}>
           <Show when={rows().length} fallback={<p class="model-select-empty">No models found.</p>}>
             <For each={rows()}>{(row, index) => <>
-              <Show when={index() === 0 || rows()[index() - 1]?.provider !== row.provider}><div class="model-select-heading"><Icon name={harnessIcon(row.provider, "tool-agent")} size={14} /><span>{row.providerLabel || "Defaults"}</span><Show when={selected()?.provider === row.provider}><small>Current</small></Show></div></Show>
+              <Show when={index() === 0 || rows()[index() - 1]?.provider !== row.provider}><div class="model-select-heading"><Icon name={harnessIcon(row.provider, "tool-agent")} size={14} style={{ color: harnessTint(row.provider) }} /><span>{row.providerLabel || "Defaults"}</span><Show when={selected()?.provider === row.provider}><small>Current</small></Show></div></Show>
               <button type="button" class="model-select-row" disabled={row.disabled} aria-pressed={props.value === row.key ? "true" : "false"} onClick={() => pick(row)} title={row.description}><span>{row.label}</span><Show when={props.value === row.key}><Icon name="check" size={13} /></Show></button>
             </>}</For>
           </Show>

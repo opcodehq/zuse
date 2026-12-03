@@ -6469,11 +6469,15 @@ impl DocHost {
                     SessionCommandPayload::Steer { message_id, .. } => message_id,
                     _ => None,
                 });
+            let reason = (state != crate::execution_progress::State::Cancelled).then(|| {
+                crate::execution_progress::FailureReason::classify(resolution.unwrap_or_default())
+            });
             let _ = sessions.observe_command_execution(
                 &handle.chat_id,
                 command_id,
                 message.as_deref().unwrap_or(""),
                 state,
+                reason,
             );
         }
     }
@@ -6517,9 +6521,18 @@ impl DocHost {
             entry.payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
+        let mut reason = None;
         let state = match &result {
-            Err(_) => Some(crate::execution_progress::State::OutcomeUnknown),
-            Ok((SessionCommandStatus::Rejected, _)) => {
+            Err(error) => {
+                reason = Some(crate::execution_progress::FailureReason::classify(
+                    &error.to_string(),
+                ));
+                Some(crate::execution_progress::State::OutcomeUnknown)
+            }
+            Ok((SessionCommandStatus::Rejected, why)) => {
+                reason = Some(crate::execution_progress::FailureReason::classify(
+                    why.as_deref().unwrap_or_default(),
+                ));
                 Some(crate::execution_progress::State::Failed)
             }
             Ok((SessionCommandStatus::Applied, Some(reason)))
@@ -6538,7 +6551,13 @@ impl DocHost {
             _ => None,
         };
         if let Some(state) = state {
-            sessions.observe_command_execution(&handle.chat_id, &entry.id, message, state)?;
+            sessions.observe_command_execution(
+                &handle.chat_id,
+                &entry.id,
+                message,
+                state,
+                reason,
+            )?;
         }
         result
     }
@@ -6594,6 +6613,16 @@ impl DocHost {
                     return Err(EngineError::Other("Project files are not ready. Finish or retry project creation before sending.".into()));
                 }
                 let mut request = request.clone();
+                if let Some(harness) = request.harness.as_mut()
+                    && *harness == HarnessId::ClaudeProxy
+                {
+                    crate::agent_accounts::claude_chat_config(
+                        harness,
+                        &mut request.model_options,
+                        None,
+                        None,
+                    );
+                }
                 // Queued-attachment refs (`pending://`) resolve to this
                 // host's absolute paths before anything persists or
                 // dispatches — the drain already gated on the bytes being
@@ -6703,6 +6732,16 @@ impl DocHost {
                 if let Some(ws) = self.workspace()
                     && ws.chat_config(chat_id).is_none()
                 {
+                    if request.harness.is_none()
+                        && harness == HarnessId::ClaudeCode
+                        && zuse_providers::claude::connection_options(&request.model_options)
+                            .is_empty()
+                    {
+                        request.model_options.insert(
+                            zuse_providers::claude::CONNECTION_OPTION.into(),
+                            zuse_providers::claude::COMPUTER_CONNECTION.into(),
+                        );
+                    }
                     let config = zuse_protocol::ChatConfig {
                         plan: request.plan,
                         harness,

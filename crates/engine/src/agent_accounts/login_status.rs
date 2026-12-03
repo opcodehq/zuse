@@ -1,12 +1,13 @@
 //! Which agents can actually run here: the ones that only work signed in
-//! need a live login, an API key in the environment, or (Claude) a proxy.
+//! need a live login, an API key in the environment, or (Claude) a saved
+//! account a chat can run on.
 //! The composer hides the rest; Settings still lists them with "Not signed
 //! in" so they can be set up.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use zuse_protocol::{ClaudeConnectionMode, HarnessId};
+use zuse_protocol::HarnessId;
 
 use super::{AgentAccounts, lock};
 
@@ -24,8 +25,6 @@ fn requirement(harness: HarnessId) -> Option<&'static [&'static str]> {
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
             "CLAUDE_CODE_OAUTH_TOKEN",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
         ],
         HarnessId::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY"],
         HarnessId::Cursor => &["CURSOR_API_KEY"],
@@ -48,12 +47,13 @@ pub(super) struct LoginCache {
 }
 
 impl AgentAccounts {
-    /// Record which agents a fresh list found signed in.
+    /// Record which agents a fresh list found signed in, counting a saved
+    /// Claude account a chat can switch to.
     pub(super) fn note_logins(&self, accounts: &[zuse_protocol::AgentAccount]) {
         let mut cache = lock(&self.inner.logins);
         cache.signed_in = accounts
             .iter()
-            .filter(|a| a.active)
+            .filter(|a| a.active || (a.harness == HarnessId::ClaudeCode && a.switchable))
             .map(|a| a.harness)
             .collect();
         cache.at = Some(Instant::now());
@@ -68,7 +68,6 @@ impl AgentAccounts {
             tracing::debug!(%error, "login status refresh failed");
         }
         let signed_in = lock(&self.inner.logins).signed_in.clone();
-        let proxied = self.claude_connection_mode() == ClaudeConnectionMode::Proxy;
         let all = [
             HarnessId::ClaudeCode,
             HarnessId::Codex,
@@ -83,7 +82,10 @@ impl AgentAccounts {
                 let keys = requirement(harness)?;
                 let usable = signed_in.contains(&harness)
                     || keys.iter().any(|k| env_set(k))
-                    || (harness == HarnessId::ClaudeCode && proxied);
+                    || (harness == HarnessId::ClaudeCode
+                        && zuse_providers::claude::API_SWITCHES
+                            .iter()
+                            .any(|k| env_set(k)));
                 Some((harness, usable))
             })
             .collect()

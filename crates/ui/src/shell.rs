@@ -376,6 +376,10 @@ pub struct JumpSession(pub usize);
 #[action(namespace = shell, no_json)]
 pub struct DesktopCommand(pub settings::keybindings::Command);
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct OpenProxySettings(pub String);
+
 /// Show the command palette's tab at this (zero-based) position. Bound to
 /// mod-1…4 inside the palette's key context only, where it outranks the
 /// session jumps on the same keys while the palette is open.
@@ -5519,13 +5523,21 @@ impl Shell {
         let links = Self::session_links(Some(self.active_chat.clone()), cx);
         view.update(cx, |view, _| view.set_workspace_link_handler(links));
         let events = cx.subscribe(&view, Self::on_transcript_event);
+        // Workflows are a Claude Code feature.
+        let harness = tab_state
+            .read(cx)
+            .selected_chat_row()
+            .and_then(|chat| chat.config.as_ref())
+            .map_or(
+                zuse_protocol::HarnessId::ClaudeCode,
+                crate::pickers::chat_provider,
+            );
         self.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
                 state: tab_state,
-                // Workflows are a Claude Code feature.
-                harness: Some(zuse_protocol::HarnessId::ClaudeCode),
+                harness: Some(harness),
                 title: title.into(),
                 transcript: view,
                 _fetch: None,
@@ -5608,14 +5620,14 @@ impl Shell {
             .chats
             .iter()
             .find(|chat| chat.id == chat_id)
-            .and_then(|chat| chat.config.as_ref().map(|config| config.harness))
+            .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
             .or_else(|| {
                 self.side_chats.values().find_map(|tab| {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
                         .filter(|chat| chat.id == chat_id)
-                        .and_then(|chat| chat.config.as_ref().map(|config| config.harness))
+                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
                 })
             })
             .or_else(|| {
@@ -10911,7 +10923,7 @@ impl Shell {
                                         .id(SharedString::from(format!("{row_id}-agent")))
                                         .debug_selector({
                                             let id = id.clone();
-                                            move || format!("chat-agent-{id}")
+                                            move || format!("chat-agent-{id}-{name}")
                                         })
                                         .aria_label(name)
                                         .tip_above(name)
@@ -15384,7 +15396,7 @@ impl Shell {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
-                        .and_then(|chat| chat.config.as_ref().map(|config| config.harness))
+                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
                 }),
                 RightSurface::Subagent(id) => {
                     self.subagent_tabs.get(&id).and_then(|tab| tab.harness)
@@ -16959,6 +16971,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenBilling, _, cx| {
                 this.open_settings(SettingsSection::Billing, cx)
+            }))
+            .on_action(cx.listener(|this, open: &OpenProxySettings, _, cx| {
+                this.open_device_providers(
+                    open.0.clone(),
+                    Some(zuse_protocol::HarnessId::ClaudeProxy),
+                    cx,
+                )
             }))
             // A setup chat's draft row, bar or build card.
             .on_action(cx.listener(

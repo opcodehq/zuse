@@ -6,6 +6,12 @@
 //! runs a reviewed unknown later (it is terminal and never redispatched), so
 //! Retry then sends the same text as a new message. A message that already
 //! has a reply may have run; it only offers Dismiss, never a resend.
+//!
+//! The server also records why a turn failed or ended unknown as a fixed
+//! class (`failureClass`: model at capacity, agent sign-in, a stalled turn…).
+//! The row names it, and a newest turn that *failed* for such a reason with
+//! nothing in the transcript saying so (the server ended it, or the computer
+//! lost it) gets the same row with Retry, which sends the text again.
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX;
@@ -16,6 +22,26 @@ pub(in crate::composer) struct Unknown {
     pub(in crate::composer) message: Option<String>,
     pub(in crate::composer) text: Option<String>,
     attachments: Value,
+    /// Why it failed or ended unknown, from the server's fixed vocabulary.
+    pub(in crate::composer) class: Option<String>,
+}
+impl Unknown {
+    fn from_row(row: &Value) -> Self {
+        Unknown {
+            command: row["commandId"].as_str().unwrap_or_default().to_owned(),
+            message: row["messageId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            text: row["text"].as_str().map(str::to_owned),
+            attachments: row.get("attachments").cloned().unwrap_or(json!([])),
+            class: row["failureClass"].as_str().map(str::to_owned),
+        }
+    }
+    /// The class's title and next step, when it has specific copy.
+    fn copy(&self) -> Option<(&'static str, &'static str)> {
+        zuse_engine::cloud::task_commands::failure_message(self.class.as_deref())
+    }
 }
 
 #[derive(Default)]
@@ -27,6 +53,10 @@ pub(in crate::composer) struct State {
     reviewed: HashSet<String>,
     /// Recent admitted runs by command, so Retry resends the same files and settings.
     sent: std::collections::VecDeque<(String, Value)>,
+    /// The newest message, when it failed for a known reason (see above).
+    pub(in crate::composer) failed: Option<Unknown>,
+    /// Failed messages retried or dismissed here.
+    settled_failures: HashSet<String>,
 }
 
 /// What a new Send says while an earlier message needs Retry or Discard.
@@ -45,13 +75,13 @@ impl Composer {
             sent.pop_front();
         }
     }
-    /// The newest message the server still holds as outcome-unknown.
+    /// The newest message the server still holds as outcome-unknown, and the
+    /// newest message when it failed for a known reason.
     pub(super) fn observe_cloud_unknown(&mut self, admissions: &Value, cx: &mut Context<Self>) {
         let reviewed = &self.cloud.unknown.reviewed;
-        let found = admissions
-            .as_array()
-            .into_iter()
-            .flatten()
+        let rows = admissions.as_array().map(Vec::as_slice).unwrap_or_default();
+        let found = rows
+            .iter()
             .filter(|row| {
                 row["executionState"] == "outcome-unknown"
                     && row["unknownReviewed"] != true
@@ -60,17 +90,23 @@ impl Composer {
                         .is_some_and(|command| !command.is_empty() && !reviewed.contains(command))
             })
             .max_by_key(|row| row["createdAt"].as_i64().unwrap_or_default())
-            .map(|row| Unknown {
-                command: row["commandId"].as_str().unwrap_or_default().to_owned(),
-                message: row["messageId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned),
-                text: row["text"].as_str().map(str::to_owned),
-                attachments: row.get("attachments").cloned().unwrap_or(json!([])),
-            });
-        if self.cloud.unknown.current != found {
+            .map(Unknown::from_row);
+        let settled = &self.cloud.unknown.settled_failures;
+        let failed = rows
+            .iter()
+            .filter(|row| row["messageId"].as_str().is_some_and(|id| !id.is_empty()))
+            .max_by_key(|row| row["createdAt"].as_i64().unwrap_or_default())
+            .filter(|row| {
+                row["executionState"] == "failed"
+                    && row["commandId"]
+                        .as_str()
+                        .is_some_and(|command| !command.is_empty() && !settled.contains(command))
+            })
+            .map(Unknown::from_row)
+            .filter(|failed| failed.copy().is_some() && failed.text.is_some());
+        if self.cloud.unknown.current != found || self.cloud.unknown.failed != failed {
             self.cloud.unknown.current = found;
+            self.cloud.unknown.failed = failed;
             cx.notify();
         }
     }
@@ -113,19 +149,30 @@ impl Composer {
         if self.cloud.unknown.review.is_some() {
             return None;
         }
-        let unknown = self.cloud.unknown.current.as_ref()?;
+        let Some(unknown) = self.cloud.unknown.current.as_ref() else {
+            return self.cloud_failed_row(theme, cx);
+        };
         let retry = self.cloud_unknown_can_retry(unknown, cx);
         let pill = if retry {
             let text = unknown.text.as_deref().unwrap_or_default().trim();
-            TrayPill::new("cloud-unknown-outcome", "Didn't go through")
-                .subtitle(format!("“{text}”"))
+            let (title, subtitle) = match unknown.copy() {
+                Some((title, next)) => (title, next.to_owned()),
+                None => ("Didn't go through", format!("“{text}”")),
+            };
+            TrayPill::new("cloud-unknown-outcome", title)
+                .subtitle(subtitle)
                 .action(
                     tray_text_action("retry-cloud-unknown", "Retry", None, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.retry_cloud_unknown(cx))),
                 )
         } else if unknown.message.is_some() {
-            TrayPill::new("cloud-unknown-outcome", "Couldn't confirm this message")
-                .subtitle("It may have run. Check its reply.")
+            TrayPill::new(
+                "cloud-unknown-outcome",
+                unknown
+                    .copy()
+                    .map_or("Couldn't confirm this message", |(title, _)| title),
+            )
+            .subtitle("It may have run. Check its reply.")
         } else {
             TrayPill::new("cloud-unknown-outcome", "Couldn't confirm the last action")
         };
@@ -143,6 +190,130 @@ impl Composer {
                 ),
         )
     }
+    /// The newest message failed for a known reason that nothing else in the
+    /// conversation explains: say why, with Retry and Dismiss.
+    fn cloud_failed_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        let failed = self.cloud.unknown.failed.as_ref()?;
+        let (title, next) = failed.copy()?;
+        {
+            let state = self.state.read(cx);
+            // The agent's own error is in the transcript: its row says it.
+            if crate::composer::tray::latest_transcript_error(&state.transcript).is_some() {
+                return None;
+            }
+        }
+        if self.run_live(cx) {
+            return None;
+        }
+        Some(
+            TrayPill::new("cloud-failed-turn", title)
+                .subtitle(next)
+                .tone(TrayTone::Warning)
+                .glyph(crate::icons::ALERT_CIRCLE)
+                .action(
+                    tray_text_action("retry-cloud-failed", "Retry", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_cloud_failed(cx))),
+                )
+                .action(
+                    tray_text_action("dismiss-cloud-failed", "Dismiss", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_cloud_failed(cx))),
+                ),
+        )
+    }
+    /// Send a failed message's text again as a new message. A failed turn is
+    /// terminal and holds nothing, so there is nothing to review first.
+    pub(in crate::composer) fn retry_cloud_failed(&mut self, cx: &mut Context<Self>) {
+        let Some(failed) = self.cloud.unknown.failed.clone() else {
+            return;
+        };
+        if self.cloud.unknown.review.is_some() || self.cloud.task.is_some() {
+            return;
+        }
+        let Some((request, text, session, message)) = self.cloud_resend_request(&failed, cx) else {
+            return;
+        };
+        self.cloud
+            .unknown
+            .settled_failures
+            .insert(failed.command.clone());
+        self.cloud.unknown.failed = None;
+        self.cloud.pending_native = Some(request);
+        self.cloud.pending_native_text = Some(text.clone());
+        self.cloud.native_staged.clear();
+        self.failure = None;
+        self.push_cloud_echo(&session, &message, &text, cx);
+        self.dispatch_cloud_task(cx);
+    }
+    pub(in crate::composer) fn dismiss_cloud_failed(&mut self, cx: &mut Context<Self>) {
+        if let Some(failed) = self.cloud.unknown.failed.take() {
+            self.cloud.unknown.settled_failures.insert(failed.command);
+            cx.notify();
+        }
+    }
+    /// A new message carrying `original`'s text, files and settings under a
+    /// new identity: `(request, text, session, message id)`. Says why and
+    /// returns `None` when it can't be built now.
+    fn cloud_resend_request(
+        &mut self,
+        original: &Unknown,
+        cx: &mut Context<Self>,
+    ) -> Option<(Value, String, String, String)> {
+        if self.cloud.pending_native.is_some() {
+            // A newer send's delivery is still unconfirmed; its own retry
+            // keeps that identity, so it goes first.
+            self.failure = Some(
+                "Send your draft again first; its delivery isn't confirmed yet. Then Retry.".into(),
+            );
+            self.failure_key = None;
+            cx.notify();
+            return None;
+        }
+        let task = self.cloud.native.as_ref()?;
+        let session = task.target.initial_session.clone();
+        let wake = task.wake;
+        let text = original.text.clone().unwrap_or_default();
+        let command = uuid::Uuid::new_v4().to_string();
+        let message = uuid::Uuid::new_v4().to_string();
+        let saved = self
+            .cloud
+            .unknown
+            .sent
+            .iter()
+            .find(|(sent, _)| *sent == original.command)
+            .map(|(_, request)| request.clone());
+        let request = if let Some(mut request) = saved {
+            // The same prompt, files and settings under a new identity.
+            request["commandId"] = json!(command);
+            request["action"]["messageId"] = json!(message);
+            request["action"]["payload"]["messageId"] = json!(message);
+            request["wake"] = json!(wake::intent(false, wake));
+            request
+        } else {
+            let Some(resolved) = self.pickers.read(cx).cloud_task_choice() else {
+                self.failure = Some(
+                    "This task's saved agent settings are not available yet. Try again in a moment."
+                        .into(),
+                );
+                cx.notify();
+                return None;
+            };
+            let (Some(harness), Some(model)) = (resolved.harness, resolved.model.clone()) else {
+                self.failure =
+                    Some("Choose an available agent and model for this task, then Retry.".into());
+                cx.notify();
+                return None;
+            };
+            let sandbox = resolved.sandbox;
+            json!({"commandId":command,"sessionId":session,"wake":wake::intent(false, wake),
+            "action":{"type":"submit","messageId":message,"attachments":original.attachments,
+                "payload":{"kind":"run","messageId":message,"request":{
+                    "prompt":text,"harness":harness,"model":model,"reasoning":resolved.reasoning,
+                    "modelOptions":resolved.model_options,"cwd":".","sandbox":sandbox,
+                    "autoApprove":sandbox==SandboxLevel::DangerFullAccess,"resume":null,"attachments":[]
+                }}}})
+        };
+        Some((request, text, session, message))
+    }
     /// Review the unknown message, then send its text again as a new message.
     /// It joins the conversation at once, like any Send.
     pub(in crate::composer) fn retry_cloud_unknown(&mut self, cx: &mut Context<Self>) {
@@ -155,60 +326,9 @@ impl Composer {
         {
             return;
         }
-        if self.cloud.pending_native.is_some() {
-            // A newer send's delivery is still unconfirmed; its own retry
-            // keeps that identity, so it goes first.
-            self.failure = Some(
-                "Send your draft again first; its delivery isn't confirmed yet. Then Retry.".into(),
-            );
-            self.failure_key = None;
-            cx.notify();
+        let Some((request, text, session, message)) = self.cloud_resend_request(&unknown, cx)
+        else {
             return;
-        }
-        let Some(task) = self.cloud.native.as_ref() else {
-            return;
-        };
-        let session = task.target.initial_session.clone();
-        let text = unknown.text.clone().unwrap_or_default();
-        let command = uuid::Uuid::new_v4().to_string();
-        let message = uuid::Uuid::new_v4().to_string();
-        let original = self
-            .cloud
-            .unknown
-            .sent
-            .iter()
-            .find(|(sent, _)| *sent == unknown.command)
-            .map(|(_, request)| request.clone());
-        let request = if let Some(mut request) = original {
-            // The same prompt, files and settings under a new identity.
-            request["commandId"] = json!(command);
-            request["action"]["messageId"] = json!(message);
-            request["action"]["payload"]["messageId"] = json!(message);
-            request["wake"] = json!(wake::intent(false, task.wake));
-            request
-        } else {
-            let Some(resolved) = self.pickers.read(cx).cloud_task_choice() else {
-                self.failure = Some(
-                    "This task's saved agent settings are not available yet. Try again in a moment."
-                        .into(),
-                );
-                cx.notify();
-                return;
-            };
-            let (Some(harness), Some(model)) = (resolved.harness, resolved.model.clone()) else {
-                self.failure =
-                    Some("Choose an available agent and model for this task, then Retry.".into());
-                cx.notify();
-                return;
-            };
-            let sandbox = resolved.sandbox;
-            json!({"commandId":command,"sessionId":session,"wake":wake::intent(false, task.wake),
-            "action":{"type":"submit","messageId":message,"attachments":unknown.attachments,
-                "payload":{"kind":"run","messageId":message,"request":{
-                    "prompt":text,"harness":harness,"model":model,"reasoning":resolved.reasoning,
-                    "modelOptions":resolved.model_options,"cwd":".","sandbox":sandbox,
-                    "autoApprove":sandbox==SandboxLevel::DangerFullAccess,"resume":null,"attachments":[]
-                }}}})
         };
         self.cloud.pending_native = Some(request);
         self.cloud.pending_native_text = Some(text.clone());
@@ -365,6 +485,7 @@ mod tests {
                 message: Some("lost-message".into()),
                 text: Some("Fix the build".into()),
                 attachments: json!([]),
+                class: None,
             });
             assert!(composer.unsent_input_key(cx).is_some());
             composer.cloud.unknown.current = None;
@@ -497,6 +618,106 @@ mod tests {
             c.observe_cloud_unknown(&unknown_rows(), cx);
             assert!(c.cloud.unknown.current.is_none());
             c.cloud.task = None;
+        });
+    }
+
+    #[gpui::test]
+    fn an_unknown_message_names_why_it_did_not_go_through(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
+        let mut rows = unknown_rows();
+        rows[0]["errorCode"] = json!("model_capacity");
+        rows[0]["failureClass"] = json!("model_capacity");
+        composer.update(cx, |c, cx| {
+            c.observe_cloud_unknown(&rows, cx);
+            let unknown = c.cloud.unknown.current.clone().expect("held for review");
+            assert_eq!(unknown.class.as_deref(), Some("model_capacity"));
+            assert_eq!(
+                unknown.copy().map(|(title, _)| title),
+                Some("Model at capacity")
+            );
+            assert!(c.cloud.unknown.failed.is_none(), "unknown is not failed");
+            c.cloud.task = None;
+        });
+    }
+
+    fn failed_rows(class: Option<&str>, code: &str) -> Value {
+        json!([
+            {"sessionId":"session","commandId":"earlier","messageId":"earlier-message","text":"Plan it",
+                "attachments":[],"createdAt":1,"executionState":"completed","unknownReviewed":false},
+            {"sessionId":"session","commandId":"stuck","messageId":"stuck-message","text":"Run the build",
+                "attachments":[],"createdAt":2,"executionState":"failed","unknownReviewed":false,
+                "errorCode":code,"failureClass":class}
+        ])
+    }
+
+    #[gpui::test]
+    fn a_stalled_turn_offers_retry_and_resends_without_review(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (composer, _state, mut requests, _replies) = composer_with_requests(cx);
+        composer.update(cx, |c, cx| {
+            c.observe_cloud_unknown(&failed_rows(Some("stalled"), "stalled"), cx);
+            let failed = c
+                .cloud
+                .unknown
+                .failed
+                .clone()
+                .expect("the stalled turn shows");
+            assert_eq!(failed.command, "stuck");
+            assert_eq!(
+                failed.copy().map(|(title, _)| title),
+                Some("Agent stopped responding")
+            );
+            assert!(c.cloud.unknown.current.is_none(), "nothing to review");
+            assert!(
+                !c.cloud_unknown_blocks_send(cx),
+                "a failed turn never blocks Send"
+            );
+            c.retry_cloud_failed(cx);
+            assert!(c.cloud.unknown.failed.is_none());
+            // A history read from before the retry can't bring it back.
+            c.observe_cloud_unknown(&failed_rows(Some("stalled"), "stalled"), cx);
+            assert!(c.cloud.unknown.failed.is_none());
+        });
+        settle(cx, &runtime);
+        let resend = next(&mut requests).expect("the message is sent again");
+        let action = &resend["params"]["request"]["action"];
+        assert_eq!(action["type"], "submit", "no review-unknown first");
+        assert_eq!(action["payload"]["request"]["prompt"], "Run the build");
+        assert_ne!(action["messageId"], "stuck-message");
+        composer.update(cx, |c, _| c.cloud.task = None);
+    }
+
+    #[gpui::test]
+    fn only_a_newest_failure_with_a_known_class_shows(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
+        composer.update(cx, |c, cx| {
+            // An older runtime's code, or a refusal the activity line explains.
+            c.observe_cloud_unknown(&failed_rows(Some("unknown"), "agent-turn-failed"), cx);
+            assert!(c.cloud.unknown.failed.is_none());
+            c.observe_cloud_unknown(&failed_rows(None, "cloud_command_upload_missing"), cx);
+            assert!(c.cloud.unknown.failed.is_none());
+            // A later message supersedes the failure.
+            let mut rows = failed_rows(Some("runtime_lost"), "runtime-process-lost");
+            rows[0]["createdAt"] = json!(3);
+            c.observe_cloud_unknown(&rows, cx);
+            assert!(c.cloud.unknown.failed.is_none());
+            // Dismiss keeps it gone.
+            c.observe_cloud_unknown(
+                &failed_rows(Some("runtime_lost"), "runtime-process-lost"),
+                cx,
+            );
+            assert!(c.cloud.unknown.failed.is_some());
+            c.dismiss_cloud_failed(cx);
+            c.observe_cloud_unknown(
+                &failed_rows(Some("runtime_lost"), "runtime-process-lost"),
+                cx,
+            );
+            assert!(c.cloud.unknown.failed.is_none());
         });
     }
 

@@ -54,7 +54,7 @@ fn methods(id: HarnessId, platform: Platform) -> Vec<Method> {
     let windows = platform == Platform::Windows;
     match id {
         // omp installs through omp.sh's shell script, which zuse does not drive.
-        Zuse | Mock | Kiro | OhMyPi | CustomAcp(_) => vec![],
+        Zuse | Mock | Kiro | OhMyPi | ClaudeProxy | CustomAcp(_) => vec![],
         Gemini => vec![Npm("@google/gemini-cli", false)],
         Antigravity => vec![Archive],
         ClaudeCode if windows => vec![PowerShell("irm https://claude.ai/install.ps1 | iex")],
@@ -160,7 +160,7 @@ pub use zuse_protocol::provider_setup::manual_command;
 fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
     use HarnessId::*;
     match id {
-        ClaudeCode => ("claude", "~/.local/bin"),
+        ClaudeCode | ClaudeProxy => ("claude", "~/.local/bin"),
         Codex => ("codex", "~/.local/bin or the npm global bin"),
         Cursor => ("cursor-agent", "~/.local/bin or ~/.cursor/bin"),
         Opencode => ("opencode", "~/.opencode/bin or the npm global bin"),
@@ -182,7 +182,7 @@ fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
 pub fn installed(id: HarnessId) -> bool {
     use HarnessId::*;
     match id {
-        ClaudeCode => crate::ClaudeHarness::new().installed(),
+        ClaudeCode | ClaudeProxy => crate::ClaudeHarness::new().installed(),
         Codex => crate::CodexHarness::new().installed(),
         Cursor => crate::CursorHarness::new().installed(),
         Opencode => crate::OpencodeHarness::new().installed(),

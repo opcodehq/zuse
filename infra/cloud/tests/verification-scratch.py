@@ -43,7 +43,7 @@ class Scratch(unittest.TestCase):
   self.source='/dev/loop12';self.backing.write_bytes(b'x')
   with self.assertRaisesRegex(ValueError,'backing_size_invalid'):self.inspect()
  def fixture_tree(self):
-  base=self.path/'zuse-cloud-effects';base.mkdir(mode=0o700);verification=base/'verification';verification.mkdir(mode=0o700);locks=base/'locks';locks.mkdir(mode=0o700);workspace='a'*64
+  base=self.path/'zuse-cloud-effects';base.mkdir(mode=0o700);verification=self.path/'zuse-recovery-scratch';verification.mkdir(mode=0o700);locks=base/'locks';locks.mkdir(mode=0o700);workspace='a'*64
   entry=verification/workspace;entry.mkdir(mode=0o700);lockdir=locks/workspace;lockdir.mkdir(mode=0o700);lock=lockdir/'.workspace-runtime.lock';lock.touch(mode=0o600);temporary=entry/'.tmpABCdef12';temporary.mkdir(mode=0o700);(temporary/'private-plaintext').write_bytes(b'fixture');return temporary,lock
  def cleanup(self):
   proof=self.inspect(require_free=False)

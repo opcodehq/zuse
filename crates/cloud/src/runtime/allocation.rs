@@ -204,6 +204,24 @@ pub(super) fn launch_lines(
     command.push_str(&format!(" {}\n", layout.launcher()));
     command
 }
+/// How long a runtime launched by this allocation may take to enroll before
+/// its launch is presumed dead and may be repeated. Enrollment normally takes
+/// under two seconds; a relaunch while the first runtime is still coming
+/// online starts a second runtime that fences the first one mid-setup.
+pub(crate) const RELAUNCH_AFTER_MS: i64 = 60_000;
+/// Whether this attempt may (re)deliver the boot grant and launch command.
+/// The first launch always may, and so may a retry after a launch command that
+/// failed (nothing recorded). After a launch that succeeded: never once that
+/// runtime enrolled (its credential is live and a relaunch could only fence
+/// it), and otherwise only after [`RELAUNCH_AFTER_MS`] without enrollment.
+pub(crate) fn relaunch_allowed(workspace: &Value, job: &Value, generation: i64, now: i64) -> bool {
+    let Some(launched) = job["launchedAt"].as_i64() else {
+        return true;
+    };
+    let enrolled = workspace["runtime_credential_hash"].is_string()
+        || workspace["request_config"]["runtimeBootstrapReceipt"]["generation"] == generation;
+    !enrolled && now.saturating_sub(launched) >= RELAUNCH_AFTER_MS
+}
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -780,6 +798,16 @@ impl RuntimeControl {
                     // Preserve generic error retry/backoff for unexpected state.
                     return Err(ApiError::unavailable("cloud_allocation_machine_starting"));
                 }
+                // A runtime launched by an earlier attempt may still be coming
+                // online. Launching again uploads the boot grant and starts a
+                // second runtime whose enrollment fences the first one mid-setup
+                // (workspace_6686af51: three launches in five seconds, then
+                // "Coding agent needs authorization"). Wait for it instead.
+                if !relaunch_allowed(&workspace, &job.payload, job.generation, clock_ms()) {
+                    self.defer_allocation_observed(job, 2000, &provider.startup_observations())
+                        .await?;
+                    return Ok(None);
+                }
                 // A provider can expose commands before its final filesystem is
                 // materialized. Never upload a boot credential in that window.
                 // save_allocation below rechecks the lease/generation/source and
@@ -837,6 +865,10 @@ impl RuntimeControl {
                     )
                     .await
                     .map_err(provider_error)?;
+                // Only a launch command that succeeded is recorded: a failed
+                // one proves nothing is running and may be retried at once.
+                sqlx::query("UPDATE zuse_rust_jobs SET payload=jsonb_set(payload,'{launchedAt}',to_jsonb($3::bigint)) WHERE job_id=$1 AND lease_token=$2 AND state='running'")
+                    .bind(&job.id).bind(&job.lease_token).bind(clock_ms()).execute(&self.pool).await?;
             }
         }
         // Successful creation is a completed dependency, not a reason to wait

@@ -2,7 +2,7 @@ import { setView, view } from "@/core/view";
 // Default models: how new chats start (crates/ui/src/settings/defaults.rs). The composer reads the same
 // remembered defaults, so a choice here is what the next new chat offers.
 import { Show } from "solid-js";
-import { automaticReviewSupported, defaults, type Sandbox, updateDefaults } from "@/features/composer/catalog";
+import { automaticReviewSupported, defaults, pinnedDefault, rememberHarness, type Sandbox, updateDefaults } from "@/features/composer/catalog";
 import { data } from "../data";
 import { providerName } from "../harness";
 import { t } from "../i18n";
@@ -45,10 +45,10 @@ export function Defaults() {
                 disabled={!offeredAgents().length}
                 onChange={(nextHarness, nextModel) =>
                   { const label = nextHarness && nextModel ? data.models[nextHarness]?.find(model => model.id === nextModel)?.label ?? nextModel : null;
-                  setView(draft => { draft.preferences.defaultModel = nextHarness && nextModel ? {provider:nextHarness,model:nextModel,label:label!} : null; });
+                  setView(draft => { draft.preferences.defaultModel = nextHarness && nextModel ? pinnedDefault(nextHarness, nextModel, label!) : null; });
                   updateDefaults((draft) => {
                     if (!nextHarness) return;
-                    draft.harness = nextHarness;
+                    rememberHarness(draft, nextHarness);
                     if (nextModel) {
                       const label = data.models[nextHarness]?.find((m) => m.id === nextModel)?.label ?? nextModel;
                       draft.models[nextHarness] = { id: nextModel, label };

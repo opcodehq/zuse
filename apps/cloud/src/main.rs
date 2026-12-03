@@ -1146,6 +1146,10 @@ async fn main() -> Result<()> {
                 "Worker schedule"
             );
             let recovery_kick = Arc::new(tokio::sync::Notify::new());
+            let swept = runtime.sweep_recovery_scratch();
+            if swept > 0 {
+                tracing::info!(swept, "Removed leftover archive verification scratch");
+            }
             let recovery_task = if once {
                 None
             } else {
