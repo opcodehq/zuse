@@ -1,3 +1,4 @@
+import { type BlogFaqItem, faqPageJsonLd } from "@/lib/blog-faq";
 import { siteConfig } from "@/lib/seo";
 export function ArticleStructuredData({
 	title,
@@ -7,6 +8,7 @@ export function ArticleStructuredData({
 	date,
 	updated,
 	author,
+	faq,
 }: {
 	title: string;
 	description?: string;
@@ -15,8 +17,10 @@ export function ArticleStructuredData({
 	date: Date;
 	updated?: Date;
 	author: string;
+	faq?: readonly BlogFaqItem[];
 }) {
 	const absoluteUrl = new URL(url, siteConfig.url).toString();
+	const faqPage = faqPageJsonLd(absoluteUrl, faq);
 	const data = {
 		"@context": "https://schema.org",
 		"@graph": [
@@ -54,6 +58,7 @@ export function ArticleStructuredData({
 					{ "@type": "ListItem", position: 2, name: title, item: absoluteUrl },
 				],
 			},
+			...(faqPage ? [faqPage] : []),
 		],
 	};
 	return (

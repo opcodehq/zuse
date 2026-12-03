@@ -62,6 +62,7 @@ export default async function BlogPostPage({
 				date={page.data.date}
 				updated={page.data.updated}
 				author={page.data.authorName}
+				faq={page.data.faq}
 			/>
 			<BlogHeader page={page} />
 			<Content page={page} />
