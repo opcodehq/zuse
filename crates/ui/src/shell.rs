@@ -928,13 +928,12 @@ fn workspace_file_title(path: &str) -> SharedString {
     path.rsplit('/').next().unwrap_or(path).to_string().into()
 }
 
-/// Per-chat panel open flags (zuse parity: `sessionPanels` — the terminal and
-/// changes panels open *per session*, in memory only; heights and every other
-/// persisted setting stay global).
+/// Thread panel state, shared by conversation tabs and kept in memory.
+/// Panel sizes and persisted preferences stay global.
 ///
 /// Everything defaults CLOSED — the right pane included (user request,
 /// revising the earlier default-open: it popped open on every session you
-/// visited). Opening is an explicit act, remembered per chat for the rest of
+/// visited). Opening is an explicit act, remembered per thread for the rest of
 /// the app run; a fresh open with no surface tabs lands on the picker.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ChatPanels {
@@ -945,8 +944,7 @@ pub struct ChatPanels {
     /// The surface host portion of the right pane is visible (historically
     /// the Changes pane). The pane itself shows when either portion does.
     pub changes_open: bool,
-    /// Takeover is remembered with its owning chat, not inherited by the
-    /// next conversation (or by the new-thread canvas).
+    /// Takeover is shared within a thread, independent of other threads.
     right_expanded: bool,
     /// Opening order, which the window fit ranks columns by. Zero predates
     /// an explicit open.
@@ -956,8 +954,8 @@ pub struct ChatPanels {
     pub right_active: RightSurface,
 }
 
-/// The session-scoped panel map. Keys are chat ids; the new-chat canvas uses
-/// the empty key. Not persisted — a fresh app starts with everything closed.
+/// The thread-scoped panel map. Canvas keys are scoped by space.
+/// Not persisted — a fresh app starts with everything closed.
 #[derive(Debug, Default)]
 pub struct SessionPanels {
     map: std::collections::HashMap<String, ChatPanels>,
@@ -2621,8 +2619,9 @@ pub struct Shell {
     panels: SessionPanels,
     panel_open_sequence: u64,
     sidebar_opened_at: u64,
-    /// The panel key of the chat currently shown ("" = new-chat canvas).
+    /// The conversation currently shown ("" = new-chat canvas).
     active_chat: String,
+    active_panel_key: String,
     /// Last selected session survives opening the blank Appshot destination.
     last_appshot_chat: Option<String>,
     /// Last rendered sidebar order (key + estimated height) — the FLIP baseline
@@ -3351,6 +3350,7 @@ impl Shell {
             panel_open_sequence: 0,
             sidebar_opened_at: 0,
             active_chat: String::new(),
+            active_panel_key: String::new(),
             last_appshot_chat: None,
             sidebar_prev_order: Vec::new(),
             sidebar_resort: std::collections::HashMap::new(),
@@ -3930,8 +3930,8 @@ impl Shell {
         if !self.pinned_session_drag_is_valid(cx) {
             self.cancel_pinned_session_drag(cx);
         }
-        // Chat switch: restore THAT chat's panel state (per-session open flags;
-        // snap, no tween — the panels belong to the destination chat). The
+        // Conversation switches restore the owning thread's panel state.
+        // Snap, no tween; tabs in one thread use the same state. The
         // new-chat canvas is the exception: it always lands with the terminal
         // hidden.
         let selected = self
@@ -3945,11 +3945,6 @@ impl Shell {
         }
         if selected != self.active_chat {
             self.suspend_file_images(cx);
-            if !self.active_chat.is_empty() {
-                let expanded = self.right_pane_expanded;
-                self.panels
-                    .update(&self.active_chat, |panels| panels.right_expanded = expanded);
-            }
             self.active_chat = selected;
             // Route history: a chat switch is a navigation. The very first
             // selection off the untouched boot canvas REPLACES that entry —
@@ -3968,6 +3963,7 @@ impl Shell {
             self.terminal_tween = None;
             self.fit_exits = [None; 3];
             let key = self.panel_key(cx);
+            self.active_panel_key = key.clone();
             // Entering the new-chat canvas always lands with the terminal
             // hidden (user request) — a previously opened canvas drawer must
             // not pop open on a fresh canvas. The source chat's flag stays in
@@ -4031,18 +4027,36 @@ impl Shell {
         self.conversation_state(cx).read(cx).selected_space_git()
     }
 
-    /// The current chat's changes-pane flag (per-session, in-memory), gated on
-    /// the space having git at all: a stale per-chat open flag must not reopen
-    /// the pane after switching into a non-git space.
-    /// The per-session panel key. The new-chat canvas (no selection) keys per
-    /// SPACE — one shared "" key made a canvas toggle read as global state
-    /// (user report).
+    /// Conversation tabs share their thread's panels and surface tabs. The
+    /// new-chat canvas keeps its own per-space layout.
     fn panel_key(&self, cx: &App) -> String {
         if self.active_chat.is_empty() {
             crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
+        } else if let Some(view) = &self.cloud_conversation {
+            let target = &view.read(cx).target;
+            format!(
+                "cloud-panel:{}:{}:{}",
+                target.subject,
+                target.organization.as_deref().unwrap_or_default(),
+                target.workspace
+            )
         } else {
-            self.active_chat.clone()
+            self.state
+                .read(cx)
+                .chats
+                .iter()
+                .find(|chat| chat.id == self.active_chat)
+                .map(|chat| chat.thread_id().to_owned())
+                .unwrap_or_else(|| self.active_chat.clone())
         }
+    }
+
+    fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
+        self.active_panel_key = self.panel_key(cx);
+        let panels = self.panels.get(&self.active_panel_key);
+        self.right_pane_expanded = panels.changes_open && panels.right_expanded;
+        self.clear_panel_transitions();
+        self.fit_exits = [None; 3];
     }
 
     /// Whether the right pane shows. NOT gated on git any more: the pane is
@@ -4173,6 +4187,7 @@ impl Shell {
     /// An open pane the window fit hides is brought forward instead, so the
     /// requested content is reachable.
     fn set_surfaces_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.active_panel_key = self.panel_key(cx);
         if self.active_chat.is_empty() {
             return;
         }
@@ -4202,7 +4217,10 @@ impl Shell {
             // with the conversation gone read as a broken chat.
             self.right_pane_expanded = false;
         }
-        self.panels.update(&key, |p| p.changes_open = open);
+        self.panels.update(&key, |p| {
+            p.changes_open = open;
+            p.right_expanded = self.right_pane_expanded;
+        });
         self.desktop_event(
             zuse_analytics::desktop::Event::PanelChanged {
                 panel: zuse_analytics::desktop::Panel::Surfaces,
@@ -6032,7 +6050,19 @@ impl Shell {
         if let Some((key, RightSurface::File(id))) = dirty.into_iter().next() {
             // Its tab stands in for the conversation of the chat it belongs to.
             self.select_main_file_tab(&key, id, cx);
-            self.apply_nav(NavEntry::Chat(key), cx);
+            if let Some(index) = self.cloud_tabs.conversations().iter().position(|view| {
+                let target = &view.read(cx).target;
+                key == format!(
+                    "cloud-panel:{}:{}:{}",
+                    target.subject,
+                    target.organization.as_deref().unwrap_or_default(),
+                    target.workspace
+                )
+            }) {
+                self.select_cloud_tab(index, cx);
+            } else {
+                self.apply_nav(NavEntry::Chat(key), cx);
+            }
         }
     }
 
@@ -15710,6 +15740,9 @@ impl Shell {
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
         self.right_pane_expanded = !self.right_pane_expanded;
+        self.panels.update(&self.panel_key(cx), |p| {
+            p.right_expanded = self.right_pane_expanded
+        });
         let to = self.right_target(cx);
         let right_transition = self.panel_tween(from, to);
         self.right_tween = Some(right_transition);

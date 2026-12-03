@@ -29,7 +29,9 @@ export function TopBar() {
         <div class="ws-topbar-actions">
           <Show when={target()}>{t => <UsageButton
             scope={conversationUsage(t().chatId, t().deviceId)}
-            activity={state.sessions[t().chatId]?.status}
+            activity={JSON.stringify(Object.values(state.chats)
+              .filter(chat => (chat.threadId ?? chat.id) === (state.chats[t().chatId]?.threadId ?? t().chatId))
+              .map(chat => [chat.id, state.sessions[chat.id]]))}
           />}</Show>
           <SessionInfoToggle />
           <IconButton

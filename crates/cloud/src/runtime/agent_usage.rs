@@ -74,7 +74,9 @@ impl RuntimeControl {
             .since
             .zip(request.until)
             .is_some_and(|(from, to)| from > to)
-            || (request.chat_id.is_some() && request.machine_id.is_none())
+            || ((request.chat_id.is_some() || request.thread_id.is_some())
+                && request.machine_id.is_none())
+            || (request.chat_id.is_some() && request.thread_id.is_some())
         {
             return Err(ApiError::bad_request("invalid_agent_usage_scope"));
         }
@@ -94,6 +96,13 @@ impl RuntimeControl {
                 access
                     .workspace_permission(&access.owner_id, &row["request_config"])
                     .ok()?;
+                if request
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|thread| row["chat_id"].as_str() != Some(thread))
+                {
+                    return None;
+                }
                 let id = row["workspace_id"].as_str()?;
                 let label = crate::store::Workspace { row: row.clone() }.public();
                 Some((

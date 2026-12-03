@@ -95,6 +95,7 @@ impl EngineRpc {
                     let mut scope = SummaryRequest {
                         machine_id: Some(device.clone()),
                         chat_id: Some(chat),
+                        thread_id: None,
                         since: request.since,
                         until: request.until,
                     };

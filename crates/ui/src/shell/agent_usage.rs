@@ -76,19 +76,31 @@ impl Shell {
         if let Some(cloud) = &self.cloud_conversation {
             let view = cloud.read(cx);
             let target = view.target.clone();
-            let activity = view
-                .state
-                .read(cx)
-                .session_for(&target.initial_session)
-                .and_then(|session| session.last_completed_turn.clone());
-            let machine = json!({
+            let activity: Vec<_> = self
+                .cloud_tabs
+                .conversations()
+                .iter()
+                .map(|tab| tab.read(cx))
+                .filter(|tab| tab.target.workspace == target.workspace)
+                .map(|tab| {
+                    (
+                        tab.target.initial_session.clone(),
+                        tab.state
+                            .read(cx)
+                            .session_for(&tab.target.initial_session)
+                            .and_then(|session| session.last_completed_turn.clone()),
+                    )
+                })
+                .collect();
+            let mut chat = json!({
                 "machineId": target.workspace, "expectedAccountId": target.subject,
                 "expectedOrganizationId": target.organization,
+                "activity": activity,
             });
-            let mut chat = machine.clone();
-            chat["chatId"] = json!(target.initial_session);
-            chat["lastCompletedTurn"] = json!(activity);
-            self.agent_usage.machine = Some((machine, chat.clone(), target.controller.clone()));
+            if let Some(thread) = view.thread_id() {
+                chat["threadId"] = json!(thread);
+            }
+            self.agent_usage.machine = None;
             return vec![self.agent_usage_button(
                 "chat",
                 methods::CLOUD_AGENT_USAGE,
@@ -104,11 +116,15 @@ impl Shell {
             return Vec::new();
         };
         let local = state.selected_chat_row().map(|chat| {
+            let members = zuse_protocol::view::thread_usage_members(&state.chats, chat.thread_id(), &chat.device_id);
+            let activity: Vec<_> = state.chats.iter().filter(|row| members.contains(row.id.as_str()))
+                .map(|row| (&row.id, state.session_for(&row.id).and_then(|session| session.last_completed_turn.as_deref())))
+                .collect();
             json!({
-                "chatId":chat.id,"targetDeviceId":chat.device_id,
+                "threadId":chat.thread_id(),"targetDeviceId":chat.device_id,
                 "viewer":state.cloud_user_id(),
                 "organization":state.cloud_account.as_ref().and_then(|account| account["orgId"].as_str()),
-                "lastCompletedTurn":state.session_for(&chat.id).and_then(|session| session.last_completed_turn.as_deref()),
+                "activity":activity,
             })
         });
         let viewer = state

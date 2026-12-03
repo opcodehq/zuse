@@ -15,6 +15,7 @@
     "test": "bun test src",
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
+    "e2e:thread-state": "node e2e/thread-state.mjs",
     "e2e:analytics": "bun e2e/analytics.mjs",
     "e2e:zapper-polish": "node e2e/zapper-polish.mjs",
     "e2e:model-picker": "node e2e/model-picker-parity.mjs",
