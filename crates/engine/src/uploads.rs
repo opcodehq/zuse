@@ -199,6 +199,7 @@ impl Uploads {
             }
             check()?;
         }
+        #[cfg(unix)]
         std::fs::File::open(&directory)?.sync_all()?;
         Ok(target.to_string_lossy().into())
     }

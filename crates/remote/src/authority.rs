@@ -234,6 +234,7 @@ impl Authority {
             file.write_all(&bytes)?;
             file.sync_all()?;
             std::fs::rename(&temporary, self.0.directory.join("peers.json"))?;
+            #[cfg(unix)]
             File::open(&self.0.directory)?.sync_all()?;
             Ok(())
         })();
