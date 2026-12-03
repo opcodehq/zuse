@@ -86,6 +86,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - Conductor alternative: ${siteConfig.url}/blog/conductor-alternative
 - Developer resources: ${siteConfig.url}/developers
 - OpenAPI: ${siteConfig.url}/openapi.json
+- Devin alternatives: ${siteConfig.url}/blog/devin-alternatives
 - Sitemap: ${siteConfig.url}/sitemap.xml
 - Full agent guide: ${siteConfig.url}/llms-full.txt
 - Synara alternative: ${siteConfig.url}/blog/synara-alternative
