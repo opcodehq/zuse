@@ -322,7 +322,8 @@ async fn accepted_personal_ram_wake_launches_in_one_lease_only_after_original_co
             base: Remote {
                 pool: pool.clone(),
                 workspace: workspace.clone(),
-                machine: Mutex::new(MachineState::Standby),
+                // A parked Boxd computer sleeps in hibernation by default.
+                machine: Mutex::new(MachineState::Paused),
                 calls: AtomicUsize::new(0),
                 observations: Mutex::new(vec![]),
                 complete: AtomicBool::new(true),

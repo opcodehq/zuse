@@ -2,7 +2,7 @@
 use super::{
     ProviderError,
     boat::Boat,
-    boxd::Boxd,
+    boxd::{Boxd, SleepMode},
     contract::Provider,
     daytona::{Daytona, SandboxClass},
     e2b::E2b,
@@ -32,6 +32,10 @@ impl Registry {
                     .and_then(|p| match env("BOXD_BASE_URL") {
                         Some(base) => p.with_base_url(&base),
                         None => Ok(p),
+                    })
+                    .and_then(|p| {
+                        SleepMode::parse(env(SleepMode::ENV).as_deref())
+                            .map(|mode| p.with_sleep_mode(mode))
                     })
                     .map(|p| Arc::new(p) as Arc<dyn Provider>),
                 ProviderId::E2b => E2b::new(secret)
@@ -105,6 +109,9 @@ fn preflight(env: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
     if set(ProviderId::Boxd.api_key_env()) && !set("BOXD_BASE_URL") {
         errors.push("BOXD_BASE_URL is required when BOXD_API_KEY is set");
     }
+    if SleepMode::parse(env(SleepMode::ENV).as_deref()).is_err() {
+        errors.push("ZUSE_CLOUD_BOXD_SLEEP_MODE must be hibernate or standby");
+    }
     errors
 }
 
@@ -174,6 +181,53 @@ mod tests {
         );
         assert!(preflight(env(&[("BOAT_API_KEY", "fixture-key")])).is_empty());
         assert!(preflight(env(&[])).is_empty());
+    }
+    #[test]
+    fn boxd_sleep_mode_defaults_to_hibernate_and_refuses_unknown_values() {
+        assert_eq!(SleepMode::parse(None), Ok(SleepMode::Hibernate));
+        assert_eq!(SleepMode::parse(Some(" ")), Ok(SleepMode::Hibernate));
+        assert_eq!(
+            SleepMode::parse(Some("hibernate")),
+            Ok(SleepMode::Hibernate)
+        );
+        assert_eq!(SleepMode::parse(Some("Standby")), Ok(SleepMode::Standby));
+        assert_eq!(
+            SleepMode::parse(Some("suspend")),
+            Err(ProviderError::Rejected)
+        );
+        let configured = |mode: Option<&'static str>| {
+            Registry::configured(move |name| match name {
+                "BOXD_API_KEY" | "BOAT_API_KEY" => Some("fixture-key".into()),
+                "BOXD_BASE_URL" => Some("https://nyc.boxd.sh:9443".into()),
+                SleepMode::ENV => mode.map(Into::into),
+                _ => None,
+            })
+        };
+        for mode in [None, Some("hibernate"), Some("standby")] {
+            assert!(configured(mode).get(ProviderId::Boxd).is_some(), "{mode:?}");
+        }
+        // A typo never silently picks a mode; Boxd reports a configuration
+        // error and the other providers keep working.
+        let typo = configured(Some("hibernat"));
+        assert!(typo.get(ProviderId::Boxd).is_none());
+        assert!(typo.get(ProviderId::Boat).is_some());
+        assert_eq!(
+            typo.configuration_errors().get(&ProviderId::Boxd),
+            Some(&"cloud_provider_configuration_invalid")
+        );
+        let preflight_with = |mode: &'static str| {
+            preflight(move |name| match name {
+                "BOXD_API_KEY" => Some("fixture-key".into()),
+                "BOXD_BASE_URL" => Some("https://nyc.boxd.sh:9443".into()),
+                SleepMode::ENV => Some(mode.into()),
+                _ => None,
+            })
+        };
+        assert!(preflight_with("standby").is_empty());
+        assert_eq!(
+            preflight_with("ram"),
+            vec!["ZUSE_CLOUD_BOXD_SLEEP_MODE must be hibernate or standby"]
+        );
     }
     #[test]
     fn invalid_e2b_timeout_does_not_disable_other_providers() {

@@ -379,12 +379,20 @@ impl RetainedProvider for MemoryRemote {
         panic!("sleep only")
     }
     async fn sleep_receipt(&self, _: &str) -> Result<ProviderOperation, ProviderError> {
-        panic!("memory receipt must choose memory suspend")
+        panic!("memory receipt must choose memory sleep")
     }
     async fn memory_sleep_receipt(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
         self.0.assert_unlocked().await;
         self.0.calls.fetch_add(1, Ordering::SeqCst);
-        *self.0.machine.lock().unwrap() = MachineState::Standby;
+        // Standby and hibernation both keep memory (Boxd hibernates by
+        // default); the retried cases land in hibernation, so a worker that
+        // finds it already asleep must still certify through the memory
+        // receipt, never the cold one.
+        *self.0.machine.lock().unwrap() = if self.0.expire {
+            MachineState::Paused
+        } else {
+            MachineState::Standby
+        };
         if self.0.expire {
             sqlx::query("UPDATE zuse_rust_jobs SET lease_expires_at=0 WHERE resource_id=$1")
                 .bind(&self.0.workspace)
