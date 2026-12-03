@@ -85,6 +85,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - OpenAPI: ${siteConfig.url}/openapi.json
 - Sitemap: ${siteConfig.url}/sitemap.xml
 - Full agent guide: ${siteConfig.url}/llms-full.txt
+- Synara alternative: ${siteConfig.url}/blog/synara-alternative
 - Documentation: https://docs.zuse.sh/start
 - Source code (AGPL-3.0): ${GITHUB_URL}
 
