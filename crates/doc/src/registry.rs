@@ -1464,6 +1464,42 @@ impl RegistryDoc {
         self.set_chat_config(chat_id, config)
     }
 
+    pub fn settle_chat_config(
+        &mut self,
+        chat_id: &str,
+        config: &ChatConfig,
+    ) -> Result<bool, DocError> {
+        let Some(row) = self
+            .overlay_row(KIND_CHATS, chat_id)
+            .filter(|row| !row.deleted)
+        else {
+            return Ok(false);
+        };
+        let read = row.clocks.get("config").map(|clock| {
+            let part = |range: std::ops::Range<usize>| {
+                clock.get(range).and_then(|p| p.parse::<i64>().ok())
+            };
+            (part(0..13).unwrap_or(0), part(14..20).unwrap_or(0))
+        });
+        let hlc = match read {
+            None => encode_hlc(0, 0, &self.device_id),
+            Some((ms, counter)) if counter < 999_999 => {
+                encode_hlc(ms, counter as u32 + 1, &self.device_id)
+            }
+            Some((ms, _)) => encode_hlc(ms + 1, 0, &self.device_id),
+        };
+        let value = serde_json::to_value(config)?;
+        self.enqueue_ops(vec![RowOp {
+            kind: KIND_CHATS.into(),
+            id: chat_id.into(),
+            op: OpKind::Update,
+            set: Some(fields([("config", value)])),
+            hlc,
+            clocks: None,
+        }]);
+        Ok(true)
+    }
+
     pub fn set_chat_config(
         &mut self,
         chat_id: &str,

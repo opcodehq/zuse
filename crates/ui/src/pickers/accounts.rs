@@ -229,6 +229,9 @@ impl Pickers {
                 config.model_options.insert(OPTION.into(), id.into());
             });
         }
+        if self.state.read(cx).selected_chat.is_some() {
+            self.accounts.selected = None;
+        }
         self.catalog_rev += 1;
     }
 }
