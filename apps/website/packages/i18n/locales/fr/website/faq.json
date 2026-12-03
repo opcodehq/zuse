@@ -6,7 +6,7 @@
 	"zuse_puts_your_coding_agents_repositories_terminals_files_and_diffs_in": "Zuse place vos agents de codage, référentiels, terminaux, fichiers et différences dans un seul espace de travail. Vous pouvez exécuter plusieurs tâches en parallèle, garder chacune isolée dans sa propre arborescence git et transférer le contexte sélectionné d'une session d'agent à une autre.",
 	"how_much_does_it_cost": "Combien ça coûte?",
 	"is_my_code_or_data_sent_anywhere": "Mon code ou mes données sont-ils envoyés quelque part ?",
-	"yes_zuse_is_bring_your_own_keys_you_plug_in_your_own_provider_keys_or": "Oui. Le Zuse consiste à apporter vos propres clés. Vous branchez vos propres clés ou abonnements de fournisseur, et Zuse leur parle directement. Il ne revend jamais de jetons et ajoute une majoration de 0 $, vous ne payez donc que les fournisseurs d'agents.",
+	"yes_zuse_is_bring_your_own_keys_you_plug_in_your_own_provider_keys_or": "Oui. Avec Zuse, vous apportez vos propres clés. Vous connectez vos propres clés ou abonnements de fournisseur, et Zuse communique directement avec eux. Zuse ne revend jamais de tokens et n'ajoute aucune marge (0 $) : vous ne payez que les fournisseurs d'agents.",
 	"what_happens_when_i_want_to_switch_agents": "Que se passe-t-il lorsque je souhaite changer d'agent ?",
 	"which_operating_systems_are_supported": "Quels systèmes d'exploitation sont pris en charge ?",
 	"which_agents_are_supported": "Quels agents sont pris en charge ?",

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { languageAlternates } from "./localized-pages";
 
 const APEX_HOST = "zuse.sh";
 const CANONICAL_ORIGIN = "https://www.zuse.sh";
@@ -51,6 +52,11 @@ export interface GetSEOOptions {
 	keywords?: string[];
 	/** Set to true to keep the page out of search engines. */
 	noIndex?: boolean;
+	/**
+	 * English path this page translates, when it is a translated page. Sets
+	 * hreflang to every shipped version of that path. Defaults to `path`.
+	 */
+	alternatesOf?: string;
 }
 
 /**
@@ -66,6 +72,7 @@ export function getSEO({
 	image = siteConfig.ogImage,
 	keywords,
 	noIndex = false,
+	alternatesOf = path,
 }: GetSEOOptions = {}): Metadata {
 	const resolvedTitle =
 		absoluteTitle ??
@@ -90,7 +97,7 @@ export function getSEO({
 		publisher: siteConfig.name,
 		alternates: {
 			canonical: url,
-			languages: { "en-US": url },
+			languages: languageAlternates(alternatesOf, siteConfig.url),
 		},
 		openGraph: {
 			type: "website",

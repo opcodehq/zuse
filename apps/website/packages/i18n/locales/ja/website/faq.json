@@ -4,7 +4,7 @@
 	"is_my_code_or_data_sent_anywhere": "私のコードやデータはどこかに送信されるのでしょうか?",
 	"which_agents_are_supported": "どのエージェントがサポートされていますか?",
 	"zuse_supports_seven_coding_agent_clis_in_one_workspace_connect_the_pro": "Zuse には 12 の組み込みエージェント連携に加え、独自の Zuse エージェントがあり、任意の ACP エージェントも実行できます。使うエージェントを接続し、並べて実行し、各セッションを担当するプロバイダーを選べます。クラウドチャットは Codex、Claude、または Grok アカウントでサインインします。",
-	"yes_zuse_is_bring_your_own_keys_you_plug_in_your_own_provider_keys_or": "はい。 Zuse は自分の鍵を持参することを意味します。独自のプロバイダー キーまたはサブスクリプションを接続すると、Zuse がそれらと直接通信します。トークンを再販することはなく、マークアップも 0 ドルかかるため、エージェントプロバイダーにのみ支払うことになります。",
+	"yes_zuse_is_bring_your_own_keys_you_plug_in_your_own_provider_keys_or": "はい。Zuse は自分のキーを持ち込んで使う（BYOK）方式です。ご自身のプロバイダーの API キーやサブスクリプションを接続すると、Zuse はそれらと直接やり取りします。トークンを転売することはなく、上乗せは 0 ドルなので、支払いはエージェントのプロバイダーに対してだけです。",
 	"you_choose_the_next_provider_instead_of_zuse_silently_routing_your_mes": "メッセージをサイレントにルーティングする Zuse の代わりに、次のプロバイダーを選択します。セッションを開始またはフォークし、次のエージェントが必要とする計画、トランスクリプト、差分、またはファイルを添付します。 1 つのサブスクリプションが制限に達した場合は、アクセスできる別のプロバイダーを継続できます。",
 	"do_i_need_my_own_api_keys_or_subscriptions": "自分の API キーまたはサブスクリプションが必要ですか?",
 	"zuse_puts_your_coding_agents_repositories_terminals_files_and_diffs_in": "Zuse は、コーディング エージェント、リポジトリ、ターミナル、ファイル、および差分を 1 つのワークスペースに配置します。複数のタスクを並行して実行し、それぞれを独自の git ワークツリーに分離して、選択したコンテキストを 1 つのエージェント セッションから別のエージェント セッションに引き継ぐことができます。",
