@@ -83,6 +83,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - Download: ${siteConfig.url}/download
 - Developer resources: ${siteConfig.url}/developers
 - OpenAPI: ${siteConfig.url}/openapi.json
+- Devin alternatives: ${siteConfig.url}/blog/devin-alternatives
 - Sitemap: ${siteConfig.url}/sitemap.xml
 - Full agent guide: ${siteConfig.url}/llms-full.txt
 - Documentation: https://docs.zuse.sh/start

@@ -484,7 +484,7 @@ export const CORE_ROWS: AgentRow[] = [
 		pricing: {
 			headline: "$20/mo (Pro)",
 			detail:
-				"Free plan covers Devin Desktop only. Pro $20/mo adds Devin Cloud; Max $200/mo; Teams $80/mo + $40 per full seat; Enterprise custom with dedicated deployment. Extra usage at API pricing.",
+				"Free plan covers Devin Desktop only. Pro $20/mo adds Devin Cloud; Max $200/mo; Teams $80/mo flat for up to 100 members on shared credits; Enterprise custom with dedicated deployment. Extra usage at API pricing.",
 			src: DEVIN_PRICING,
 		},
 		freeTier: no(
