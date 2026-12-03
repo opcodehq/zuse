@@ -2,8 +2,11 @@ import { JsonLd } from "@/components/seo/json-ld";
 import { PRICING_PLANS } from "@/lib/pricing";
 import { siteConfig } from "@/lib/seo";
 
-export function createPricingStructuredData() {
-	const url = new URL("/pricing", siteConfig.url).toString();
+export function createPricingStructuredData(
+	path = "/pricing",
+	breadcrumb = "Pricing",
+) {
+	const url = new URL(path, siteConfig.url).toString();
 	return {
 		"@context": "https://schema.org",
 		"@graph": [
@@ -50,13 +53,19 @@ export function createPricingStructuredData() {
 						name: siteConfig.name,
 						item: siteConfig.url,
 					},
-					{ "@type": "ListItem", position: 2, name: "Pricing", item: url },
+					{ "@type": "ListItem", position: 2, name: breadcrumb, item: url },
 				],
 			},
 		],
 	};
 }
 
-export function PricingStructuredData() {
-	return <JsonLd data={createPricingStructuredData()} />;
+export function PricingStructuredData({
+	path,
+	breadcrumb,
+}: {
+	path?: string;
+	breadcrumb?: string;
+} = {}) {
+	return <JsonLd data={createPricingStructuredData(path, breadcrumb)} />;
 }

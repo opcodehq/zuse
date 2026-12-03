@@ -53,10 +53,58 @@ describe("localized pages", () => {
 	});
 
 	it("emits language-only hreflang on English pages, not en-US", () => {
-		const languages = getSEO({ path: "/pricing" }).alternates?.languages;
+		const languages = getSEO({ path: "/changelog" }).alternates?.languages;
 		expect(languages).toEqual({
-			en: `${origin}/pricing`,
-			"x-default": `${origin}/pricing`,
+			en: `${origin}/changelog`,
+			"x-default": `${origin}/changelog`,
 		});
+	});
+});
+
+describe("Chinese Journal translations", () => {
+	it("registers exactly the posts that exist in both Chinese folders", async () => {
+		const { readdirSync, existsSync } = await import("node:fs");
+		const { join } = await import("node:path");
+		const { CHINESE_BLOG_SLUGS } = await import("./localized-pages");
+		const root = join(process.cwd(), "content");
+		for (const locale of ["zh-Hans", "zh-Hant"]) {
+			const slugs = readdirSync(join(root, `blog-${locale}`))
+				.filter((f) => f.endsWith(".mdx"))
+				.map((f) => f.replace(/\.mdx$/, ""))
+				.sort();
+			expect(slugs).toEqual([...CHINESE_BLOG_SLUGS].sort());
+		}
+		for (const slug of CHINESE_BLOG_SLUGS)
+			expect(existsSync(join(root, "blog", `${slug}.mdx`))).toBe(true);
+	});
+
+	it("keeps every price and machine-minute figure from the English pricing copy", async () => {
+		const { PRICING_COPY } = await import("./copy/pricing");
+		const figures = (text: string) =>
+			(text.match(/\$\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+|\d+ vCPU \/ \d+ GB/g) ?? []).sort();
+		const all = (copy: (typeof PRICING_COPY)["en"]) =>
+			figures(
+				JSON.stringify([copy.plans, copy.costs, copy.comparison, copy.minuteNote]),
+			);
+		expect(all(PRICING_COPY["zh-Hans"])).toEqual(all(PRICING_COPY.en));
+		expect(all(PRICING_COPY["zh-Hant"])).toEqual(all(PRICING_COPY.en));
+	});
+
+	it("links translated pages in both directions", async () => {
+		const { languageAlternates } = await import("./localized-pages");
+		expect(
+			languageAlternates("/blog/t3-code-alternative", "https://www.zuse.sh"),
+		).toEqual({
+			en: "https://www.zuse.sh/blog/t3-code-alternative",
+			"zh-Hans": "https://www.zuse.sh/zh-Hans/blog/t3-code-alternative",
+			"zh-Hant": "https://www.zuse.sh/zh-Hant/blog/t3-code-alternative",
+			"x-default": "https://www.zuse.sh/blog/t3-code-alternative",
+		});
+		expect(Object.keys(languageAlternates("/pricing", "https://x.dev"))).toEqual([
+			"en",
+			"zh-Hans",
+			"zh-Hant",
+			"x-default",
+		]);
 	});
 });
