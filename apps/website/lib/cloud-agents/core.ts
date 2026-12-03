@@ -806,10 +806,13 @@ export const CORE_ROWS: AgentRow[] = [
 		pricing: {
 			headline: "$20/mo (Lite)",
 			detail:
-				"Lite $20/mo ($1 first week), Pro $100/mo, Max $200 to $1,000/mo. $0 per seat. Cloud machines from $0.10/hour. Your own model plans or API keys at 0% markup.",
+				"Free on your own computers. Lite $20/mo ($1 first week), Pro $100/mo, Max $200/mo, Enterprise custom. $0 per seat. Cloud machines from $0.10/hour. Your own model plans or API keys at 0% markup.",
 			src: CAPY_PRICING,
 		},
-		freeTier: no(CAPY_PRICING, "No free plan; first week of Lite is $1."),
+		freeTier: no(
+			CAPY_PRICING,
+			"Free plan runs on your own computers; cloud machine minutes start with Lite ($1 first week).",
+		),
 		license: "Proprietary",
 		openSource: no(CAPY_PRICING, "Closed source commercial product."),
 		agents: { names: ["Capy"], acp: false, src: CAPY_HOME },
@@ -845,7 +848,9 @@ export const CORE_ROWS: AgentRow[] = [
 			windows: yes(CAPY_HOME, "Desktop app for macOS, Windows, and Linux."),
 			linux: yes(CAPY_HOME, "Desktop app for macOS, Windows, and Linux."),
 			web: yes(CAPY_HOME, "Continue in web."),
-			ios: yes(CAPY_HOME, "Offline mode in the iOS app."),
+			ios: unknown(
+				"No App Store app found; the web app works from the iPhone Home Screen.",
+			),
 			android: unknown(
 				"Android appears on the pricing page as a cloud test phone, not as an app.",
 			),
@@ -858,8 +863,8 @@ export const CORE_ROWS: AgentRow[] = [
 		},
 		notes: "Cloud phones on Pro and above. Latest changelog entry 0.10.0, dated 24 November 2026.",
 		compare: {
-			href: "/blog/best-cloud-coding-agents#capy",
-			label: "Capy in our roundup",
+			href: "/blog/capy-alternative",
+			label: "Capy alternatives",
 		},
 		verification: "hand",
 	},

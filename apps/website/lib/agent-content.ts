@@ -75,6 +75,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 
 - Website: ${siteConfig.url}
 - Markdown homepage: ${siteConfig.url}/home.md
+- Capy alternative: ${siteConfig.url}/blog/capy-alternative
 - Pricing: ${siteConfig.url}/pricing
 - Compare cloud coding agents: ${siteConfig.url}/cloud-coding-agents
 - Journal: ${siteConfig.url}/blog
