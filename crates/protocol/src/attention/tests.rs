@@ -720,10 +720,9 @@ fn new_urgent_events_wake_a_snooze_but_existing_questions_stay_parked() {
     assert_eq!(woke.own_state("tab", now), AttentionState::Active);
     assert!(woke.alerts("root", now));
     let gate = woke.alert_gate("root", now);
-    assert_eq!(
-        gate.since,
-        Some(ts(200) - chrono::TimeDelta::milliseconds(1))
-    );
+    // Inclusive cutoff at the waking event: a completion at 200 is suppressed,
+    // the waking event at 200 still cues (happened_before uses strict `<`).
+    assert_eq!(gate.since, Some(ts(200)));
     // The waking event, not the snooze choice, decides; policies are unchanged.
     assert_eq!(gate.policies, parked.alert_gate("root", now).policies);
     assert_ne!(gate.generation, parked.alert_gate("root", now).generation);

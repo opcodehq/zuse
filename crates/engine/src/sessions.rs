@@ -6528,6 +6528,14 @@ mod tests {
                 drop(release);
                 panic!("{writer} never paused before publishing");
             }
+            // Serialization depends on the paused writer still holding
+            // `publication`, not on the 300ms race below. Assert it owns the
+            // lock before the newer writer is spawned so a lock-scope
+            // regression fails deterministically rather than by timing.
+            assert!(
+                inner.publication.try_lock().is_err(),
+                "{writer} holds the publication lock while paused"
+            );
             let newer = {
                 let (inner, chat) = (inner.clone(), chat.clone());
                 std::thread::spawn(move || {
@@ -7100,11 +7108,14 @@ mod tests {
             .last_urgent_at
             .expect("question stamps the urgent time");
         assert!(asked >= urgent);
-        // A second request while already waiting still stamps a new urgent time.
-        let again = row().last_urgent_at.unwrap();
+        // A second request while already waiting still re-stamps urgency. Seed
+        // a known-older value so the advance is detectable without depending on
+        // clock resolution (two `Utc::now()` calls can land in the same ms).
+        let seeded = asked - chrono::Duration::hours(1);
+        lock(&inner.statuses).get_mut(&chat).unwrap().last_urgent_at = Some(seeded);
         inner.set_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
         assert!(
-            row().last_urgent_at.unwrap() >= again,
+            row().last_urgent_at.unwrap() > seeded,
             "repeat request re-stamps"
         );
 

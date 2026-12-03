@@ -13494,6 +13494,14 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        // The Snooze dialog can open over any route (a sidebar row's "Snooze
+        // until…" doesn't navigate), so dismiss it before the route-level
+        // Escape branches that would otherwise swallow the key.
+        if event.keystroke.key == "escape" && self.snooze_dialog.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape" && matches!(self.route, Route::Usage) {
             if let Some(dashboard) = self.usage_dashboard.clone() {
                 dashboard.update(cx, |dashboard, cx| dashboard.escape(window, cx));

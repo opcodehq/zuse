@@ -271,7 +271,9 @@ export function alertGate(view: AttentionView, id: string, now: number): AlertGa
     if (policy.mode === "snoozed") {
       const until = Date.parse(policy.until);
       const anyWake = woken(view, target, policy);
-      const woke = anyWake !== null && anyWake < until ? anyWake - 1 : null;
+      // Inclusive cutoff at the waking event: a completion at or before it is
+      // suppressed; the waking event itself still cues (happenedBefore is strict).
+      const woke = anyWake !== null && anyWake < until ? anyWake : null;
       const expired = until <= now ? until : null;
       const bound = woke !== null && expired !== null ? Math.min(woke, expired) : woke ?? expired;
       if (bound !== null && (since === null || bound > since)) since = bound;

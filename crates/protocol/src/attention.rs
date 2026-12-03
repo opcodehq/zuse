@@ -662,10 +662,11 @@ impl<'a> AttentionView<'a> {
                     policy.change_id().hash(&mut policies);
                     quiet_flags.push(self.policy_state(&target, policy, now).quiet());
                     if let AttentionPolicy::Snoozed { until, .. } = policy {
-                        let woke = self
-                            .woken(&target, policy)
-                            .filter(|v| v < until)
-                            .map(|v| v - chrono::TimeDelta::milliseconds(1));
+                        // Inclusive cutoff at the waking event: a completion at
+                        // or before it (during the snooze) is suppressed, while
+                        // the waking event itself (compared with strict `<` in
+                        // happened_before) still cues.
+                        let woke = self.woken(&target, policy).filter(|v| v < until);
                         let expired = (*until <= now).then_some(*until);
                         since = since.max(match (woke, expired) {
                             (Some(a), Some(b)) => Some(a.min(b)),

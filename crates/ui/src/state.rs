@@ -1782,6 +1782,19 @@ impl AppState {
         self.attention_overlay.contains_key(target)
     }
 
+    /// Whether this exact optimistic change is still in flight. Matching the
+    /// change id (not just the target) avoids a stale timer reporting a newer
+    /// change for the same target as unconfirmed.
+    pub(crate) fn attention_change_is_pending(
+        &self,
+        target: &zuse_protocol::AttentionTarget,
+        change_id: &str,
+    ) -> bool {
+        self.attention_overlay
+            .get(target)
+            .is_some_and(|pending| pending.change_id == change_id)
+    }
+
     /// This scope's attention state arrived; writes are based on it.
     pub fn attention_ready(&self) -> bool {
         self.attention_ready

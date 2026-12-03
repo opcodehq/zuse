@@ -105,7 +105,7 @@ describe("attention model (mirrors crates/protocol/src/attention.rs)", () => {
     const woke = withSessions({ tab: { lastUrgentAt: at(5_000) } });
     assert.equal(quietSource(woke, "root", now), null);
     assert.deepEqual(policyState(woke, rootTarget, snooze, now), { mode: "active" });
-    assert.equal(alertGate(woke, "root", now).since, t0 + 5_000 - 1, "the waking event may cue");
+    assert.equal(alertGate(woke, "root", now).since, t0 + 5_000, "inclusive cutoff; the waking event still cues");
     assert.equal(quietSource(withSessions({ "zapper-worker-a": { lastUrgentAt: at(5_000) } }), "zapper-z-2", now), null, "a worker wakes its captain");
     const legacy: AttentionEntry[] = [{ target: rootTarget, policy: { mode: "snoozed", until: at(3_600_000), changeId: "o" } }];
     assert.notEqual(quietSource({ ...view(all, legacy), sessions: { tab: { lastUrgentAt: at(5_000) } } }, "root", now), null, "older snoozes end at their deadline");

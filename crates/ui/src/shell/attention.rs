@@ -54,11 +54,23 @@ pub(crate) fn parse_snooze_input(
     let text = text.trim().replace('T', " ");
     let naive = NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M")
         .map_err(|_| "Enter a date and time like 2026-12-01 09:00.")?;
-    let until = tz
-        .from_local_datetime(&naive)
-        .earliest()
-        .ok_or("That time does not exist in your time zone.")?
-        .with_timezone(&Utc);
+    // A DST fall-back maps this local time twice; pick the earliest mapping
+    // that is still in the future so a user typing it during the repeated hour
+    // isn't told it's in the past.
+    let until = match tz.from_local_datetime(&naive) {
+        chrono::offset::LocalResult::None => {
+            return Err("That time does not exist in your time zone.");
+        }
+        chrono::offset::LocalResult::Single(at) => at.with_timezone(&Utc),
+        chrono::offset::LocalResult::Ambiguous(earliest, latest) => {
+            let earliest = earliest.with_timezone(&Utc);
+            if earliest > now {
+                earliest
+            } else {
+                latest.with_timezone(&Utc)
+            }
+        }
+    };
     if until <= now {
         return Err("Choose a time in the future.");
     }
@@ -182,7 +194,7 @@ impl Shell {
                     this.update(cx, |shell, cx| {
                         let state = shell.state.read(cx);
                         if state.runtime_generation == generation
-                            && state.attention_change_pending(&target)
+                            && state.attention_change_is_pending(&target, &id)
                         {
                             shell.show_notice(
                                 crate::toast::ToastKind::Info,
