@@ -81,6 +81,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - Jules alternative: ${siteConfig.url}/blog/jules-alternative
 - Changelog: ${siteConfig.url}/changelog
 - Download: ${siteConfig.url}/download
+- Conductor alternative: ${siteConfig.url}/blog/conductor-alternative
 - Developer resources: ${siteConfig.url}/developers
 - OpenAPI: ${siteConfig.url}/openapi.json
 - Sitemap: ${siteConfig.url}/sitemap.xml

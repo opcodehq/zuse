@@ -50,6 +50,7 @@ const OH_CLOUD =
 const CAPY_PRICING = "https://capy.ai/pricing";
 const CAPY_HOME = "https://capy.ai";
 const COND_FAQ = "https://www.conductor.build/docs/cloud/faq";
+const COND_INSTALL = "https://www.conductor.build/docs/installation";
 const COND_CHANGELOG = "https://www.conductor.build/changelog";
 const COND_HOME = "https://www.conductor.build";
 const FACTORY_PRICING = "https://factory.com/pricing";
@@ -870,7 +871,7 @@ export const CORE_ROWS: AgentRow[] = [
 		category: "Agent workspace",
 		status: "Acquired by Meta; shutdown reversed",
 		description:
-			"Mac app for running Claude Code, Codex, Cursor and OpenCode agents in parallel worktrees, with optional cloud workspaces.",
+			"Mac app for running Claude Code, Codex, Cursor, OpenCode and Muse Code agents in parallel worktrees, with optional cloud workspaces.",
 		descriptionSource: COND_HOME,
 		since: "2025-07",
 		sinceSource: "https://www.conductor.build/announcement",
@@ -887,15 +888,15 @@ export const CORE_ROWS: AgentRow[] = [
 		license: "Proprietary",
 		openSource: no(COND_HOME, "Closed source commercial product."),
 		agents: {
-			names: ["Claude Code", "Codex", "Cursor", "OpenCode"],
+			names: ["Claude Code", "Codex", "Cursor", "OpenCode", "Muse Code"],
 			acp: false,
-			src: COND_HOME,
+			src: COND_CHANGELOG,
 		},
 		integrations: { names: ["GitHub", "API"], src: COND_FAQ },
 		features: {
 			cloud: yes(
 				COND_FAQ,
-				"Cloud workspaces on Vercel Sandbox, 8 vCPU / 16 GB.",
+				"Cloud workspaces on Vercel Sandbox: 4 vCPUs, 8 GB RAM, 32 GB NVMe, us-east-1.",
 			),
 			remote: no(COND_FAQ, "Self-hosted cloud: not yet available."),
 			orchestration: yes(
@@ -908,8 +909,8 @@ export const CORE_ROWS: AgentRow[] = [
 		},
 		platforms: {
 			macos: yes(COND_HOME, "macOS app."),
-			windows: unknown(),
-			linux: unknown(),
+			windows: no(COND_INSTALL, "Conductor is not available for Windows or Linux yet."),
+			linux: no(COND_INSTALL, "Conductor is not available for Windows or Linux yet."),
 			web: unknown(),
 			ios: yes(COND_HOME, "iOS app."),
 			android: unknown(),
@@ -923,8 +924,8 @@ export const CORE_ROWS: AgentRow[] = [
 		notes:
 			"Joined Meta on Nov 4, 2026 and announced a cloud shutdown for Nov 20; on Nov 13, 2026 (v0.94.2) it said Conductor is not shutting down. Cloud works with GitHub only.",
 		compare: {
-			href: "/blog/best-cloud-coding-agents#conductor-and-sculptor-mac-first-parallel-agents",
-			label: "Conductor in our roundup",
+			href: "/blog/conductor-alternative",
+			label: "Conductor alternatives",
 		},
 		verification: "hand",
 	},
