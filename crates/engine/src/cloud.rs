@@ -104,7 +104,9 @@ fn conflict_message(code: &str) -> Option<&'static str> {
         return Some(message);
     }
     Some(match code {
-        "cloud_lifecycle_in_progress" | "cloud_lifecycle_quiescence_required" => {
+        "cloud_lifecycle_in_progress"
+        | "cloud_lifecycle_quiescence_required"
+        | "cloud_lifecycle_transition_unavailable" => {
             "This computer is pausing, archiving or waking. Try again when it finishes."
         }
         "cloud_lifecycle_runtime_update_required" | "cloud_delete_runtime_update_required" => {
@@ -2479,6 +2481,19 @@ mod beta_tests {
                 .contains("model")
         );
         assert!(super::task_rejection("something_new").is_none());
+    }
+    #[test]
+    fn a_lifecycle_refusal_never_shows_its_raw_code() {
+        for code in [
+            "cloud_lifecycle_transition_unavailable",
+            "cloud_lifecycle_quiescence_required",
+            "cloud_lifecycle_in_progress",
+        ] {
+            let text =
+                CloudHttpFailure(reqwest::StatusCode::CONFLICT, Some(code.into())).to_string();
+            assert!(!text.contains(code), "{text}");
+            assert!(!text.starts_with(CLOUD_CONFLICT_PREFIX), "{text}");
+        }
     }
     #[test]
     fn an_outdated_computer_runtime_is_a_definitive_rejection_naming_the_fix() {

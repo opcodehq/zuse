@@ -31,6 +31,9 @@ pub struct Publisher {
     disk: String,
     changed: Notify,
     fatal: AtomicBool,
+    /// Reads turn liveness for heartbeats. Weak: the engine's observer
+    /// already holds this publisher.
+    core: std::sync::Weak<EngineCore>,
 }
 impl Publisher {
     pub fn open(
@@ -55,7 +58,14 @@ impl Publisher {
             disk,
             changed: Notify::new(),
             fatal: AtomicBool::new(false),
+            core: Arc::downgrade(core),
         });
+        // No turn on a cloud computer runs unwatched: one whose agent goes
+        // quiet with nothing in flight ends as `stalled` (a long tool call is
+        // in flight and keeps it alive). Agents with their own window keep it.
+        if let Some(window) = turn_stall_window() {
+            let _ = core.sessions.set_turn_stall_fallback(window);
+        }
         let mut db = out.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
         // An admission ACK is not proof of execution. A cold process may have
@@ -163,17 +173,7 @@ impl Publisher {
         };
         let command =
             command.ok_or_else(|| anyhow::anyhow!("task_progress_unregistered_execution"))?;
-        let (state, code) = match fact.state {
-            State::Running => (ExecutionState::Running, None),
-            State::WaitingInput => (ExecutionState::WaitingInput, None),
-            State::Completed => (ExecutionState::Completed, None),
-            State::Cancelled => (ExecutionState::Cancelled, Some("turn-interrupted")),
-            State::Failed => (ExecutionState::Failed, Some("agent-turn-failed")),
-            State::OutcomeUnknown => (
-                ExecutionState::OutcomeUnknown,
-                Some("execution-outcome-unknown"),
-            ),
-        };
+        let (state, code) = execution_report(fact);
         self.append_tx(
             &tx,
             &command,
@@ -193,6 +193,17 @@ impl Publisher {
         assistant: Option<&str>,
         code: Option<&str>,
     ) -> Result<()> {
+        self.append_report_tx(tx, command, state, assistant, code, false)
+    }
+    fn append_report_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        command: &str,
+        state: ExecutionState,
+        assistant: Option<&str>,
+        code: Option<&str>,
+        heartbeat: bool,
+    ) -> Result<()> {
         let (prior,revision,fingerprint,prior_assistant):(String,i64,String,Option<String>)=tx.query_row("SELECT state,revision,fingerprint,assistant_id FROM zuse_task_execution_progress WHERE command_id=?1",[command],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         if matches!(
             prior.as_str(),
@@ -204,7 +215,9 @@ impl Publisher {
         let state_str = encoded
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("task_progress_state_invalid"))?;
-        if prior == state_str && prior_assistant.as_deref() == assistant {
+        // A heartbeat repeats the current state with the next revision: the
+        // server reads it as proof the turn is still alive.
+        if !heartbeat && prior == state_str && prior_assistant.as_deref() == assistant {
             return Ok(());
         }
         let revision = revision
@@ -230,6 +243,47 @@ impl Publisher {
         )?;
         tx.execute("UPDATE zuse_task_execution_progress SET state=?2,revision=?3,assistant_id=?4 WHERE command_id=?1",params![command,state_str,revision,assistant])?;
         Ok(())
+    }
+    /// Queue a heartbeat for every live turn that still shows progress: an
+    /// agent event or the run's liveness tick (which keeps ticking through a
+    /// long tool call) within the last heartbeat interval, or, for a turn
+    /// not started yet, a computer still preparing. A turn whose run is gone
+    /// or wedged gets none, so the server ends it as `stalled` after its
+    /// liveness window. Nothing is queued while a report is still unsent.
+    fn heartbeat(&self, now: i64) -> Result<usize> {
+        let Some(core) = self.core.upgrade() else {
+            return Ok(0);
+        };
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let live: Vec<(String, String, String, Option<String>)> = {
+            let mut rows = tx.prepare("SELECT p.command_id,p.session_id,p.state,p.assistant_id FROM zuse_task_execution_progress p WHERE p.workspace_id=?1 AND p.generation=?2 AND p.disk=?3 AND p.state IN ('starting','running','waiting-input') AND NOT EXISTS(SELECT 1 FROM zuse_task_execution_outbox o WHERE o.command_id=p.command_id)")?;
+            let collected = rows
+                .query_map(params![self.workspace, self.generation, self.disk], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            collected
+        };
+        let preparing = !core.sessions.agent_preparation_ready();
+        let mut sent = 0;
+        for (command, session, state, assistant) in live {
+            let alive = core
+                .sessions
+                .run_alive_at(&session)
+                .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS);
+            if !heartbeat_due(&state, alive, preparing) {
+                continue;
+            }
+            let state: ExecutionState = serde_json::from_value(json!(state))?;
+            self.append_report_tx(&tx, &command, state, assistant.as_deref(), None, true)?;
+            sent += 1;
+        }
+        tx.commit()?;
+        if sent > 0 {
+            self.changed.notify_one();
+        }
+        Ok(sent)
     }
     fn next(&self) -> Result<Option<Progress>> {
         let db = self.connect()?;
@@ -274,6 +328,11 @@ impl Publisher {
         updates: watch::Receiver<CloudRuntimeBootstrap>,
         cancel: CancellationToken,
     ) -> Result<()> {
+        let mut beat = tokio::time::interval(Duration::from_millis(
+            zuse_protocol::cloud_task_commands::TURN_HEARTBEAT_MS as u64,
+        ));
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        beat.tick().await;
         loop {
             ensure!(
                 !self.fatal.load(Ordering::Acquire),
@@ -284,7 +343,15 @@ impl Publisher {
             }
             let changed = self.changed.notified();
             let Some(report) = self.next()? else {
-                tokio::select! {_=cancel.cancelled()=>return Ok(()),_=changed=>{}};
+                tokio::select! {
+                    _=cancel.cancelled()=>return Ok(()),
+                    _=changed=>{}
+                    _=beat.tick()=>{
+                        if let Err(error) = self.heartbeat(crate::now_ms()) {
+                            tracing::warn!(error = %error, "Turn heartbeat skipped");
+                        }
+                    }
+                };
                 continue;
             };
             let boot = updates.borrow().clone();
@@ -331,6 +398,51 @@ impl Publisher {
     }
 }
 
+/// A run's liveness tick is every 15 s; a proof older than this means its
+/// task stopped (or never started) and the turn gets no heartbeat.
+const HEARTBEAT_FRESH_MS: i64 = zuse_protocol::cloud_task_commands::TURN_HEARTBEAT_MS;
+/// Default quiet window after which the engine ends a turn with nothing in
+/// flight as stalled. `ZUSE_CLOUD_TURN_STALL_MS` overrides it; 0 disables.
+const TURN_STALL_DEFAULT_MS: u64 = 20 * 60 * 1000;
+fn turn_stall_window() -> Option<Duration> {
+    match std::env::var("ZUSE_CLOUD_TURN_STALL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        Some(0) => None,
+        Some(ms) => Some(Duration::from_millis(ms)),
+        None => Some(Duration::from_millis(TURN_STALL_DEFAULT_MS)),
+    }
+}
+/// Whether a turn in `state` earns a heartbeat. A started turn needs its run
+/// to be alive; one still waiting to start is alive while its computer is
+/// preparing or the conversation's run (an earlier turn) is.
+fn heartbeat_due(state: &str, run_alive: bool, preparing: bool) -> bool {
+    match state {
+        "starting" => run_alive || preparing,
+        "running" | "waiting-input" => run_alive,
+        _ => false,
+    }
+}
+/// The state and error code a turn fact reports. A failed or unknown turn
+/// carries its fixed failure class, never the provider's text.
+fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
+    let class = fact.reason.map(|reason| reason.as_str());
+    match fact.state {
+        State::Running => (ExecutionState::Running, None),
+        State::WaitingInput => (ExecutionState::WaitingInput, None),
+        State::Completed => (ExecutionState::Completed, None),
+        State::Cancelled => (ExecutionState::Cancelled, Some("turn-interrupted")),
+        State::Failed => (
+            ExecutionState::Failed,
+            Some(class.unwrap_or("agent-turn-failed")),
+        ),
+        State::OutcomeUnknown => (
+            ExecutionState::OutcomeUnknown,
+            Some(class.unwrap_or("execution-outcome-unknown")),
+        ),
+    }
+}
 /// The authority refused the credential a report carried. Right after the
 /// runtime renews (a memory-sleep wake renews at once) a report already on
 /// its way still carries the previous credential; the next attempt reads the
@@ -367,8 +479,118 @@ mod tests {
             "task_progress_response_invalid"
         )));
     }
+    #[test]
+    fn only_a_turn_that_shows_progress_earns_a_heartbeat() {
+        // A started turn: only while its run proves it is alive (an agent
+        // event or the run's tick, which continues through a long tool call).
+        for state in ["running", "waiting-input"] {
+            assert!(heartbeat_due(state, true, false));
+            assert!(!heartbeat_due(state, false, false), "a wedged turn");
+            assert!(
+                !heartbeat_due(state, false, true),
+                "{state}: preparing is no excuse"
+            );
+        }
+        // Not started yet: alive while the computer prepares or an earlier
+        // turn of the conversation still runs.
+        assert!(heartbeat_due("starting", false, true));
+        assert!(heartbeat_due("starting", true, false));
+        assert!(!heartbeat_due("starting", false, false));
+        for terminal in ["completed", "failed", "cancelled", "outcome-unknown"] {
+            assert!(!heartbeat_due(terminal, true, true));
+        }
+    }
+    #[test]
+    fn a_failed_turn_reports_its_class_and_never_its_text() {
+        use zuse_engine::execution_progress::FailureReason;
+        let fact = |state, reason| Fact {
+            chat_id: "session".into(),
+            message_id: "message".into(),
+            command_id: None,
+            assistant_message_id: None,
+            state,
+            reason,
+            at: 0,
+        };
+        let code = |state, reason| execution_report(&fact(state, reason)).1;
+        assert_eq!(
+            code(State::Failed, Some(FailureReason::ModelCapacity)),
+            Some("model_capacity")
+        );
+        assert_eq!(
+            code(State::OutcomeUnknown, Some(FailureReason::HarnessCrash)),
+            Some("harness_crash")
+        );
+        assert_eq!(
+            code(State::Failed, Some(FailureReason::Stalled)),
+            Some("stalled")
+        );
+        // Facts from an engine path without a class keep the older codes.
+        assert_eq!(code(State::Failed, None), Some("agent-turn-failed"));
+        assert_eq!(
+            code(State::OutcomeUnknown, None),
+            Some("execution-outcome-unknown")
+        );
+        assert_eq!(code(State::Cancelled, None), Some("turn-interrupted"));
+        assert_eq!(code(State::Completed, None), None);
+        // Every class is one the server accepts and maps to itself.
+        for class in zuse_protocol::cloud_task_commands::FAILURE_CLASSES {
+            assert_eq!(
+                zuse_protocol::cloud_task_commands::failure_class(Some(class)),
+                Some(*class)
+            );
+        }
+    }
     use zuse_engine::{EngineProfile, HarnessRegistry};
     use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, methods};
+    #[tokio::test]
+    async fn heartbeats_follow_progress_and_stop_for_a_wedged_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::synced(dir.path(), "task", "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        progress
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
+            .unwrap();
+        let ack = |progress: &Publisher| {
+            let report = progress.next().unwrap().unwrap();
+            progress
+                .acknowledged(
+                    &report,
+                    &json!({"commandId":report.command_id,"revision":report.revision}),
+                )
+                .unwrap();
+            report
+        };
+        let starting = ack(&progress);
+        assert!(matches!(starting.state, ExecutionState::Starting));
+        // Waiting for preparation: the computer is alive and says so.
+        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 1);
+        let beat = ack(&progress);
+        assert!(matches!(beat.state, ExecutionState::Starting));
+        assert_eq!(beat.revision, starting.revision + 1, "the next revision");
+        assert_eq!(beat.error_code, None);
+        // Nothing queues behind an unsent report.
+        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 1);
+        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 0);
+        ack(&progress);
+        // A turn recorded as running whose run is gone gets no heartbeat, so
+        // the server's liveness deadline ends it.
+        progress
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE zuse_task_execution_progress SET state='running' WHERE command_id='command'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(core.sessions.run_alive_at("session"), None);
+        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 0);
+        assert!(progress.next().unwrap().is_none());
+        core.shutdown().await;
+    }
     use zuse_rpc::RpcService;
     fn boot() -> CloudRuntimeBootstrap {
         serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"session","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"commandAdmissionVersion":2})).unwrap()
@@ -475,6 +697,7 @@ mod tests {
                 command_id: None,
                 assistant_message_id: None,
                 state: State::Running,
+                reason: None,
                 at: crate::now_ms(),
             })
             .unwrap();

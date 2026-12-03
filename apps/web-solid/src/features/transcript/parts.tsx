@@ -1,6 +1,7 @@
 // Small transcript rows: notices, attachments, generated images, UI blocks, the working trailer.
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
+import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog } from "@/ui/primitives";
@@ -264,7 +265,7 @@ export function TurnStatus(props: { chatId: string }) {
     const waiting = session?.status === "working" ? 0 : Number(session?.runningSubagents ?? 0);
     return session?.status === "working" ? "working" : waiting > 0 ? `waiting:${waiting}` : "idle";
   }, (status, previous) => {
-    const agent = harnessName(state.chats[props.chatId]?.config?.harness);
+    const agent = harnessName(chatProvider(state.chats[props.chatId]?.config));
     if (status === "working") setSaid(`${agent} is working`);
     else if (status.startsWith("waiting:")) {
       const n = Number(status.slice(8));

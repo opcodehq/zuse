@@ -181,6 +181,8 @@ struct RunHandle {
     /// is unambiguously before the stop (cancelled with it) or after it
     /// (re-dispatched to a fresh runtime — never lost).
     retiring: Arc<std::sync::atomic::AtomicBool>,
+    /// Epoch ms the run task last proved it is alive (see `run_alive_at`).
+    alive_at: Arc<std::sync::atomic::AtomicI64>,
 }
 
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
@@ -351,6 +353,7 @@ struct Inner {
     turn_listener: OnceLock<TurnListener>,
     provider_context: OnceLock<ProviderContext>,
     execution_observer: OnceLock<crate::execution_progress::Observer>,
+    turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
     /// Text to put before a chat's next prompt (pull request activity kept
     /// as context); taken once it is handed to a run.
@@ -562,6 +565,7 @@ impl SessionsEngine {
                 turn_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
                 execution_observer: OnceLock::new(),
+                turn_stall_fallback: OnceLock::new(),
                 zappers: OnceLock::new(),
                 prompt_context: OnceLock::new(),
                 cloud_computers: std::sync::atomic::AtomicBool::new(false),
@@ -693,6 +697,7 @@ impl SessionsEngine {
         command: &str,
         message: &str,
         state: crate::execution_progress::State,
+        reason: Option<crate::execution_progress::FailureReason>,
     ) -> Result<(), EngineError> {
         let Some(observer) = self.inner.execution_observer.get() else {
             return Ok(());
@@ -703,8 +708,27 @@ impl SessionsEngine {
             message_id: message.into(),
             assistant_message_id: None,
             state,
+            reason,
             at: now_ms(),
         })
+    }
+    /// Turns that report no progress for this long end as stalled when their
+    /// agent names no stall window of its own (see the turn-stall watchdog in
+    /// `drive_run`). Unset (the default) keeps each agent's own choice only.
+    pub fn set_turn_stall_fallback(&self, window: std::time::Duration) -> Result<(), EngineError> {
+        self.inner
+            .turn_stall_fallback
+            .set(window)
+            .map_err(|_| EngineError::Other("turn_stall_fallback_already_configured".into()))
+    }
+    /// When the active run of `chat_id` last proved it is alive: an agent
+    /// event, or its 15 s liveness tick while the harness stream is open (a
+    /// long tool call keeps ticking). `None` when no run is active. The cloud
+    /// runtime turns this into the turn heartbeat the server watches.
+    pub fn run_alive_at(&self, chat_id: &str) -> Option<i64> {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
     }
     async fn note_turn_start(&self, chat_id: &str, cwd: &str) {
         if let Some(listener) = self.inner.turn_listener.get() {
@@ -1524,6 +1548,7 @@ impl SessionsEngine {
                 routed_steers: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                 fork_history_sent: fork_history_sent.clone(),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                alive_at: Arc::new(std::sync::atomic::AtomicI64::new(now_ms())),
             },
         );
         self.set_status(
@@ -2532,6 +2557,16 @@ impl Inner {
         assistant: Option<String>,
         state: crate::execution_progress::State,
     ) -> bool {
+        self.observe_execution_failure(chat, message, assistant, state, None)
+    }
+    fn observe_execution_failure(
+        &self,
+        chat: &str,
+        message: &str,
+        assistant: Option<String>,
+        state: crate::execution_progress::State,
+        reason: Option<crate::execution_progress::FailureReason>,
+    ) -> bool {
         let Some(observer) = self.execution_observer.get() else {
             return true;
         };
@@ -2541,6 +2576,7 @@ impl Inner {
             command_id: None,
             assistant_message_id: assistant,
             state,
+            reason,
             at: now_ms(),
         };
         if observer(&fact).is_err() {
@@ -4199,11 +4235,12 @@ async fn drive_run(
             if !resume_state.idle {
                 // A driver may have crossed turn/start before returning an
                 // error (for example a lost response). Never infer no effects.
-                inner.observe_execution(
+                inner.observe_execution_failure(
                     &chat_id,
                     &resume_state.user_message_id,
                     None,
                     crate::execution_progress::State::OutcomeUnknown,
+                    Some(crate::execution_progress::FailureReason::classify(&message)),
                 );
             }
             // A Slack thread waits for this message's receipt; without one it
@@ -4272,6 +4309,14 @@ async fn drive_run(
     // paths each carry their own error, and engine death stops these ticks
     // so the gate still catches real crashes. touch_session throttles at 10s.
     let mut live_heartbeat = tokio::time::interval(std::time::Duration::from_secs(15));
+    // The same proof, readable from outside the run (`run_alive_at`).
+    let alive_at = lock(&inner.runs)
+        .get(&chat_id)
+        .filter(|h| h.run_id == run_id)
+        .map(|h| h.alive_at.clone())
+        .unwrap_or_default();
+    // The turn-stall watchdog ended this turn (its class is `stalled`).
+    let mut stalled = false;
     live_heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // PERSISTENT SESSION (zuse runsBySession): a completed turn on a
     // steerable harness parks here instead of ending the run — the child and
@@ -4366,7 +4411,10 @@ async fn drive_run(
     {
         Some(0) => None,
         Some(ms) => Some(std::time::Duration::from_millis(ms)),
-        None => harness.stall_timeout(),
+        // A cloud computer names a fallback so no turn can run unwatched.
+        None => harness
+            .stall_timeout()
+            .or_else(|| inner.turn_stall_fallback.get().copied()),
     };
     // SELF-CONTINUED turns get a much SHORTER quiesce window. A turn the
     // agent starts on its own (background-task wake) can never receive a
@@ -4441,6 +4489,7 @@ async fn drive_run(
                     session_id: None,
                 },
                 _ = live_heartbeat.tick() => {
+                    alive_at.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
                     inner.touch_session(&chat_id);
                     continue;
                 }
@@ -4675,6 +4724,7 @@ async fn drive_run(
                     {
                         token.cancel();
                     }
+                    stalled = true;
                     AgentEvent::Done {
                         status: DoneStatus::Errored,
                         result: None,
@@ -5021,6 +5071,7 @@ async fn drive_run(
         // freshness inside the UI's 45s staleness window (throttled), and
         // push the quiesce watchdog's window out.
         inner.touch_session(&chat_id);
+        alive_at.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         last_stream_activity = tokio::time::Instant::now();
         // A transient notice (the agent reconnecting to its model) is live
         // status for the working row, never transcript content. Any other
@@ -5493,7 +5544,7 @@ async fn drive_run(
             }
         }
         analytics_turn.observe(&event);
-        if let AgentEvent::Done { status, .. } = &event {
+        if let AgentEvent::Done { status, error, .. } = &event {
             open_tools.clear();
             if analytics_turn_open {
                 if let Some(analytics) = inner.analytics.get() {
@@ -5527,7 +5578,28 @@ async fn drive_run(
                     DoneStatus::Completed => crate::execution_progress::State::Completed,
                     DoneStatus::Errored => crate::execution_progress::State::Failed,
                 };
-                if !inner.observe_execution(&chat_id, &message, Some(entry_id.clone()), state) {
+                let reason = matches!(
+                    state,
+                    crate::execution_progress::State::Failed
+                        | crate::execution_progress::State::OutcomeUnknown
+                )
+                .then(|| {
+                    if stalled {
+                        crate::execution_progress::FailureReason::Stalled
+                    } else {
+                        crate::execution_progress::FailureReason::classify(
+                            error.as_deref().unwrap_or_default(),
+                        )
+                    }
+                });
+                stalled = false;
+                if !inner.observe_execution_failure(
+                    &chat_id,
+                    &message,
+                    Some(entry_id.clone()),
+                    state,
+                    reason,
+                ) {
                     break SessionStatus::Errored;
                 }
             }
@@ -5702,12 +5774,21 @@ async fn drive_run(
             handle.active_message = None;
         }
         // EOF/cancellation without a terminal driver frame is uncertainty,
-        // never evidence that an admitted model action did not execute.
-        inner.observe_execution(
+        // never evidence that an admitted model action did not execute. An
+        // interrupt is the user's (or the engine's) own stop; anything else
+        // means the agent's stream ended under the turn.
+        inner.observe_execution_failure(
             &chat_id,
             &message,
             Some(entry_id.clone()),
             crate::execution_progress::State::OutcomeUnknown,
+            Some(if stalled {
+                crate::execution_progress::FailureReason::Stalled
+            } else if interrupted {
+                crate::execution_progress::FailureReason::Unknown
+            } else {
+                crate::execution_progress::FailureReason::HarnessCrash
+            }),
         );
     }
 

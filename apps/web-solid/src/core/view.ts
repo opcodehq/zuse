@@ -8,7 +8,7 @@ export type Route =
   | { kind: "zappers"; zapperId: string }
   | { kind: "newZapper"; zapperId?: string }
   | { kind: "newProject" }
-  | { kind: "settings"; section?: string }
+  | { kind: "settings"; section?: string; device?: string; focus?: string }
   | { kind: "plugins" }
   | { kind: "usage" }
   | { kind: "archive"; projectKey?: string };
@@ -25,7 +25,7 @@ export interface Preferences {
   language: string;
   /** New-chat defaults (Settings → Default models). Null model follows the composer's own choice. */
   defaultPermissionMode: "approval-required" | "auto" | "full-access";
-  defaultModel: { provider: string; model: string; label: string } | null;
+  defaultModel: { provider: string; model: string; label: string; connection?: string } | null;
   [key: string]: unknown;
 }
 

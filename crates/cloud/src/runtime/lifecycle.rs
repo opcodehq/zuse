@@ -12,6 +12,7 @@ mod admission_intent;
 mod authority_connection;
 pub mod backstop;
 pub mod idle;
+pub mod liveness;
 mod locking;
 pub(super) mod memory_authority;
 mod memory_recovery;
@@ -406,6 +407,9 @@ impl RuntimeControl {
         if action == Action::Resume
             && row["desired_state"] == "ready"
             && (row["state"] == "ready"
+                // First setup is already bringing the computer up (Retry
+                // handles a failed one); Resume has nothing to add.
+                || row["state"] == "setup"
                 || (config["rustLifecycleOperation"]["action"] == "resume"
                     && matches!(row["state"].as_str(), Some("queued" | "provisioning"))))
         {

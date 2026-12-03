@@ -1,6 +1,8 @@
 import { useReport, WorkerUsage } from "@/features/settings/usage/ScopedUsage";
 import { finishedThreads, workerRank, workerStatus } from "./threads-model";
 import { ZapperModelPicker } from "./Controls";
+import { ACCOUNT_OPTION } from "@/features/composer/catalog";
+import { without } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { state } from "@/core/store";
@@ -202,11 +204,8 @@ export function WorkerDialog(props: {
   );
   const [chat, setChat] = createSignal("");
   const [base, setBase] = createSignal("HEAD");
-  const [harness, setHarness] = createSignal(() =>
-    untrack(() => props.zapper.config.coordinatorModel.harness),
-  );
   const [model, setModel] = createSignal(() =>
-    untrack(() => props.zapper.config.coordinatorModel.model ?? ""),
+    untrack(() => props.zapper.config.coordinatorModel),
   );
   const repository = () => props.zapper.config.repositories[repo()];
   const candidates = createMemo(() =>
@@ -239,7 +238,7 @@ export function WorkerDialog(props: {
               type: "delegate",
               worker,
               issueId: props.issueId,
-              model: { harness: harness(), model: model().trim() || null },
+              model: r.deviceId === props.zapper.config.homeDeviceId ? model() : { ...model(), modelOptions: without(model().modelOptions ?? {}, ACCOUNT_OPTION) },
               base: base(),
             },
       );
@@ -317,7 +316,7 @@ export function WorkerDialog(props: {
           />
         </label>
         <Show when={props.mode === "delegate"}>
-          <label>Agent and model<ZapperModelPicker label="Worker model" deviceId={repository()?.deviceId ?? props.zapper.config.workerDeviceId} value={{harness:harness(),model:model() || null}} onChange={value => { setHarness(value.harness); setModel(value.model ?? ""); }} /></label>
+          <label>Agent and model<ZapperModelPicker label="Worker model" deviceId={repository()?.deviceId ?? props.zapper.config.workerDeviceId} value={model()} onChange={setModel} /></label>
           <label>
             Base branch or commit
             <input

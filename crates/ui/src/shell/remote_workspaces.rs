@@ -4422,4 +4422,440 @@ mod tests {
             assert!(cx.debug_bounds(selector).is_some(), "Missing {selector}");
         }
     }
+
+    #[gpui::test]
+    fn a_chat_its_proxy_refuses_points_to_cliproxyapi_not_the_claude_account(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot, cx);
+                seed_computer(&mut shell, "local", cx);
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.state.update(cx, |state, _| {
+                    let chat = |id: &str, device: &str, options: serde_json::Value| {
+                        serde_json::from_value(serde_json::json!({
+                            "id": id, "title": id, "spaceId": "project", "deviceId": device,
+                            "archived": false, "createdAt": Utc::now(),
+                            "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                                "reasoning": null, "modelOptions": options, "sandbox": "read-only"}
+                        }))
+                        .unwrap()
+                    };
+                    let proxy = serde_json::json!({"zuseClaudeConnection": "proxy"});
+                    state.chats = vec![
+                        chat("studio-chat", "studio", proxy.clone()),
+                        chat("proxy-chat", "local", proxy),
+                        chat("account-chat", "local", serde_json::json!({})),
+                    ];
+                });
+                shell
+            });
+            SidebarHost(root, true)
+        });
+        let root = root.read_with(cx, |host, _| host.0.clone());
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+            }
+        };
+        let failed = |chat: &str, message: &str, cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |root, cx| {
+                root.open_chat(chat.into(), cx);
+                root.state.update(cx, |state, cx| {
+                    let entry = |id: &str, role, part| zuse_doc::SessionMessageEntry {
+                        id: format!("{chat}-{id}"),
+                        role,
+                        parts: vec![part],
+                        created_at: 0,
+                        device_id: "local".into(),
+                        status: None,
+                        continuation_of: None,
+                        duration_ms: None,
+                    };
+                    state.transcript = vec![
+                        entry(
+                            "ask",
+                            zuse_doc::MessageRole::User,
+                            zuse_doc::MessagePart::Text {
+                                id: "t".into(),
+                                text: "Hello".into(),
+                            },
+                        ),
+                        entry(
+                            "reply",
+                            zuse_doc::MessageRole::Assistant,
+                            zuse_doc::MessagePart::Error {
+                                id: "e".into(),
+                                message: message.into(),
+                            },
+                        ),
+                    ];
+                    cx.notify();
+                });
+            });
+            redraw(cx);
+        };
+        let signed_out = |chat: &str, cx: &mut gpui::VisualTestContext| {
+            failed(chat, "Not logged in · Please run /login", cx)
+        };
+
+        for (chat, computer) in [("studio-chat", Some("studio")), ("proxy-chat", None)] {
+            signed_out(chat, cx);
+            assert!(cx.debug_bounds("tray-sign-in-body").is_none());
+            let settings = cx
+                .debug_bounds("tray-error-proxy-settings")
+                .unwrap()
+                .center();
+            cx.simulate_click(settings, gpui::Modifiers::default());
+            redraw(cx);
+            root.read_with(cx, |root, cx| {
+                assert!(matches!(
+                    root.route,
+                    Route::Settings(SettingsSection::Harnesses)
+                ));
+                let page = root.harnesses_page.as_ref().unwrap().read(cx);
+                assert_eq!(
+                    page.expanded_harness(),
+                    Some(zuse_protocol::HarnessId::ClaudeCode),
+                    "CLIProxyAPI's settings live in Claude Code's accounts"
+                );
+                assert_eq!(
+                    page.target_device(),
+                    computer,
+                    "{chat}'s Settings opens the proxy of the computer it ran on"
+                );
+            });
+        }
+
+        signed_out("account-chat", cx);
+        assert!(cx.debug_bounds("tray-sign-in-body").is_some());
+        assert!(cx.debug_bounds("tray-error-proxy-settings").is_none());
+
+        let platform = gpui_platform::current_platform(!cfg!(windows));
+        let native = gpui::WindowTextSystem::new(std::sync::Arc::new(gpui::TextSystem::new(
+            platform.text_system(),
+        )));
+        native
+            .add_fonts(
+                crate::typography::bundled_font_faces()
+                    .map(std::borrow::Cow::Borrowed)
+                    .collect(),
+            )
+            .unwrap();
+
+        let width = |text: &str, weight| {
+            let mut font = gpui::font(Theme::default().font_sans);
+            font.weight = weight;
+            let run = gpui::TextRun {
+                len: text.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            native
+                .shape_line(text.to_owned().into(), gpui::px(12.0), &[run], None)
+                .width()
+        };
+        for (message, title, subtitle) in [
+            (
+                "Not logged in · Please run /login",
+                "CLIProxyAPI refused this chat",
+                "Check CLIProxyAPI in Settings > Providers.",
+            ),
+            (
+                "Usage limit reached: CLIProxyAPI refused this chat. Check CLIProxyAPI in Settings > Providers.",
+                "Usage limit reached",
+                "Check CLIProxyAPI in Settings > Providers.",
+            ),
+            (
+                "Billing error: CLIProxyAPI refused this chat. Check CLIProxyAPI in Settings > Providers.",
+                "Billing error",
+                "Check CLIProxyAPI in Settings > Providers.",
+            ),
+            (
+                "harness protocol error: CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model.",
+                "CLIProxyAPI isn't answering",
+                "Start it, or check it in Settings.",
+            ),
+            (
+                "harness protocol error: No CLIProxyAPI is set up on this computer. Add it in Settings, or pick another model.",
+                "CLIProxyAPI isn't set up",
+                "Add it in Settings.",
+            ),
+        ] {
+            failed("proxy-chat", message, cx);
+            let [shown_title, shown_subtitle] = [
+                format!("tray-provider-error-title {title}"),
+                format!("tray-provider-error-subtitle {subtitle}"),
+            ]
+            .map(|selector| {
+                cx.debug_bounds(selector.clone().leak())
+                    .unwrap_or_else(|| panic!("{message} shows {selector}"))
+            });
+            let room = shown_subtitle.right() - shown_title.left();
+            let title_width = width(title, gpui::FontWeight::MEDIUM);
+            let needed = title_width + gpui::px(8.0) + width(subtitle, gpui::FontWeight::NORMAL);
+            assert!(
+                needed <= room && title_width <= room * 0.7,
+                "{title}: {subtitle} fits beside the tray's actions: needs {needed:?} of {room:?}"
+            );
+            assert!(
+                cx.debug_bounds("tray-error-proxy-settings").is_some(),
+                "{message} offers CLIProxyAPI's Settings"
+            );
+        }
+    }
+
+    struct ProxyEngine(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicBool);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for ProxyEngine {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use zuse_rpc::methods;
+            let listed = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            let claude_off = self.1.load(std::sync::atomic::Ordering::SeqCst);
+            let entry = |id: &str, name: &str, enabled: bool| {
+                serde_json::json!({"id":id,"name":name,"supportsSteering":true,"signedIn":false,
+                    "steeringMode":"step-boundary","reasoningLevels":[],"installed":true,"enabled":enabled})
+            };
+            let mut list = vec![
+                entry("claude-code", "Claude Code", !claude_off),
+                entry("codex", "Codex", true),
+            ];
+            list.extend(listed.then(|| entry("cliproxyapi", "CLIProxyAPI", true)));
+            let reply = match method {
+                methods::LIST_HARNESSES => serde_json::json!(list),
+                methods::LIST_MODELS if params["harness"] == "cliproxyapi" => {
+                    return Err(zuse_rpc::RpcError::Failed(
+                        "CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model."
+                            .into(),
+                    ));
+                }
+                methods::LIST_MODELS => {
+                    serde_json::json!([{"id": "claude-haiku-4-5", "label": "Haiku 4.5"}])
+                }
+                methods::GET_CLAUDE_CONNECTION => serde_json::json!({
+                    "mode": "account", "baseUrl": listed.then_some("http://127.0.0.1:8317"),
+                    "hasKey": false, "saved": listed, "enabled": true, "health": "unreachable"
+                }),
+                _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+            };
+            Ok(zuse_rpc::RpcReply::Value(reply))
+        }
+    }
+
+    #[gpui::test]
+    fn every_cliproxyapi_settings_button_lands_on_its_controls(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            let mut preferences = settings::UiSettings::default();
+            preferences.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
+                provider: zuse_protocol::HarnessId::ClaudeCode,
+                model: "claude-haiku-4-5".into(),
+                label: "Haiku 4.5".into(),
+                model_options:
+                    serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "proxy" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+            });
+            settings::init(preferences, dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let host = std::sync::Arc::new(ProxyEngine(false.into(), false.into()));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot, cx);
+                seed_computer(&mut shell, "local", cx);
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.state.update(cx, |state, _| {
+                    state.chats = vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id": "proxy-chat", "title": "proxy-chat", "spaceId": "project",
+                            "deviceId": "local", "archived": false, "createdAt": Utc::now(),
+                            "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                                "reasoning": null, "sandbox": "read-only",
+                                "modelOptions": {"zuseClaudeConnection": "proxy"}}
+                        }))
+                        .unwrap(),
+                    ];
+                });
+                shell
+            });
+            SidebarHost(root, true)
+        });
+        let root = root.read_with(cx, |host, _| host.0.clone());
+        let wait = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                runtime.block_on(tokio::task::yield_now());
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+                if let Some(bounds) = cx.debug_bounds(selector) {
+                    return bounds;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{selector} never showed"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let providers = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                assert!(matches!(
+                    root.route,
+                    Route::Settings(SettingsSection::Harnesses)
+                ));
+                let page = root.harnesses_page.as_ref().unwrap().read(cx);
+                (
+                    page.expanded_harness(),
+                    page.target_device().map(str::to_owned),
+                )
+            })
+        };
+
+        root.update(cx, |root, cx| {
+            root.open_chat("proxy-chat".into(), cx);
+            root.state.update(cx, |state, cx| {
+                let entry = |id: &str, role, part| zuse_doc::SessionMessageEntry {
+                    id: id.into(),
+                    role,
+                    parts: vec![part],
+                    created_at: 0,
+                    device_id: "local".into(),
+                    status: None,
+                    continuation_of: None,
+                    duration_ms: None,
+                };
+                state.transcript = vec![
+                    entry(
+                        "ask",
+                        zuse_doc::MessageRole::User,
+                        zuse_doc::MessagePart::Text {
+                            id: "t".into(),
+                            text: "Hello".into(),
+                        },
+                    ),
+                    entry(
+                        "reply",
+                        zuse_doc::MessageRole::Assistant,
+                        zuse_doc::MessagePart::Error {
+                            id: "e".into(),
+                            message: "harness protocol error: No CLIProxyAPI is set up on this computer. Add it in Settings, or pick another model.".into(),
+                        },
+                    ),
+                ];
+                cx.notify();
+            });
+        });
+        let settings = wait(cx, "tray-error-proxy-settings");
+        let engine = host.clone();
+        root.update(cx, |root, cx| {
+            root.state.update(cx, |state, _| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(engine),
+                ))
+            })
+        });
+        cx.simulate_click(settings.center(), gpui::Modifiers::default());
+        wait(cx, "proxy-add");
+        assert_eq!(
+            providers(cx),
+            (Some(zuse_protocol::HarnessId::ClaudeCode), None),
+            "Add it in Settings lands on Claude Code, where CLIProxyAPI is added"
+        );
+        host.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        root.update(cx, |root, cx| root.set_route(Route::Chat, cx));
+        let settings = wait(cx, "tray-error-proxy-settings");
+        cx.simulate_click(settings.center(), gpui::Modifiers::default());
+        wait(cx, "proxy-add");
+        assert_eq!(
+            providers(cx),
+            (Some(zuse_protocol::HarnessId::ClaudeCode), None),
+            "with Claude Code turned off, Add it in Settings still lands on CLIProxyAPI's Add"
+        );
+
+        host.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        root.update(cx, |root, cx| {
+            root.open_settings(SettingsSection::Defaults, cx)
+        });
+        wait(cx, "default-model Model for new chats · CLIProxyAPI");
+        let picker = root.read_with(cx, |root, cx| {
+            root.defaults_page.as_ref().unwrap().read(cx).picker()
+        });
+        cx.update(|window, cx| picker.update(cx, |p, cx| p.open_model_menu(window, cx)));
+        let settings = wait(cx, "model-menu-proxy-settings");
+        cx.simulate_click(settings.center(), gpui::Modifiers::default());
+        wait(cx, "proxy-forget");
+        assert_eq!(
+            providers(cx),
+            (Some(zuse_protocol::HarnessId::ClaudeCode), None),
+            "Default models' note opens this computer's CLIProxyAPI, in Claude Code's accounts"
+        );
+    }
 }

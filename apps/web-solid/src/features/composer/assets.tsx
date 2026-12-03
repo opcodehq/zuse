@@ -1,4 +1,5 @@
 // Composer-only glyphs from crates/icons, agent brand marks, and the desktop's ordered-dither key texture.
+import { harnessTint } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { type JSX } from "@solidjs/web";
 import { Show } from "solid-js";
@@ -30,16 +31,14 @@ export function Glyph(props: { name: string; size?: number; class?: string; styl
 }
 
 const BRANDS: Record<string, string> = {
-  "claude-code": "claude-mark", mock: "claude-mark", codex: "codex-mark", cursor: "cursor-mark", devin: "devin-mark",
+  "claude-code": "claude-mark", cliproxyapi: "claude-mark", mock: "claude-mark", codex: "codex-mark", cursor: "cursor-mark", devin: "devin-mark",
   grok: "grok-mark", hermes: "hermes-mark", pi: "pi-mark", omp: "omp-mark", muse: "muse-mark", opencode: "opencode-mark",
   antigravity: "antigravity-mark", zuse: "zuse-logo", kiro: "kiro-mark", gemini: "gemini-mark", "acp-gemini": "gemini-mark",
 };
 export const brandIcon = (harness: string | undefined) => (harness ? BRANDS[harness] ?? "terminal" : "terminal");
-/** Only Claude's mark keeps its brand colour; the rest follow the surface. */
-export const brandTint = (harness: string | undefined) => (harness === "claude-code" || harness === "mock" ? "#d97757" : undefined);
 
 export function BrandMark(props: { harness: string | undefined; size?: number }) {
-  return <Icon name={brandIcon(props.harness)} size={props.size ?? 14} style={{ color: brandTint(props.harness) ?? "currentColor" }} />;
+  return <Icon name={brandIcon(props.harness)} size={props.size ?? 14} style={{ color: harnessTint(props.harness) ?? "currentColor" }} />;
 }
 
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];

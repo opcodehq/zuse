@@ -913,6 +913,9 @@ pub const UI_BLOCK_MAX_BYTES: usize = 3 * 32_768;
 /// Bounds on an agent's inline visual ([`AgentEvent::Visual`]): a Luau
 /// script Zuse runs in a sandbox and renders natively.
 pub const VISUAL_MAX_BYTES: usize = 256 * 1024;
+/// `ReadAttachmentChunk`'s error for a path inside an attachment root whose
+/// file is gone; readers show an expired state instead of retrying.
+pub const ATTACHMENT_NOT_FOUND: &str = "Attachment not found";
 pub const VISUAL_MAX_TITLE_CHARS: usize = 200;
 /// Files a visual may ship with (models, textures, environment maps).
 pub const VISUAL_MAX_ASSETS: usize = 16;

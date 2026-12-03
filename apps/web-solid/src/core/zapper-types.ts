@@ -6,6 +6,7 @@ export interface ZapperAvatar {
 export interface ZapperModel {
   harness: string;
   model: string | null;
+  modelOptions?: Record<string, unknown>;
 }
 export interface ZapperRepository {
   deviceId: string;

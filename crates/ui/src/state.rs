@@ -1724,8 +1724,7 @@ impl AppState {
         let stored = &self.sidebar_preferences.attention;
         let before = self.attention_overlay.len();
         self.attention_overlay.retain(|target, pending| {
-            zuse_protocol::attention::policy_for(stored, target)
-                .map(|p| p.change_id().to_owned())
+            zuse_protocol::attention::policy_for(stored, target).map(|p| p.change_id().to_owned())
                 == pending.expected
         });
         self.attention_overlay.len() != before
@@ -1739,11 +1738,9 @@ impl AppState {
         target: &zuse_protocol::AttentionTarget,
         policy: zuse_protocol::AttentionPolicy,
     ) -> zuse_protocol::AttentionChange {
-        let expected = zuse_protocol::attention::policy_for(
-            &self.sidebar_preferences.attention,
-            target,
-        )
-        .map(|p| p.change_id().to_owned());
+        let expected =
+            zuse_protocol::attention::policy_for(&self.sidebar_preferences.attention, target)
+                .map(|p| p.change_id().to_owned());
         self.attention_overlay.insert(
             target.clone(),
             PendingAttention {

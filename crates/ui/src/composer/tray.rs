@@ -161,6 +161,26 @@ fn first_line(text: &str) -> SharedString {
         .into()
 }
 
+const CHECK_PROXY: &str = "Check CLIProxyAPI in Settings > Providers.";
+
+fn proxy_error_copy(kind: ProviderErrorKind, message: &str) -> Option<(String, &'static str)> {
+    if kind == ProviderErrorKind::SignIn {
+        return Some(("CLIProxyAPI refused this chat".into(), CHECK_PROXY));
+    }
+    if let Some((reason, _)) = message.split_once(": CLIProxyAPI refused this chat.") {
+        return Some((reason.into(), CHECK_PROXY));
+    }
+    if message.contains("CLIProxyAPI isn't answering") {
+        return Some((
+            "CLIProxyAPI isn't answering".into(),
+            "Start it, or check it in Settings.",
+        ));
+    }
+    message
+        .contains("No CLIProxyAPI is set up")
+        .then(|| ("CLIProxyAPI isn't set up".into(), "Add it in Settings."))
+}
+
 fn provider_error_copy(kind: ProviderErrorKind) -> &'static str {
     match kind {
         ProviderErrorKind::UsageLimit => "Usage limit reached",
@@ -410,6 +430,10 @@ impl TrayPill {
         let opening = self.readable.as_ref().filter(|r| r.progress > 0.0);
         let wrap = opening.is_some();
         let title = div()
+            .debug_selector({
+                let selector = format!("{}-title {}", self.id, self.title);
+                move || selector
+            })
             .flex_none()
             .max_w(relative(0.7))
             .when(!wrap, |el| el.truncate())
@@ -418,6 +442,10 @@ impl TrayPill {
             .child(self.title);
         let subtitle = self.subtitle.map(|subtitle| {
             div()
+                .debug_selector({
+                    let selector = format!("{}-subtitle {subtitle}", self.id);
+                    move || selector
+                })
                 .flex_1()
                 .min_w_0()
                 .when(!wrap, |el| el.truncate())
@@ -1683,7 +1711,7 @@ impl Composer {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> (Option<TrayPill>, Option<TrayPill>) {
-        let harness = self.pickers.read(cx).resolved(cx).harness;
+        let harness = self.provider(cx);
         let label = harness.map_or("your provider", crate::settings::accounts::provider_name);
         // A failed send in this composer outranks the transcript's error.
         // A new cloud chat's failure is its status line (with Retry and
@@ -1840,6 +1868,19 @@ impl Composer {
                     .into_any_element(),
             );
         }
+        let proxy = (harness == Some(HarnessId::ClaudeProxy))
+            .then(|| proxy_error_copy(kind, &message))
+            .flatten();
+        if proxy.is_some() {
+            actions.push(
+                tray_text_action("tray-error-proxy-settings", "Settings", None, theme)
+                    .debug_selector(|| "tray-error-proxy-settings".into())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_proxy_settings(window, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         if kind == ProviderErrorKind::UsageLimit && self.has_other_accounts(harness, cx) {
             actions.push(
                 tray_text_action("tray-error-switch", "Switch account", None, theme)
@@ -1851,15 +1892,23 @@ impl Composer {
         }
         let dismiss_chat = chat.clone();
         let dismiss_id = error_id.clone();
-        let (title, subtitle) = if signed_in {
+        let (title, subtitle) = if let Some((title, subtitle)) = proxy {
+            (title, subtitle.to_string())
+        } else if signed_in {
             let next = if actions.is_empty() {
                 "Send a message"
             } else {
                 "Retry"
             };
-            ("Signed in", format!("{next} to pick this chat back up."))
+            (
+                "Signed in".into(),
+                format!("{next} to pick this chat back up."),
+            )
         } else {
-            (provider_error_copy(kind), first_line(&message).to_string())
+            (
+                provider_error_copy(kind).into(),
+                first_line(&message).to_string(),
+            )
         };
         let pill = self.error_pill(
             "tray-provider-error",
@@ -1889,7 +1938,7 @@ impl Composer {
         id: &'static str,
         tone: TrayTone,
         glyph: &'static str,
-        title: &'static str,
+        title: impl Into<SharedString>,
         subtitle: Option<String>,
         message: String,
         actions: Vec<AnyElement>,
@@ -1897,11 +1946,12 @@ impl Composer {
         dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> TrayPill {
+        let title = title.into();
         let expanded = self.tray.expanded_error.as_deref() == Some(message.as_str());
         let toggle = message.clone();
         let copy = message.clone();
-        let mut pill = TrayPill::new(id, title).tone(tone).glyph(glyph);
-        if let Some(subtitle) = subtitle.filter(|subtitle| subtitle != title) {
+        let mut pill = TrayPill::new(id, title.clone()).tone(tone).glyph(glyph);
+        if let Some(subtitle) = subtitle.filter(|subtitle| subtitle.as_str() != &*title) {
             pill = pill.subtitle(subtitle);
         }
         let weak = cx.weak_entity();
@@ -1959,6 +2009,24 @@ impl Composer {
                 .child(SharedString::from(message))
                 .into_any_element()
         }))
+    }
+
+    fn open_proxy_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let device = state
+            .selected_chat_row()
+            .map(|chat| chat.device_id.clone())
+            .or_else(|| state.effective_device_id());
+        if let Some(device) = device {
+            window.dispatch_action(Box::new(crate::shell::OpenProxySettings(device)), cx);
+        }
+    }
+
+    fn provider(&self, cx: &App) -> Option<HarnessId> {
+        let resolved = self.pickers.read(cx).resolved(cx);
+        resolved
+            .harness
+            .map(|harness| crate::pickers::entry(harness, &resolved.model_options))
     }
 
     fn has_other_accounts(&self, harness: Option<HarnessId>, cx: &App) -> bool {
@@ -2250,10 +2318,7 @@ impl Composer {
             return;
         };
         let (harness, target) = (landed.harness, landed.target_device.clone());
-        if harness.is_none()
-            || harness != self.pickers.read(cx).resolved(cx).harness
-            || target != self.login_target(cx)
-        {
+        if harness.is_none() || harness != self.provider(cx) || target != self.login_target(cx) {
             return;
         }
         let (chat, error) = {
@@ -2794,6 +2859,60 @@ mod tests {
             Some("chat"),
             None
         ));
+    }
+
+    #[gpui::test]
+    fn an_account_sign_in_never_resumes_a_chat_its_proxy_refused(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = super::super::tests::composer_focus_window(cx);
+        for (chat, options, resumed) in [
+            (
+                "proxy-chat",
+                serde_json::json!({"zuseClaudeConnection": "proxy"}),
+                false,
+            ),
+            ("account-chat", serde_json::json!({}), true),
+        ] {
+            handle
+                .update(cx, |composer, _, cx| {
+                    composer.state.update(cx, |state, cx| {
+                        state.local_device_id = Some("local".into());
+                        state.chats = vec![
+                            serde_json::from_value(serde_json::json!({
+                                "id": chat, "title": chat, "deviceId": "local", "archived": false,
+                                "createdAt": chrono::Utc::now(),
+                                "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                                    "reasoning": null, "modelOptions": options, "sandbox": "read-only"}
+                            }))
+                            .unwrap(),
+                        ];
+                        state.selected_chat = Some(chat.into());
+                        state.transcript = vec![
+                            entry("ask", MessageRole::User, vec![text("Hello")]),
+                            entry(
+                                "reply",
+                                MessageRole::Assistant,
+                                vec![error("Not logged in · Please run /login")],
+                            ),
+                        ];
+                        cx.notify();
+                    });
+                })
+                .unwrap();
+            cx.update(|cx| {
+                cx.set_global(crate::settings::accounts::SignInLanded {
+                    harness: Some(HarnessId::ClaudeCode),
+                    target_device: None,
+                })
+            });
+            cx.run_until_parked();
+            handle
+                .read_with(cx, |composer, _| {
+                    let carried_on = !composer.tray.signed_in_errors.is_empty()
+                        || !composer.tray.dismissed_errors.is_empty();
+                    assert_eq!(carried_on, resumed, "{chat}");
+                })
+                .unwrap();
+        }
     }
 
     fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>) -> SessionMessageEntry {

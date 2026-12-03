@@ -167,6 +167,10 @@ ios_info = {
   ],
   'WorkOSClientID' => PROFILE.fetch('workosPublicClientId'),
   'ZuseAPIURL' => PROFILE.fetch('apiUrl')
+  # Export compliance is handled by the encryption documentation uploaded once at the app level
+  # in App Store Connect (ANSSI dossier 35826716). Do NOT add ITSAppUsesNonExemptEncryption here
+  # without the matching ITSEncryptionExportComplianceCode: Apple hard-rejects the upload when the
+  # key is true but the code is empty and documentation is on file.
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
 mac_info = ios_info.reject { |key, _| key.start_with?('UI') || key == 'LSRequiresIPhoneOS' }

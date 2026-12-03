@@ -16,9 +16,57 @@ const RAIL_WIDTH: f32 = 44.;
 const ROW_HEIGHT: f32 = compact::COMPACT_ROW_HEIGHT;
 const HEADER_HEIGHT: f32 = 30.;
 
+fn split_address(message: &str) -> Option<(&str, &str, &str)> {
+    let start = message[..message.find("://")?].rfind(' ')? + 1;
+    let end = message[start..]
+        .find(' ')
+        .map_or(message.len(), |end| start + end);
+    let address = message[start..end].trim_end_matches('.');
+    let after = message[start + address.len()..]
+        .trim_start_matches('.')
+        .trim();
+    Some((message[..start].trim_end(), address, after))
+}
+
 fn picker_brand(harness: HarnessId, fallback: gpui::Hsla) -> (&'static str, gpui::Hsla) {
     let (path, tint) = harness_brand_icon(harness);
     (path, tint.unwrap_or(fallback))
+}
+
+/// The rail's way to set up CLIProxyAPI for Claude Code.
+pub(super) const ADD_PROXY_LABEL: &str = "Claude Code · Add CLIProxyAPI address";
+
+/// A provider mark with a small round badge on its corner, as a rail tab
+/// tells one of a provider's ways to run apart.
+fn badged_mark(mark: impl IntoElement, badge: AnyElement, theme: &Theme) -> AnyElement {
+    div()
+        .relative()
+        .size(px(16.))
+        .child(mark)
+        .child(
+            div()
+                .absolute()
+                .right(px(-5.))
+                .bottom(px(-5.))
+                .size(px(11.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border.opacity(0.8))
+                .bg(theme.bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(badge),
+        )
+        .into_any_element()
+}
+
+/// CLIProxyAPI's badge: a link, the proxy between Claude Code and its models.
+fn proxy_badge(theme: &Theme) -> AnyElement {
+    crate::icons::icon(crate::icons::BROWSER_LINK)
+        .size(px(7.))
+        .text_color(theme.text)
+        .into_any_element()
 }
 
 #[derive(Clone)]
@@ -114,6 +162,71 @@ impl Pickers {
             .then(|| self.model_refresh_errors.get(&scope))
             .flatten()
             .map(|error| super::model_catalog_notice(error))
+    }
+
+    pub(super) fn proxy_down_note(
+        &self,
+        in_view: Option<HarnessId>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if in_view != Some(HarnessId::ClaudeProxy) || self.cloud_models_active(cx) {
+            return None;
+        }
+        let message = self.model_refresh_errors.get(&HarnessId::ClaudeProxy)?;
+        let lines: Vec<AnyElement> = match split_address(message) {
+            Some((before, address, after)) => {
+                let selector = format!("model-menu-proxy-address {address}");
+                vec![
+                    div().child(before.to_owned()).into_any_element(),
+                    div()
+                        .id("model-menu-proxy-address")
+                        .debug_selector(move || selector)
+                        .truncate()
+                        .tip(address.to_owned())
+                        .child(address.to_owned())
+                        .into_any_element(),
+                    div().child(after.to_owned()).into_any_element(),
+                ]
+            }
+            None => vec![div().child(message.clone()).into_any_element()],
+        };
+        let device = self.proxy_device(cx);
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .p(px(Theme::SPACE_SM))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.danger)
+                .child(div().flex_1().min_w_0().flex().flex_col().children(lines))
+                .child(
+                    div()
+                        .id("model-menu-proxy-settings")
+                        .debug_selector(|| "model-menu-proxy-settings".into())
+                        .flex_none()
+                        .px(px(Theme::SPACE_SM))
+                        .py(px(3.0))
+                        .rounded(px(Theme::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.element_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close(cx);
+                            if let Some(device) = device.clone() {
+                                window.dispatch_action(
+                                    Box::new(crate::shell::OpenProxySettings(device)),
+                                    cx,
+                                );
+                            }
+                        }))
+                        .child("Settings"),
+                )
+                .into_any_element(),
+        )
     }
 
     fn reference_key(&self, cx: &App) -> ModelRowsKey {
@@ -563,6 +676,68 @@ impl Pickers {
         self.scope_model_menu(scope, cx);
     }
 
+    /// Whether the rail offers CLIProxyAPI's setup beside Claude Code: the
+    /// computer has none yet (one that is set up but off stays hidden).
+    fn offers_proxy_setup(&self, providers: &[HarnessDescriptor], cx: &App) -> bool {
+        !self.cloud_models_active(cx)
+            && !self.is_settings_model()
+            && self.title.is_none()
+            && !self.harness_locked(cx)
+            && providers.iter().any(|p| p.id == HarnessId::ClaudeCode)
+            && self
+                .harness_catalog(cx)
+                .ready()
+                .is_some_and(|list| !list.iter().any(|d| d.id == HarnessId::ClaudeProxy))
+    }
+
+    /// The device whose Settings → Providers holds this picker's proxy.
+    fn proxy_device(&self, cx: &App) -> Option<String> {
+        self.space_target(cx)
+            .or_else(|| self.state.read(cx).local_device_id.clone())
+    }
+
+    /// Claude Code's CLIProxyAPI tab before a proxy is set up: picking it
+    /// opens the one place its address is added.
+    fn add_proxy_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (path, tint) = picker_brand(HarnessId::ClaudeCode, theme.text_muted);
+        let mark = div()
+            .opacity(0.55)
+            .child(crate::icons::brand_icon(path, 16., tint));
+        let badge = div()
+            .text_size(px(9.))
+            .line_height(px(9.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme.text)
+            .child("+")
+            .into_any_element();
+        let label: SharedString = ADD_PROXY_LABEL.into();
+        let open = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let device = this.proxy_device(cx);
+            this.close(cx);
+            if let Some(device) = device {
+                window.dispatch_action(Box::new(crate::shell::OpenProxySettings(device)), cx);
+            }
+        };
+        ui::provider_tab(
+            "model-tab-add-proxy",
+            label.clone(),
+            false,
+            false,
+            Some(badged_mark(mark, badge, theme)),
+        )
+        .debug_selector(|| "model-tab-add-proxy".into())
+        .cursor_pointer()
+        .tip(label)
+        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                open(this, window, cx);
+            }
+        }))
+        .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
+        .into_any_element()
+    }
+
     fn rail_tab(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -573,7 +748,9 @@ impl Pickers {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // The shared provider tab: "All" as text, providers as their marks.
+        let selector = format!("model-tab {label}");
         ui::provider_tab(id, label.clone(), active, false, glyph)
+            .debug_selector(move || selector)
             .cursor_pointer()
             .tip(label)
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
@@ -596,6 +773,12 @@ impl Pickers {
         let theme = Theme::of(cx).for_popup();
         let items = self.reference_items(cx);
         let empty = items.is_empty();
+        let proxy_down = self.proxy_down_note(
+            self.model_scope.or_else(|| self.effective_harness(cx)),
+            &theme,
+            cx,
+        );
+        let proxy_shown = proxy_down.is_some();
         let error = if self.cloud_models_active(cx) {
             self.cloud.model_error.clone()
         } else {
@@ -603,7 +786,7 @@ impl Pickers {
         }
         .or_else(|| match self.harness_catalog(cx) {
             Loadable::Error(message) => Some(message.clone()),
-            _ => (!self.cloud_models_active(cx))
+            _ => (!self.cloud_models_active(cx) && !proxy_shown)
                 .then(|| self.scoped_model_refresh_error(cx))
                 .flatten(),
         });
@@ -642,16 +825,28 @@ impl Pickers {
                     None,
                     cx,
                 ));
+            let add_proxy = self.offers_proxy_setup(&providers, cx);
             for (index, p) in providers.iter().enumerate() {
                 let (path, tint) = picker_brand(p.id, theme.text_muted);
+                let mark = crate::icons::brand_icon(path, 16., tint);
+                // CLIProxyAPI sits with Claude Code's tabs: Claude's mark,
+                // badged as the proxy.
+                let glyph = if p.id == HarnessId::ClaudeProxy {
+                    badged_mark(mark, proxy_badge(&theme), &theme)
+                } else {
+                    mark.into_any_element()
+                };
                 rail = rail.child(self.rail_tab(
                     ("harness-tab", index),
                     p.name.clone().into(),
                     self.model_scope == Some(p.id),
-                    Some(crate::icons::brand_icon(path, 16., tint)),
+                    Some(glyph),
                     Some(p.id),
                     cx,
                 ));
+                if add_proxy && p.id == HarnessId::ClaudeCode {
+                    rail = rail.child(self.add_proxy_tab(&theme, cx));
+                }
             }
             rail
         });
@@ -701,6 +896,7 @@ impl Pickers {
                     cx,
                 ))
             })
+            .children(proxy_down)
             .child(
                 div()
                     .flex_1()
@@ -709,7 +905,7 @@ impl Pickers {
                     .pt(px(4.))
                     .pb(px(6.))
                     .when(!empty, |v| v.child(list))
-                    .when(empty, |v| {
+                    .when(empty && !proxy_shown, |v| {
                         v.child(
                             div()
                                 .px(px(12.))

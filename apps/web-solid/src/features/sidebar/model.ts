@@ -14,6 +14,7 @@ import { threadRoot } from "@/core/attention-model";
 import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
 import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
 import { view as uiView } from "@/core/view";
+import { chatProvider } from "@/ui/harness";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
 
@@ -116,7 +117,7 @@ export function branchOf(chat: Chat) {
   return (source?.branch ?? chat.branch ?? "").trim();
 }
 
-export const harnessOf = (chat: Chat) => chat.config?.harness ?? null;
+export const harnessOf = (chat: Chat) => chatProvider(chat.config);
 
 export function inProjectFilter(chat: Chat, filter: string | null) {
   if (!filter) return true;

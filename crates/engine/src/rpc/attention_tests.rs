@@ -750,7 +750,10 @@ async fn snooze_passes_through_unchanged_and_identifies_retries() {
     let request = change(thread.clone(), snooze(since), None);
     call(&service, "Mutate", request.clone()).await.unwrap();
     let stored = policy(&core, &target).unwrap();
-    assert_eq!(serde_json::to_value(&stored).unwrap()["since"], json!(since));
+    assert_eq!(
+        serde_json::to_value(&stored).unwrap()["since"],
+        json!(since)
+    );
     // The reply was lost; the request is resent unchanged (after-expiry
     // retries are covered with an injected clock in the registry tests).
     call(&service, "Mutate", request).await.unwrap();

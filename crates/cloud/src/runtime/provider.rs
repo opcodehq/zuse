@@ -699,16 +699,13 @@ impl super::recovery::RecoveryProvider for RuntimeProvider {
         self.provider
             .upload(&plan.source_machine_id, &staged, plan.config.as_bytes())
             .await?;
-        if self
-            .provider
-            .execute(&plan.source_machine_id, &command)
-            .await?
-            .exit_code
-            != 0
-        {
-            return Err(ProviderError::Unavailable);
-        }
-        Ok(())
+        super::recovery::capture_launch_result(
+            &self
+                .provider
+                .execute(&plan.source_machine_id, &command)
+                .await?,
+            &plan.source_machine_id,
+        )
     }
     async fn capture_status(
         &self,

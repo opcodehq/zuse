@@ -14,11 +14,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Build the app into a private directory so parallel runs never share output. */
 export function buildApp(outDir = mkdtempSync(join(tmpdir(), "zuse-solid-"))) {
   // Run Vite with this Node: tests may narrow PATH, and the shim would then find an older system node.
-  execFileSync(process.execPath, [join(here, "../node_modules/vite/bin/vite.js"), "build", "--logLevel", "error"], {
-    cwd: join(here, ".."),
-    env: { ...process.env, ZUSE_WEB_OUT: outDir },
-    stdio: "inherit",
-  });
+  try {
+    execFileSync(process.execPath, [join(here, "../node_modules/vite/bin/vite.js"), "build", "--logLevel", "error"], {
+      cwd: join(here, ".."),
+      env: { ...process.env, ZUSE_WEB_OUT: outDir },
+      stdio: "inherit",
+    });
+  } catch (error) {
+    rmSync(outDir, { recursive: true, force: true });
+    throw error;
+  }
   return outDir;
 }
 
@@ -52,155 +57,162 @@ export const serveCommand = (binary) => (basename(binary).startsWith("zuse-serve
 export async function startEngine({ assets, server, extraArgs = [], agent = {}, prepare, env: extraEnv = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "zuse-e2e-"));
   let child;
-  const close = async () => {
-    if (child?.pid && child.exitCode === null) {
-      child.kill("SIGTERM");
-      for (let i = 0; i < 50 && child.exitCode === null; i++) await sleep(100);
-      if (child.exitCode === null) child.kill("SIGKILL");
-    }
-    rmSync(root, { recursive: true, force: true });
-  };
   try {
-    const bin = join(root, "bin");
-    const claude = writeFixtureAgent(bin, agent);
-    const binary = server ?? process.env.ZUSE_SERVER ?? [join(repo, "target/release/zuse-cli"), join(repo, "target/debug/zuse-cli")].find(existsSync);
-    if (!binary) throw new Error("Build the zuse command first (cargo build -p zuse-cli)");
-    if (prepare) { mkdirSync(join(root, "profile"), { recursive: true }); prepare(join(root, "profile")); }
-    child = spawn(binary, [...serveCommand(binary), "--listen", "127.0.0.1:0", "--ipc-port", "0", "--data-dir", join(root, "profile"), "--language", "en", ...(assets ? ["--assets", assets] : []), ...extraArgs], {
-      env: (({ ZUSE_BROWSER_TOKEN, ZUSE_PUBLIC_ORIGIN, ZUSE_TLS_CERT, ZUSE_TLS_KEY, ...env }) => ({ ...env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_EXECUTABLE: claude, RUST_LOG: "error", ...extraEnv }))(process.env),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let startupError;
-    child.on("error", error => { startupError = error; });
-    let log = "";
-    child.stdout.on("data", (d) => (log += d));
-    child.stderr.on("data", (d) => (log += d));
-    let url, ipcPort;
-    for (let i = 0; i < 200 && !(url && ipcPort); i++) {
-      if (startupError) throw startupError;
-      if (child.exitCode !== null) throw new Error(`zuse serve exited:\n${log}`);
-      url = log.match(/Open (http\S+)/)?.[1];
-      ipcPort = log.match(/Agent tools listen on 127\.0\.0\.1:(\d+)/)?.[1];
-      await sleep(100);
-    }
-    if (!url || !ipcPort) throw new Error(`zuse serve did not become ready:\n${log}`);
-    return {
-      root,
-      url,
-      origin: new URL(url).origin,
-      ipcPort: Number(ipcPort),
-      log: () => log,
-      /** One RPC call on the engine's loopback IPC port. */
-      async rpc(method, params = {}) {
-        const ws = new WebSocket(`ws://127.0.0.1:${ipcPort}`);
-        await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
-        return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 15000);
-          ws.onmessage = (event) => {
-            const frame = JSON.parse(event.data);
-            if (frame.id !== 1) return;
-            clearTimeout(timer);
-            ws.close();
-            if (frame.err) reject(new Error(frame.err));
-            else resolve(frame.ok ?? frame.item);
-          };
-          ws.send(JSON.stringify({ id: 1, method, params }));
-        });
-      },
-      close,
-    };
+    return await serve(root, { assets, server, extraArgs, agent, prepare, extraEnv }, (spawned) => (child = spawned));
   } catch (error) {
-    await close();
+    child?.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
     throw error;
   }
+}
+
+async function serve(root, { assets, server, extraArgs, agent, prepare, extraEnv }, spawned) {
+  const bin = join(root, "bin");
+  const claude = writeFixtureAgent(bin, agent);
+  const binary = server ?? process.env.ZUSE_SERVER ?? [join(repo, "target/release/zuse-cli"), join(repo, "target/debug/zuse-cli")].find(existsSync);
+  if (!binary) throw new Error("Build the zuse command first (cargo build -p zuse-cli)");
+  if (prepare) { mkdirSync(join(root, "profile"), { recursive: true }); prepare(join(root, "profile")); }
+  const child = spawn(binary, [...serveCommand(binary), "--listen", "127.0.0.1:0", "--ipc-port", "0", "--data-dir", join(root, "profile"), "--language", "en", ...(assets ? ["--assets", assets] : []), ...extraArgs], {
+    env: (({ ZUSE_BROWSER_TOKEN, ZUSE_PUBLIC_ORIGIN, ZUSE_TLS_CERT, ZUSE_TLS_KEY, ...env }) => ({ ...env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_EXECUTABLE: claude, RUST_LOG: "error", ...extraEnv }))(process.env),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  spawned(child);
+  let log = "";
+  child.stdout.on("data", (d) => (log += d));
+  child.stderr.on("data", (d) => (log += d));
+  let url, ipcPort;
+  for (let i = 0; i < 200 && !(url && ipcPort); i++) {
+    if (child.exitCode !== null) throw new Error(`zuse serve exited:\n${log}`);
+    url = log.match(/Open (http\S+)/)?.[1];
+    ipcPort = log.match(/Agent tools listen on 127\.0\.0\.1:(\d+)/)?.[1];
+    await sleep(100);
+  }
+  if (!url) throw new Error(`zuse serve did not become ready:\n${log}`);
+  return {
+    root,
+    url,
+    origin: new URL(url).origin,
+    ipcPort: Number(ipcPort),
+    log: () => log,
+    /** One RPC call on the engine's loopback IPC port. */
+    async rpc(method, params = {}) {
+      const ws = new WebSocket(`ws://127.0.0.1:${ipcPort}`);
+      await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 15000);
+        ws.onmessage = (event) => {
+          const frame = JSON.parse(event.data);
+          if (frame.id !== 1) return;
+          clearTimeout(timer);
+          ws.close();
+          if (frame.err) reject(new Error(frame.err));
+          else resolve(frame.ok ?? frame.item);
+        };
+        ws.send(JSON.stringify({ id: 1, method, params }));
+      });
+    },
+    async close() {
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        for (let i = 0; i < 50 && child.exitCode === null; i++) await sleep(100);
+        if (child.exitCode === null) child.kill("SIGKILL");
+      }
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
 }
 
 /** Headless Chromium driven over CDP. The app is DOM, so screenshots and queries work headless. */
 export async function openBrowser(url, { width = 1440, height = 900, port = 29000 + Math.floor(Math.random() * 900), args = [] } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "zuse-chrome-"));
-  let chrome, ws;
-  const close = async () => {
-    ws?.close();
-    if (chrome?.pid) { try { process.kill(-chrome.pid); } catch {} }
-    await sleep(200);
-    rmSync(profile, { recursive: true, force: true });
-  };
+  const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-proxy-server", "--no-first-run", `--window-size=${width},${height}`, ...args, "about:blank"], { stdio: "ignore", detached: true });
+  let failed;
+  const exited = new Promise((resolve) => chrome.once("exit", resolve).once("error", (error) => resolve((failed = error))));
+  const stop = async () => { try { process.kill(-chrome.pid); } catch {} await exited; rmSync(profile, { recursive: true, force: true }); };
+  let ws;
   try {
-    chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-proxy-server", "--no-first-run", `--window-size=${width},${height}`, ...args, "about:blank"], { stdio: "ignore", detached: true });
-    let startupError;
-    chrome.on("error", error => { startupError = error; });
-    let target;
-    for (let i = 0; i < 60 && !target; i++) {
-      await sleep(200);
-      if (startupError) throw startupError;
-      if (chrome.exitCode !== null) throw new Error("Chromium exited before becoming ready");
-      try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch {}
-    }
-    if (!target) throw new Error("Chromium did not start");
-    ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((r) => (ws.onopen = r));
-    let id = 0;
-    const waiting = new Map();
-    const errors = [];
-    const listeners = new Map();
-    ws.onmessage = (m) => {
-      const d = JSON.parse(m.data);
-      if (d.method) listeners.get(d.method)?.forEach((fn) => fn(d.params));
-      if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); }
-      if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text);
-      if (d.method === "Runtime.consoleAPICalled" && d.params.type === "error") errors.push(d.params.args.map((a) => a.value ?? a.description).join(" "));
-    };
-    const call = (method, params = {}) => new Promise((resolve) => { const i = ++id; waiting.set(i, resolve); ws.send(JSON.stringify({ id: i, method, params })); });
-    await call("Page.enable");
-    await call("Runtime.enable");
-    await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-    const page = {
-      errors,
-      call,
-      /** Listen for a CDP event. */
-      on(method, fn) { listeners.set(method, [...(listeners.get(method) ?? []), fn]); },
-      async goto(next) { await call("Page.navigate", { url: next }); await sleep(300); },
-      async eval(expression) {
-        const r = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-        if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? "evaluation failed");
-        return r.result?.result?.value;
-      },
-      async waitFor(expression, timeout = 15000) {
-        for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
-          try { if (await page.eval(expression)) return; } catch {}
-        }
-        throw new Error(`Timed out waiting for ${expression}`);
-      },
-      async click(selector) { await page.eval(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error("missing ${selector.replace(/"/g, "")}"); e.click(); return true })()`); },
-      /** Real pointer click at an element's centre, for menus that listen to pointer events. */
-      async press(selector) {
-        const box = await page.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`);
-        if (!box) throw new Error(`missing ${selector}`);
-        for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
-      },
-      async type(text) { await call("Input.insertText", { text }); },
-      async key(key, code = key, keyCode = 13, modifiers = 0) {
-        // Solid 2's keyboard primitives track physical modifier releases. A CDP
-        // modifier bit alone leaves those keys held after shortcuts such as Shift+F10.
-        const held = [[1, "Alt", "AltLeft", 18], [2, "Control", "ControlLeft", 17], [4, "Meta", "MetaLeft", 91], [8, "Shift", "ShiftLeft", 16]].filter(([bit, name]) => modifiers & bit && name !== key);
-        let mask = 0;
-        for (const [bit, name, modifierCode, virtualKey] of held) {
-          mask |= bit;
-          await call("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: modifierCode, windowsVirtualKeyCode: virtualKey, modifiers: mask });
-        }
-        for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode, modifiers });
-        for (const [bit, name, modifierCode, virtualKey] of held.reverse()) {
-          mask &= ~bit;
-          await call("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: modifierCode, windowsVirtualKeyCode: virtualKey, modifiers: mask });
-        }
-      },
-      async screenshot(path) { const r = await call("Page.captureScreenshot", { format: "png" }); writeFileSync(path, Buffer.from(r.result.data, "base64")); return path; },
-      close,
-    };
-    await page.goto(url);
-    return page;
+    return await drive(url, { width, height, port }, () => failed, (socket) => (ws = socket), stop);
   } catch (error) {
-    await close();
+    ws?.close();
+    await stop();
     throw error;
   }
+}
+
+async function drive(url, { width, height, port }, failed, opened, stop) {
+  let target;
+  for (let i = 0; i < 60 && !target && !failed(); i++) {
+    await sleep(200);
+    try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch {}
+  }
+  if (!target) throw failed() ?? new Error("Chromium did not start");
+  const ws = opened(new WebSocket(target.webSocketDebuggerUrl));
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = ws.onclose = () => reject(new Error("Chromium refused the DevTools connection"));
+  });
+  let id = 0;
+  const waiting = new Map();
+  const errors = [];
+  const listeners = new Map();
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.method) listeners.get(d.method)?.forEach((fn) => fn(d.params));
+    if (d.id && waiting.has(d.id)) { waiting.get(d.id).resolve(d); waiting.delete(d.id); }
+    if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text);
+    if (d.method === "Runtime.consoleAPICalled" && d.params.type === "error") errors.push(d.params.args.map((a) => a.value ?? a.description).join(" "));
+  };
+  ws.onclose = () => {
+    for (const { reject } of waiting.values()) reject(new Error("Chromium closed the DevTools connection"));
+    waiting.clear();
+  };
+  const call = (method, params = {}) => new Promise((resolve, reject) => { const i = ++id; waiting.set(i, { resolve, reject }); ws.send(JSON.stringify({ id: i, method, params })); });
+  await call("Page.enable");
+  await call("Runtime.enable");
+  await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  const page = {
+    errors,
+    call,
+    /** Listen for a CDP event. */
+    on(method, fn) { listeners.set(method, [...(listeners.get(method) ?? []), fn]); },
+    async goto(next) { await call("Page.navigate", { url: next }); await sleep(300); },
+    async eval(expression) {
+      const r = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? "evaluation failed");
+      return r.result?.result?.value;
+    },
+    async waitFor(expression, timeout = 15000) {
+      for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
+        try { if (await page.eval(expression)) return; } catch {}
+      }
+      throw new Error(`Timed out waiting for ${expression}`);
+    },
+    async click(selector) { await page.eval(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error("missing ${selector.replace(/"/g, "")}"); e.click(); return true })()`); },
+    /** Real pointer click at an element's centre, for menus that listen to pointer events. */
+    async press(selector) {
+      const box = await page.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`);
+      if (!box) throw new Error(`missing ${selector}`);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
+    },
+    async type(text) { await call("Input.insertText", { text }); },
+    async key(key, code = key, keyCode = 13, modifiers = 0) {
+      // Solid 2's keyboard primitives track physical modifier releases. A CDP
+      // modifier bit alone leaves those keys held after shortcuts such as Shift+F10.
+      const held = [[1, "Alt", "AltLeft", 18], [2, "Control", "ControlLeft", 17], [4, "Meta", "MetaLeft", 91], [8, "Shift", "ShiftLeft", 16]].filter(([bit, name]) => modifiers & bit && name !== key);
+      let mask = 0;
+      for (const [bit, name, modifierCode, virtualKey] of held) {
+        mask |= bit;
+        await call("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: modifierCode, windowsVirtualKeyCode: virtualKey, modifiers: mask });
+      }
+      for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode, modifiers });
+      for (const [bit, name, modifierCode, virtualKey] of held.reverse()) {
+        mask &= ~bit;
+        await call("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: modifierCode, windowsVirtualKeyCode: virtualKey, modifiers: mask });
+      }
+    },
+    async screenshot(path) { const r = await call("Page.captureScreenshot", { format: "png" }); writeFileSync(path, Buffer.from(r.result.data, "base64")); return path; },
+    async close() { ws.close(); await stop(); },
+  };
+  await page.goto(url);
+  return page;
 }

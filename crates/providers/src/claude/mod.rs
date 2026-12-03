@@ -764,7 +764,7 @@ impl ClaudeHarness {
             // config with settings-sourced ones.
             cmd.args(["--mcp-config", &mcp_config_arg(mcp)]);
         }
-        let normalizer = if let Some(session_id) = &request.resume {
+        let mut normalizer = if let Some(session_id) = &request.resume {
             let config = crate::model_context::root(
                 "CLAUDE_CONFIG_DIR",
                 crate::executable::home_or_current_dir().join(".claude"),
@@ -773,6 +773,11 @@ impl ClaudeHarness {
         } else {
             Normalizer::new()
         };
+        normalizer.proxied = request
+            .model_options
+            .get(CONNECTION_OPTION)
+            .and_then(Value::as_str)
+            .is_some_and(|connection| connection.starts_with(PROXY_CONNECTION));
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))

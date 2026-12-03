@@ -91,6 +91,23 @@ public enum AccessLevel {
     }
   }
 
+  public static func icon(_ level: String) -> String {
+    switch level {
+    case automatic: "checkmark.seal"
+    case full: "bolt"
+    default: "hand.raised"
+    }
+  }
+
+  /// The cloud create request's `runtimeMode` (kebab-case) for an engine sandbox level.
+  public static func cloudRuntimeMode(_ level: String) -> String {
+    switch sandbox(level) {
+    case automatic: "auto"
+    case full: "full-access"
+    default: "approval-required"
+    }
+  }
+
   /// Maps a saved choice, including modes from older app versions, to an engine level.
   public static func sandbox(_ mode: String) -> String {
     switch mode {

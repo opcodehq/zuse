@@ -378,6 +378,10 @@ pub struct JumpSession(pub usize);
 #[action(namespace = shell, no_json)]
 pub struct DesktopCommand(pub settings::keybindings::Command);
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct OpenProxySettings(pub String);
+
 /// Show the command palette's tab at this (zero-based) position. Bound to
 /// mod-1…4 inside the palette's key context only, where it outranks the
 /// session jumps on the same keys while the palette is open.
@@ -17021,6 +17025,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenBilling, _, cx| {
                 this.open_settings(SettingsSection::Billing, cx)
+            }))
+            .on_action(cx.listener(|this, open: &OpenProxySettings, _, cx| {
+                this.open_device_providers(
+                    open.0.clone(),
+                    Some(zuse_protocol::HarnessId::ClaudeProxy),
+                    cx,
+                )
             }))
             // A setup chat's draft row, bar or build card.
             .on_action(cx.listener(
