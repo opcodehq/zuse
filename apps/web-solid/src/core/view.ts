@@ -11,6 +11,7 @@ export type Route =
   | { kind: "settings"; section?: string; device?: string; focus?: string }
   | { kind: "plugins" }
   | { kind: "usage" }
+  | { kind: "pullRequests" }
   | { kind: "archive"; projectKey?: string };
 
 export type RightPanel = "files" | "changes" | "terminal" | "browser" | "git" | "history" | "pullRequest" | "agents" | null;

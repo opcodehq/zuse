@@ -249,9 +249,9 @@ jobs:
         with:
           tool: trunk@0.21.14
       # Automatic runs type-check; manual runs also build the release bundle.
-      - run: bash scripts/build-web.sh --check
+      - run: bash scripts/build-web.sh --wasm --check
       - if: github.event_name == 'workflow_dispatch'
-        run: bash scripts/build-web.sh --release
+        run: bash scripts/build-web.sh --wasm --release
       - run: cargo +nightly check --locked -p zuse-remote --target wasm32-unknown-unknown
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4

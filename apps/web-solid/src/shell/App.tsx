@@ -8,6 +8,7 @@ import { ConnectionGate } from "@/features/connection";
 import { ErrorScreen, Extras } from "@/features/extras";
 import { Sidebar } from "@/features/sidebar";
 import { Transcript } from "@/features/transcript";
+import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { RightPanel, TopBar } from "@/features/workspace";
 import { ToastRegion } from "@/ui/primitives";
 import { dynamic, type JSX } from "@solidjs/web";
@@ -26,6 +27,7 @@ const loadPlugins = () => import("@/features/plugins-cloud");
 const Zappers = lazy(() => import("@/features/zappers/Page").then(m => ({ default: m.ZapperPage })));
 const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({ default: m.ConfigPage })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
+const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
 const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
@@ -289,15 +291,17 @@ function Frame() {
               <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
+              <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
               <Match when={view.route.kind === "plugins"}><Plugins /></Match>
               <Match when={view.route.kind === "newProject"}><NewProject /></Match>
               <Match when={view.route.kind === "archive"}><ProjectArchive /></Match>
               <Match when={view.route.kind === "chat"}>
                 <TopBar />
                 <div class="app-chat">
-                  <Transcript />
+                  <Transcript showTabs={false} />
                   <Composer />
                 </div>
+                <BottomTerminal />
               </Match>
             </Switch>
           </Errored>

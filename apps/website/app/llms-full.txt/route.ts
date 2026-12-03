@@ -52,7 +52,7 @@ ${plans}
 
 ## Cloud coding agents directory
 
-${directoryMetaDescription(AGENT_ROWS.length)} Full table: ${siteConfig.url}/cloud-coding-agents (checked ${CHECKED_ON_LABEL}).
+${directoryMetaDescription(AGENT_ROWS.length)} Full table: [Compare cloud coding agents](${siteConfig.url}/cloud-coding-agents) (checked ${CHECKED_ON_LABEL}).
 
 Hand-checked rows:
 

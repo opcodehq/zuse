@@ -23,6 +23,46 @@ pub(super) struct ThreadFields<'a> {
     pub archived: bool,
 }
 
+/// Thread-management filters typed into search (`is:settled`, `is:snoozed`,
+/// `is:quiet`, `is:active`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionFilter {
+    Settled,
+    Snoozed,
+    /// Settled or snoozed.
+    Quiet,
+    Active,
+}
+
+impl AttentionFilter {
+    pub(super) fn matches(self, state: zuse_protocol::AttentionState) -> bool {
+        use zuse_protocol::AttentionState as S;
+        match self {
+            Self::Settled => state == S::Settled,
+            Self::Snoozed => matches!(state, S::Snoozed { .. }),
+            Self::Quiet => state.quiet(),
+            Self::Active => !state.quiet(),
+        }
+    }
+}
+
+/// Remove filter words from `terms`; the last one given wins.
+pub(super) fn take_attention_filter(terms: &mut Vec<String>) -> Option<AttentionFilter> {
+    let mut filter = None;
+    terms.retain(|term| {
+        let parsed = match term.as_str() {
+            "is:settled" => AttentionFilter::Settled,
+            "is:snoozed" => AttentionFilter::Snoozed,
+            "is:quiet" => AttentionFilter::Quiet,
+            "is:active" => AttentionFilter::Active,
+            _ => return true,
+        };
+        filter = Some(parsed);
+        false
+    });
+    filter
+}
+
 /// Lowercased whitespace-separated query words.
 pub(super) fn search_terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
@@ -78,6 +118,32 @@ pub(super) fn rank<T>(mut scored: Vec<(T, u32, i64)>, limit: usize) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attention_filters_leave_the_remaining_words() {
+        let mut terms = search_terms("deploy IS:Settled fix");
+        assert_eq!(
+            take_attention_filter(&mut terms),
+            Some(AttentionFilter::Settled)
+        );
+        assert_eq!(terms, ["deploy", "fix"]);
+        let mut terms = search_terms("is:quiet");
+        assert_eq!(
+            take_attention_filter(&mut terms),
+            Some(AttentionFilter::Quiet)
+        );
+        assert!(terms.is_empty());
+        assert_eq!(
+            take_attention_filter(&mut search_terms("is:archived")),
+            None
+        );
+        let until = chrono::DateTime::UNIX_EPOCH;
+        let snoozed = zuse_protocol::AttentionState::Snoozed { until };
+        assert!(AttentionFilter::Quiet.matches(snoozed));
+        assert!(AttentionFilter::Snoozed.matches(snoozed));
+        assert!(!AttentionFilter::Settled.matches(snoozed));
+        assert!(AttentionFilter::Active.matches(zuse_protocol::AttentionState::Active));
+    }
 
     fn title(title: &str) -> ThreadFields<'_> {
         ThreadFields {

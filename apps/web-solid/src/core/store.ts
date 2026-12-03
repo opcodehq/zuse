@@ -31,6 +31,10 @@ export interface AppState {
   epoch: number;
   localDeviceId: string | null;
   account: Record<string, unknown> | null;
+  /** The connection epoch whose account status (or its failure) `account` reflects. */
+  accountEpoch: number;
+  /** Bumps whenever the transport target changes (another computer, workspace or account link). */
+  transportGeneration: number;
   auth: unknown;
   chats: Record<string, Chat>;
   sessions: Record<string, Session>;
@@ -54,6 +58,8 @@ export const [state, setState] = createStore<AppState>({
   epoch: 0,
   localDeviceId: null,
   account: null,
+  accountEpoch: -1,
+  transportGeneration: 0,
   auth: null,
   chats: {},
   sessions: {},

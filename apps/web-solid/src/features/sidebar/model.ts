@@ -4,10 +4,16 @@ import type { Chat, Session, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { isArchived, titleOf } from "./overlay";
 import { pinnedIds, sections, type SidebarSection } from "./pins";
-import { isCollapsed, option, organization } from "./prefs";
+import { isCollapsed, option, organization, shelfCollapsed, sidebarLayout } from "./prefs";
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
 import { isZapperChat } from "@/core/zappers";
+import { matchesFilter, takeSearchFilter } from "@/core/attention-model";
+import { chatAttentionState, chatSidebarRow } from "./attention";
+import { threadRoot } from "@/core/attention-model";
+import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
+import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
+import { view as uiView } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
@@ -45,6 +51,13 @@ export const awaitingKind = (chatId: string) => (state.sessions[chatId]?.awaitin
 
 /** Threads with a live working session, as the footer's agent count shows them. */
 export function workingThreads(at: number) {
+  if (sidebarLayout() === "activity") {
+    const signals = activitySignalsSnapshot();
+    return activityCandidates().filter(chat => {
+      const signal = signals.get(chat.id) ?? { running: false, urgent: false };
+      return signal.running && !signal.urgent;
+    }).length;
+  }
   const roots = new Set<string>();
   for (const chat of Object.values(state.chats)) {
     if (chat.parentChatId || isArchived(chat) || isZapperChat(chat.id)) continue;
@@ -158,7 +171,7 @@ function scoreChat(chat: Chat, terms: string[]) {
 
 // ---- layout ----
 
-export type Zone = { kind: "pinned" } | { kind: "section"; id: string } | { kind: "regular" };
+export type Zone = { kind: "pinned" } | { kind: "section"; id: string } | { kind: "regular" } | { kind: "shelf"; shelf: Shelf };
 
 interface Placed {
   key: string;
@@ -170,8 +183,11 @@ interface Placed {
 export type Item =
   | (Placed & { kind: "pinned"; open: boolean; count: number })
   | (Placed & { kind: "section"; section: SidebarSection; count: number })
+  | (Placed & { kind: "shelf"; shelf: Shelf; open: boolean; collapsible: boolean; count: number })
+  /** Fills spare height so the lower Activity shelves sit at the bottom; List sizes it. */
+  | (Placed & { kind: "spacer" })
   | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; open: boolean; count: number })
-  | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone })
+  | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf })
   | (Placed & { kind: "note"; text: string; zone: Zone | null });
 
 export type RowItem = Extract<Item, { kind: "row" }>;
@@ -188,7 +204,7 @@ const THREADS_GAP = 10;
 export interface Layout {
   items: Item[];
   working: number;
-  mode: "list" | "search";
+  mode: "list" | "search" | "activity";
   total: number;
 }
 
@@ -196,6 +212,21 @@ export interface LayoutInput {
   at: number;
   query: string;
   dragging: boolean;
+}
+
+/**
+ * Search and its `is:` recovery filters see every thread, including quiet threads that
+ * sidebar routes omit (Zapper captains and workers too): one row per thread root, side chats and
+ * voice orchestrators aside.
+ */
+export function searchCandidates(chats: Record<string, Chat> = state.chats): Chat[] {
+  const roots = new Map<string, Chat>();
+  for (const chat of Object.values(chats)) {
+    if (chat.parentChatId || chat.id.startsWith("voice-orchestrator-")) continue;
+    const root = chats[threadRoot(chat.id, chats) ?? chat.id];
+    if (root && !root.parentChatId && !roots.has(root.id)) roots.set(root.id, root);
+  }
+  return [...roots.values()];
 }
 
 export function layout(input: LayoutInput): Layout {
@@ -212,7 +243,8 @@ export function layout(input: LayoutInput): Layout {
     const root = chat.threadId ?? chat.id;
     status.set(root, louder(status.get(root), indicatorFor(chat, at)));
   }
-  const roots = live.filter((chat) => !chat.threadId);
+  // Snoozed and settled threads leave every sidebar route; pins and sections keep their placement.
+  const roots = live.filter((chat) => !chat.threadId && chatSidebarRow(chat.id, at));
   let working = 0;
   for (const chat of roots) if (status.get(chat.id) === "working") working++;
 
@@ -232,10 +264,12 @@ export function layout(input: LayoutInput): Layout {
 
   const query = input.query.trim();
   if (query) {
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-    const scored = topLevel
-      .filter((chat) => !chat.threadId)
-      .map((chat) => ({ chat, score: scoreChat(chat, terms) }))
+    // Search covers quiet threads too; `is:settled`, `is:snoozed`, `is:quiet`, `is:active` and
+    // `is:archived` narrow it.
+    const { filter: kind, terms } = takeSearchFilter(query.toLowerCase().split(/\s+/).filter(Boolean));
+    const scored = searchCandidates()
+      .filter((chat) => !kind || matchesFilter(kind, chatAttentionState(chat.id, at), isArchived(chat)))
+      .map((chat) => ({ chat, score: terms.length ? scoreChat(chat, terms) : 1 }))
       .filter((entry): entry is { chat: Chat; score: number } => entry.score !== null)
       .sort((a, b) => b.score - a.score || activityAt(b.chat) - activityAt(a.chat))
       .slice(0, 100);
@@ -243,6 +277,8 @@ export function layout(input: LayoutInput): Layout {
     if (!scored.length) items.push({ kind: "note", key: "empty", top: 0, size: 40, text: "No matching threads", zone: null });
     return { items, working, mode: "search", total: scored.length };
   }
+
+  if (sidebarLayout() === "activity") return { ...activityLayout(input), working };
 
   const shown = roots.filter((chat) => inProjectFilter(chat, filter)).sort(compare(option("sort")));
   const compact = option("compact") && org !== "threads";
@@ -265,6 +301,8 @@ export function layout(input: LayoutInput): Layout {
 
   for (const section of custom) {
     const members = section.sessionIds.filter((id) => byId.has(id) && !pinned.has(id));
+    // Emptied only by snoozed/settled members: hide the heading, keep membership and order.
+    if (!members.length && !input.dragging && section.sessionIds.some((id) => state.chats[id] && !chatSidebarRow(id, at))) continue;
     items.push({ kind: "section", key: `s:${section.id}`, top: SECTION_GAP, size: SECTION_GAP + HEADER, section, count: members.length });
     if (section.collapsed) continue;
     const zone: Zone = { kind: "section", id: section.id };
@@ -318,6 +356,87 @@ export function layout(input: LayoutInput): Layout {
   if (!items.length) items.push({ kind: "note", key: "empty", top: 0, size: 40, text: "No sessions yet", zone: null });
   return { items, working, mode: "list", total: shown.length };
 }
+
+// ---- Activity layout (crates/ui shell/activity.rs, crates/protocol activity.rs) ----
+
+/**
+ * The optional unified list: Pinned and Active as two-line cards, then the collapsible Working,
+ * Snoozed and Settled shelves (only parked rows are compact). Child work counts toward its
+ * regular thread root. Zappers keep their own section. The open thread stays reachable when
+ * its shelf is collapsed.
+ */
+export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
+  const at = input.at;
+  const filter = option("spaceFilter");
+  const candidates = state.zappersReady ? activityCandidates() : [];
+  const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
+  // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
+  // hidden keeps its Working grace and return order.
+  const signals = activitySignalsSnapshot();
+  const observed = observeAll(candidates, signals, at, state.zappersReady);
+  const pins = [...new Set(pinnedIds())];
+  const pinRank = new Map(pins.map((id, index) => [id, index]));
+  const status = new Map<string, Indicator>();
+  for (const chat of Object.values(state.chats)) {
+    if (chat.parentChatId || isArchived(chat)) continue;
+    const root = chat.threadId ?? chat.id;
+    status.set(root, louder(status.get(root), indicatorFor(chat, at)));
+  }
+  const buckets: Record<Shelf, { chat: Chat; rank: number }[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
+  for (const chat of listed) {
+    const signal = signals.get(chat.id) ?? { running: false, urgent: false };
+    if (signal.running && !signal.urgent) status.set(chat.id, "working");
+    else if (signal.urgent && status.get(chat.id) !== "errored") status.set(chat.id, "awaitingInput");
+    else if (!signal.running && !signal.urgent && status.get(chat.id) === "working") status.set(chat.id, unseen(chat) ? "completed" : "idle");
+    const seen = observed.get(chat.id)!;
+    const attention = chatAttentionState(chat.id, at);
+    const shelf = shelfFor(attention, pinRank.has(chat.id), seen.working);
+    const rank =
+      shelf === "pinned" ? -(pinRank.get(chat.id) ?? 0)
+        : shelf === "active" ? activeRank(activityAt(chat), seen.returnedAt)
+          : shelf === "snoozed" && attention.mode === "snoozed" ? -attention.until
+            : activityAt(chat);
+    buckets[shelf].push({ chat, rank });
+  }
+  for (const list of Object.values(buckets)) list.sort((a, b) => b.rank - a.rank || (a.chat.id < b.chat.id ? -1 : 1));
+
+  const items: Item[] = [];
+  const selected = uiView.selectedChatId;
+  const selectedRoot = selected ? state.chats[selected]?.threadId ?? selected : null;
+  const row = (chat: Chat, top: number, twoLine: boolean, zone: Zone, showQuiet = false) =>
+    items.push({
+      kind: "row", key: `c:${chat.id}`, top, size: top + (twoLine ? ROW_TWO : ROW_ONE), chatId: chat.id,
+      indicator: status.get(chat.id) ?? indicatorFor(chat, at), nested: false, twoLine, zone, showQuiet,
+      shelf: zone.kind === "shelf" ? zone.shelf : "pinned",
+    });
+  for (const shelf of ["pinned", "active", "working", "snoozed", "settled"] as Shelf[]) {
+    const members = buckets[shelf];
+    if (shelf === "pinned" && !members.length && !input.dragging) continue;
+    // The lower shelves rest at the bottom when the list is short.
+    if (shelf === "working") items.push({ kind: "spacer", key: "activity-spacer", top: 0, size: 0 });
+    const collapsible = shelf === "pinned" || quietShelf(shelf);
+    const open = shelf === "pinned" ? option("pinnedOpen") : !(collapsible && shelfCollapsed(shelf));
+    const gap = items.length ? SECTION_GAP : 0;
+    items.push({ kind: "shelf", key: `shelf:${shelf}`, top: gap, size: gap + HEADER, shelf, open, collapsible, count: members.length });
+    const zone: Zone = shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf };
+    // Pinned, Active and Working are cards; parked Snoozed and Settled rows are compact.
+    const twoLine = shelf !== "snoozed" && shelf !== "settled";
+    if (!open) {
+      // A collapsed shelf still shows the open thread, so it never disappears from view.
+      const current = members.find((m) => m.chat.id === selectedRoot);
+      if (current) row(current.chat, BODY_INSET, twoLine, zone, shelf === "snoozed");
+      continue;
+    }
+    if (!members.length) {
+      items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + 28, text: SHELF_EMPTY[shelf], zone });
+      continue;
+    }
+    members.forEach(({ chat }, index) => row(chat, index ? LIST_GAP : BODY_INSET, twoLine, zone, shelf === "snoozed"));
+  }
+  return { items, mode: "activity", total: listed.length };
+}
+
+export const shelfLabel = (shelf: Shelf) => SHELF_LABEL[shelf];
 
 /** Every project once, named by its representative, for the project filter. */
 export function projectList() {

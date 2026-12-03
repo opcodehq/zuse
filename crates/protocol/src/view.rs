@@ -316,6 +316,9 @@ mod gate_tests {
 
     fn running_session(running: u32, updated_at: DateTime<Utc>) -> Session {
         Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             chat_id: "chat".into(),
             device_id: "dev".into(),

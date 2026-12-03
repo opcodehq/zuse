@@ -1,7 +1,7 @@
 // Workspace area: the conversation top bar and the right panel's surfaces.
 import { registerShortcut } from "@/core/keys";
 import { view } from "@/core/view";
-import { openPanel, toggleRightPanel } from "./store";
+import { openPanel, toggleTerminal, toggleRightPanel } from "./store";
 import "./workspace.css";
 
 export { RightPanel } from "./RightPanel";
@@ -14,7 +14,7 @@ registerShortcut({
   keys: "mod+j",
   label: "Toggle terminal",
   inInputs: true,
-  run: () => inChat() && (view.rightPanel === "terminal" ? toggleRightPanel() : openPanel("terminal")),
+  run: () => inChat() && toggleTerminal(),
 });
 registerShortcut({
   keys: "mod+e",

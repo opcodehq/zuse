@@ -1,5 +1,6 @@
 use super::{
-    ExecResult, ListedMachine, Machine, MachineState, MachineUsage, ProviderError, boxd::Boxd,
+    ExecResult, ListedMachine, Machine, MachineState, MachineUsage, ProviderError,
+    boxd::{Boxd, SleepMode},
     contract::*,
 };
 use async_trait::async_trait;
@@ -67,8 +68,14 @@ impl Provider for Boxd {
             desired: DesiredState::Sleeping,
         })
     }
+    /// A parked runtime keeps its memory either way: hibernate saves it to
+    /// disk and wake restores it (same boot, same processes); standby keeps it
+    /// resident and bills RAM while asleep. See [`SleepMode`].
     async fn sleep_memory(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
-        self.suspend(id).await?;
+        match self.sleep_mode() {
+            SleepMode::Hibernate => self.hibernate(id).await?,
+            SleepMode::Standby => self.suspend(id).await?,
+        }
         Ok(ProviderOperation {
             resource_id: id.into(),
             operation_id: None,
@@ -84,8 +91,11 @@ impl Provider for Boxd {
         }
         let machine = Boxd::inspect(self, &receipt.resource_id).await?;
         Ok(match machine.as_ref().map(|m| &m.state) {
-            Some(MachineState::Standby) => OperationState::Completed,
-            Some(MachineState::Paused | MachineState::Stopped) | None => OperationState::Superseded,
+            // Both keep memory, whichever mode submitted the sleep, so changing
+            // the mode never strands a computer that went to sleep before it.
+            Some(MachineState::Standby | MachineState::Paused) => OperationState::Completed,
+            // A stopped or missing machine lost its memory.
+            Some(MachineState::Stopped) | None => OperationState::Superseded,
             _ => OperationState::Pending,
         })
     }

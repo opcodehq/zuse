@@ -70,7 +70,7 @@
   background: transparent; color: var(--text-muted); font-size: var(--text-xs); cursor: pointer;
 }
 .x-palette-tab:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); color: var(--text); }
-.x-palette-tab[aria-selected="true"] { background: var(--active); color: var(--text-strong); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.2); }
+.x-palette-tab[aria-selected="true"] { background: var(--control-selected); color: var(--text-strong); box-shadow: var(--control-shadow); }
 .x-palette-list {
   min-height: 0; max-height: clamp(100px, calc(100vh - 180px), 360px); overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 2px;
@@ -143,7 +143,7 @@
 .x-import-layer { position: fixed; inset: 0; z-index: 60; }
 .x-import {
   position: fixed; display: flex; flex-direction: column; min-height: 0; padding: 7px; overflow: hidden;
-  border-radius: 10px; border: 1px solid var(--border-strong); background: var(--overlay); color: var(--text);
+  border-radius: 10px; border: 1px solid var(--border-strong); background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); color: var(--text);
   box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.25), 0 4px 6px -4px rgb(0 0 0 / 0.2);
   animation: x-dialog-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }

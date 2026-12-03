@@ -780,10 +780,14 @@ impl Shell {
     /// Unarchived top-level chats by latest activity, the focused one aside.
     fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
         let state = self.state.read(cx);
+        let now = Utc::now();
+        // Snoozed and settled threads stay out of the unprompted list; typing
+        // (or `is:quiet`) finds them.
         let mut chats: Vec<_> = state
             .chats
             .iter()
             .filter(|chat| chat.is_top_level() && !chat.archived && chat.id != self.active_chat)
+            .filter(|chat| !state.attention_quiet(&chat.id, now))
             .collect();
         chats
             .sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at.unwrap_or(chat.created_at)));
@@ -798,7 +802,10 @@ impl Shell {
     /// (see `thread_search`).
     fn thread_matches(&self, query: &str, limit: usize, cx: &App) -> Vec<String> {
         let state = self.state.read(cx);
-        let terms = thread_search::search_terms(query);
+        let mut terms = thread_search::search_terms(query);
+        let filter = thread_search::take_attention_filter(&mut terms);
+        let now = Utc::now();
+        let attention = state.attention_view();
         // Global history deliberately ignores the sidebar's project filter and
         // collapsed groups. Archived conversations remain searchable too.
         // Like the sidebar, only list top-level sessions, not side chats or MCP workers.
@@ -806,6 +813,17 @@ impl Shell {
             .chats
             .iter()
             .filter(|chat| chat.is_top_level())
+            .filter(|chat| {
+                filter.is_none_or(|filter| {
+                    let state = attention
+                        .quiet_source(&chat.id, now)
+                        .and_then(|source| {
+                            zuse_protocol::attention::policy_for(attention.entries, &source)
+                        })
+                        .map_or(zuse_protocol::AttentionState::Active, |p| p.state(now));
+                    filter.matches(state)
+                })
+            })
             .filter_map(|chat| {
                 let pull_request = state
                     .change_request_for_chat(chat)
@@ -828,7 +846,12 @@ impl Shell {
                     pull_request: &pull_request,
                     archived: chat.archived,
                 };
-                let score = thread_search::score_thread(&fields, &terms)?;
+                // A filter on its own lists every thread it matches.
+                let score = if terms.is_empty() && filter.is_some() {
+                    1
+                } else {
+                    thread_search::score_thread(&fields, &terms)?
+                };
                 let active = chat.last_message_at.unwrap_or(chat.created_at);
                 Some((chat.id.clone(), score, active.timestamp_millis()))
             })
@@ -1127,7 +1150,7 @@ impl Shell {
                 let state = source.state.read(cx);
                 let chat = state.chats.iter().find(|chat| chat.id == target.chat)?;
                 let title = chat.title.as_deref().unwrap_or("New session").to_owned();
-                let detail = format!(
+                let mut detail = format!(
                     "{} · {}",
                     source.label,
                     state
@@ -1135,11 +1158,17 @@ impl Shell {
                         .map(|space| space.display_name())
                         .unwrap_or("No project")
                 );
+                // Quiet threads say so, from the owning computer's state.
+                let attention_label = state.attention_label(&chat.id, Utc::now());
+                if let Some(label) = &attention_label {
+                    detail = format!("{detail} · {label}");
+                }
                 let row = row.clone();
                 popover::menu_row(theme, active, format!("computer-palette-chat-{ix}"))
                     .id(("computer-palette-chat", ix))
                     .role(gpui::Role::Button)
                     .aria_label(title.clone())
+                    .when_some(attention_label, |row, label| row.aria_description(label))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_palette_row(row.clone(), window, cx)
                     }))
@@ -1167,11 +1196,19 @@ impl Shell {
                     (None, None) => None,
                     _ => Some("?"),
                 };
-                let folder = match (project, state.device_name(&chat.device_id)) {
+                let mut folder = match (project, state.device_name(&chat.device_id)) {
                     (Some(project), Some(device)) => format!("{project} @ {device}"),
                     (Some(project), None) => project.to_string(),
                     (None, device) => device.unwrap_or_default().to_string(),
                 };
+                // Quiet threads say so; opening one never reopens it.
+                if let Some(label) = state.attention_label(&chat.id, Utc::now()) {
+                    folder = if folder.is_empty() {
+                        label
+                    } else {
+                        format!("{folder} · {label}")
+                    };
+                }
                 let branch = self
                     .settings
                     .sidebar_show_branch
@@ -1209,6 +1246,7 @@ impl Shell {
                     false,
                     false,
                     Some(query),
+                    None,
                     theme,
                     cx,
                 )

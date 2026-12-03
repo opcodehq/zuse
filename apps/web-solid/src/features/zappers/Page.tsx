@@ -9,6 +9,7 @@ import { navigate, openChat, setView, view } from "@/core/view";
 import type { Zapper, ZapperDecision, ZapperAction } from "@/core/zapper-types";
 import { Composer } from "@/features/composer";
 import { Transcript } from "@/features/transcript";
+import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { TopBar } from "@/features/workspace";
 import { Button, Dialog, Menu } from "@/ui/primitives";
 import { Icon } from "@/ui/Icon";
@@ -33,7 +34,7 @@ import {
 } from "./state";
 import { CommandAlert } from "./Alert";
 import "./zappers.css";
-const Agents=lazy(()=>import("@/features/workspace/Agents").then(module=>({default:module.Agents})));
+const Agents=lazy(()=>import("@/features/workspace/AgentsPanel").then(module=>({default:module.Agents})));
 const Changes=lazy(()=>import("@/features/workspace/Changes").then(module=>({default:module.Changes})));
 const PullRequest=lazy(()=>import("@/features/workspace/PullRequest").then(module=>({default:module.PullRequest})));
 
@@ -88,7 +89,8 @@ export function ZapperPage() {
                 </Button>
               </div>
               <TopBar />
-              <div class="app-chat"><Show when={z().workers.find(worker=>worker.chatId===view.selectedChatId && (worker.queuePosition !== undefined || !state.chats[worker.chatId]))} fallback={<><Transcript /><Composer /></>}>{worker => <div class="zp-thread-placeholder"><Icon name="clock-circle" size={28} /><h2>{workerStatus(worker())}</h2><p>{worker().objective}</p><span>{worker().queuePosition !== undefined ? "This thread will start automatically when a worker slot is available." : "Preparing this thread’s conversation…"}</span></div>}</Show></div>
+              <div class="app-chat"><Show when={z().workers.find(worker=>worker.chatId===view.selectedChatId && (worker.queuePosition !== undefined || !state.chats[worker.chatId]))} fallback={<><Transcript showTabs={false} /><Composer /></>}>{worker => <div class="zp-thread-placeholder"><Icon name="clock-circle" size={28} /><h2>{workerStatus(worker())}</h2><p>{worker().objective}</p><span>{worker().queuePosition !== undefined ? "This thread will start automatically when a worker slot is available." : "Preparing this thread’s conversation…"}</span></div>}</Show></div>
+              <BottomTerminal />
             </div>
             <Show when={inspectorOpen() && !view.rightPanel}>
               <Inspector zapper={z()} />

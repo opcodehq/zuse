@@ -26,7 +26,7 @@ try {
   assert.equal(await page.eval(text(`${S} .ws-pr-status`)), "Open·Waiting on checks");
   assert.equal(await page.eval(`document.querySelector("${S} .ws-pr-state").dataset.tone`), "success");
   assert.equal(await page.eval(`[...document.querySelectorAll("${S} .ws-pr-status [data-tone]:not(.ws-pr-icon)")].length`), 1, "only the state word carries a tone");
-  assert.deepEqual(await page.eval(all(`${S} .ws-pr-prop dt`)), ["Branch", "Status", "Reviews", "Checks", "Thread"]);
+  assert.deepEqual(await page.eval(all(`${S} .ws-pr-prop dt`)), ["Branch", "Status", "Reviews", "Chat", "Checks", "Thread"]);
   assert.match(await page.eval(text(`${S} .ws-pr-props`)), /zuse\/quiet-errors-resume-after-sign-in\s*main6 files\+176−131/);
   assert.match(await page.eval(text(`${S} .ws-pr-props`)), /2 running, 7 passed/);
   assert.equal(await page.eval(`[...document.querySelectorAll("${S} .ws-pr-prop-icon")].every((i) => i.style.width === "14px")`), true);
@@ -86,6 +86,12 @@ try {
   assert.deepEqual(closed, [["Nit: this regex also matches inside code spans.", "line-through", true], ["Count distinct file paths when checking basename ambiguity.", "line-through", true]]);
   await page.eval(`document.querySelector("${S} .ws-fb[data-closed] .ws-fb-toggle").click()`);
   assert.equal(await page.eval(`document.querySelectorAll("${S} .ws-fb[data-closed][data-expanded]").length`), 1, "a resolved item expands on click");
+
+  await page.goto(url("dark") + "&projectOnly=1");
+  await ready(page);
+  await page.eval(clickText(`${S} .ws-fb-add-all`, "Add all"));
+  await page.waitFor("__pr.draft().length > 0");
+  assert.deepEqual(await page.eval("__pr.draftTarget()"), { device: "fixture-device", space: "remote-project", noProject: false, account: null }, "a remote project draft keeps its host when a local project has the same path");
 
   for (const theme of ["dark", "light"]) {
     for (const state of ["waiting", "ready"]) {

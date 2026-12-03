@@ -42,7 +42,8 @@ impl Shell {
             ("archive", "Move to archive", icons::ARCHIVE_MINIMALISTIC),
             ("delete", "Delete", icons::TRASH_BIN_MINIMALISTIC),
         ];
-        let mut rows = Vec::with_capacity(actions.len() + 1);
+        let mut rows = Vec::with_capacity(actions.len() + 6);
+        let id_for_attention = id.to_owned();
         let archive_available = !id.starts_with(CLOUD_ROW_PREFIX)
             || self.state.read(cx).cloud_organization_id().is_none();
         for (action, label, glyph) in actions {
@@ -94,6 +95,10 @@ impl Shell {
                     }))
                     .into_any_element(),
             );
+            // Attention controls sit just above the destructive group.
+            if action == "archive" || (action == "rename" && !archive_available) {
+                rows.extend(self.render_attention_menu_rows(&id_for_attention, theme, cx));
+            }
         }
         rows
     }

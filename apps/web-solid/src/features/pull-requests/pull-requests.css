@@ -1,0 +1,17 @@
+/* Desktop pull_requests.rs: 768px board, 32px side insets, 68px rows. */
+.pr-page { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 832px; align-self: center; padding: 24px 32px 0; }
+.pr-page-header { display: flex; flex: none; align-items: center; gap: 16px; min-height: 36px; margin-bottom: 16px; }
+.pr-page-header h1 { flex: 1; margin: 0; color: var(--text-strong); font-size: var(--page-title); font-weight: 500; }
+.pr-project { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 50%; color: var(--text-muted); }
+.pr-page .ws-pr { flex: 1; min-height: 0; }
+.pr-page .ws-pr-row { min-height: 68px; }
+.pr-page .ws-pr-row-title { font-size: var(--text-md); }
+.pr-page-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-muted); }
+.pr-page-empty h2, .pr-page-empty p { margin: 0; }
+.pr-page-empty h2 { font-size: var(--text-lg); font-weight: 500; color: var(--text); }
+@media (max-width: 800px) { .pr-page { padding: 16px 16px 0; } }
+.pr-repository-picker { padding: 12px; width: 280px; }
+.pr-repository-picker form { display: flex; flex-direction: column; gap: 10px; }
+.pr-repository-picker label { color: var(--text-muted); font-size: var(--text-sm); }
+.pr-repository-picker input { min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+.pr-project span { overflow: hidden; text-overflow: ellipsis; }

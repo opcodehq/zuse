@@ -1,13 +1,8 @@
 import { after, NextResponse } from "next/server";
 
-import { resolveDownloadTarget } from "@/lib/download";
+import { resolveDownloadTarget, selectReleaseAsset } from "@/lib/download";
 import { captureDownloadResolution } from "@/lib/download-analytics";
-import { RELEASES_URL } from "@/lib/site";
-
-const redirect = (url: string) =>
-	NextResponse.redirect(url, {
-		headers: { Vary: "User-Agent" },
-	});
+import { GITHUB_API_URL, GITHUB_URL, RELEASES_URL } from "@/lib/site";
 
 export async function GET(request: Request) {
 	const url = new URL(request.url);
@@ -16,6 +11,49 @@ export async function GET(request: Request) {
 		format: url.searchParams.get("format"),
 		userAgent: request.headers.get("user-agent"),
 	});
+	const architectureHint =
+		url.searchParams.get("arch") ??
+		request.headers.get("sec-ch-ua-arch") ??
+		request.headers.get("user-agent") ??
+		"";
+	const architecture = /aarch64|arm64|"arm"/i.test(architectureHint)
+		? "aarch64"
+		: "x86_64";
+	let destination = RELEASES_URL;
+	let outcome: "installer" | "releases_fallback" | "releases_page" =
+		"releases_page";
+
+	if (target) {
+		outcome = "releases_fallback";
+		try {
+			const response = await fetch(`${GITHUB_API_URL}/releases/latest`, {
+				headers: {
+					Accept: "application/vnd.github+json",
+					"User-Agent": "zuse-website",
+				},
+				next: { revalidate: 300 },
+				signal: AbortSignal.timeout(5_000),
+			});
+			if (response.ok) {
+				const release = await response.json();
+				const asset = selectReleaseAsset(
+					Array.isArray(release?.assets) ? release.assets : [],
+					target,
+					architecture,
+				);
+				if (
+					asset?.browser_download_url.startsWith(
+						`${GITHUB_URL}/releases/download/`,
+					)
+				) {
+					destination = asset.browser_download_url;
+					outcome = "installer";
+				}
+			}
+		} catch {
+			// Keep the release inventory available if GitHub cannot resolve an installer.
+		}
+	}
 
 	if (process.env.NODE_ENV === "production")
 		after(() =>
@@ -25,9 +63,14 @@ export async function GET(request: Request) {
 				host:
 					process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
 				target: target ?? "unsupported",
-				outcome: "releases_page",
+				outcome,
 			}),
 		);
 
-	return redirect(RELEASES_URL);
+	return NextResponse.redirect(destination, {
+		headers: {
+			"Cache-Control": "private, no-store",
+			Vary: "User-Agent, Sec-CH-UA-Arch",
+		},
+	});
 }

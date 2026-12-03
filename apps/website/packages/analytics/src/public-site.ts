@@ -124,9 +124,9 @@ export function classifyPublicLink(
 						: ["windows", "win", "win32"].includes(platform ?? "")
 							? "windows"
 							: platform === "linux"
-								? url.searchParams.get("format") === "deb"
-									? "linux-deb"
-									: "linux-appimage"
+								? url.searchParams.get("format") === "appimage"
+									? "linux-appimage"
+									: "linux-deb"
 								: "auto",
 			},
 		};

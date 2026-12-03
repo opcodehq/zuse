@@ -31,6 +31,9 @@ max-threads = 4
 [test-groups.cloud-staging]
 max-threads = 1
 
+[test-groups.mermaid-corpus]
+max-threads = 2
+
 [[profile.ci.overrides]]
 # Start long timing and recovery scenarios early so they overlap short tests.
 filter = 'test(sync_keeps_git_available_with_256_file_descriptors) | test(delayed_registry_survives_blackout_and_reset_without_losing_writes) | test(cold_jobs_get_a_real_timed_turn_without_any_writer_ending) | test(multimodal_results_remain_structured_and_oversized_frames_pause_without_retry)'
@@ -47,3 +50,9 @@ test-group = 'cloud-staging'
 # guest concurrency to avoid exhausting the shared PostgreSQL connection budget.
 filter = 'package(zuse-cloud) & (binary(postgres) | test(staging_pilot_is_separate_bounded_and_reconciles_original_effects))'
 test-group = 'cloud-postgres'
+
+[[profile.ci.overrides]]
+# Each Mermaid corpus case renders and rasterizes one fixture/theme variant.
+# Bound how many run at once so they do not starve each other on busy runners.
+filter = 'package(zuse-ui) & test(/^markdown::mermaid::tests::corpus_renders_through_gpui::/)'
+test-group = 'mermaid-corpus'

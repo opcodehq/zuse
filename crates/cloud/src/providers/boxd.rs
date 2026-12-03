@@ -31,6 +31,35 @@ pub struct Boxd {
     /// How many times, and how far apart, allocation re-reads a resized
     /// machine before giving up on it reaching its plan size.
     pub(crate) size_checks: (u32, Duration),
+    /// How a computer whose runtime parked in memory goes to sleep.
+    memory_sleep: SleepMode,
+}
+
+/// How Boxd keeps a parked runtime's memory while its computer sleeps.
+///
+/// Hibernate writes memory to disk and `WakeVm` restores it: the same
+/// processes continue on the same boot, and while asleep only disk is billed.
+/// Standby (`SuspendVm`) keeps memory resident and bills RAM for the whole
+/// sleep, for a wake that is not measurably faster (staging matrix
+/// 2026-12-03, 1 to 60 minutes asleep). Standby stays selectable so a rollback
+/// needs no code deploy: `ZUSE_CLOUD_BOXD_SLEEP_MODE=standby`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SleepMode {
+    #[default]
+    Hibernate,
+    Standby,
+}
+impl SleepMode {
+    pub const ENV: &'static str = "ZUSE_CLOUD_BOXD_SLEEP_MODE";
+    /// Unset or blank is the default; anything unrecognised is refused.
+    pub fn parse(raw: Option<&str>) -> Result<Self, ProviderError> {
+        match raw.map(str::trim) {
+            None | Some("") => Ok(Self::default()),
+            Some(value) if value.eq_ignore_ascii_case("hibernate") => Ok(Self::Hibernate),
+            Some(value) if value.eq_ignore_ascii_case("standby") => Ok(Self::Standby),
+            Some(_) => Err(ProviderError::Rejected),
+        }
+    }
 }
 
 /// Boxd's default cluster, where machines created without an override live.
@@ -199,7 +228,16 @@ impl Boxd {
             regions: Default::default(),
             default_endpoint: DEFAULT_ENDPOINT.into(),
             size_checks: (10, Duration::from_millis(500)),
+            memory_sleep: SleepMode::default(),
         })
+    }
+
+    pub fn with_sleep_mode(mut self, mode: SleepMode) -> Self {
+        self.memory_sleep = mode;
+        self
+    }
+    pub fn sleep_mode(&self) -> SleepMode {
+        self.memory_sleep
     }
 
     async fn token(&self) -> Result<String, ProviderError> {

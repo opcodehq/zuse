@@ -175,6 +175,20 @@ async fn sdk_wire_matches_actual_http_lifecycle_bootstrap_and_ambiguous_create()
     provider.hibernate("vm-fixture").await.unwrap();
     provider.wake("vm-fixture").await.unwrap();
     provider.start("vm-fixture").await.unwrap();
+    // A parked runtime's computer hibernates by default: memory goes to disk,
+    // and asleep it is billed for disk only.
+    assert_eq!(provider.sleep_mode(), super::boxd::SleepMode::Hibernate);
+    let memory = super::contract::Provider::sleep_memory(&provider, "vm-fixture")
+        .await
+        .unwrap();
+    assert_eq!(memory.resource_id, "vm-fixture");
+    assert_eq!(memory.desired, super::contract::DesiredState::Sleeping);
+    assert_eq!(
+        fixture.methods.lock().unwrap().last().map(String::as_str),
+        Some("HibernateVm")
+    );
+    // Rolled back by configuration: standby keeps memory resident.
+    let provider = provider.with_sleep_mode(super::boxd::SleepMode::Standby);
     let memory = super::contract::Provider::sleep_memory(&provider, "vm-fixture")
         .await
         .unwrap();
@@ -392,12 +406,14 @@ async fn sdk_snapshot_capture_read_provenance_and_delete_never_replay_uncertain_
 }
 
 #[tokio::test]
-async fn memory_sleep_observation_never_certifies_disk_hibernation_or_stop() {
+async fn memory_sleep_completes_in_standby_or_hibernation_but_never_after_a_stop() {
     use super::contract::{DesiredState, OperationState, Provider, ProviderOperation};
     use prost::Message;
+    // Hibernation restores memory on wake (same boot, same processes), so it
+    // completes a memory sleep in either mode. A stop loses memory.
     for (status, expected) in [
         ("suspended", OperationState::Completed),
-        ("hibernated", OperationState::Superseded),
+        ("hibernated", OperationState::Completed),
         ("stopped", OperationState::Superseded),
         ("running", OperationState::Pending),
     ] {

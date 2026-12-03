@@ -1,13 +1,13 @@
 // Pins and custom sections. The engine's WatchSidebarPreferences row is the truth; queued
 // intents are an overlay projected onto it until the engine acknowledges them, in order.
-
-// Pins and custom sections. The engine's WatchSidebarPreferences row is the truth; queued
-// intents are an overlay projected onto it until the engine acknowledges them, in order.
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
-import { RpcError } from "@/core/rpc";
+import { RpcError, type Subscription } from "@/core/rpc";
+import { state } from "@/core/store";
+import { PreferencesScope } from "./preferences-scope";
 import { toast } from "@/ui/primitives";
-import { createStore, reconcile } from "solid-js";
+import type { AttentionEntry, ZapperBinding } from "@/core/attention-model";
+import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
 
 export interface SidebarSection {
   id: string;
@@ -16,7 +16,11 @@ export interface SidebarSection {
   collapsed: boolean;
 }
 
-interface PreferencesState {
+export interface PreferencesState {
+  /** Personal Snooze/Settle policies; absent targets are active. */
+  attention: AttentionEntry[];
+  /** Trusted conversation→Zapper links, so captain inheritance works with the captain's home offline. */
+  zapperBindings: ZapperBinding[];
   revision: number;
   synced: boolean;
   initialized: boolean;
@@ -38,15 +42,23 @@ export type PinChange =
   | { action: "section"; change: SectionChange };
 
 const [store, setStore] = createStore<{ confirmed: PreferencesState | null; queue: PinChange[] }>({ confirmed: null, queue: [] });
+// Whether this connection delivered its preferences yet (the alert gate stays silent until then).
+const [received, setReceived] = createSignal(false);
 let sending = false;
-let epoch = 0;
-// Revisions are per engine attachment, so the first frame after a reconnect always wins.
-let fresh = true;
+// Confirmed preferences belong to one attachment and account/organization scope (see preferences-scope.ts).
+const gate = new PreferencesScope<PreferencesState>();
 
 function normalize(value: unknown): PreferencesState | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<PreferencesState>;
   return {
+    attention: Array.isArray(raw.attention)
+      ? raw.attention.filter((entry): entry is AttentionEntry => !!entry?.target && typeof entry.policy?.changeId === "string")
+      : [],
+    zapperBindings: Array.isArray(raw.zapperBindings)
+      ? raw.zapperBindings.filter((b): b is ZapperBinding =>
+        typeof b?.chatId === "string" && typeof b.homeDeviceId === "string" && typeof b.zapperId === "string" && (b.role === "captain" || b.role === "worker"))
+      : [],
     revision: typeof raw.revision === "number" ? raw.revision : 0,
     synced: !!raw.synced,
     initialized: !!raw.initialized,
@@ -63,22 +75,76 @@ function normalize(value: unknown): PreferencesState | null {
   };
 }
 
-/** Watch frames and mutation replies share one ordered revision; older frames never win. */
-function accept(value: unknown) {
-  const next = normalize(value);
-  if (!next) return;
-  if (!fresh && store.confirmed && next.revision < store.confirmed.revision) return;
-  fresh = false;
-  setStore(draft => { if (draft.confirmed) reconcile(next)(draft.confirmed); else draft.confirmed = next; });
+/**
+ * The account/organization scope of this connection: transport target plus signed-in owner, known
+ * once this attachment reported its account (which can also change in place).
+ */
+export function attentionScope(): string | null {
+  if (state.accountEpoch !== state.epoch) return null;
+  const account = state.account as { user?: { id?: unknown }; orgId?: unknown } | null;
+  return JSON.stringify([state.transportGeneration, account?.user?.id ?? null, account?.orgId ?? null]);
 }
 
-onConnected((current) => {
-  epoch = current;
+/** The token replies must carry to be accepted: the current attachment and scope binding. */
+export const preferencesToken = () => gate.token;
+
+/**
+ * Watch frames and mutation replies share one ordered revision; older frames never win, and frames
+ * or replies started under another attachment or scope are ignored entirely.
+ */
+export function acceptPreferences(value: unknown, token: number) {
+  const next = normalize(value);
+  if (!next || !gate.accept(next, token)) return;
+  setStore(draft => { if (draft.confirmed) reconcile(next)(draft.confirmed); else draft.confirmed = next; });
+  setReceived(true);
+  for (const listener of listeners) listener(next);
+}
+
+const listeners = new Set<(value: PreferencesState) => void>();
+/** Every accepted snapshot (watch frame or mutation reply) of the current scope, in order. */
+export function onPreferences(listener: (value: PreferencesState) => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+const scopeListeners = new Set<() => void>();
+/** The account/organization changed (in place or across a reconnect). */
+export function onScopeSwitch(listener: () => void) {
+  scopeListeners.add(listener);
+  return () => scopeListeners.delete(listener);
+}
+
+function forget() {
   sending = false;
-  fresh = true;
-  setStore(draft => { draft["queue"] = []; });
-  return rpc.subscribe(M.WATCH_SIDEBAR_PREFERENCES, {}, accept);
+  // Nothing confirmed carries over, and writes wait for the new binding's snapshot so they never
+  // build on stale or empty state.
+  setStore(draft => { draft["queue"] = []; draft.confirmed = null; });
+  setReceived(false);
+}
+
+let watch: Subscription | null = null;
+onConnected(() => {
+  gate.detach();
+  forget();
+  return { cancel() { watch?.cancel(); watch = null; } };
 });
+
+// Subscribe only once the scope is known, and again whenever it changes in place: the new
+// subscription's first frame is the new scope's state.
+if (typeof window !== "undefined") {
+  createRoot(() => createEffect(
+    () => ({ epoch: state.epoch, scope: attentionScope(), connected: state.connection.kind === "connected" }),
+    ({ epoch, scope, connected }) => {
+      if (!connected || scope === null) return;
+      const binding = gate.bind(epoch, scope);
+      if (binding === "same") return;
+      forget();
+      watch?.cancel();
+      const token = gate.token;
+      watch = rpc.subscribe(M.WATCH_SIDEBAR_PREFERENCES, {}, (value) => acceptPreferences(value, token));
+      if (binding === "switched") for (const listener of scopeListeners) listener();
+    },
+  ));
+}
 
 function insertIndex(ids: string[], after?: string | null, before?: string | null) {
   const b = before ? ids.indexOf(before) : -1;
@@ -149,19 +215,19 @@ function pump() {
   const next = store.queue[0];
   if (!next) return;
   sending = true;
-  const started = epoch;
+  const started = gate.token;
   rpc
     .call<{ sidebarPreferences?: unknown }>(M.MUTATE, { op: "changeSidebarPin", change: next })
     .then(
       (reply) => {
-        if (started !== epoch) return;
+        if (started !== gate.token) return;
         (() => {
-          accept(reply?.sidebarPreferences);
+          acceptPreferences(reply?.sidebarPreferences, started);
           setStore(draft => { draft["queue"] = ((queue) => queue.slice(1))(draft["queue"]); });
         })();
       },
       (error: unknown) => {
-        if (started !== epoch) return;
+        if (started !== gate.token) return;
         if (error instanceof RpcError && error.outcomeUnknown) {
           // Its order relative to later intents is unknown; drop them rather than guess.
           setStore(draft => { draft["queue"] = []; });
@@ -173,7 +239,7 @@ function pump() {
       },
     )
     .finally(() => {
-      if (started !== epoch) return;
+      if (started !== gate.token) return;
       sending = false;
       pump();
     });
@@ -182,6 +248,10 @@ function pump() {
 export function changePins(change: PinChange) {
   if (!rpc.connected) {
     toast("Engine not connected. Sidebar was not changed.", "danger");
+    return;
+  }
+  if (!received()) {
+    toast("Still loading your sidebar. Try again in a moment.");
     return;
   }
   setStore(draft => { draft["queue"] = ((queue) => [...queue, change])(draft["queue"]); });
@@ -204,3 +274,8 @@ export function placePin(chatId: string, after: string | null, before: string | 
 export function changeSection(change: SectionChange) {
   changePins({ action: "section", change });
 }
+
+
+/** Attention entries and bindings from the engine's confirmed preferences. */
+export const attentionPreferences = () => store.confirmed;
+export const attentionReady = received;

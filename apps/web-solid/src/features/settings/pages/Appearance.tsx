@@ -9,7 +9,7 @@ import { THEMES } from "./General";
 
 function Preview(props: { scheme: "light" | "dark" }) {
   return (
-    <div class="st-preview" data-scheme={props.scheme}>
+    <div class="st-preview" data-scheme={props.scheme} data-theme={props.scheme}>
       <div class="st-preview-side">
         <div class="st-preview-line" style={{ width: "80%" }} />
         <div class="st-preview-line" style={{ width: "60%" }} />

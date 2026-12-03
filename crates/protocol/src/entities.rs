@@ -63,6 +63,11 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub attention: Vec<crate::attention::AttentionEntry>,
+    /// Trusted conversation→Zapper links (see [`crate::attention::ZapperBinding`]).
+    #[serde(default)]
+    pub zapper_bindings: Vec<crate::attention::ZapperBinding>,
 }
 
 impl SidebarPreferencesState {
@@ -358,11 +363,26 @@ impl AwaitingInputKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    /// Engine-recorded provenance; automatic coordinator completions do not alert.
+    #[serde(default)]
+    pub last_completed_turn_automatic: bool,
+    /// When `last_completed_turn` completed (host clock), advanced with it.
+    /// Clients compare it with their attention barriers so a completion that
+    /// happened while quiet never cues, however late its frame arrives;
+    /// `updated_at` can't serve, heartbeats refresh it.
+    #[serde(default)]
+    pub last_completed_turn_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Last successfully completed assistant turn. Retained while the next turn
     /// runs so coalesced status watches do not lose normal queue completions.
     /// Interrupts, failures and liveness expiry never advance this marker.
     #[serde(default)]
     pub last_completed_turn: Option<String>,
+    /// When the session last entered AwaitingInput or Errored (host clock).
+    /// Kept until the next such entry, so a snooze chosen before it can be
+    /// woken by it (and one chosen after it can't). Heartbeats and other
+    /// transitions never move it. Absent from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_urgent_at: Option<chrono::DateTime<chrono::Utc>>,
     pub chat_id: String,
     pub device_id: String,
     pub status: SessionStatus,

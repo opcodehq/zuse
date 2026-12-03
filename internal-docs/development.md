@@ -1,6 +1,6 @@
 # Development environment
 
-Use stable Rust, rustfmt and Clippy. Keep versions in the workspace and lockfile. Browser builds additionally require the `wasm32-unknown-unknown` target and Trunk.
+Use stable Rust, rustfmt and Clippy. Keep versions in the workspace and lockfile. Packaged browser builds use Bun and the desktop-aligned DOM client. Its shared encrypted transport requires the `wasm32-unknown-unknown` target and the wasm-bindgen CLI version in `Cargo.lock` (set `ZUSE_WASM_BINDGEN` when it is not on PATH). The optional canvas client additionally requires nightly Rust, rust-src and Trunk.
 
 Existing conversations can select another provider directly in the model picker.
 The next send uses the saved provider/model choice and the engine's context
@@ -168,7 +168,7 @@ The opt-in input fixture renders the production single-line editors without an
 engine connection. Build it into a separate directory:
 
 ```sh
-bash scripts/build-web.sh --features browser-input-fixture \
+bash scripts/build-web.sh --wasm --features browser-input-fixture \
   --dist ../../.context/browser-input-fixture-dist
 ```
 
@@ -190,8 +190,36 @@ windows, OS clipboard menus and macOS/Linux hardware input remain separate
 acceptance gates. Build the ordinary browser application with
 `bash scripts/build-web.sh`.
 
-Release browser builds use the `web-release` size profile and Binaryen 123 with
-shared-memory features enabled. Build with `bash scripts/build-web.sh --release`.
+`bash scripts/build-web.sh --release` builds the DOM client into `dist/web`, the
+same assets packaged with desktop and the standalone command. The build refuses
+to reuse stale encrypted-transport output after a compile failure. Use
+`bash scripts/build-web.sh --check` for its typecheck. `bun run e2e:desktop` in
+`apps/web-solid` checks the titlebar, sidebar and tab metrics against desktop
+source, relocated branch controls, the global pull-request destination, and
+dark, light and narrow layouts. `node e2e/desktop-packaged.mjs` checks both owner
+sessions and fresh encrypted pairing against the packaged assets and a
+disposable engine; set `ZUSE_SERVER` and `ZUSE_CHROME` to their executables.
+
+Browser color roles are generated from `zuse-theme`, including the terminal and
+syntax palettes. After changing the desktop palette, run
+`node apps/web-solid/scripts/native-assets.mjs` and commit the generated palette
+and metrics files. The type ladder comes from `crates/ui/src/typography.rs`;
+compact settings rows retain the metrics in `crates/viewport/src/settings_style.rs`. Production builds check that these files still match Rust and reject
+unknown literal control-icon names. Vite uses `crates/icons/mapping.tsv` and the
+same licensed-solid selection as desktop when `HUGEICONS_LICENSE_KEY` is set;
+otherwise both renderers use the bundled free controls. Provider brand artwork
+is shared from `crates/ui/assets/icons`.
+
+Run `bun run e2e:pages` in `apps/web-solid` to capture every route, all ten settings
+sections, workspace panels, Cloud/plugin states, overlays and connection screens.
+It checks fonts, missing icons and viewport overflow in dark/light desktop and
+narrow layouts, then writes a screenshot gallery under
+`.context/web-desktop-parity/all-pages/index.html`. Screenshots support manual
+appearance review; these checks do not assert pixel equality with GPUI.
+
+Canvas release builds remain available with `bash scripts/build-web.sh --wasm
+--release`. They use the `web-release` size profile and Binaryen 123 with
+shared-memory features enabled.
 The Node.js post-build hook writes deterministic Brotli and gzip sidecars and a
 `network-budget.json` report. Release builds fail if compressed assets exceed
 9 MiB in total (override explicitly with `ZUSE_WEB_MAX_BROTLI_BYTES`). This cap
@@ -278,7 +306,7 @@ For an interrupted-write UI fixture, build and run `cargo run -p zuse-engine --e
 
 ## Browser development startup
 
-Run `bash scripts/dev-web.sh` from the checkout to build the GPUI Web bundle and start its matching stable-Rust engine. Open the printed private link in a WebGPU-capable browser. The launcher allocates the agent-tool IPC port automatically and keeps local data in `.context/local-profile`, or `ZUSE_DATA_DIR` when set. All server options pass through; an explicit `--data-dir`, `--ipc-port` or `--assets` replaces the corresponding launcher default. Paths containing spaces are preserved.
+Run `bash scripts/dev-web.sh` from the checkout to build the desktop-aligned DOM client and start its matching stable-Rust engine. Open the printed private link in a browser. The launcher allocates the agent-tool IPC port automatically and keeps local data in `.context/local-profile`, or `ZUSE_DATA_DIR` when set. All server options pass through; an explicit `--data-dir`, `--ipc-port` or `--assets` replaces the corresponding launcher default. Paths containing spaces are preserved.
 
 For example, `bash scripts/dev-web.sh --listen 127.0.0.1:3000 --data-dir /path/to/profile` starts a separate local workspace. Use `bash scripts/dev-web.sh --help` for the startup requirements. `scripts/build-web.sh` remains available when only the browser bundle is needed. Rebuild and restart the engine alongside the browser after protocol changes.
 
