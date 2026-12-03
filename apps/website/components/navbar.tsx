@@ -1,7 +1,6 @@
 "use client";
 import { DitherButtonBackground } from "@repo/ui/dither";
 import { IconBrandDiscordFilled, IconMenu2, IconX } from "@tabler/icons-react";
-import { websitePath } from "@zuse/i18n/registry";
 import {
 	useWebsiteMessages,
 	type WebsiteMessage,
@@ -16,6 +15,7 @@ import {
 	useDownloadPlatform,
 } from "@/components/platform-download";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { localizedHref } from "@/lib/localized-pages";
 import {
 	CLOUD_AGENTS_DIRECTORY_PATH,
 	DISCORD_URL,
@@ -68,11 +68,7 @@ export const Navbar = ({
 							{getNavItems(t).map((item) => (
 								<Link
 									key={item.label}
-									href={
-										item.href.startsWith("/#")
-											? websitePath(locale) + item.href.slice(1)
-											: item.href
-									}
+									href={localizedHref(item.href, locale)}
 									className="text-muted-foreground hover:text-heading focus-visible:ring-heading/60 inline-flex min-h-11 items-center rounded-md px-2 text-xs font-normal transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-none"
 								>
 									{item.label}
@@ -119,11 +115,7 @@ export const Navbar = ({
 							{getNavItems(t).map((item) => (
 								<Link
 									key={item.label}
-									href={
-										item.href.startsWith("/#")
-											? websitePath(locale) + item.href.slice(1)
-											: item.href
-									}
+									href={localizedHref(item.href, locale)}
 									className="text-muted-foreground hover:text-heading focus-visible:ring-heading/60 flex min-h-11 items-center rounded-lg px-3 text-base font-medium transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-none"
 									onClick={() => setIsMenuOpen(false)}
 								>

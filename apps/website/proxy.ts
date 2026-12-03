@@ -8,12 +8,19 @@ import {
 	LANGUAGE_COOKIE_MAX_AGE,
 } from "@/lib/language-preference";
 import { LEGAL_PAGE_PATHS } from "@/lib/legal-pages";
+import { hasLocalizedPage, splitLocalizedPath } from "@/lib/localized-pages";
 
 const MARKDOWN_ALTERNATE = '</home.md>; rel="alternate"; type="text/markdown"';
+
+const knownLocalizedPage = (pathname: string) => {
+	const { locale, path } = splitLocalizedPath(pathname);
+	return locale !== "en" && path !== "/" && hasLocalizedPage(path, locale);
+};
 
 const knownPage = (pathname: string) =>
 	pathname === "/" ||
 	isWebsiteLocale(pathname.slice(1)) ||
+	knownLocalizedPage(pathname) ||
 	pathname === "/blog" ||
 	pathname.startsWith("/blog/") ||
 	pathname === "/changelog" ||

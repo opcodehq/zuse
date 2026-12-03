@@ -1,17 +1,8 @@
-import {
-	type WebsiteLocale,
-	websiteLocales,
-	websitePath,
-} from "@zuse/i18n/registry";
+import type { WebsiteLocale } from "@zuse/i18n/registry";
+import { languageAlternates } from "./localized-pages";
 import { siteConfig } from "./seo";
-export const websiteAlternates = () =>
-	Object.fromEntries([
-		...websiteLocales.map((locale) => [
-			locale,
-			new URL(websitePath(locale), siteConfig.url).toString(),
-		]),
-		["x-default", new URL("/", siteConfig.url).toString()],
-	]);
+/** hreflang map for the homepage. See `languageAlternates` for other pages. */
+export const websiteAlternates = () => languageAlternates("/", siteConfig.url);
 export const openGraphLocale = (locale: WebsiteLocale) =>
 	({
 		en: "en_US",

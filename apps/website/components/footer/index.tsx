@@ -15,7 +15,9 @@ import { Button } from "@/components/button";
 import { Container } from "@/components/container";
 import { CopyRightIcon, XformerlyTwitter } from "@/components/icons/general";
 import { Logo } from "@/components/logo";
+import { LanguageLinks } from "./language-links";
 import { legalPageLinks } from "@/lib/legal-pages";
+import { localizedHref } from "@/lib/localized-pages";
 import {
 	CLOUD_AGENTS_DIRECTORY_PATH,
 	DISCORD_URL,
@@ -75,7 +77,7 @@ const getData = (t: WebsiteMessage) => ({
 });
 
 export const Footer = () => {
-	const { message: t } = useWebsiteMessages();
+	const { message: t, locale } = useWebsiteMessages();
 
 	return (
 		<footer className="bg-background relative overflow-hidden">
@@ -103,7 +105,11 @@ export const Footer = () => {
 											return (
 												<li key={item.label}>
 													<ItemLink
-														href={item.href}
+														href={
+															ItemLink === Link
+																? localizedHref(item.href, locale)
+																: item.href
+														}
 														className="text-heading -tracking-sm text-sm leading-5 font-medium hover:underline"
 													>
 														{item.label}
@@ -117,13 +123,14 @@ export const Footer = () => {
 						</div>
 					</div>
 					<div className="flex w-full flex-col justify-between gap-6 md:flex-row md:items-center md:gap-0">
-						<div>
+						<div className="flex flex-col gap-3">
 							<span className="flex items-center gap-1">
 								<CopyRightIcon />
 								<span className="text-muted-foreground text-xs leading-5 font-medium">
 									{t("navigation:2026_zuse_all_rights_reserved")}
 								</span>
 							</span>
+							<LanguageLinks />
 						</div>
 						<div className="flex items-center gap-5">
 							<Link

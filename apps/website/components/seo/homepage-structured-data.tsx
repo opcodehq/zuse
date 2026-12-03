@@ -1,4 +1,8 @@
-import type { WebsiteLocale } from "@zuse/i18n/registry";
+import {
+	type WebsiteLocale,
+	websiteLocales,
+	websitePath,
+} from "@zuse/i18n/registry";
 import { loadWebsiteCatalog } from "@zuse/i18n/website/server";
 import type { WebsiteCatalog } from "@zuse/i18n/website/types";
 import { FAQ_ITEMS } from "@/lib/faq-items";
@@ -36,11 +40,19 @@ const offerFromPlan = (
 		: {}),
 });
 
+/**
+ * Organization, WebSite and SoftwareApplication are one entity each across all
+ * languages, so they keep a single @id and English text. The per-language
+ * homepage gets its own WebPage and FAQPage nodes, so translated copy never
+ * overwrites the English description of the shared entities.
+ */
 const createStructuredData = (
 	locale: WebsiteLocale,
 	messages: WebsiteCatalog,
+	english: WebsiteCatalog,
 ) => {
 	const pricingUrl = new URL("/pricing", siteConfig.url).toString();
+	const pageUrl = new URL(websitePath(locale), siteConfig.url).toString();
 	return {
 		"@context": "https://schema.org",
 		"@graph": [
@@ -57,15 +69,25 @@ const createStructuredData = (
 				"@id": `${siteConfig.url}/#website`,
 				name: siteConfig.name,
 				url: siteConfig.url,
-				description: messages["landing:meta_description"],
+				description: english["landing:meta_description"],
 				publisher: { "@id": `${siteConfig.url}/#organization` },
+				inLanguage: [...websiteLocales],
+			},
+			{
+				"@type": "WebPage",
+				"@id": `${pageUrl}#webpage`,
+				url: pageUrl,
+				name: messages["landing:meta_title"],
+				description: messages["landing:meta_description"],
 				inLanguage: locale,
+				isPartOf: { "@id": `${siteConfig.url}/#website` },
+				about: { "@id": `${siteConfig.url}/#software` },
 			},
 			{
 				"@type": "SoftwareApplication",
 				"@id": `${siteConfig.url}/#software`,
 				name: siteConfig.name,
-				description: messages["landing:meta_description"],
+				description: english["landing:meta_description"],
 				url: siteConfig.url,
 				downloadUrl: new URL(DOWNLOAD_URL, siteConfig.url).toString(),
 				codeRepository: GITHUB_URL,
@@ -80,12 +102,14 @@ const createStructuredData = (
 					"landing:schema_environments",
 					"landing:schema_tools",
 					"landing:schema_subscriptions",
-				].map((key) => messages[key as keyof WebsiteCatalog]),
+				].map((key) => english[key as keyof WebsiteCatalog]),
 				publisher: { "@id": `${siteConfig.url}/#organization` },
 			},
 			{
 				"@type": "FAQPage",
-				"@id": `${siteConfig.url}/#faq`,
+				"@id": `${pageUrl}#faq`,
+				inLanguage: locale,
+				isPartOf: { "@id": `${pageUrl}#webpage` },
 				mainEntity: FAQ_ITEMS.map((item) => ({
 					"@type": "Question",
 					name: messages[item.question],
@@ -104,10 +128,11 @@ export async function HomepageStructuredData({
 }: {
 	locale?: WebsiteLocale;
 }) {
-	const structuredData = createStructuredData(
-		locale,
-		await loadWebsiteCatalog(locale),
-	);
+	const [messages, english] = await Promise.all([
+		loadWebsiteCatalog(locale),
+		loadWebsiteCatalog("en"),
+	]);
+	const structuredData = createStructuredData(locale, messages, english);
 	return (
 		<script
 			type="application/ld+json"
