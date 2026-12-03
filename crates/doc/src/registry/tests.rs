@@ -2736,10 +2736,25 @@ mod attention {
             "the policy row is gone"
         );
         assert!(doc.zapper_bindings().is_empty(), "the binding row is gone");
-        // The deletions themselves carry clocks newer than the ahead rows.
-        let deletes: Vec<_> = doc
+        // Leaving local-only re-seeds every row (the ahead ones included)
+        // ahead of the deletes, and attention writes never coalesce, so the
+        // queue holds seed upserts too. What matters is that each row's LAST
+        // queued op is its delete, and that the delete carries a clock newer
+        // than the ahead row.
+        let prefs: Vec<_> = doc
             .pending_ops()
             .filter(|op| op.kind == KIND_PREFERENCES)
+            .collect();
+        for key in [
+            thread.registry_id(),
+            ZapperBinding::registry_id("zapper-worker-1"),
+        ] {
+            let last = prefs.iter().rev().find(|op| op.id == key).unwrap();
+            assert_eq!(last.op, OpKind::Delete, "{key} must end deleted");
+        }
+        let deletes: Vec<_> = prefs
+            .into_iter()
+            .filter(|op| op.op == OpKind::Delete)
             .collect();
         let mut keys: Vec<_> = deletes.iter().map(|op| op.id.clone()).collect();
         keys.sort();

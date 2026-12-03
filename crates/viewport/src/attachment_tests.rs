@@ -124,7 +124,10 @@ fn attention_gate_uses_live_urgency_and_retains_wake_cutoff(cx: &mut TestAppCont
             sessions[0].status = zuse_protocol::SessionStatus::Errored;
             let gate = view.attention_gate(&chats, &sessions, "root", now);
             assert!(gate.allowed);
-            assert_eq!(gate.since, Some(woke - chrono::TimeDelta::milliseconds(1)));
+            // Inclusive cutoff at the waking event (the protocol's
+            // `happened_before` compares with strict `<`, so the waking
+            // event itself still cues).
+            assert_eq!(gate.since, Some(woke));
             // Completion/reconnect retains the canonical urgent stamp; it cannot re-hide the row.
             sessions[0].status = zuse_protocol::SessionStatus::Idle;
             assert_eq!(view.attention_gate(&chats, &sessions, "root", now), gate);
