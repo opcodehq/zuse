@@ -74,6 +74,8 @@ Zuse (Beta)'s shared workspace makes provider switching less disruptive. The pro
 
 The same idea applies before a task gets stuck. You might begin with a cheaper or faster provider for exploration, then switch to a stronger model for the final implementation. Or you might use a model with a large context window to understand the repository, then hand a narrow patch to another agent. Provider choice becomes a tactical decision instead of a one-way commitment at the start of a session.
 
+For a step-by-step routine when one agent hits its usage limit, see [switch from Claude Code to Codex mid-task without losing context](/blog/switch-coding-agents-mid-task).
+
 ## Native CLIs still matter
 
 Zuse (Beta) is not trying to replace every agent with a proprietary runtime. The existing CLIs matter because providers invest in them, developers already trust them, and their capabilities change quickly. A wrapper that ignores native behavior would either lag behind or flatten useful differences.
