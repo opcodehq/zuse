@@ -14989,6 +14989,7 @@ dependencies = [
  "zuse-browser-page",
  "zuse-cloud-projection",
  "zuse-doc",
+ "zuse-handoff",
  "zuse-harness",
  "zuse-harness-extensions",
  "zuse-mcp",
@@ -15007,6 +15008,18 @@ dependencies = [
  "zuse-update",
  "zuse-usage",
  "zuse-visual",
+]
+
+[[package]]
+name = "zuse-handoff"
+version = "0.27.12"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

@@ -108,6 +108,7 @@ mod panel_interaction_tests;
 pub(crate) mod project_icon;
 mod pull_request_pane;
 mod search_warm;
+mod session_handoff;
 mod session_info;
 mod settings_cloud;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
@@ -2673,6 +2674,7 @@ pub struct Shell {
     cloud_menu: popover::Submenus,
     /// The session card's pull request: details, menu and updates.
     summary_pr: summary_pull_request::SummaryPullRequest,
+    session_handoff: session_handoff::Handoff,
     /// Background tasks with a stop request on its way (by task id); their
     /// row shows a spinner until the task leaves the live set.
     background_stops: std::collections::HashSet<String>,
@@ -3390,6 +3392,7 @@ impl Shell {
             cloud_menu: Default::default(),
             background_stops: Default::default(),
             summary_pr: Default::default(),
+            session_handoff: Default::default(),
             session_info_pressed_open: None,
             files_content_tween: None,
             painted_columns: None,

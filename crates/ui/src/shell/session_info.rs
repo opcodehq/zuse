@@ -696,6 +696,7 @@ impl Shell {
 
         // ── The project's run actions.
         let actions = self.render_session_info_actions(&theme, cx);
+        let handoff = (local && git).then(|| self.render_session_handoff(&chat, &theme, cx));
 
         let body = div()
             .id("session-info-body")
@@ -715,6 +716,7 @@ impl Shell {
             })
             .child(fade_rule(&theme))
             .child(side_chat)
+            .children(handoff)
             .children(actions)
             .child(self.recovery.clone());
 

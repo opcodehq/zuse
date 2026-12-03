@@ -9,6 +9,7 @@ publish.workspace = true
 test-support = ["zuse-plugins/test-support"]
 
 [dependencies]
+zuse-handoff = { path = "../handoff" }
 zuse-analytics.workspace = true
 zuse-simulator.workspace = true
 zuse-usage.workspace = true

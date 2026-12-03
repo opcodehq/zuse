@@ -25,6 +25,7 @@ pub mod entities;
 pub mod external_chat;
 pub mod file_mentions;
 pub mod git_workspace;
+pub mod handoff;
 pub mod input_answers;
 pub mod invocation;
 pub mod machine_setup;
