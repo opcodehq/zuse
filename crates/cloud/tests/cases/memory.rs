@@ -23,12 +23,14 @@ impl RetainedProvider for MemoryFixture {
         self.inner.inspect_retained(id).await
     }
     async fn pause_retained(&self, _: &str) -> Result<(), ProviderError> {
-        panic!("memory parking cannot silently use disk-only hibernation")
+        panic!("memory parking must use the memory sleep receipt, not a cold pause")
     }
     async fn memory_sleep_receipt(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
         assert_eq!(id, "machine-bob");
         self.inner.pauses.fetch_add(1, Ordering::SeqCst);
-        *self.inner.state.lock().unwrap() = MachineState::Standby;
+        // Boxd's default memory sleep is hibernation: memory is saved to disk
+        // and the parked runtime continues in place on wake.
+        *self.inner.state.lock().unwrap() = MachineState::Paused;
         Ok(ProviderOperation {
             resource_id: id.into(),
             operation_id: Some("original-memory-suspend".into()),
@@ -45,7 +47,10 @@ impl RetainedProvider for MemoryFixture {
         );
         assert_eq!(receipt.resource_id, "machine-bob");
         Ok(
-            if *self.inner.state.lock().unwrap() == MachineState::Standby {
+            if matches!(
+                *self.inner.state.lock().unwrap(),
+                MachineState::Standby | MachineState::Paused
+            ) {
                 OperationState::Completed
             } else {
                 OperationState::Superseded

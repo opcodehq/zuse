@@ -9,7 +9,10 @@ that was baked into its managed base (`cloud-managed-bases.md`). It keeps that
 runtime for its whole life:
 
 - **Sleep/wake.** Boxd memory sleep resumes the same runtime process (it waits
-  parked, `crates/cloud-runtime/src/parking.rs`). Boat cold restores relaunch the
+  parked, `crates/cloud-runtime/src/parking.rs`). Boxd hibernates a parked
+  computer by default (memory saved to disk, billed for disk only while asleep);
+  `ZUSE_CLOUD_BOXD_SLEEP_MODE=standby` on the worker switches back to resident
+  standby, which bills RAM while asleep. Boat cold restores relaunch the
   same file from disk.
 - **Archive/unarchive and recreation.** Both restore onto the computer's
   *pinned* release, not the newest one. Restore resolves its source with
