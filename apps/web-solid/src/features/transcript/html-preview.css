@@ -9,7 +9,7 @@
 .html-preview-controls { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
 .html-preview-switch { display: flex; padding: 2px; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; margin-right: 5px; }
 .html-preview-switch button { padding: 3px 9px; border: 0; border-radius: 4px; background: none; color: var(--text-muted); font: inherit; font-size: 11px; cursor: pointer; }
-.html-preview-switch button[aria-pressed="true"] { background: var(--active); color: var(--text-strong); box-shadow: 0 1px 3px var(--scrim); }
+.html-preview-switch button[aria-pressed="true"] { background: var(--control-selected); color: var(--text-strong); box-shadow: var(--control-shadow); }
 .html-preview-action { border: 0; background: none; color: var(--text-muted); display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; }
 .html-preview-action:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .html-preview-action:disabled { opacity: .4; cursor: default; }

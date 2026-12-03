@@ -45,7 +45,7 @@
 .ws-identity { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .ws-project-mark {
   width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0; display: grid; place-items: center;
-  background: var(--active); color: var(--text-muted); font: 600 9px / 1 var(--font-sans);
+  background: var(--selected); color: var(--text-muted); font: 600 9px / 1 var(--font-sans);
 }
 .ws-identity-name { color: var(--text-muted); padding: 0 4px; }
 .ws-branch-trigger {
@@ -56,7 +56,7 @@
 .ws-branch-label { max-width: 144px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-popover {
   z-index: 50; padding: 4px; border-radius: var(--radius); border: 1px solid var(--border-strong);
-  background: var(--overlay); box-shadow: var(--shadow); outline: none; font-size: var(--text-xs);
+  background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); box-shadow: var(--shadow); outline: none; font-size: var(--text-xs);
 }
 .ws-branch-menu { width: 288px; }
 .ws-branch-head { display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 8px; min-height: 26px; }
@@ -486,7 +486,7 @@
   background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font-size: var(--text-xs); cursor: pointer; white-space: nowrap;
 }
 .ws-preview-chip:hover { background: var(--hover); }
-.ws-preview-chip[data-current] { background: var(--active); }
+.ws-preview-chip[data-current] { background: var(--selected); }
 .ws-browser-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 .ws-browser-note { flex-shrink: 0; padding: 4px 10px; border-top: 1px solid var(--border); }
 .ws-image-preview { flex: 1; min-height: 0; display: grid; place-items: center; padding: 16px; overflow: auto;

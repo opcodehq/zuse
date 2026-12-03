@@ -9,7 +9,6 @@ import { Tooltip } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { signedIn } from "./account";
 import { newChat, newProject, openPlugins } from "./actions";
 import { Dialogs } from "./Dialogs";
 import { Footer } from "./Footer";
@@ -50,7 +49,7 @@ function Nav() {
     <nav class="sb-nav" aria-label="Main">
       {row("New thread", "dither-chat", () => newChat())}
       {row("New project", "dither-folder", newProject, () => view.route.kind === "newProject")}
-      <Show when={signedIn()}>{row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}</Show>
+      {row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}
       {row("Pull requests", "pull-request", () => navigate({ kind: "pullRequests" }), () => view.route.kind === "pullRequests")}
     </nav>
   );

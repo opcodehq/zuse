@@ -71,7 +71,7 @@
 .t-user-row { display: flex; justify-content: flex-end; }
 .t-bubble {
   min-width: 0; max-width: 80%; padding: 8px 14px; border-radius: 12px 4px 12px 12px;
-  background: var(--raised); color: var(--text); font-size: var(--text-md); line-height: 22px;
+  background: var(--user-bubble); color: var(--text); font-size: var(--text-md); line-height: 22px;
 }
 .t-bubble-text { overflow-wrap: anywhere; }
 .t-bubble-text[data-collapsed] {

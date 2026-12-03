@@ -69,7 +69,7 @@ export function WebOnboarding(props: { children: JSX.Element }) {
             </Match>
             <Match when={step() === 1}>
               <h1>Make yourself at home.</h1><p>Sign in to bring your cloud projects and conversations with you. Your workspace stays private to your account.</p>
-              <div class="web-onboarding-account"><Icon name="cloud" size={22} /><div><strong>Your Zuse account</strong><span>One account across desktop and web</span></div><Icon name="lock" size={14} /></div>
+              <div class="web-onboarding-account"><Icon name="cloud" size={22} /><div><strong>Your Zuse account</strong><span>One account across desktop and web</span></div><Icon name="access-ask" size={14} /></div>
               <Show when={login()?.userCode}>{code => <p role="status">Confirm the code <strong>{code()}</strong> on the sign-in page.</p>}</Show>
               <Show when={accountError()}>{message => <p role="alert">{message()}</p>}</Show>
               <span class="web-onboarding-note">You’ll continue securely in your browser.</span>

@@ -38,11 +38,11 @@ export function PullRequestsPage() {
       <header class="pr-page-header">
         <h1>Pull requests</h1>
         <Show when={projects().length}>
-          <Menu trigger={trigger => <button {...trigger} type="button" class="btn pr-project" aria-label="Pull request project"><Icon name="folder" size={14} />{space() ? spaceName(space()!) : "Project"}<Icon name="chevron-down" size={12} /></button>}
+          <Menu trigger={trigger => <button {...trigger} type="button" class="btn pr-project" aria-label="Pull request project"><Icon name="folder" size={14} />{space() ? spaceName(space()!) : "Project"}<Icon name="alt-arrow-down" size={12} /></button>}
             items={projects().map(row => ({ label: spaceName(row), onSelect: () => { setProject(row.id); setRepository(""); } }))} />
         </Show>
         <Popover open={pickerOpen()} onOpenChange={setPickerOpen} placement="bottom-end">
-          <Popover.Trigger class="btn pr-project" aria-label="Choose repository"><Icon name="pull-request" size={14} /><span>{repository() || "Repository"}</span><Icon name="chevron-down" size={12} /></Popover.Trigger>
+          <Popover.Trigger class="btn pr-project" aria-label="Choose repository"><Icon name="pull-request" size={14} /><span>{repository() || "Repository"}</span><Icon name="alt-arrow-down" size={12} /></Popover.Trigger>
           <Popover.Portal><Popover.Content class="ws-popover pr-repository-picker">
             <form onSubmit={event => { event.preventDefault(); const value = repositoryInput().trim(); if (/^[^/\s]+\/[^/\s]+$/.test(value)) { setRepository(value); setPickerOpen(false); } }}>
               <label for="pr-repository">Repository</label>

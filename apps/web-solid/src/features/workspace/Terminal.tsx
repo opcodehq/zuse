@@ -7,6 +7,7 @@ import { M } from "@/core/methods";
 import type { Subscription } from "@/core/rpc";
 import { state } from "@/core/store";
 import { actionTerminals, claimActionTerminal } from "@/features/projects/actions";
+import palettes from "@/ui/native-palette.json";
 import { resolvedTheme } from "@/shell/theme";
 import { Icon } from "@/ui/Icon";
 import { Button, IconButton } from "@/ui/primitives";
@@ -136,16 +137,15 @@ function closeTab(target: Target, key: number) {
 
 /** xterm colours from the desktop terminal palette (crates/theme/src/builtins.rs). */
 function xtermTheme(dark: boolean): ITheme {
-  const ansi = dark
-    ? ["#242424", "#f87171", "#4ade80", "#facc15", "#60a5fa", "#c084fc", "#22d3ee", "#d4d4d8", "#52525b", "#fca5a5", "#86efac", "#fde047", "#93c5fd", "#d8b4fe", "#67e8f9", "#fafafa"]
-    : ["#1f1f1f", "#dc2626", "#16a34a", "#b45309", "#2563eb", "#9333ea", "#0e7490", "#3f3f46", "#71717a", "#b91c1c", "#15803d", "#92400e", "#1d4ed8", "#7e22ce", "#155e75", "#18181b"];
+  const palette = palettes[dark ? "zuse-dark" : "zuse-light"].terminal;
+  const ansi = palette.ansi;
   const [black, red, green, yellow, blue, magenta, cyan, white, brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite] = ansi;
   return {
-    background: dark ? "#121212" : "#fafafa",
-    foreground: dark ? "#e8e8e8" : "#2a2a2a",
-    cursor: dark ? "#e8e8e8" : "#2a2a2a",
-    cursorAccent: dark ? "#121212" : "#fafafa",
-    selectionBackground: dark ? "rgba(137, 202, 33, 0.3)" : "rgba(129, 191, 29, 0.3)",
+    background: palette.background,
+    foreground: palette.foreground,
+    cursor: palette.foreground,
+    cursorAccent: palette.background,
+    selectionBackground: palette.selection,
     black, red, green, yellow, blue, magenta, cyan, white,
     brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite,
   };

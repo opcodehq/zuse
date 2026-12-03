@@ -200,6 +200,15 @@ dark, light and narrow layouts. `node e2e/desktop-packaged.mjs` checks both owne
 sessions and fresh encrypted pairing against the packaged assets and a
 disposable engine; set `ZUSE_SERVER` and `ZUSE_CHROME` to their executables.
 
+Browser color roles are generated from `zuse-theme`, including the terminal and
+syntax palettes. After changing the desktop palette, run
+`node apps/web-solid/scripts/native-assets.mjs` and commit both generated palette
+files. Production builds check that these files still match Rust and reject
+unknown literal control-icon names. Vite uses `crates/icons/mapping.tsv` and the
+same licensed-solid selection as desktop when `HUGEICONS_LICENSE_KEY` is set;
+otherwise both renderers use the bundled free controls. Provider brand artwork
+is shared from `crates/ui/assets/icons`.
+
 Canvas release builds remain available with `bash scripts/build-web.sh --wasm
 --release`. They use the `web-release` size profile and Binaryen 123 with
 shared-memory features enabled.

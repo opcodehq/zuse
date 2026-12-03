@@ -166,15 +166,6 @@ export function ZapperSidebar() {
             );
           }}
         </For>
-        <Show when={state.zappersReady && !zappers().length}>
-          <button
-            type="button"
-            class="zp-sidebar-empty"
-            onClick={() => navigate({ kind: "newZapper" })}
-          >
-            Create your first Zapper
-          </button>
-        </Show>
       </section>
     </Show>
   );

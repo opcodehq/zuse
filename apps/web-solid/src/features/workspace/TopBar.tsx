@@ -2,6 +2,7 @@ import { conversationUsage, UsageButton } from "@/features/settings/usage/Scoped
 import { state } from "@/core/store";
 // The desktop titlebar: conversation tabs, then usage, the environment summary and pane controls.
 import { narrowLayout, setSidebarVisible, sidebarVisible, view } from "@/core/view";
+import { SidebarGlyph } from "@/ui/SidebarGlyph";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
@@ -39,23 +40,23 @@ export function TopBar() {
           />}</Show>
           <SessionInfoToggle />
           <IconButton
-            icon="terminal"
+            icon="panel-bottom"
             label="Toggle terminal"
             size="sm"
-            iconSize={14}
+            iconSize={16}
             active={workspace.bottomTerminalOpen}
             aria-pressed={(workspace.bottomTerminalOpen) ? "true" : "false"}
             onClick={toggleTerminal}
           />
-          <IconButton
-            icon="split-columns"
-            label={view.rightPanel ? "Hide panel" : "Show panel"}
-            size="sm"
-            iconSize={14}
-            active={!!view.rightPanel}
-            aria-pressed={(!!view.rightPanel) ? "true" : "false"}
+          <button
+            type="button" class="icon-btn" data-size="sm"
+            aria-label={view.rightPanel ? "Hide panel" : "Show panel"}
+            title={view.rightPanel ? "Hide panel" : "Show panel"}
+            aria-pressed={view.rightPanel ? "true" : "false"}
             onClick={toggleRightPanel}
-          />
+          >
+            <SidebarGlyph open={!!view.rightPanel} />
+          </button>
         </div>
       </Show>
     </header>

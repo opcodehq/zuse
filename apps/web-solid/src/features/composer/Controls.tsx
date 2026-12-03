@@ -105,16 +105,14 @@ export function AccessPicker(props: { narrow: boolean }) {
   return (
     <DropdownMenu placement="top-start" gutter={8} modal={false}>
       <DropdownMenu.Trigger
-        class="cmp-chip"
-        data-narrow={(props.narrow) ? "true" : "false"}
-        data-tone={r().sandbox === "danger-full-access" ? "warning" : undefined}
+        class="cmp-key"
+        data-narrow={props.narrow ? "true" : undefined}
+        data-tone={r().sandbox === "danger-full-access" ? "warning" : r().sandbox === "auto" ? "accent" : undefined}
         aria-label={`Permission mode: ${details().label}`}
-        title={props.narrow ? details().label : undefined}
+        title={saving() ? "Saving…" : details().label}
         disabled={saving()}
       >
-        <Glyph name={details().icon} size={14} />
-        <Show when={!props.narrow}>{saving() ? "Saving…" : details().label}</Show>
-        <Icon name="alt-arrow-down" size={12} class="cmp-chevron" />
+        <Glyph name={details().icon} size={15} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content class="cmp-popover cmp-menu" style={{ width: "260px" }} onCloseAutoFocus={closeFocus}>

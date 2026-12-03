@@ -1,4 +1,5 @@
-/* Zuse Dark and Zuse Light, from crates/theme/src/builtins.rs. Sampled desktop surfaces fill the gaps. */
+@import "./native-palette.css";
+/* Fonts and component paint recipes shared with crates/ui/src/theme.rs. */
 @font-face { font-family: "Geist"; src: url("@repo/crates/ui/assets/fonts/Geist.ttf") format("truetype"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Geist"; src: url("@repo/crates/ui/assets/fonts/Geist-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
 @font-face { font-family: "Geist"; src: url("@repo/crates/ui/assets/fonts/Geist-SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
@@ -8,44 +9,20 @@
 
 :root, [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #151515;          /* main pane */
-  --shell: #1e1e1e;       /* window and sidebar */
-  --raised: #222222;
-  --card: #181818;
-  --composer: #1c1c1c;
-  --dialog: #1e1e1e;
-  --overlay: #222222;
-  --hover: #2a2a2a;
-  --active: #303030;
-  --selected: #353535;
-  --border: #272727;
-  --border-strong: #323232;
-  --input: #262626;
-  --text-strong: #f4f4f4;
-  --text: #e8e8e8;
-  --text-muted: #a3a3a3;
-  --text-faint: #6e6e6e;
-  --solid: #e8e8e8;
-  --on-solid: #151515;
-  --accent: #89ca21;
+  --composer: hsl(0 0% 11.8% / 0.9);
+  --composer-border: rgb(255 255 255 / 0.08);
+  --user-bubble: hsl(0 0% 13.5%);
+  --control-selected: hsl(0 0% 13%);
+  --control-shadow: inset 0 1px rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.45);
   --dither-ink: #97b74c;
   --slider-knob: #fff;
-  --on-accent: #0c170f;
-  /* Activity glyph rows (desktop GlyphPalette::for_accent): lighter, accent, deep. */
-  --glyph-light: hsl(from var(--accent) h calc(s * 0.72) min(calc(l + 14), 90));
-  --glyph-mid: var(--accent);
-  --glyph-deep: var(--accent);
-  --danger: #f87171;
-  --warning: #facc15;
-  --success: #34d399;
   --status-progress: #facc15;
   --status-waiting: #60a5fa;
   --status-done: #a78bfa;
-  --terminal: #121212;
   --code-bg: #1a1a1a;
-  --syntax-comment: #a3a3a3; --syntax-keyword: #c084fc; --syntax-string: #86efac; --syntax-number: #fbbf24;
-  --syntax-type: #67e8f9; --syntax-function: #7dd3fc; --syntax-tag: #f87171; --syntax-attribute: #fda4af;
-  --shadow: 0 8px 30px rgb(0 0 0 / 0.45);
+  --shadow: inset 0 1px rgb(255 255 255 / 0.05), 0 10px 28px -10px rgb(0 0 0 / 0.5);
+  --popup-bg: color-mix(in srgb, var(--raised) 92%, transparent);
+  --popup-border: rgb(255 255 255 / 0.075);
   /* Shared by several areas: settings frames, floating palettes and menus, tooltips. */
   --border-alpha: rgb(255 255 255 / 0.10);
   --card-border: rgb(255 255 255 / 0.08);
@@ -62,41 +39,18 @@
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #ffffff;
-  --shell: #efefef;
-  --raised: #efefef;
-  --card: #ffffff;
-  --composer: #ffffff;
-  --dialog: #ffffff;
-  --overlay: #ffffff;
-  --hover: #f4f4f4;
-  --active: #e8e8e8;
-  --selected: #f0f0f0;
-  --border: #e8e8e8;
-  --border-strong: #dcdcdc;
-  --input: #e8e8e8;
-  --text-strong: #0f0f0f;
-  --text: #2a2a2a;
-  --text-muted: #737373;
-  --text-faint: #a3a3a3;
-  --solid: #1a1a1a;
-  --on-solid: #ffffff;
-  --accent: #81bf1d;
-  --on-accent: #0c170f;
-  --glyph-light: hsl(from var(--accent) h calc(s * 0.78) min(calc(l + 11), 76));
-  --glyph-mid: var(--accent);
-  --glyph-deep: hsl(from var(--accent) h s max(calc(l - 9), 22));
-  --danger: #dc2626;
-  --warning: #a16207;
-  --success: #15803d;
+  --composer: rgb(255 255 255 / 0.94);
+  --composer-border: color-mix(in srgb, var(--border) 70%, transparent);
+  --user-bubble: rgb(26 26 26 / 0.04);
+  --control-selected: #fff;
+  --control-shadow: inset 0 1px #fff, 0 1px 2px rgb(0 0 0 / 0.14);
   --status-progress: #ca8a04;
   --status-waiting: #2563eb;
   --status-done: #7c3aed;
-  --terminal: #fafafa;
   --code-bg: #f6f6f6;
-  --syntax-comment: #7f7f7f; --syntax-keyword: #7924b2; --syntax-string: #297537; --syntax-number: #90600e;
-  --syntax-type: #186f81; --syntax-function: #2256bf; --syntax-tag: #c32222; --syntax-attribute: #ba2157;
-  --shadow: 0 8px 30px rgb(0 0 0 / 0.12);
+  --shadow: inset 0 1px rgb(255 255 255 / 0.8), 0 10px 28px -10px rgb(0 0 0 / 0.14);
+  --popup-bg: color-mix(in srgb, var(--card) 92%, transparent);
+  --popup-border: rgb(0 0 0 / 0.09);
   --border-alpha: rgb(0 0 0 / 0.12);
   --card-border: var(--border);
   --frame: #f0f0f0;
@@ -136,7 +90,7 @@ body {
   overflow: hidden;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
-::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+::selection { background: var(--selection); }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 1px; }
 * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }

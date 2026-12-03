@@ -70,7 +70,7 @@
   background: transparent; color: var(--text-muted); font-size: var(--text-xs); cursor: pointer;
 }
 .x-palette-tab:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); color: var(--text); }
-.x-palette-tab[aria-selected="true"] { background: var(--active); color: var(--text-strong); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.2); }
+.x-palette-tab[aria-selected="true"] { background: var(--control-selected); color: var(--text-strong); box-shadow: var(--control-shadow); }
 .x-palette-list {
   min-height: 0; max-height: clamp(100px, calc(100vh - 180px), 360px); overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 2px;

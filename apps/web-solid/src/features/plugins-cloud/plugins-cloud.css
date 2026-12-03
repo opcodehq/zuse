@@ -523,7 +523,7 @@
 .pc-msg { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-base); line-height: 20px; color: var(--text); }
 .pc-msg[data-role="user"] { align-items: flex-end; }
 .pc-msg-user {
-  max-width: 80%; padding: 8px 12px; border-radius: 12px; background: var(--active); white-space: pre-wrap; word-break: break-word;
+  max-width: 80%; padding: 8px 12px; border-radius: 12px; background: var(--user-bubble); white-space: pre-wrap; word-break: break-word;
 }
 .pc-msg-text { min-width: 0; }
 .pc-msg-tool { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--text-muted); min-width: 0; }

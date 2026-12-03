@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { controlIcons } from "../scripts/native-assets.mjs";
 import { openBrowser } from "./harness.mjs";
 const app = fileURLToPath(new URL("..", import.meta.url));
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -16,6 +17,33 @@ const expected = {
   tabWidth: metric(nativeTabs, /\.w\(px\(([\d.]+)\)\)/),
   tabHeight: metric(nativeTabs, /\.h\(px\(([\d.]+)\)\)/),
 };
+const palettes = JSON.parse(readFileSync(`${app}/src/ui/native-palette.json`, "utf8"));
+const controls = controlIcons();
+const rgb = hex => `rgb(${[1, 3, 5].map(start => parseInt(hex.slice(start, start + 2), 16)).join(", ")})`;
+async function checkPaint(page, mode) {
+  const palette = palettes[`zuse-${mode}`];
+  await page.waitFor(`getComputedStyle(document.querySelector('[aria-label="Permission mode: Approve for me"]')).color === ${JSON.stringify(rgb(palette.accent.primary))}`);
+  const paint = await page.eval(`(() => {
+    const css = selector => getComputedStyle(document.querySelector(selector));
+    const permission = document.querySelector('[aria-label="Permission mode: Approve for me"]');
+    return { background: css('.app-pane').backgroundColor, shell: css('.app').backgroundColor, text: css('body').color,
+      permissionColor: getComputedStyle(permission).color, permissionWidth: permission.getBoundingClientRect().width, permissionText: permission.textContent.trim(),
+      composerBorder: css('.cmp-card').borderTopWidth, gradient: [...document.querySelectorAll('.cmp-model linearGradient stop')].map(stop => stop.getAttribute('stop-color')),
+      usagePath: document.querySelector('.sb-foot [data-icon="analytics"] path')?.getAttribute('d'),
+      iconStyle: permission.querySelector('[data-icon]')?.getAttribute('data-icon-style') };
+  })()`);
+  assert.equal(paint.background, rgb(palette.colors.background));
+  assert.equal(paint.shell, rgb(palette.colors.shell));
+  assert.equal(paint.text, rgb(palette.colors.text));
+  assert.equal(paint.permissionColor, rgb(palette.accent.primary));
+  assert.equal(paint.permissionWidth, 28);
+  assert.equal(paint.permissionText, "");
+  assert.equal(paint.composerBorder, "1px");
+  const brand = readFileSync(`${repo}/crates/ui/assets/icons/codex-brand.svg`, "utf8");
+  assert.deepEqual(paint.gradient, [...brand.matchAll(/stop-color="([^"]+)"/g)].map(match => match[1]));
+  assert.equal(paint.iconStyle, controls.style);
+  assert.equal(paint.usagePath, controls.icons.analytics.match(/<path[^>]* d="([^"]+)"/)?.[1]);
+}
 const out = process.env.ZUSE_PARITY_OUT ?? `${repo}/.context/web-desktop-parity/after`;
 mkdirSync(out, { recursive: true });
 const server = await createServer({ root: app, configFile: `${app}/vite.config.ts`, server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
@@ -38,8 +66,9 @@ try {
   assert.equal(actual.sameBand, true);
   assert.equal(actual.duplicateStrips, 1);
   assert.equal(actual.logo, true);
-  assert.deepEqual(actual.nav, ["New thread", "New project", "Pull requests"]);
+  assert.deepEqual(actual.nav, ["New thread", "New project", "Plugins", "Pull requests"]);
   assert.equal(actual.overflow, false);
+  await checkPaint(page, "dark");
   await page.screenshot(`${out}/workspace-dark.png`);
   await page.eval("parity.reviewChanges()");
   await page.waitFor("!!document.querySelector('#ws-surface-changes')");
@@ -62,7 +91,7 @@ try {
   await page.key("Escape", "Escape", 27);
   await page.key("Escape", "Escape", 27);
   await page.waitFor("!document.querySelector('.ws-session-card')");
-  await page.eval("document.querySelectorAll('.sb-nav-row')[2].click()");
+  await page.eval("[...document.querySelectorAll('.sb-nav-row')].find(row => row.textContent.trim() === 'Pull requests').click()");
   await page.waitFor("document.querySelector('.pr-page')?.textContent.includes('Match the desktop workspace')");
   assert.equal(await page.eval("parity.counters().requests.some(row => row.method === 'ListChangeRequestPage' && row.params.repository === 'opcodehq/zuse' && row.params.targetDeviceId === 'remote')"), true);
   await page.screenshot(`${out}/pull-requests.png`);
@@ -74,12 +103,13 @@ try {
   await page.eval("parity.workspace(); parity.theme('light')");
   await page.waitFor("!!document.querySelector('.ws-topbar .t-tab')");
   await page.waitFor("!document.querySelector('.sb-nav-row[aria-current=page]') && !!document.querySelector('.app-right #ws-tab-agents') && !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect.getTiming().iterations !== Infinity)");
+  await checkPaint(page, "light");
   await page.screenshot(`${out}/workspace-light.png`);
   await page.call("Emulation.setDeviceMetricsOverride", { width: 720, height: 900, deviceScaleFactor: 1, mobile: false });
   await page.waitFor("!!document.querySelector('.app[data-narrow]')");
   assert.equal(await page.eval("document.documentElement.scrollWidth > innerWidth"), false);
   await page.screenshot(`${out}/workspace-narrow.png`);
-  console.log("PASS desktop shell metrics, titlebar tabs, sidebar navigation, branch picker, project pull requests, dark/light and narrow layouts");
+  console.log("PASS native palette, selected control assets, provider gradient, permission paint, composer border, desktop shell metrics, titlebar tabs, sidebar navigation, branch picker, project pull requests, dark/light and narrow layouts");
   console.log(out);
 } catch (error) {
   console.error("Browser errors:", page?.errors);
