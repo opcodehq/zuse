@@ -83,6 +83,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - T3 Code alternative: ${siteConfig.url}/blog/t3-code-alternative
 - Changelog: ${siteConfig.url}/changelog
 - Download: ${siteConfig.url}/download
+- Conductor alternative: ${siteConfig.url}/blog/conductor-alternative
 - Developer resources: ${siteConfig.url}/developers
 - OpenAPI: ${siteConfig.url}/openapi.json
 - Sitemap: ${siteConfig.url}/sitemap.xml
