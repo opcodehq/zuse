@@ -11,6 +11,7 @@ export const Content = ({
 	page: Page<undefined, DocCollectionEntry<"blogPosts", BlogMetadata>>;
 }) => {
 	const Mdx = page.data.body;
+	const faq = page.data.faq ?? [];
 	const tocItems = page.data.toc.map((item) => ({
 		url: item.url,
 		depth: item.depth,
@@ -23,6 +24,8 @@ export const Content = ({
 						.join(" ")
 						.replace(/^./, (letter) => letter.toUpperCase()),
 	}));
+	if (faq.length > 0)
+		tocItems.push({ url: "#faq", depth: 2, title: "FAQ" });
 	const links = tocItems.map((item) => (
 		<TocLink key={item.url} url={item.url}>
 			{item.title}
@@ -47,6 +50,17 @@ export const Content = ({
 					)}
 					<article className="prose article-body min-w-0 max-w-none">
 						<Mdx components={getMDXComponents()} />
+						{faq.length > 0 && (
+							<section aria-labelledby="faq">
+								<h2 id="faq">FAQ</h2>
+								{faq.map((item) => (
+									<div key={item.q}>
+										<h3>{item.q}</h3>
+										<p>{item.a}</p>
+									</div>
+								))}
+							</section>
+						)}
 					</article>
 				</div>
 				{tocItems.length > 0 && (

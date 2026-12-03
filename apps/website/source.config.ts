@@ -13,6 +13,10 @@ const blogMetadataSchema = pageSchema.extend({
 	previewImage: z.string().optional(),
 	related: z.array(z.string()).max(3).optional(),
 	labels: z.array(z.object({ name: z.string(), hex: z.string() })).optional(),
+	faq: z
+		.array(z.object({ q: z.string().min(1), a: z.string().min(1) }))
+		.max(12)
+		.optional(),
 });
 
 export type BlogMetadata = z.infer<typeof blogMetadataSchema>;
