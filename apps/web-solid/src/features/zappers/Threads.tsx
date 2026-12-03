@@ -1,6 +1,6 @@
 import { useReport, WorkerUsage } from "@/features/settings/usage/ScopedUsage";
 import { finishedThreads, workerRank, workerStatus } from "./threads-model";
-import { ZapperModelPicker } from "./Controls";
+import { ZapperModelPicker, ZapperSelect } from "./Controls";
 import { ACCOUNT_OPTION } from "@/features/composer/catalog";
 import { without } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
@@ -267,25 +267,9 @@ export function WorkerDialog(props: {
       <form class="zp-form" onSubmit={save}>
         <label>
           Repository
-          <select
-            required
-            value={repo()}
-            onChange={(e) => {
-              setRepo(Number(e.currentTarget.value));
-              setChat("");
-            }}
-          >
-            <For each={props.zapper.config.repositories}>
-              {(r, i) => (
-                <option value={i()}>
-                  {state.spaces[r.spaceId]?.name ||
-                    state.spaces[r.spaceId]?.path ||
-                    r.spaceId}{" "}
-                  · {state.devices[r.deviceId]?.name || "This computer"}
-                </option>
-              )}
-            </For>
-          </select>
+          <ZapperSelect label="Repository" value={String(repo())}
+            options={props.zapper.config.repositories.map((r, index) => ({ value: String(index), label: `${state.spaces[r.spaceId]?.name || state.spaces[r.spaceId]?.path || r.spaceId} · ${state.devices[r.deviceId]?.name || "This computer"}`, icon: "folder" }))}
+            onChange={value => { setRepo(Number(value)); setChat(""); }} />
         </label>
         <Show when={!props.zapper.config.repositories.length}>
           <p>Add a repository in Zapper settings before delegating work.</p>
@@ -293,18 +277,9 @@ export function WorkerDialog(props: {
         <Show when={props.mode === "adopt"}>
           <label>
             Existing thread
-            <select
-              required
-              value={chat()}
-              onChange={(e) => setChat(e.currentTarget.value)}
-            >
-              <option value="">Choose a thread</option>
-              <For each={candidates()}>
-                {(c) => (
-                  <option value={c.id}>{c.title || "Untitled thread"}</option>
-                )}
-              </For>
-            </select>
+            <ZapperSelect label="Existing thread" value={chat()}
+              options={[{ value: "", label: "Choose a thread", icon: "chat-round-line" }, ...candidates().map(c => ({ value: c.id, label: c.title || "Untitled thread", icon: "chat-round-line" }))]}
+              onChange={setChat} />
           </label>
         </Show>
         <label>

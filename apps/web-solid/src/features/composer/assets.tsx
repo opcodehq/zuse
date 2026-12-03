@@ -2,32 +2,10 @@
 import { harnessTint } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { type JSX } from "@solidjs/web";
-import { Show } from "solid-js";
 
-const extra = import.meta.glob("../../../../../crates/icons/assets/free/{access-ask,access-auto,access-full,access-read-only,chat-import,loading}.svg", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-}) as Record<string, string>;
-const extraIcons = new Map(Object.entries(extra).map(([path, svg]) => [path.slice(path.lastIndexOf("/") + 1, -4), svg]));
-
-/** An icon from the shared set, or one of the composer's extra glyphs. */
+/** Composer controls use the same selected icon set as the rest of the app. */
 export function Glyph(props: { name: string; size?: number; class?: string; style?: JSX.CSSProperties }) {
-
-  const size = () => `${props.size ?? 16}px`;
-  return (
-    <Show when={extraIcons.get(props.name)} fallback={<Icon name={props.name} size={props.size} class={props.class} style={props.style} />}>
-      {(svg) => (
-        <span
-          class={props.class}
-          aria-hidden="true"
-          style={{ display: "inline-flex", width: size(), height: size(), "flex-shrink": 0, ...props.style }}
-          // eslint-disable-next-line solid/no-innerhtml -- trusted SVGs bundled from the repository
-          innerHTML={svg().replace("<svg ", '<svg width="100%" height="100%" ')}
-        />
-      )}
-    </Show>
-  );
+  return <Icon {...props} />;
 }
 
 const BRANDS: Record<string, string> = {

@@ -5,8 +5,9 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
-import { openChat, view } from "@/core/view";
+import { openChat, setView } from "@/core/view";
 import { zapperForChat } from "@/core/zappers";
+import { setCatalog } from "@/features/composer/catalog";
 import { draftFor, focusComposer, setDraft } from "@/features/composer/drafts";
 import { chatReferences, decorateReferences, referenceClick } from "@/features/transcript/ReferenceMarkdown";
 import { issueLabel, type ReferenceCatalog } from "@/features/transcript/references";
@@ -40,11 +41,11 @@ const METHODS: { value: Method; label: string }[] = [
 
 const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
 
-export function PullRequest(props: { target: Target; active: boolean; url?: string; onBack?: ()=>void }) {
+export function PullRequest(props: { target: Target; active: boolean; url?: string; onBack?: ()=>void; listFirst?: boolean; repository?: string }) {
   const own = () => workspace.changeRequests[props.target.chatId]?.changeRequest ?? null;
   const [picked, setPicked] = createSignal<string | null>(null);
   // The branch's pull request shows by default; the list is one step back.
-  const [browsing, setBrowsing] = createSignal(false);
+  const [browsing, setBrowsing] = createSignal(props.listFirst ?? false);
   const focus = () => workspace.pullRequestFocus[props.target.chatId] ?? null;
   const url = () => props.url ?? picked() ?? focus() ?? (browsing() ? null : own()?.url ?? null);
   const clearFocus = () => {
@@ -62,6 +63,7 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
             target={props.target}
             active={props.active}
             ownUrl={own()?.url ?? null}
+            repository={props.repository}
             onOpen={(next) => {
               setPicked(next === own()?.url ? null : next);
               setBrowsing(false);
@@ -87,8 +89,8 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
   );
 }
 
-function PullRequestList(props: { target: Target; active: boolean; ownUrl: string | null; onOpen: (url: string) => void }) {
-  const [repository, setRepository] = createSignal<string | null>(null);
+function PullRequestList(props: { target: Target; active: boolean; ownUrl: string | null; repository?: string; onOpen: (url: string) => void }) {
+  const [repository, setRepository] = createSignal<string | null>(props.repository ?? null);
   const [filter, setFilter] = createSignal<Filter>("authored");
   const [items, setItems] = createSignal<ChangeRequestListItem[]>([]);
   const [next, setNext] = createSignal<string | null>(null);
@@ -100,8 +102,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
   const connected = () => state.connection.kind === "connected";
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
 
-  const page = (append: boolean) => {
-    const repo = repository();
+  const page = (append: boolean, repo = repository()) => {
     if (!repo) return;
     const id = ++seq;
     setLoading(true);
@@ -133,8 +134,8 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
   const refresh = () => {
     const path = cwd();
     if (!connected()) return setError("Reconnect to read pull requests.");
-    if (!path) return setError("Select a project to browse its pull requests.");
     if (repository()) return page(false);
+    if (!path) return setError("Select a project to browse its pull requests.");
     const id = ++seq;
     setLoading(true);
     rpc.call<string | null>(M.GET_CHANGE_REQUEST_REPOSITORY, { cwd: path, targetDeviceId: props.target.deviceId }).then(
@@ -147,7 +148,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
           return;
         }
         setRepository(repo);
-        page(false);
+        page(false, repo);
       },
       (e) => {
         if (id !== seq) return;
@@ -477,10 +478,20 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
 
   /** Puts a fix prompt into the linked chat's composer, or the current chat's, without sending it. */
   const addToChat = (text: string, what: string, replaces: string[] = []) => {
-    const chatId = chat() ? props.target.chatId : view.selectedChatId ?? "";
+    const chatId = chat()?.id ?? "";
     setDraft(chatId, { text: addPrompt(draftFor(chatId).text, text, replaces) });
-    if (chatId && view.selectedChatId !== chatId) openChat(chatId);
-    focusComposer();
+    if (chatId) openChat(chatId);
+    else {
+      setCatalog(draft => {
+        Object.assign(draft.draft, { deviceId: props.target.deviceId, noProject: !props.target.space, accountId: undefined, accountDeviceId: undefined, accountHarness: undefined });
+      });
+      setView(draft => {
+        draft.selectedChatId = null;
+        draft.draftProjectPath = props.target.space?.path ?? null;
+        draft.route = { kind: "chat" };
+      });
+    }
+    queueMicrotask(focusComposer);
     toast(`${what} added to the chat`);
   };
 
@@ -582,7 +593,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                       <span class="ws-truncate">{reviewsText(d())}</span>
                     </Property>
                     <Property icon="link" label="Chat">
-                      <LinkRow target={props.target} url={props.url} />
+                      <Show when={chat()}><LinkRow target={props.target} url={props.url} /></Show>
                     </Property>
                     <Show when={d().statusCheckRollup.length}>
                       <Property icon="pr-checks" label="Checks">

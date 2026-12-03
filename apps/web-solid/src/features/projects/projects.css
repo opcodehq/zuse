@@ -290,7 +290,7 @@ button.pj-crumb:hover { background: var(--pj-ink-6); color: var(--text); }
 .pj-archive-titlebar .icon-btn { margin-left: -6px; }
 .pj-archive-title { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .pj-archive-title h1 {
-  margin: 0; font-size: var(--text-xl); line-height: 28px; font-weight: 500; color: var(--text-strong);
+  margin: 0; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .pj-archive-title > span { font-size: var(--text-sm); line-height: 16px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

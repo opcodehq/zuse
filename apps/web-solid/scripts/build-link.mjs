@@ -3,13 +3,13 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../../..");
 const out = join(here, "../src/features/connection/link/pkg");
-const targetDir = join(repo, "target/web-link");
+const targetDir = resolve(repo, process.env.CARGO_TARGET_DIR ?? "target/web-link");
 const wasm = join(targetDir, "wasm32-unknown-unknown/release/zuse_web_link.wasm");
 
 function bindgenVersion() {
@@ -27,13 +27,10 @@ function find(name, candidates) {
 }
 
 function fail(message) {
-  // An earlier build keeps working; without one the app reports that paired connections are unavailable.
-  if (existsSync(join(out, "zuse_web_link.js"))) {
-    console.warn(`web-link: ${message}; keeping the previous build`);
-    process.exit(0);
-  }
-  console.warn(`web-link: ${message}; paired connections will be unavailable in this build`);
-  process.exit(0);
+  // Every packaged client must be able to authenticate a paired browser.
+  // A stale module is not proof that the current transport compiled.
+  console.error(`web-link: ${message}`);
+  process.exit(1);
 }
 
 const version = bindgenVersion();
@@ -41,7 +38,7 @@ const bindgen = find("wasm-bindgen", [process.env.ZUSE_WASM_BINDGEN, version && 
 if (!bindgen) fail(`wasm-bindgen ${version ?? ""} was not found (set ZUSE_WASM_BINDGEN)`);
 
 try {
-  execFileSync("cargo", ["build", "-p", "zuse-web-link", "--target", "wasm32-unknown-unknown", "--release", "--target-dir", targetDir], {
+  execFileSync("cargo", ["build", "--locked", "-p", "zuse-web-link", "--target", "wasm32-unknown-unknown", "--release", "--target-dir", targetDir], {
     cwd: repo,
     stdio: ["ignore", "ignore", "inherit"],
     env: {

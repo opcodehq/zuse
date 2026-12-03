@@ -100,6 +100,8 @@ interface WorkspaceData {
   tabs: Exclude<RightPanel, null>[];
   lastPanel: Exclude<RightPanel, null>;
   sessionInfoOpen: boolean;
+  bottomTerminalOpen: boolean;
+  terminalHeight: number;
 }
 
 export const [workspace, setWorkspace] = createStore<WorkspaceData>({
@@ -113,6 +115,8 @@ export const [workspace, setWorkspace] = createStore<WorkspaceData>({
   tabs: [],
   lastPanel: "files",
   sessionInfoOpen: false,
+  bottomTerminalOpen: false,
+  terminalHeight: 280,
 });
 
 /** A stream that resubscribes after it ends with an error while connected. */
@@ -197,6 +201,10 @@ export function openPullRequest(chatId: string, url: string) {
 
 /** Open a surface in the right panel, adding its tab when needed. */
 export function openPanel(panel: Exclude<RightPanel, null>) {
+  if (panel === "terminal") {
+    setWorkspace(draft => { draft.bottomTerminalOpen = true; });
+    return;
+  }
   (() => {
     if (!workspace.tabs.includes(panel)) setWorkspace(draft => { draft["tabs"] = ((tabs) => [...tabs, panel])(draft["tabs"]); });
     setWorkspace(draft => { draft["lastPanel"] = panel; });
@@ -246,6 +254,11 @@ createRoot(() => {
   // Shell links (sidebar, palette) may set view.rightPanel directly; keep the strip in step.
   createEffect(() => view.rightPanel, (panel) => {
     if (!panel) return;
+    if (panel === "terminal") {
+      setWorkspace(draft => { draft.bottomTerminalOpen = true; });
+      setView(draft => { draft.rightPanel = untrack(() => workspace.lastPanel === "terminal" ? null : workspace.lastPanel); });
+      return;
+    }
     if (!untrack(() => workspace.tabs.includes(panel))) setWorkspace(draft => { draft["tabs"] = ((tabs) => [...tabs, panel])(draft["tabs"]); });
     setWorkspace(draft => { draft["lastPanel"] = panel; });
   });
@@ -389,4 +402,8 @@ export function setGitSnapshot(chatId: string, snapshot: GitWorkspace) {
   setWorkspace(draft => { draft["git"]![chatId] = ((prev) => ({ ...emptyGit(), ...prev, snapshot: null }))(draft["git"]![chatId]); });
   setWorkspace(draft => { { const next = snapshot; if (draft["git"]![chatId]!["snapshot"] == null) draft["git"]![chatId]!["snapshot"] = next; else reconcile(next)(draft["git"]![chatId]!["snapshot"]); } });
   if (snapshot.branch) setWorkspace(draft => { draft["branches"]![chatId] = snapshot.branch; });
+}
+
+export function toggleTerminal() {
+  setWorkspace(draft => { draft.bottomTerminalOpen = !draft.bottomTerminalOpen; });
 }

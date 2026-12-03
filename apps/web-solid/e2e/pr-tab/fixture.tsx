@@ -9,6 +9,7 @@ import "@/features/workspace/workspace.css";
 import { rpc } from "@/core/connection";
 import { setState } from "@/core/store";
 import { setView } from "@/core/view";
+import { catalog, draftSpace, setCatalog, targetDeviceId } from "@/features/composer/catalog";
 import { draftFor } from "@/features/composer/drafts";
 import { PullRequest } from "@/features/workspace/PullRequest";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail } from "@/features/workspace/types";
@@ -83,8 +84,16 @@ setState(draft => { Object.assign(draft, {
 setView(draft => { Object.assign(draft, { selectedChatId: CHAT, route: { kind: "chat" } }); draft.preferences.theme = theme; });
 flush();
 
-const target = { chatId: CHAT, deviceId: DEVICE, targetDeviceId: null, cwd: "/repo", archived: false, space: null, git: true, local: true, branch: detail.headRefName, repoPath: "/repo" };
-Object.assign(window, { __pr: { calls, draft: () => draftFor(CHAT).text } });
+const projectOnly = query.has("projectOnly");
+const remoteSpace = { id: "remote-project", deviceId: DEVICE, path: "/repo", gitDetected: true };
+if (projectOnly) {
+  setState(draft => { draft.localDeviceId = "local-device"; draft.chats = {}; draft.spaces = { local: { ...remoteSpace, id: "local-project", deviceId: "local-device" }, remote: remoteSpace }; });
+  setView(draft => { draft.selectedChatId = null; });
+  setCatalog(draft => { draft.draft.noProject = true; draft.draft.deviceId = "local-device"; draft.draft.accountId = "local-account"; });
+  flush();
+}
+const target = { chatId: projectOnly ? "" : CHAT, deviceId: DEVICE, targetDeviceId: projectOnly ? DEVICE : null, cwd: "/repo", archived: false, space: projectOnly ? remoteSpace : null, git: true, local: true, branch: detail.headRefName, repoPath: "/repo" };
+Object.assign(window, { __pr: { calls, draft: () => draftFor(projectOnly ? "" : CHAT).text, draftTarget: () => ({ device: targetDeviceId(), space: draftSpace()?.id, noProject: catalog.draft.noProject, account: catalog.draft.accountId ?? null }) } });
 render(() => (
   <div class="pr-fixture" style={{ display: "flex", height: "100vh", background: "var(--bg)", color: "var(--text)" }}>
     <section class="ws-surface" id="ws-surface-pullRequest" style={{ width: "480px", flex: "none", "border-right": "1px solid var(--border)" }}>

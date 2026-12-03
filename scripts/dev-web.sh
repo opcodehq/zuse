@@ -8,7 +8,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 Usage: bash scripts/dev-web.sh [zuse serve options]
 
 Build the browser and start its matching local engine. Open the private link
-printed by the server in a WebGPU-capable browser.
+printed by the server in your browser.
 
 Defaults: localhost:27656, an automatically allocated IPC port, and the
 persistent .context/local-profile data directory. Server options override
@@ -17,17 +17,14 @@ these defaults, for example:
   bash scripts/dev-web.sh --listen 127.0.0.1:3000
   bash scripts/dev-web.sh --data-dir /path/to/profile
 
-Requires stable Rust, nightly Rust with rust-src and wasm32-unknown-unknown,
-and Trunk 0.21.14. See internal-docs/development.md for setup.
+Requires Bun, stable Rust with wasm32-unknown-unknown, and the wasm-bindgen
+CLI matching Cargo.lock. See internal-docs/development.md for setup.
 USAGE
   exit 0
 fi
 
 command -v cargo >/dev/null || { echo 'Install Rust before starting Zuse.' >&2; exit 1; }
-command -v "${TRUNK_BIN:-trunk}" >/dev/null || {
-  echo 'Install Trunk 0.21.14 or set TRUNK_BIN to its executable.' >&2
-  exit 1
-}
+command -v bun >/dev/null || { echo 'Install Bun before starting the web client.' >&2; exit 1; }
 
 # Keep caller values intact, including paths containing spaces. Clap rejects
 # repeated flags, so supply a default only when the caller did not name it.
