@@ -40,6 +40,21 @@ export function paletteCss(themes) {
   }).join("\n");
 }
 
+// Read the native type ladder and compact settings metrics so every route stays on the same scale.
+export function metricsCss() {
+  const typography = readFileSync(resolve(repo, "crates/ui/src/typography.rs"), "utf8");
+  const settings = readFileSync(resolve(repo, "crates/viewport/src/settings_style.rs"), "utf8");
+  const value = (source, name) => {
+    const match = source.match(new RegExp(`pub const ${name}: f32 = ([\\d.]+)`));
+    if (!match) throw new Error(`Native metric missing: ${name}`);
+    return `${Number(match[1])}px`;
+  };
+  const variables = Object.fromEntries(["XS", "SM", "MD", "LG", "XL", "2XL"].map(size => [`text-${size.toLowerCase()}`, value(typography, `TEXT_${size}`)]));
+  variables["text-base"] = variables["text-sm"];
+  for (const [role, name] of Object.entries({ "settings-row-title": "TITLE_SIZE", "settings-row-description": "DESCRIPTION_SIZE" })) variables[role] = value(settings, name);
+  return `/* Generated from native typography and settings metrics. */\n:root {\n${Object.entries(variables).map(([role, metric]) => `  --${role}: ${metric};`).join("\n")}\n}\n`;
+}
+
 function checkIconNames() {
   const ui = resolve(repo, "crates/ui/assets/icons");
   const known = new Set(readdirSync(ui).filter(file => file.endsWith(".svg")).map(file => file.slice(0, -4)));
@@ -47,8 +62,8 @@ function checkIconNames() {
   const src = resolve(repo, "apps/web-solid/src");
   const aliases = Object.fromEntries([...readFileSync(resolve(src, "ui/Icon.tsx"), "utf8").matchAll(/"([^"]+)": "([^"]+)"/g)].map(match => [match[1], match[2]]));
   for (const file of readdirSync(src, { recursive: true }).filter(file => file.endsWith(".tsx"))) {
-    for (const match of readFileSync(resolve(src, file), "utf8").matchAll(/<(?:Icon|Glyph)\s+name="([^"]+)"|\bicon="([^"]+)"/g)) {
-      const name = match[1] ?? match[2];
+    for (const match of readFileSync(resolve(src, file), "utf8").matchAll(/<(?:Icon|Glyph)\s+name="([^"]+)"|\bicon="([^"]+)"|\bicon:\s*"([^"]+)"/g)) {
+      const name = match[1] ?? match[2] ?? match[3];
       if (name !== "true" && !known.has(aliases[name] ?? name)) throw new Error(`Unknown icon ${name} in ${file}`);
     }
   }
@@ -57,10 +72,10 @@ function checkIconNames() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkIconNames();
   const palette = execFileSync("cargo", ["run", "--quiet", "--locked", "-p", "zuse-theme", "--bin", "zuse-theme-web"], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim() + "\n";
-  for (const [file, content] of [["native-palette.json", palette], ["native-palette.css", paletteCss(JSON.parse(palette))]]) {
+  for (const [file, content] of [["native-palette.json", palette], ["native-palette.css", paletteCss(JSON.parse(palette))], ["native-metrics.css", metricsCss()]]) {
     const destination = resolve(repo, "apps/web-solid/src/ui", file);
     if (process.argv.includes("--check")) {
-      if (readFileSync(destination, "utf8") !== content) throw new Error("Browser palette differs from desktop. Run node scripts/native-assets.mjs.");
+      if (readFileSync(destination, "utf8") !== content) throw new Error("Browser assets differ from desktop. Run node scripts/native-assets.mjs.");
     } else writeFileSync(destination, content);
   }
 }

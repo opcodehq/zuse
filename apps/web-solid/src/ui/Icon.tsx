@@ -44,6 +44,7 @@ export function Icon(props: { name: IconName; size?: number; label?: string } & 
     <span
       {...rest}
       data-icon={iconName(props.name)}
+      data-icon-missing={hasIcon(props.name) ? undefined : "true"}
       data-icon-style={iconStyle}
       role={props.label ? "img" : undefined}
       aria-label={props.label}

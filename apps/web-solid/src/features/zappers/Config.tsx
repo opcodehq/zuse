@@ -1,4 +1,4 @@
-import { ZapperModelPicker } from "./Controls";
+import { ZapperModelPicker, ZapperSelect } from "./Controls";
 import {
   createMemo,
   createSignal,
@@ -104,6 +104,10 @@ function ConfigForm(props: { existing?: Zapper }) {
       /* The shared command alert retains the exact retry, if delivery is uncertain. */
     }
   };
+  const computerOptions = () => [
+    ...(!devices().some(device => device.id === state.localDeviceId) ? [{ value: state.localDeviceId ?? "", label: "This computer", icon: "monitor" }] : []),
+    ...devices().map(device => ({ value: device.id, label: device.name ?? device.id, icon: "monitor" })),
+  ];
   const cancel = () =>
     props.existing
       ? openZapper(props.existing)
@@ -182,36 +186,13 @@ function ConfigForm(props: { existing?: Zapper }) {
         <div class="zp-form-grid">
           <label>
             Coordinator computer
-            <select
-              disabled={!!props.existing}
-              value={draft().homeDeviceId}
-              onChange={(e) => change("homeDeviceId", e.currentTarget.value)}
-            >
-              <Show when={!devices().some((d) => d.id === state.localDeviceId)}>
-                <option value={state.localDeviceId ?? ""}>This computer</option>
-              </Show>
-              <For each={devices()}>
-                {(device) => (
-                  <option value={device.id}>{device.name ?? device.id}</option>
-                )}
-              </For>
-            </select>
+            <ZapperSelect label="Coordinator computer" disabled={!!props.existing} value={draft().homeDeviceId}
+              options={computerOptions()} onChange={value => change("homeDeviceId", value)} />
           </label>
           <label>
             Worker computer
-            <select
-              value={draft().workerDeviceId}
-              onChange={(e) => change("workerDeviceId", e.currentTarget.value)}
-            >
-              <Show when={!devices().some((d) => d.id === state.localDeviceId)}>
-                <option value={state.localDeviceId ?? ""}>This computer</option>
-              </Show>
-              <For each={devices()}>
-                {(device) => (
-                  <option value={device.id}>{device.name ?? device.id}</option>
-                )}
-              </For>
-            </select>
+            <ZapperSelect label="Worker computer" value={draft().workerDeviceId}
+              options={computerOptions()} onChange={value => change("workerDeviceId", value)} />
           </label>
         </div>
         <fieldset>

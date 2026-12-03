@@ -202,12 +202,20 @@ disposable engine; set `ZUSE_SERVER` and `ZUSE_CHROME` to their executables.
 
 Browser color roles are generated from `zuse-theme`, including the terminal and
 syntax palettes. After changing the desktop palette, run
-`node apps/web-solid/scripts/native-assets.mjs` and commit both generated palette
-files. Production builds check that these files still match Rust and reject
+`node apps/web-solid/scripts/native-assets.mjs` and commit the generated palette
+and metrics files. The type ladder comes from `crates/ui/src/typography.rs`;
+compact settings rows retain the metrics in `crates/viewport/src/settings_style.rs`. Production builds check that these files still match Rust and reject
 unknown literal control-icon names. Vite uses `crates/icons/mapping.tsv` and the
 same licensed-solid selection as desktop when `HUGEICONS_LICENSE_KEY` is set;
 otherwise both renderers use the bundled free controls. Provider brand artwork
 is shared from `crates/ui/assets/icons`.
+
+Run `bun run e2e:pages` in `apps/web-solid` to capture every route, all ten settings
+sections, workspace panels, Cloud/plugin states, overlays and connection screens.
+It checks fonts, missing icons and viewport overflow in dark/light desktop and
+narrow layouts, then writes a screenshot gallery under
+`.context/web-desktop-parity/all-pages/index.html`. Screenshots support manual
+appearance review; these checks do not assert pixel equality with GPUI.
 
 Canvas release builds remain available with `bash scripts/build-web.sh --wasm
 --release`. They use the `web-release` size profile and Binaryen 123 with

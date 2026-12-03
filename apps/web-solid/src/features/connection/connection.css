@@ -15,7 +15,7 @@
   border: 1px solid var(--border); background: var(--card); box-shadow: var(--shadow);
 }
 .cx-screen-mark { display: inline-flex; color: var(--text); margin: -4px 0 0 -6px; }
-.cx-screen-title { margin: 16px 0 0; font-size: var(--text-xl); line-height: 28px; font-weight: 500; color: var(--text-strong); }
+.cx-screen-title { margin: 16px 0 0; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong); }
 .cx-screen-text { margin: 6px 0 0; font-size: var(--text-sm); line-height: 19px; color: var(--text-muted); overflow-wrap: anywhere; }
 .cx-screen-detail { margin: 8px 0 0; font-size: var(--text-xs); line-height: 17px; color: var(--text-faint); overflow-wrap: anywhere; }
 .cx-screen-actions { margin-top: 24px; display: flex; flex-direction: column; gap: 12px; }
@@ -44,7 +44,7 @@
 /* Settings' column supplies the width and outer padding; the header and inset match widgets::section_title. */
 .cx-page { width: 100%; }
 .cx-head { display: flex; flex-direction: column; gap: 4px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
-.cx-title { margin: 0; font-size: var(--text-xl); line-height: 28px; font-weight: 500; color: var(--text-strong); }
+.cx-title { margin: 0; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong); }
 .cx-subtitle { margin: 0; font-size: var(--text-xs); line-height: 20px; color: var(--text-muted); }
 .cx-stack { margin-top: 20px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 @media (max-width: 599px) {
@@ -76,8 +76,8 @@
 .cx-tile[data-size="lg"] { width: 32px; height: 32px; }
 .cx-glyph { color: var(--text-muted); flex: none; display: inline-flex; }
 .cx-details { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.cx-details-title { font-size: var(--text-sm); line-height: 16px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cx-details-text { font-size: var(--text-xs); line-height: 16px; color: var(--text-muted); overflow-wrap: anywhere; }
+.cx-details-title { font-size: var(--settings-row-title); line-height: 16px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-details-text { font-size: var(--settings-row-description); line-height: 16px; color: var(--text-muted); overflow-wrap: anywhere; }
 .cx-details-text[data-tone="success"] { color: var(--success); }
 .cx-empty { padding: 16px 12px; font-size: var(--text-xs); line-height: 15px; color: var(--text-muted); }
 .cx-empty-computers { min-height: 80px; padding: 12px; gap: 12px; }
@@ -132,7 +132,7 @@
 .cx-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; font-size: var(--text-xs); line-height: 16px; color: var(--text-muted); }
 .cx-meta > span + span::before { content: "·"; margin-right: 8px; color: color-mix(in srgb, var(--text-muted) 30%, transparent); }
 .cx-meta [data-tone="success"] { color: var(--success); }
-.cx-row-title { font-size: var(--text-sm); line-height: 16px; font-weight: 500; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; }
+.cx-row-title { font-size: var(--settings-row-title); line-height: 16px; font-weight: 500; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; }
 
 /* Focused dialogs, from remote_access_style::dialog_panel. */
 .cx-dialog-overlay { position: fixed; inset: 0; background: rgb(0 0 0 / 0.32); z-index: 60; }

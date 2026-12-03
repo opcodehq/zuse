@@ -143,7 +143,7 @@
 .x-import-layer { position: fixed; inset: 0; z-index: 60; }
 .x-import {
   position: fixed; display: flex; flex-direction: column; min-height: 0; padding: 7px; overflow: hidden;
-  border-radius: 10px; border: 1px solid var(--border-strong); background: var(--overlay); color: var(--text);
+  border-radius: 10px; border: 1px solid var(--border-strong); background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); color: var(--text);
   box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.25), 0 4px 6px -4px rgb(0 0 0 / 0.2);
   animation: x-dialog-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }

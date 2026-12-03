@@ -1,4 +1,5 @@
 @import "./native-palette.css";
+@import "./native-metrics.css";
 /* Fonts and component paint recipes shared with crates/ui/src/theme.rs. */
 @font-face { font-family: "Geist"; src: url("@repo/crates/ui/assets/fonts/Geist.ttf") format("truetype"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Geist"; src: url("@repo/crates/ui/assets/fonts/Geist-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
@@ -12,6 +13,7 @@
   --composer: hsl(0 0% 11.8% / 0.9);
   --composer-border: rgb(255 255 255 / 0.08);
   --user-bubble: hsl(0 0% 13.5%);
+  --settings-nav-selected: #292929;
   --control-selected: hsl(0 0% 13%);
   --control-shadow: inset 0 1px rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.45);
   --dither-ink: #97b74c;
@@ -19,6 +21,8 @@
   --status-progress: #facc15;
   --status-waiting: #60a5fa;
   --status-done: #a78bfa;
+  --status-merged: #c084fc;
+  --status-remote: var(--busy);
   --code-bg: #1a1a1a;
   --shadow: inset 0 1px rgb(255 255 255 / 0.05), 0 10px 28px -10px rgb(0 0 0 / 0.5);
   --popup-bg: color-mix(in srgb, var(--raised) 92%, transparent);
@@ -39,6 +43,7 @@
 
 [data-theme="light"] {
   color-scheme: light;
+  --settings-nav-selected: var(--selected);
   --composer: rgb(255 255 255 / 0.94);
   --composer-border: color-mix(in srgb, var(--border) 70%, transparent);
   --user-bubble: rgb(26 26 26 / 0.04);
@@ -47,6 +52,8 @@
   --status-progress: #ca8a04;
   --status-waiting: #2563eb;
   --status-done: #7c3aed;
+  --status-merged: #9333ea;
+  --status-remote: var(--busy);
   --code-bg: #f6f6f6;
   --shadow: inset 0 1px rgb(255 255 255 / 0.8), 0 10px 28px -10px rgb(0 0 0 / 0.14);
   --popup-bg: color-mix(in srgb, var(--card) 92%, transparent);
@@ -66,13 +73,8 @@
 
 :root {
   --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --page-title: 20px;
   --font-mono: "Geist Mono", ui-monospace, monospace;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13px;
-  --text-md: 14px;
-  --text-lg: 16px;
-  --text-xl: 20px;
   --radius-sm: 6px;
   --radius: 8px;
   --radius-lg: 12px;
@@ -85,6 +87,7 @@ html, body, #root { height: 100%; margin: 0; }
 body {
   background: var(--shell);
   color: var(--text);
+  accent-color: var(--accent);
   font: 400 var(--text-base) / 1.5 var(--font-sans);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;

@@ -1,3 +1,9 @@
+import { closeOverlay, openOverlay, type Overlay } from "@/features/extras/overlay";
+import type { ConnectionStatus } from "@/core/store";
+import { openDetail } from "@/features/plugins-cloud/plugins/state";
+import { selectCloudTab, type CloudTab } from "@/features/plugins-cloud/cloud";
+import { pageReply, git } from "../all-pages/data";
+import type { Route, RightPanel } from "@/core/view";
 import type { Zapper } from "@/core/zapper-types";
 import { setTab, setInspectorOpen } from "@/features/zappers/state";
 import { App } from "@/shell/App";
@@ -14,7 +20,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
 import { Agents } from "@/features/workspace/AgentsPanel";
-import { openPanel } from "@/features/workspace/store";
+import { openPanel, setWorkspace } from "@/features/workspace/store";
 import { openSubagent } from "@/features/workspace/agents";
 import { Icon, hasIcon } from "@/ui/Icon";
 import "@/ui/tokens.css";
@@ -24,6 +30,7 @@ import "@/features/workspace/workspace.css";
 let sink: ((value: unknown) => void) | undefined;
 let cancellations = 0;
 let snapshot = false;
+let allPages = false;
 let preview = false;
 const sampleZapper: Zapper = {
  id:"captain",revision:1,activityRevision:1,status:"active",coordinatorChatId:"parent",previousCoordinatorChats:[],
@@ -43,6 +50,7 @@ const message = { id: "reply", role: "assistant", deviceId: "remote", createdAt:
 Object.assign(rpc, {
   call: async (method: string, params: unknown) => {
     requests.push({ method, params });
+    if (allPages) { const reply = pageReply(method); if (reply !== undefined) return reply; }
     if (method === M.GET_CHECKOUT_DIFF) return { checkoutId: "fixture", deviceId: "remote", cwd: "/workspace/zuse", patch: "", files: [], additions: 0, deletions: 0, truncated: false, checksum: "empty", updatedAt: new Date().toISOString() };
     if (method === M.LIST_TERMINALS) return [];
     if (method === M.OPEN_TERMINAL) return { id: "terminal-fixture", shell: "/bin/zsh", title: "Terminal 1" };
@@ -73,6 +81,8 @@ Object.assign(rpc, {
   },
   subscribe: (method: string, params: unknown, onItem: (value: unknown) => void) => {
     requests.push({ method, params });
+    if (allPages && method === M.WATCH_WORKSPACE_GIT_STATUS) queueMicrotask(() => onItem({ ...git, deviceId: "remote" }));
+    if (allPages && method === M.WATCH_GIT_WORKSPACE) queueMicrotask(() => onItem({ snapshot: git, refreshing: false }));
     if (method === M.WATCH_DOC_MESSAGES) {
       sink = onItem;
       const parentMessages = [
@@ -96,6 +106,18 @@ function Fixture() {
   const [model, setModel] = createSignal("gpt");
   const [active, setActive] = createSignal(true);
   Object.assign(window, { parity: {
+    account: (signedIn: boolean) => { allPages = true; setState(draft => { draft.account = { user: signedIn ? { id: "page-fixture", name: "Developer", email: "developer@example.invalid" } : null }; }); flush(); },
+    pluginDetail: () => { setView(draft => { draft.route = {kind:"plugins"}; draft.rightPanel = null; }); openDetail("notion"); flush(); },
+    cloudTab: (tab: CloudTab) => { setView(draft => { draft.route = {kind:"settings",section:"cloud"}; draft.rightPanel = null; }); selectCloudTab(tab); flush(); },
+    page: (route: Route) => {
+      allPages = true; preview = true; setWorkspace(draft => { draft.bottomTerminalOpen = false; }); closeOverlay(false); setMode("app"); setHostedBrowser(false); setState(draft => { draft.connection = {kind:"connected"}; draft.workspaceSynced = true; });
+      setState(draft => { draft.chats.available = { ...draft.chats.parent!, id: "available", title: "Project conversation", archived: false }; draft.chats.archived = { ...draft.chats.parent!, id: "archived", title: "A saved conversation", archived: true, createdAt: new Date().toISOString(), lastMessagePreview: "Review the shared desktop components" }; });
+      setView(draft => { draft.route = route; draft.rightPanel = null; }); flush();
+    },
+    panel: (panel: NonNullable<RightPanel>) => { allPages = true; setState(draft => { draft.zappers = []; }); setView(draft => { draft.route = {kind:"chat"}; draft.selectedChatId = "parent"; }); openPanel(panel); flush(); },
+    overlay: (kind: Exclude<Overlay, null>) => { closeOverlay(false); openOverlay(kind); flush(); },
+    gate: (kind: ConnectionStatus["kind"]) => { closeOverlay(false); setHostedBrowser(false); setMode("app"); setState(draft => { draft.workspaceSynced = false; draft.connection = kind === "reconnecting" ? {kind,attempt:1} : {kind}; }); flush(); },
+    onboarding: () => { closeOverlay(false); setState(draft => { draft.connection = {kind:"connected"}; }); setHostedBrowser(true); setMode("onboarding"); flush(); },
     hosted: () => { setHostedBrowser(true); flush(); },
     local: () => { setHostedBrowser(false); flush(); },
     agents: () => { setMode("agents"); openSubagent("parent", "parent--sub--worker"); flush(); },

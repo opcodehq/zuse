@@ -20,7 +20,7 @@
 .ws-check-mark { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .ws-pr-icon[data-tone="success"] { color: var(--success); }
 .ws-pr-icon[data-tone="danger"] { color: var(--danger); }
-.ws-pr-icon[data-tone="merged"] { color: #a78bfa; }
+.ws-pr-icon[data-tone="merged"] { color: var(--status-merged); }
 .ws-pr-icon[data-tone="muted"] { color: var(--text-muted); }
 .ws-file-icon { flex-shrink: 0; display: block; }
 .ws-folder-icon { color: var(--text-muted); }
@@ -111,7 +111,7 @@
 
 /* Right panel frame. The strip mirrors desktop's titlebar band over the pane (crates/ui/src/shell.rs
    render_right_tab_strip, surface_chrome::tab_chip): fixed 112px chips that scroll and fade at the edges. */
-:root, [data-theme="dark"] { --ws-emboss-fill: var(--overlay); --ws-emboss-rim: rgb(255 255 255 / 0.16); --ws-emboss-shadow: 0 1px 2px rgb(0 0 0 / 0.45); }
+:root, [data-theme="dark"] { --ws-emboss-fill: var(--control-selected); --ws-emboss-rim: rgb(255 255 255 / 0.16); --ws-emboss-shadow: 0 1px 2px rgb(0 0 0 / 0.45); }
 [data-theme="light"] { --ws-emboss-rim: rgb(255 255 255 / 1); --ws-emboss-shadow: 0 1px 2px rgb(0 0 0 / 0.14); }
 .ws-right { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ws-right-strip { height: 38px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; }
@@ -331,7 +331,7 @@
 .ws-graph-line { stroke: var(--ws-lane, var(--accent)); }
 .ws-graph-node { fill: var(--ws-lane, var(--accent)); stroke: var(--bg); stroke-width: 1.5; }
 .ws-graph [data-color="0"] { --ws-lane: color-mix(in srgb, var(--accent) 80%, var(--text-muted)); }
-.ws-graph [data-color="1"] { --ws-lane: color-mix(in srgb, #60a5fa 80%, var(--text-muted)); }
+.ws-graph [data-color="1"] { --ws-lane: color-mix(in srgb, var(--status-remote) 80%, var(--text-muted)); }
 .ws-graph [data-color="2"] { --ws-lane: color-mix(in srgb, var(--success) 80%, var(--text-muted)); }
 .ws-graph [data-color="3"] { --ws-lane: color-mix(in srgb, var(--warning) 80%, var(--text-muted)); }
 .ws-graph [data-color="4"] { --ws-lane: color-mix(in srgb, var(--danger) 80%, var(--text-muted)); }
@@ -348,7 +348,7 @@
   display: inline-flex; align-items: center; gap: 3px; max-width: 112px; height: 16px; padding: 0 5px; border-radius: 4px; flex-shrink: 0;
   font-size: 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
-.ws-ref[data-kind="remote"] { color: #60a5fa; background: color-mix(in srgb, #60a5fa 12%, transparent); }
+.ws-ref[data-kind="remote"] { color: var(--status-remote); background: color-mix(in srgb, var(--status-remote) 12%, transparent); }
 .ws-ref[data-kind="tag"] { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
 .ws-ref[data-kind="more"] { color: var(--text-muted); background: color-mix(in srgb, var(--text) 7%, transparent); }
 
@@ -389,7 +389,7 @@
 .ws-pr-status { display: inline-flex; align-items: center; gap: 6px; }
 .ws-pr-state[data-tone="success"] { color: var(--success); }
 .ws-pr-state[data-tone="danger"] { color: var(--danger); }
-.ws-pr-state[data-tone="merged"] { color: #a78bfa; }
+.ws-pr-state[data-tone="merged"] { color: var(--status-merged); }
 .ws-pr-state[data-tone="muted"] { color: var(--text-muted); }
 .ws-pr-ref { color: var(--text); }
 .ws-pr-desc[data-clamped] { max-height: 132px; overflow: hidden; mask-image: linear-gradient(to bottom, #000 55%, transparent); }

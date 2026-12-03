@@ -56,7 +56,7 @@ export function WebOnboarding(props: { children: JSX.Element }) {
           <div class="web-onboarding-progress"><span class="web-onboarding-track"><span style={{ width: `${(step() + 1) / steps.length * 100}%` }} /></span><span>Step {step() + 1} of {steps.length}</span></div>
         </header>
         <section class="web-onboarding-body" aria-label={steps[step()]}>
-          <div class="web-onboarding-mark"><Icon name={step() === 0 ? "zuse-logo" : step() === 1 ? "user" : step() === 2 ? "cloud" : step() === 3 ? "folder" : "chat-round"} size={35} /></div>
+          <div class="web-onboarding-mark"><Icon name={step() === 0 ? "zuse-logo" : step() === 1 ? "user" : step() === 2 ? "cloud" : step() === 3 ? "folder" : "chat-round-line"} size={35} /></div>
           <Switch>
             <Match when={step() === 0}>
               <h1>Your workspace, wherever you are.</h1><p>Your agents, projects, and conversations. Together in Zuse, right from your browser.</p>

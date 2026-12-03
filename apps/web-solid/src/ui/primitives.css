@@ -30,7 +30,7 @@
 .label { font-size: var(--text-xs); color: var(--text-muted); }
 .menu {
   min-width: 180px; padding: 4px; border-radius: var(--radius); border: 1px solid var(--border-strong);
-  background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); box-shadow: var(--shadow); z-index: 50; outline: none;
+  background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); box-shadow: var(--shadow); z-index: 70; pointer-events: auto; outline: none;
 }
 .menu-item {
   display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: var(--radius-sm);
