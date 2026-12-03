@@ -187,7 +187,7 @@ const DownloadLink = ({ className }: { className?: string }) => {
 	const platform = useDownloadPlatform();
 
 	return (
-		<Link
+		<a
 			href={getDownloadHref(platform)}
 			aria-label={getDownloadLabel(platform, t)}
 			aria-keyshortcuts="D"
@@ -202,7 +202,7 @@ const DownloadLink = ({ className }: { className?: string }) => {
 			<kbd className="rounded bg-background/30 px-1 py-px font-mono text-[9px] leading-none opacity-65">
 				D
 			</kbd>
-		</Link>
+		</a>
 	);
 };
 
