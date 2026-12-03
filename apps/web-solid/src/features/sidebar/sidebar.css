@@ -140,6 +140,8 @@
 .sb-row-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sb-row-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; line-height: 17px; font-size: var(--text-sm); mask-image: linear-gradient(to left, transparent 0, #000 20px); }
 .sb-row[data-two-line="true"] .sb-row-title { font-size: var(--text-base); }
+/* Subdued quiet state in search beside the title; the title gives way first, the state keeps a fair share. */
+.sb-row-quiet { flex: 0 0 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 17px; font-size: var(--text-xs, 12px); color: var(--sb-faint); }
 .sb-row[data-unread="true"][data-two-line="true"] .sb-row-title { font-weight: 500; color: var(--text-strong); }
 .sb-row-meta { display: flex; align-items: center; gap: 6px; height: 14px; line-height: 14px; color: var(--sb-faint); min-width: 0; }
 /* Fills the line so the edge fade only ever covers overflowing text. */
@@ -215,5 +217,6 @@
 .sb-filter-menu .sb-filter-search { margin: 2px 2px 4px; height: 28px; font-size: var(--text-sm); }
 .sb-filter-list { overflow-y: auto; min-height: 0; flex: 1; }
 .sb-dialog-field { margin-top: 4px; }
+.sb-dialog-error { margin: 6px 0 0; color: var(--danger); font-size: var(--text-xs, 12px); }
 .sb-error { color: var(--danger); font-size: var(--text-sm); margin-top: 8px; }
 .sb-sep { border: 0; }

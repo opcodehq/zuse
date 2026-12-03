@@ -1,6 +1,10 @@
 // Menu contents for rows, project headings, sections and view options. Kobalte's menu parts are
 // shared by dropdown and context menus, so one renderer serves both.
 import { state } from "@/core/store";
+import { isQuiet, type AttentionTarget } from "@/core/attention-model";
+import {
+  attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, quietTarget, tomorrowMorning,
+} from "./attention";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -10,8 +14,8 @@ import { forkChat, openProjectArchive, setArchived } from "./actions";
 import { projectKey } from "./model";
 import { isArchived, setDialog, setRenaming } from "./overlay";
 import { changeSection, pinnedIds, sections, setPinned } from "./pins";
-import { option, organization, setOption, setOrganization } from "./prefs";
-import { copyText } from "./util";
+import { option, organization, setOption, setOrganization, setSidebarLayout, sidebarLayout } from "./prefs";
+import { copyText, now } from "./util";
 
 export type Entry =
   | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; keepOpen?: boolean; onSelect: () => void }
@@ -120,6 +124,31 @@ export function EntriesMenu(props: {
   );
 }
 
+// ---- attention (crates/ui shell/attention.rs render_attention_menu_rows) ----
+
+/**
+ * Reopen (when quiet), Snooze presets and Settle for a thread, captain or cloud workspace.
+ * `reopen` is the target Reopen clears when it differs from the one Snooze and Settle act on
+ * (a worker silenced by its captain); by default it is `target` itself, when that is quiet.
+ */
+export function attentionEntries(target: AttentionTarget, reopen: AttentionTarget | null = isQuiet(policyFor(target), now()) ? target : null): Entry[] {
+  if (!attentionSupported()) return [];
+  return [
+    ...(reopen ? [{ kind: "item", label: "Reopen", icon: "arrow-up-right", onSelect: () => void changeAttention(reopen, { mode: "active" }) } as Entry] : []),
+    {
+      kind: "sub",
+      label: "Snooze",
+      icon: "clock-circle",
+      entries: () => [
+        { kind: "item", label: "1 hour", onSelect: () => void changeAttention(target, { mode: "snoozed", until: new Date(Date.now() + 3_600_000).toISOString() }) },
+        { kind: "item", label: "Tomorrow at 9 AM", onSelect: () => void changeAttention(target, { mode: "snoozed", until: tomorrowMorning() }) },
+        { kind: "item", label: "Custom date and time…", onSelect: () => openSnoozeDialog(target) },
+      ],
+    },
+    { kind: "item", label: "Settle", icon: "check-circle", onSelect: () => void changeAttention(target, { mode: "settled" }) },
+  ];
+}
+
 // ---- chat rows (crates/ui shell.rs render_overlays, chat menu) ----
 
 export function chatEntries(chatId: string): Entry[] {
@@ -130,6 +159,11 @@ export function chatEntries(chatId: string): Entry[] {
   const all = sections();
   const current = all.find((s) => s.sessionIds.includes(chatId));
   const entries: Entry[] = [{ kind: "item", label: "Rename", icon: "pen", onSelect: () => setRenaming(chatId) }];
+  if (!archived) {
+    const target = chatTarget(chatId);
+    // Reopen clears whatever silences the thread (as reopenChat does), even its captain's policy.
+    if (target) entries.push(...attentionEntries(target, quietTarget(chatId)));
+  }
   if (!archived) {
     entries.push({ kind: "item", label: pinned ? "Unpin" : "Pin", icon: "pin", onSelect: () => setPinned(chatId, !pinned) });
     entries.push({
@@ -219,7 +253,15 @@ export function viewEntries(): Entry[] {
     keepOpen: true,
     onSelect: () => setOption(key, !option(key)),
   });
-  return [
+  const layout: Entry[] = [
+    // Device-local; switching keeps the Standard view's organization, pins and sections.
+    { kind: "heading", label: "Sidebar" },
+    { kind: "item", label: "Standard", icon: "folder-tree", get checked() { return sidebarLayout() === "standard"; }, onSelect: () => setSidebarLayout("standard") },
+    { kind: "item", label: "Activity", icon: "checklist", get checked() { return sidebarLayout() === "activity"; }, onSelect: () => setSidebarLayout("activity") },
+  ];
+  if (sidebarLayout() === "activity") return layout;
+  return [...layout,
+    { kind: "separator" },
     { kind: "heading", label: "View" },
     { kind: "item", label: "Projects", icon: "folder", get checked() { return organization() === "projects"; }, onSelect: () => setOrganization("projects") },
     { kind: "item", label: "Threads", icon: "list", get checked() { return organization() === "threads"; }, onSelect: () => setOrganization("threads") },

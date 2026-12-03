@@ -70,6 +70,8 @@ use crate::theme::Theme;
 use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
+mod activity;
+mod attention;
 mod chat_dropzone;
 #[cfg(test)]
 mod chat_dropzone_tests;
@@ -1224,6 +1226,8 @@ impl Shell {
 
 /// Sidebar row ids for cloud tasks: `cloud:<workspace id>`.
 pub(crate) const CLOUD_ROW_PREFIX: &str = "cloud:";
+/// The engine's stable code for a rejected attention precondition.
+pub(crate) const ATTENTION_CONFLICT_CODE: &str = "attention.conflict";
 
 /// Cards (Threads, and rows under a Projects heading) take two lines. Rows
 /// take one when Compact (or, under a heading, Density) says so, or when
@@ -2487,6 +2491,17 @@ pub struct Shell {
     /// Session-row context menu, including the Copy submenu.
     sidebar_thread_tabs: Vec<String>,
     cloud_thread_rename: Option<thread_actions::CloudThreadRename>,
+    /// Custom "Snooze until…" date entry.
+    snooze_dialog: Option<attention::SnoozeDialog>,
+    /// The single wake-up for the nearest snooze deadline.
+    attention_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
+    /// Activity layout: local Working/return state for this account scope
+    /// ([`zuse_protocol::activity::ActivityTracker`]) and the runtime
+    /// generation it belongs to; reset whenever the scope is replaced.
+    activity_tracker: zuse_protocol::activity::ActivityTracker,
+    activity_generation: u64,
+    /// The single wake-up for the nearest Working exit deadline.
+    activity_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
@@ -2569,7 +2584,7 @@ pub struct Shell {
     space_boot_applied: bool,
     /// Last seen session status per chat — the chime trigger compares against
     /// it (a row's FIRST appearance never chimes, so boot stays silent).
-    sound_prev: std::collections::HashMap<String, crate::sound::SessionNotificationState>,
+    sound_prev: zuse_protocol::notifications::NotificationBaselines,
     /// Startup-aware durable connectivity notification baseline.
     connectivity_notifications: crate::sound::ConnectivityNotificationState,
     /// Persistent across AppState observer callbacks so simultaneous session
@@ -3253,6 +3268,11 @@ impl Shell {
             chat_menu: popover::Popup::default(),
             sidebar_thread_tabs: Vec::new(),
             cloud_thread_rename: None,
+            snooze_dialog: None,
+            attention_wake: None,
+            activity_tracker: Default::default(),
+            activity_generation: 0,
+            activity_wake: None,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
             chat_rename: None,
@@ -3300,7 +3320,7 @@ impl Shell {
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
             space_boot_applied: false,
-            sound_prev: std::collections::HashMap::new(),
+            sound_prev: Default::default(),
             connectivity_notifications: Default::default(),
             attention_sound_gate: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
@@ -3577,6 +3597,8 @@ impl Shell {
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.schedule_attention_wake(cx);
+        self.close_stale_snooze_dialog(cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
@@ -3715,7 +3737,7 @@ impl Shell {
                 crate::sound::SessionNotificationState,
                 bool,
                 Option<String>,
-                bool,
+                zuse_protocol::notifications::AlertGate,
             );
             let (sessions, connectivity, connectivity_observed) = {
                 let state = state.read(cx);
@@ -3727,8 +3749,8 @@ impl Shell {
                         let send_pending = state.send_pending(&s.chat_id, now);
                         let chat = state.chats.iter().find(|c| c.id == s.chat_id);
                         let title = chat.and_then(|c| c.title.clone());
-                        let notify = chat.is_some_and(|c| c.is_top_level());
-                        (s.chat_id.clone(), status, send_pending, title, notify)
+                        let gate = state.attention_alert_gate(&s.chat_id, now);
+                        (s.chat_id.clone(), status, send_pending, title, gate)
                     })
                     .collect();
                 (
@@ -3742,13 +3764,18 @@ impl Shell {
             // focused app still stays a chime — you're already looking at
             // Zuse; the sidebar dot carries the rest.
             let app_focused = cx.active_window().is_some();
-            for (chat_id, status, send_pending, title, notify) in sessions {
-                let prev = self.sound_prev.insert(chat_id.clone(), status.clone());
-                // Keep side-chat baselines current, but never emit their
-                // completion, input-request, or failure sounds/banners.
-                if notify
-                    && let Some(prev) = prev
-                    && let Some(sound) = status.sound_since(&prev, send_pending)
+            // Index live session ids once: pruning otherwise rescans every
+            // session for every retained baseline (O(baselines × sessions)).
+            let live: std::collections::HashSet<&str> =
+                sessions.iter().map(|(id, ..)| id.as_str()).collect();
+            self.sound_prev.retain(|chat| live.contains(chat));
+            for (chat_id, status, send_pending, title, gate) in sessions {
+                // Baselines advance for every row; suppressed rows (quiet,
+                // side chats) and gate changes reseed
+                // silently, so nothing replays when attention returns.
+                if let Some(sound) =
+                    self.sound_prev
+                        .observe(&chat_id, status, gate, send_pending, now)
                 {
                     if self.settings.session_sound_enabled(sound) {
                         let should_play = sound != crate::sound::Sound::Attention
@@ -7804,6 +7831,7 @@ impl Shell {
             || self.section_dialog.is_some()
             || self.section_menu.is_some()
             || self.add_space.is_some()
+            || self.snooze_dialog.is_some()
             || self.composer.read(cx).pickers().read(cx).is_open()
             || self.open_side_chat_pickers(cx).is_some()
     }
@@ -9815,6 +9843,9 @@ impl Shell {
         // A one-line row under a project heading: branch glyph, title, size.
         nested: bool,
         search_query: Option<&str>,
+        // Activity shelves set the shape themselves: `Some(true)` for a
+        // compact parked row, `Some(false)` for a card.
+        compact_override: Option<bool>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -9838,12 +9869,14 @@ impl Shell {
         // The sidebar's own row layout; the palette keeps its three-line card.
         let sidebar = search_query.is_none();
         // Rows under a Projects heading follow Density; Compact shapes the rest.
-        let compact = sidebar && self.sidebar_row_compact(nested);
+        let compact =
+            sidebar && compact_override.unwrap_or_else(|| self.sidebar_row_compact(nested));
         // Under a machine heading the heading already says where a row runs.
         let device_row = sidebar
             && nested
             && self.settings.sidebar_organization == crate::settings::SidebarOrganization::ByDevice;
-        let show_label = search_query.is_some() || self.sidebar_project_labels();
+        let show_label =
+            search_query.is_some() || compact_override.is_some() || self.sidebar_project_labels();
         let two_line = sidebar && !compact && (nested || show_label);
         let avatar_size = if two_line {
             14.0
@@ -11849,7 +11882,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Compact New chat, New project and Plugins actions.
+    /// Compact global navigation and creation actions.
     fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         // Workspace routes expose account controls in Remote access.
         let workspace =
@@ -12295,6 +12328,25 @@ impl Shell {
 
     /// Chats with a turn in flight — the same count the footer shows.
     fn working_agent_count(&self, cx: &App) -> usize {
+        if self.sidebar_activity() {
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            let signals = zuse_protocol::activity::activity_signals_on_hosts(
+                &state.chats,
+                &state.sessions,
+                now,
+                |id| state.device_online(id, now),
+            );
+            return state
+                .activity_entries(now, None)
+                .into_iter()
+                .filter(|(_, chat)| {
+                    signals
+                        .get(&chat.id)
+                        .is_some_and(|s| s.running && !s.urgent)
+                })
+                .count();
+        }
         self.state
             .read(cx)
             .sidebar_chats(Utc::now(), None)
@@ -13313,6 +13365,10 @@ impl Shell {
             cx.notify();
             return true;
         }
+        if self.snooze_dialog.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.discard_working_tree.is_some() {
             self.discard_working_tree = None;
             cx.notify();
@@ -13438,6 +13494,14 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        // The Snooze dialog can open over any route (a sidebar row's "Snooze
+        // until…" doesn't navigate), so dismiss it before the route-level
+        // Escape branches that would otherwise swallow the key.
+        if event.keystroke.key == "escape" && self.snooze_dialog.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape" && matches!(self.route, Route::Usage) {
             if let Some(dashboard) = self.usage_dashboard.clone() {
                 dashboard.update(cx, |dashboard, cx| dashboard.escape(window, cx));
@@ -13487,6 +13551,12 @@ impl Shell {
             && !modifiers.alt
             && !modifiers.platform
         {
+            // The Snooze dialog is modal but doesn't trap focus itself: consume
+            // Tab so it can't walk to a control behind the open dialog.
+            if self.snooze_dialog.is_some() {
+                cx.stop_propagation();
+                return;
+            }
             if modifiers.shift {
                 window.focus_prev(cx);
             } else {
@@ -13744,6 +13814,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_cloud_thread_rename(viewport, cx));
+        overlays.extend(self.render_snooze_dialog(viewport, cx));
 
         if let Some(chat_id) = self.delete_confirm.clone() {
             let workspace = chat_id.strip_prefix(CLOUD_ROW_PREFIX);
@@ -17840,6 +17911,9 @@ mod tests {
         updated_at: DateTime<Utc>,
     ) -> zuse_protocol::Session {
         zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: "remote".into(),
@@ -21980,6 +22054,9 @@ impl Shell {
             if variant == "transcript-working" {
                 self.state.update(cx, |state, cx| {
                     state.apply_sessions(vec![zuse_protocol::Session {
+                        last_completed_turn_automatic: false,
+                        last_completed_turn_at: None,
+                        last_urgent_at: None,
                         last_completed_turn: None,
                         running_subagents: 1,
                         awaiting_input: None,
@@ -22018,6 +22095,9 @@ impl Shell {
                 };
                 self.state.update(cx, |state, cx| {
                     state.apply_sessions(vec![zuse_protocol::Session {
+                        last_completed_turn_automatic: false,
+                        last_completed_turn_at: None,
+                        last_urgent_at: None,
                         last_completed_turn: None,
                         running_subagents: 0,
                         notice: None,
@@ -23765,6 +23845,76 @@ mod settings_modal_regressions {
             // The settings sidebar stays usable beside the stage.
             assert_eq!(f32::from(stage.origin.x), shell.settings.sidebar_width);
         });
+    }
+
+    #[gpui::test]
+    fn escape_in_snooze_input_closes_dialog_without_interrupting_selected_run(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let (out, mut server_in) = tokio::sync::mpsc::channel::<String>(64);
+        let (_server_out, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let dir = tempfile::tempdir().unwrap();
+        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
+        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
+        let input_focus = cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.splash = SplashPhase::Gone;
+                shell.settings.escape_stops_active_agent = true;
+                shell.state.update(cx, |state, _| {
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::RpcClient::new(out, inbound),
+                    ));
+                    state.apply_chats(
+                        ["a", "b"]
+                            .map(|id| {
+                                serde_json::from_value(serde_json::json!({
+                    "id":id,"deviceId":"local","createdAt":Utc::now(),"archived":false
+                })).unwrap()
+                            })
+                            .to_vec(),
+                    );
+                    state.selected_chat = Some("a".into());
+                    state.apply_sessions(vec![serde_json::from_value(serde_json::json!({
+                    "chatId":"a","deviceId":"local","status":"working","updatedAt":Utc::now()
+                })).unwrap()]);
+                });
+                shell.open_snooze_dialog(zuse_protocol::AttentionTarget::thread("b"), window, cx);
+                window.focused(cx).expect("Snooze input must receive focus")
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            shell.read_with(cx, |shell, cx| {
+                assert!(shell.snooze_dialog.is_some());
+                assert!(input_focus.is_focused(window));
+                assert_eq!(
+                    shell.state.read(cx).indicator_for("a", Utc::now()),
+                    Indicator::Working
+                );
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            assert!(
+                shell.snooze_dialog.is_none(),
+                "capture must close the dialog before the input bubbles Escape"
+            );
+            assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
+            assert!(!shell.composer.read(cx).is_interrupting("a"));
+        });
+        while let Ok(frame) = server_in.try_recv() {
+            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_ne!(
+                frame["method"],
+                zuse_rpc::methods::QUEUE_COMMAND,
+                "Escape must not queue an interrupt: {frame}"
+            );
+        }
     }
 
     #[gpui::test]

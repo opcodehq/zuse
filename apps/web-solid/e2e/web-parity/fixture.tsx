@@ -13,7 +13,7 @@ import { state, setState } from "@/core/store";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
-import { Agents } from "@/features/workspace/Agents";
+import { Agents } from "@/features/workspace/AgentsPanel";
 import { openSubagent } from "@/features/workspace/agents";
 import { Icon, hasIcon } from "@/ui/Icon";
 import "@/ui/tokens.css";

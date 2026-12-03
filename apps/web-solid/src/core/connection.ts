@@ -21,6 +21,7 @@ let ownerSession = true;
 export function setTransportFactory(next: TransportFactory, options: { ownerSession?: boolean } = {}) {
   factory = next;
   ownerSession = options.ownerSession ?? true;
+  setState(draft => { draft.transportGeneration += 1; });
 }
 
 /** Thrown by a transport that cannot connect until the user acts, such as a revoked pairing. */
@@ -162,7 +163,16 @@ onConnected(() => {
 });
 onConnected(() => rpc.subscribe(M.WATCH_SPACES, {}, (rows) => applySnapshot("spaces", rows)));
 onConnected(() => rpc.subscribe(M.WATCH_DEVICES, {}, (rows) => applySnapshot("devices", rows)));
-onConnected(() => rpc.subscribe(M.CLOUD_ACCOUNT_STATUS, {}, (status) => setState(draft => { draft["account"] = status as Record<string, unknown>; })));
+onConnected((epoch) => rpc.subscribe(
+  M.CLOUD_ACCOUNT_STATUS,
+  {},
+  (status) => setState(draft => { draft["account"] = status as Record<string, unknown>; draft.accountEpoch = epoch; }),
+  // An engine without account status still has a known (accountless) scope.
+  (error) => {
+    if (error && /unknown method|capability|not supported/i.test(error.message))
+      setState(draft => { draft["account"] = null; draft.accountEpoch = epoch; });
+  },
+));
 onConnected(() => {
   void rpc.call<{ deviceId: string }>(M.LOCAL_DEVICE).then((value) => setState(draft => { draft["localDeviceId"] = value.deviceId; }), () => {});
   void rpc.call(M.AUTH_STATUS).then((value) => setState(draft => { draft["auth"] = value; }), () => {});

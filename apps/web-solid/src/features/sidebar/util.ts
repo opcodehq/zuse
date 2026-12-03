@@ -6,7 +6,14 @@ import { createSignal } from "solid-js";
 
 // Reads are exact; the tick only re-runs readers so ages advance while nothing else changes.
 const [tick, setTick] = createSignal(0);
-if (typeof window !== "undefined") setInterval(() => setTick((n) => n + 1), 15_000);
+/** Re-run clock readers now: a snooze deadline passed, or the page woke, refocused or reconnected. */
+export const refreshClock = () => setTick(n => n + 1);
+if (typeof window !== "undefined") {
+  setInterval(refreshClock, 15_000);
+  window.addEventListener("focus", refreshClock);
+  window.addEventListener("pageshow", refreshClock);
+  document.addEventListener("visibilitychange", refreshClock);
+}
 /** Wall clock for relative ages and session staleness. */
 export const now = () => (tick(), Date.now());
 

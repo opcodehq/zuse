@@ -51,6 +51,8 @@
 //! whose checkout always lives on the routed target device.
 
 mod archive_review;
+#[cfg(test)]
+mod attention_tests;
 mod creation_sources;
 mod desktop_import;
 mod dictation;
@@ -163,6 +165,10 @@ struct QueueCommandParams {
     /// durably queued — never as a gate in front of it.
     #[serde(default)]
     transfers: Vec<crate::uploads::AttachmentTransfer>,
+    /// Sent by agent tooling (the Zuse MCP server), not a person: it never
+    /// reopens a snoozed or settled thread.
+    #[serde(default)]
+    automated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,6 +198,9 @@ struct QueueMessageParams {
     /// supports mid-turn steering.
     #[serde(default)]
     hold_for_turn_end: bool,
+    /// See [`QueueCommandParams::automated`].
+    #[serde(default)]
+    automated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -624,6 +633,90 @@ struct ExpectedChatConfig {
     config: Option<ChatConfig>,
 }
 
+/// The cloud workspace a task command speaks to on a person's behalf: a
+/// submitted run/steer/command or a queued message. Edits, deletes and
+/// session bookkeeping never reopen attention.
+fn cloud_human_message_workspace(method: &str, params: &serde_json::Value) -> Option<String> {
+    use zuse_protocol::cloud_task_commands::{Action, Request};
+    if method != methods::CLOUD_TASK_COMMAND {
+        return None;
+    }
+    let request: Request = serde_json::from_value(params["request"].clone()).ok()?;
+    let human = match request.action {
+        Action::Submit { payload, .. } => matches!(
+            payload,
+            SessionCommandPayload::Run { .. }
+                | SessionCommandPayload::Steer { .. }
+                | SessionCommandPayload::ChatCommand { .. }
+        ),
+        Action::Queue { .. } => true,
+        _ => false,
+    };
+    let workspace = params["workspaceId"].as_str()?;
+    (human
+        && zuse_protocol::AttentionTarget::CloudWorkspace {
+            workspace_id: workspace.into(),
+        }
+        .validate()
+        .is_ok())
+    .then(|| workspace.to_owned())
+}
+
+/// Whether a cloud catalog reply for `account`/`organization` lists the
+/// workspace. A reply for any other scope is no evidence.
+fn catalog_lists(
+    value: &serde_json::Value,
+    account: &str,
+    organization: Option<&str>,
+    workspace_id: &str,
+) -> bool {
+    value["accountId"].as_str() == Some(account)
+        && value["organizationId"].as_str() == organization
+        && value["workspaces"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["workspaceId"].as_str() == Some(workspace_id))
+        })
+}
+
+/// Scoped ownership evidence for a cloud workspace attention target: the saved
+/// catalog first (offline-capable, provisional rows count), then a fresh
+/// catalog read. A cache miss is inconclusive, never a rejection; an
+/// unreachable catalog is an actionable "unavailable", never a silent accept.
+async fn confirm_cloud_catalog<F, Fut>(
+    workspace_id: &str,
+    account: Option<&str>,
+    organization: Option<&str>,
+    read: F,
+) -> Result<(), RpcError>
+where
+    F: Fn(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, RpcError>>,
+{
+    let Some(account) = account else {
+        return Err(RpcError::BadParams(
+            "Sign in to snooze or settle cloud workspaces.".into(),
+        ));
+    };
+    if read(true)
+        .await
+        .is_ok_and(|saved| catalog_lists(&saved, account, organization, workspace_id))
+    {
+        return Ok(());
+    }
+    match read(false).await {
+        Ok(fresh) if catalog_lists(&fresh, account, organization, workspace_id) => Ok(()),
+        Ok(_) => Err(RpcError::BadParams(
+            "This cloud workspace is not in your current account.".into(),
+        )),
+        Err(error) => Err(RpcError::Failed(format!(
+            "Couldn't confirm this cloud workspace right now, so nothing was changed. Reconnect and try again. ({error})"
+        ))),
+    }
+}
+
+/// Stable error code for a rejected attention precondition.
+pub const ATTENTION_CONFLICT: &str = "attention.conflict";
+
 /// The Mutate surface (feature-inventory §2 DataRpc), tagged by `op`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -708,6 +801,10 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     ChangeSidebarPin {
         change: zuse_protocol::SidebarPinChange,
+    },
+    /// Conditional Snooze/Settle/Reopen of one stable target (personal).
+    ChangeAttention {
+        change: zuse_protocol::AttentionChange,
     },
     /// Full-config replace on the chat row (zuse `SetChatConfig`): the
     /// composer's mid-session model / reasoning / options changes, LWW-synced
@@ -1464,6 +1561,91 @@ impl EngineRpc {
             .ok_or(VoiceRejection::Unsupported)
     }
 
+    /// Reopen attention after the engine accepted a person's message. Only
+    /// called once the send is durably queued; drafts and failed sends never
+    /// reach here, and automatic traffic is excluded by its callers.
+    pub(crate) fn reopen_for_human_message(&self, chat_id: &str) {
+        self.workspace.reopen_for_human_message(chat_id);
+    }
+
+    /// A cloud workspace attention target must belong to the signed-in
+    /// account/organization: listed in its saved (provisional) catalog, or
+    /// else in a fresh catalog read. No compute is started either way. The
+    /// scope is checked again after the await so a sign-in switch in between
+    /// can never write a policy for the previous account.
+    async fn confirm_cloud_workspace(&self, workspace_id: &str) -> Result<(), RpcError> {
+        let scope = |auth: &Auth| (auth.user_id(), auth.state().org_id().map(str::to_owned));
+        let before = scope(self.auth()?);
+        let read = |cache_only: bool| {
+            let auth = self.auth().cloned();
+            async move {
+                let rpc = AuthRpc::new(auth?).with_account(self.account.clone());
+                let reply = rpc
+                    .handle(
+                        methods::CLOUD_WORKSPACES,
+                        serde_json::json!({ "cacheOnly": cache_only }),
+                    )
+                    .await?;
+                match reply {
+                    RpcReply::Value(value) => Ok(value),
+                    _ => Err(RpcError::Failed("Unexpected cloud catalog reply".into())),
+                }
+            }
+        };
+        confirm_cloud_catalog(workspace_id, before.0.as_deref(), before.1.as_deref(), read).await?;
+        if scope(self.auth()?) != before {
+            return Err(RpcError::Failed(
+                "Your account changed. Nothing was changed; reopen this view.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate a target against the catalogs this engine can see, then apply
+    /// the conditional change. Conflicts carry a stable code so clients can
+    /// refresh instead of retrying.
+    fn change_attention(&self, change: &zuse_protocol::AttentionChange) -> Result<(), RpcError> {
+        use zuse_protocol::AttentionTarget;
+        change
+            .target
+            .validate()
+            .map_err(|e| RpcError::BadParams(e.into()))?;
+        match &change.target {
+            // Resolved against the catalog, bindings and stored captains by
+            // the workspace host under its lock.
+            AttentionTarget::Thread { .. } => {}
+            AttentionTarget::Zapper {
+                home_device_id,
+                zapper_id,
+            } => {
+                // This engine is the authority for captains it hosts; captains
+                // hosted elsewhere are identified by their home device.
+                if home_device_id == self.doc_host.device_id() {
+                    let known = self.zappers.as_ref().is_some_and(|store| {
+                        store
+                            .list()
+                            .is_ok_and(|zs| zs.iter().any(|z| &z.id == zapper_id))
+                    });
+                    if !known {
+                        return Err(RpcError::BadParams("Unknown captain".into()));
+                    }
+                }
+            }
+            // Ownership was confirmed against the scoped account catalog
+            // (`confirm_cloud_workspace`) before this synchronous write.
+            AttentionTarget::CloudWorkspace { .. } => {}
+        }
+        match self.workspace.change_attention(change) {
+            Ok(_) => Ok(()),
+            Err(zuse_doc::AttentionError::Conflict) => {
+                Err(RpcError::Capability(ATTENTION_CONFLICT.into()))
+            }
+            Err(zuse_doc::AttentionError::Invalid(reason)) => {
+                Err(RpcError::BadParams(reason.into()))
+            }
+        }
+    }
+
     fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
@@ -1589,6 +1771,7 @@ impl EngineRpc {
                     "Archive and force-delete changes must use the host lifecycle handler.".into(),
                 ))
             }
+            MutateParams::ChangeAttention { change } => self.change_attention(&change),
             MutateParams::ChangeSidebarPin { change } => {
                 self.workspace.change_sidebar_pin(&change).map_err(failed)
             }
@@ -3265,11 +3448,20 @@ impl EngineRpc {
             return RpcReply::value(&value);
         }
         if AuthRpc::handles(method) {
-            return AuthRpc::new(self.auth()?.clone())
+            let human_workspace = cloud_human_message_workspace(method, &params);
+            let reply = AuthRpc::new(self.auth()?.clone())
                 .with_account(self.account.clone())
                 .with_uploads(self.uploads.clone())
                 .handle(method, params)
-                .await;
+                .await?;
+            // Only after the server durably admitted the person's message.
+            if let Some(workspace_id) = human_workspace {
+                self.workspace
+                    .reopen_attention(&zuse_protocol::AttentionTarget::CloudWorkspace {
+                        workspace_id,
+                    });
+            }
+            return Ok(reply);
         }
         if matches!(
             method,
@@ -3487,15 +3679,21 @@ impl EngineRpc {
                 RpcReply::value(&zuse_protocol::control::ControlInfo {
                     api_version: zuse_protocol::control::API_VERSION,
                     app_version: env!("CARGO_PKG_VERSION").into(),
-                    schemas: serde_json::json!({"ZapperCommand":zuse_protocol::zappers::command_schema()}),
-                    capabilities: if self.zappers.is_some() {
-                        vec![
-                            zuse_protocol::zappers::CAPABILITY.into(),
-                            // Legacy, remove after one release.
-                            zuse_protocol::zappers::legacy::CAPABILITY.into(),
-                        ]
-                    } else {
-                        vec![]
+                    schemas: serde_json::json!({
+                        "ZapperCommand": zuse_protocol::zappers::command_schema(),
+                        // Mutate `changeAttention` payload (personal Snooze/Settle).
+                        "AttentionChange": zuse_protocol::attention::change_schema(),
+                    }),
+                    capabilities: {
+                        let mut capabilities = vec![zuse_protocol::attention::CAPABILITY.into()];
+                        if self.zappers.is_some() {
+                            capabilities.extend([
+                                zuse_protocol::zappers::CAPABILITY.into(),
+                                // Legacy, remove after one release.
+                                zuse_protocol::zappers::legacy::CAPABILITY.into(),
+                            ]);
+                        }
+                        capabilities
                     },
                     methods: zuse_protocol::control::METHODS
                         .iter()
@@ -4551,10 +4749,20 @@ impl EngineRpc {
                 {
                     return Err(RpcError::Failed("Project files are not ready. Finish or retry project creation before sending.".into()));
                 }
+                let human_message = !p.automated
+                    && matches!(
+                        p.command,
+                        SessionCommandPayload::Run { .. }
+                            | SessionCommandPayload::Steer { .. }
+                            | SessionCommandPayload::ChatCommand { .. }
+                    );
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if human_message {
+                    self.reopen_for_human_message(&p.chat_id);
+                }
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
@@ -4929,6 +5137,10 @@ impl EngineRpc {
                         p.hold_for_turn_end,
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Accepted into the durable queue: the person has spoken.
+                if !p.automated {
+                    self.reopen_for_human_message(&p.chat_id);
+                }
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::UPDATE_QUEUED_MESSAGE => {
@@ -5335,11 +5547,20 @@ impl EngineRpc {
                     let outcome = self.archive_chat(chat_id, *archived).await?;
                     return RpcReply::value(&serde_json::json!({"ok":true,"archive":outcome}));
                 }
+                if let MutateParams::ChangeAttention { change } = &p
+                    && let zuse_protocol::AttentionTarget::CloudWorkspace { workspace_id } =
+                        &change.target
+                {
+                    self.confirm_cloud_workspace(workspace_id).await?;
+                }
                 if let MutateParams::ForceDeleteChat { chat_id } = &p {
                     self.force_delete_chat(chat_id).await?;
                     return RpcReply::value(&serde_json::json!({"ok":true}));
                 }
-                let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
+                let sidebar_pins = matches!(
+                    &p,
+                    MutateParams::ChangeSidebarPin { .. } | MutateParams::ChangeAttention { .. }
+                );
                 self.mutate(p)?;
                 if sidebar_pins {
                     return RpcReply::value(&serde_json::json!({

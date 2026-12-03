@@ -9,6 +9,7 @@ import { Icon } from "@/ui/Icon";
 import { IconButton, Spinner } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { quietLabel, reopenChat } from "@/features/sidebar/attention";
 import { SessionInfo } from "./SessionInfo";
 import { diffStatFor, errorText, openPanel, readErrorText, refreshBranch, selectedTarget, setWorkspace, targetMemoOptions, toggleRightPanel, workspace, type Target } from "./store";
 import { basename, copyText, plural, rovingKeys } from "./util";
@@ -25,6 +26,16 @@ export function TopBar() {
       <div class="ws-topbar-identity">
         <Show when={target()}>{(t) => <Identity target={t()} />}</Show>
       </div>
+      {/* Settling or snoozing never closes the open conversation; viewing it never reopens it. */}
+      <Show when={view.selectedChatId ? quietLabel(view.selectedChatId) : null}>
+        {(label) => (
+          <span class="ws-quiet-state" role="status">
+            <Icon name="clock-circle" size={12} />
+            {label()}
+            <button type="button" class="ws-quiet-reopen" onClick={() => view.selectedChatId && void reopenChat(view.selectedChatId)}>Reopen</button>
+          </span>
+        )}
+      </Show>
       <Show when={target()}>
         <div class="ws-topbar-actions">
           <Show when={target()}>{t => <UsageButton
