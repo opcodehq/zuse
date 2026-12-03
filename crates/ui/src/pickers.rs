@@ -923,6 +923,9 @@ pub struct Pickers {
     /// [`Self::toggle`]'s programmatic clear (see the subscription).
     search_reset_muted: bool,
     focus: FocusHandle,
+    retry_focus: FocusHandle,
+    proxy_settings_focus: FocusHandle,
+    drawn_notices: std::cell::RefCell<Vec<FocusHandle>>,
     /// `ZUSE_OPEN_PICKER` boot: keep claiming focus until it sticks, so
     /// keyboard nav drives the data-side-opened popover (headless rigs have
     /// no synthetic pointer, but synthetic keys do arrive).
@@ -1204,6 +1207,9 @@ impl Pickers {
             search,
             search_reset_muted: false,
             focus: cx.focus_handle(),
+            retry_focus: cx.focus_handle().tab_stop(true),
+            proxy_settings_focus: cx.focus_handle().tab_stop(true),
+            drawn_notices: Default::default(),
             boot_focus_pending: boot_open.is_some(),
             focus_on_mount: false,
             load_task: None,
@@ -1860,6 +1866,11 @@ impl Pickers {
     /// The picker that's open AND interactive — `None` while one animates out.
     fn open_kind(&self) -> Option<PickerKind> {
         self.open.as_open().copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Whether any picker popover is open (shell-side: session-nav shortcuts
@@ -4514,42 +4525,77 @@ impl Pickers {
             .into_any_element()
     }
 
+    fn notice_control(
+        &self,
+        id: &'static str,
+        focus: &FocusHandle,
+        theme: &Theme,
+        window: &Window,
+    ) -> gpui::Stateful<gpui::Div> {
+        self.drawn_notices.borrow_mut().push(focus.clone());
+        let keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .id(id)
+            .debug_selector(move || match keyboard_focus {
+                true => format!("{id} focused"),
+                false => id.into(),
+            })
+            .role(gpui::Role::Button)
+            .track_focus(focus)
+            .tab_index(0)
+            .flex_none()
+            .px(px(Theme::SPACE_SM))
+            .py(px(3.0))
+            .rounded(px(Theme::CONTROL_RADIUS))
+            .border_1()
+            .border_color(if keyboard_focus {
+                theme.accent
+            } else {
+                theme.border
+            })
+            .text_color(theme.text)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.element_hover))
+            .when(keyboard_focus, |el| el.bg(theme.muted_fill().opacity(0.6)))
+    }
+
     fn retry_row(
         &self,
         id: &'static str,
         message: &str,
         kind: PickerKind,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         popover::error_row(theme, message)
             .child(
-                div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .px(px(Theme::SPACE_SM))
-                    .py(px(3.0))
-                    .rounded(px(Theme::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.element_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| match kind {
-                        PickerKind::Branch | PickerKind::Checkout => this.ensure_refs(true, cx),
-                        PickerKind::HarnessModel => {
-                            this.harnesses = Loadable::Idle;
-                            this.models.clear();
-                            this.model_refresh_errors.clear();
-                            this.catalog_rev += 1;
-                            this.ensure_harnesses(false, cx);
+                self.notice_control(id, &self.retry_focus, theme, window)
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.retry(kind, cx);
                         }
-                        // Projects/devices load nothing; no retry surface exists.
-                        PickerKind::Space | PickerKind::Device => {}
                     }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.retry(kind, cx)))
                     .child(SharedString::from("Retry")),
             )
             .into_any_element()
+    }
+
+    fn retry(&mut self, kind: PickerKind, cx: &mut Context<Self>) {
+        match kind {
+            PickerKind::Branch | PickerKind::Checkout => self.ensure_refs(true, cx),
+            PickerKind::HarnessModel => {
+                self.harnesses = Loadable::Idle;
+                self.models.clear();
+                self.model_refresh_errors.clear();
+                self.catalog_rev += 1;
+                self.ensure_harnesses(false, cx);
+            }
+            // Projects/devices load nothing; no retry surface exists.
+            PickerKind::Space | PickerKind::Device => {}
+        }
     }
 
     /// The virtualized list's plain scroll handle (bounds/offset for the
@@ -4589,7 +4635,11 @@ impl Pickers {
 
     /// Model picker with a provider rail beside a scoped search.
     /// Existing chats show only their own harness tab and models.
-    fn render_harness_model_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_harness_model_popover(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let height = self.menu_geometry().height.min(self.open_model_height);
         let (list_height, tray_height) = model_menu_budgets(height, self.tray_group_count(cx));
 
@@ -4621,6 +4671,7 @@ impl Pickers {
                         &message,
                         PickerKind::HarnessModel,
                         &theme,
+                        window,
                         cx,
                     ))
                     .into_any_element();
@@ -4811,7 +4862,7 @@ impl Pickers {
         //    (field report: the un-virtualized stack was the picker's lag).
         //    Keyboard nav scrolls via the UniformListScrollHandle.
         let effective_models = effective.and_then(|h| self.model_catalog(cx).get(&h));
-        let proxy_down = self.proxy_down_note(effective, &theme, cx);
+        let proxy_down = self.proxy_down_note(effective, &theme, window, cx);
         // The compact list interleaves its section label and provider
         // headings with the rows (`compact::CompactItem`).
         let items = self
@@ -4867,6 +4918,7 @@ impl Pickers {
                         &message,
                         PickerKind::HarnessModel,
                         &theme,
+                        window,
                         cx,
                     )]
                 }
@@ -4891,6 +4943,7 @@ impl Pickers {
                         &model_catalog_notice(&message),
                         PickerKind::HarnessModel,
                         &theme,
+                        window,
                         cx,
                     )
                 })
@@ -6990,13 +7043,21 @@ impl Render for Pickers {
                 let menu = if self.compact_model_picker(cx) {
                     self.render_compact_menu(window, cx)
                 } else {
-                    let content = self.render_harness_model_popover(cx);
+                    let content = self.render_harness_model_popover(window, cx);
                     self.popover_frame_flush(380.0, content, cx)
                 };
                 Some((PickerKind::HarnessModel, menu))
             }
             None => None,
         };
+        let drawn = std::mem::take(self.drawn_notices.get_mut());
+        if self.is_open()
+            && [&self.retry_focus, &self.proxy_settings_focus]
+                .into_iter()
+                .any(|notice| notice.is_focused(window) && !drawn.contains(notice))
+        {
+            window.focus(&self.focus, cx);
+        }
 
         // The composer places this model chip beside microphone and Send:
         // brand icon + model name, then the effort as the chip's muted second
@@ -7810,10 +7871,10 @@ mod tests {
             bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
         }
         impl Render for Fixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.bounds.clone();
                 let menu = self.pickers.update(cx, |pickers, cx| {
-                    let content = pickers.render_harness_model_popover(cx);
+                    let content = pickers.render_harness_model_popover(window, cx);
                     pickers.popover_frame_flush(304.0, content, cx)
                 });
                 div().size_full().relative().child(
@@ -8745,10 +8806,10 @@ mod tests {
             bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
         }
         impl Render for CardFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.bounds.clone();
                 let menu = self.pickers.update(cx, |pickers, cx| {
-                    let content = pickers.render_harness_model_popover(cx);
+                    let content = pickers.render_harness_model_popover(window, cx);
                     pickers.popover_frame_flush(304.0, content, cx)
                 });
                 div().size_full().relative().child(
@@ -8941,10 +9002,10 @@ mod tests {
             bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
         }
         impl Render for MouseFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.bounds.clone();
                 let menu = self.pickers.update(cx, |pickers, cx| {
-                    let content = pickers.render_harness_model_popover(cx);
+                    let content = pickers.render_harness_model_popover(window, cx);
                     pickers.popover_frame_flush(304.0, content, cx)
                 });
                 div().size_full().relative().child(
@@ -12654,6 +12715,387 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_pickers_recovery_notes_answer_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        #[derive(Default)]
+        struct Host {
+            list_fails: std::sync::atomic::AtomicBool,
+            list_held: std::sync::atomic::AtomicBool,
+            proxy_up: std::sync::atomic::AtomicBool,
+            lists: std::sync::atomic::AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Host {
+            async fn handle(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                let reply = match method {
+                    methods::LIST_HARNESSES => {
+                        self.lists.fetch_add(1, SeqCst);
+                        while self.list_held.load(SeqCst) {
+                            tokio::task::yield_now().await;
+                        }
+                        if self.list_fails.load(SeqCst) {
+                            return Err(zuse_rpc::RpcError::Failed(
+                                "The agent list failed to load".into(),
+                            ));
+                        }
+                        serde_json::json!([
+                            descriptor(HarnessId::ClaudeCode, "Claude Code"),
+                            descriptor(HarnessId::ClaudeProxy, "CLIProxyAPI")
+                        ])
+                    }
+                    methods::LIST_MODELS
+                        if params["harness"] == "cliproxyapi" && !self.proxy_up.load(SeqCst) =>
+                    {
+                        return Err(zuse_rpc::RpcError::Failed(
+                            "CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model.".into(),
+                        ));
+                    }
+                    methods::LIST_MODELS => {
+                        serde_json::json!([bare_model("claude-opus-5-5", "Opus 5.5")])
+                    }
+                    _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+                };
+                Ok(zuse_rpc::RpcReply::Value(reply))
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let mut remembered = crate::settings::composer::ComposerDefaults::default();
+        remembered.remember_model(
+            HarnessId::ClaudeProxy,
+            "claude-opus-5-5".into(),
+            "Opus 5.5".into(),
+        );
+        remembered.save(dir.path()).unwrap();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let opened = opened.clone();
+            cx.on_action(move |open: &crate::shell::OpenProxySettings, _| {
+                opened.borrow_mut().push(open.0.clone())
+            });
+        });
+        let host = std::sync::Arc::new(Host::default());
+        let engine = host.clone();
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.data_dir = Some(dir.path().into());
+                state.local_device_id = Some("local".into());
+                state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
+                    engine,
+                )));
+            });
+            Pickers::new(state, cx)
+        });
+        let settle = |cx: &mut gpui::TestAppContext, done: &dyn Fn(&Pickers, &App) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            loop {
+                cx.run_until_parked();
+                runtime.block_on(tokio::task::yield_now());
+                cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                    .unwrap();
+                if picker.read_with(cx, |p, cx| done(p, cx)).unwrap() {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the picker never settled"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+            cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+            gpui::VisualTestContext::from_window(picker.into(), cx).debug_bounds(selector)
+        };
+        let open = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+            picker.update(cx, |p, _, cx| p.close(cx)).unwrap();
+            settle(cx, &|p, _| !p.is_open());
+            picker
+                .update(cx, |p, window, cx| p.open_model_menu(window, cx))
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while shown(cx, selector).is_none() {
+                settle(cx, &|_, _| true);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{selector} never showed"
+                );
+            }
+        };
+        let tab_to_notice =
+            |cx: &mut gpui::TestAppContext, what: &str, notice: fn(&Pickers) -> &FocusHandle| {
+                for _ in 0..40 {
+                    cx.simulate_keystrokes(picker.into(), "tab");
+                    cx.update_window(picker.into(), |_, window, cx| {
+                        window.focus_next(cx);
+                        window.draw(cx).clear();
+                    })
+                    .unwrap();
+                    let focused = picker
+                        .update(cx, |p, window, _| notice(p).is_focused(window))
+                        .unwrap();
+                    if focused {
+                        return;
+                    }
+                }
+                panic!("Tab never reaches {what}");
+            };
+        settle(cx, &|p, cx| {
+            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+                && p.model_refresh_errors.contains_key(&HarnessId::ClaudeProxy)
+        });
+        let in_picker = |cx: &mut gpui::TestAppContext| {
+            picker
+                .update(cx, |p, window, cx| p.focus.contains_focused(window, cx))
+                .unwrap()
+        };
+        let point_away = |cx: &mut gpui::TestAppContext| {
+            gpui::VisualTestContext::from_window(picker.into(), cx).simulate_mouse_move(
+                gpui::point(px(1.0), px(1.0)),
+                None,
+                gpui::Modifiers::default(),
+            );
+        };
+        for key in ["enter", "space"] {
+            open(cx, "model-menu-proxy-settings");
+            tab_to_notice(cx, "the CLIProxyAPI note's Settings", |p| {
+                &p.proxy_settings_focus
+            });
+            assert!(
+                shown(cx, "model-menu-proxy-settings focused").is_some(),
+                "the note's Settings shows its keyboard focus"
+            );
+            point_away(cx);
+            assert!(
+                shown(cx, "model-menu-proxy-settings focused").is_none()
+                    && shown(cx, "model-menu-proxy-settings").is_some(),
+                "the focus style follows the keyboard, not the pointer"
+            );
+            let before = opened.borrow().len();
+            cx.simulate_keystrokes(picker.into(), key);
+            settle(cx, &|_, _| true);
+            assert_eq!(
+                opened.borrow()[before..],
+                ["local".to_string()],
+                "{key} on the note's Settings opens this computer's CLIProxyAPI settings"
+            );
+        }
+        open(cx, "model-menu-proxy-settings");
+        tab_to_notice(cx, "the CLIProxyAPI note's Settings", |p| {
+            &p.proxy_settings_focus
+        });
+        host.proxy_up.store(true, SeqCst);
+        picker
+            .update(cx, |p, _, cx| {
+                p.model_refresh_errors.remove(&HarnessId::ClaudeProxy);
+                cx.notify();
+            })
+            .unwrap();
+        for _ in 0..3 {
+            settle(cx, &|_, _| true);
+        }
+        assert!(
+            shown(cx, "model-menu-proxy-settings").is_none() && in_picker(cx),
+            "focus stays in the picker when the CLIProxyAPI note goes away under it"
+        );
+        host.proxy_up.store(false, SeqCst);
+        host.list_fails.store(true, SeqCst);
+        for press in ["enter", "space", "click"] {
+            open(cx, "model-menu-retry");
+            let before = host.lists.load(SeqCst);
+            host.list_held.store(true, SeqCst);
+            if press == "click" {
+                let retry = shown(cx, "model-menu-retry").unwrap();
+                gpui::VisualTestContext::from_window(picker.into(), cx)
+                    .simulate_click(retry.center(), gpui::Modifiers::default());
+            } else {
+                tab_to_notice(cx, "the agent list's Retry", |p| &p.retry_focus);
+                assert!(
+                    shown(cx, "model-menu-retry focused").is_some(),
+                    "the agent list's Retry shows its keyboard focus"
+                );
+                cx.simulate_keystrokes(picker.into(), press);
+            }
+            settle(cx, &|_, _| host.lists.load(SeqCst) > before);
+            for _ in 0..3 {
+                settle(cx, &|_, _| true);
+            }
+            assert!(
+                shown(cx, "model-menu-retry").is_none()
+                    && picker
+                        .update(cx, |p, window, _| p.focus.is_focused(window))
+                        .unwrap(),
+                "a {press} on Retry leaves focus on the picker, not another control, while the list reloads"
+            );
+            host.list_held.store(false, SeqCst);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while shown(cx, "model-menu-retry").is_none() {
+                settle(cx, &|_, _| true);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Retry never came back"
+                );
+            }
+            assert!(
+                in_picker(cx),
+                "after a {press} on Retry, focus is still in the picker when the list fails again"
+            );
+            cx.simulate_keystrokes(picker.into(), "escape");
+            settle(cx, &|p, _| !p.is_open());
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_agent_list_shows_its_retry_and_no_cliproxyapi_note(cx: &mut gpui::TestAppContext) {
+        struct Host(std::sync::atomic::AtomicBool);
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Host {
+            async fn handle(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                let reply = match method {
+                    methods::LIST_HARNESSES if self.0.load(std::sync::atomic::Ordering::SeqCst) => {
+                        return Err(zuse_rpc::RpcError::Failed("The engine went away".into()));
+                    }
+                    methods::LIST_HARNESSES => serde_json::json!([
+                        descriptor(HarnessId::ClaudeCode, "Claude Code"),
+                        descriptor(HarnessId::ClaudeProxy, "CLIProxyAPI")
+                    ]),
+                    methods::LIST_MODELS if params["harness"] == "cliproxyapi" => {
+                        return Err(zuse_rpc::RpcError::Failed(
+                            "CLIProxyAPI isn't answering at http://127.0.0.1:8317. Start it, or pick another model.".into(),
+                        ));
+                    }
+                    methods::LIST_MODELS => {
+                        serde_json::json!([bare_model("claude-opus-5-5", "Opus 5.5")])
+                    }
+                    _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+                };
+                Ok(zuse_rpc::RpcReply::Value(reply))
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+        });
+        for engine_dropped in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            cx.update(|cx| {
+                crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            });
+            let mut remembered = crate::settings::composer::ComposerDefaults::default();
+            remembered.remember_model(
+                HarnessId::ClaudeProxy,
+                "claude-opus-5-5".into(),
+                "Opus 5.5".into(),
+            );
+            remembered.save(dir.path()).unwrap();
+            let host = std::sync::Arc::new(Host(false.into()));
+            let (client_out, server_in) = tokio::sync::mpsc::channel::<String>(256);
+            let (server_out, client_in) = tokio::sync::mpsc::channel::<String>(256);
+            let server = tokio::spawn(zuse_rpc::serve_connection(
+                host.clone(),
+                server_out,
+                server_in,
+            ));
+            let client = zuse_rpc::RpcClient::new(client_out, client_in);
+            let picker = cx.add_window(|_, cx| {
+                let state = cx.new(|_| AppState::new());
+                state.update(cx, |state, _| {
+                    state.data_dir = Some(dir.path().into());
+                    state.set_test_engine(EngineHandle::from_test_client(client));
+                });
+                Pickers::new(state, cx)
+            });
+            let settle = |cx: &mut gpui::TestAppContext, done: &dyn Fn(&Pickers, &App) -> bool| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                loop {
+                    cx.run_until_parked();
+                    runtime.block_on(tokio::task::yield_now());
+                    cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                        .unwrap();
+                    if picker.read_with(cx, |p, cx| done(p, cx)).unwrap() {
+                        return;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the picker never settled"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            settle(cx, &|p, cx| {
+                p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+                    && p.model_refresh_errors.contains_key(&HarnessId::ClaudeProxy)
+            });
+            if engine_dropped {
+                server.abort();
+                runtime.block_on(async {
+                    while !server.is_finished() {
+                        tokio::task::yield_now().await
+                    }
+                });
+            } else {
+                host.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            picker
+                .update(cx, |p, window, cx| p.open_model_menu(window, cx))
+                .unwrap();
+            settle(cx, &|p, _| matches!(p.harnesses, Loadable::Error(_)));
+            if engine_dropped {
+                let closed = zuse_rpc::RpcError::Closed.to_string();
+                picker
+                    .read_with(cx, |p, _| {
+                        assert!(
+                            matches!(&p.harnesses, Loadable::Error(message) if *message == closed),
+                            "the agent list fails on the dropped engine connection"
+                        )
+                    })
+                    .unwrap();
+            }
+            let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+                cx.update_window(picker.into(), |_, window, cx| window.draw(cx).clear())
+                    .unwrap();
+                gpui::VisualTestContext::from_window(picker.into(), cx).debug_bounds(selector)
+            };
+            settle(cx, &|_, _| true);
+            assert!(
+                shown(cx, "model-menu-retry").is_some(),
+                "the agent list's Retry shows when the agent list fails (engine dropped: {engine_dropped})"
+            );
+            assert!(
+                shown(cx, "model-menu-proxy-settings").is_none(),
+                "no CLIProxyAPI note beside the agent list's Retry (engine dropped: {engine_dropped})"
+            );
+            cx.update_window(picker.into(), |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]
