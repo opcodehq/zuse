@@ -14,14 +14,14 @@ describe("resolveDownloadTarget", () => {
 		).toBe("macos");
 	});
 
-	test("selects the AppImage for a desktop Linux browser", () => {
+	test("selects the DEB for a desktop Linux browser", () => {
 		expect(
 			resolveDownloadTarget({
 				platform: null,
 				format: null,
 				userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
 			}),
-		).toBe("linux-appimage");
+		).toBe("linux-deb");
 	});
 
 	test("supports an explicit Linux deb request", () => {
@@ -119,5 +119,37 @@ describe("selectReleaseAsset", () => {
 
 	test("returns null when the release does not contain the requested format", () => {
 		expect(selectReleaseAsset([], "linux-appimage")).toBeNull();
+	});
+});
+
+describe("release architectures", () => {
+	const assets = [
+		"linux-aarch64.deb",
+		"macos-aarch64.dmg",
+		"macos-x86_64.dmg",
+		"linux-x86_64.deb",
+	].map((suffix) => ({
+		name: `zuse-0.27.14-${suffix}`,
+		browser_download_url: `https://example.com/${suffix}`,
+	}));
+	test("matches the requested CPU rather than taking the first installer", () => {
+		expect(selectReleaseAsset(assets, "macos")?.name).toContain("macos-x86_64");
+		expect(selectReleaseAsset(assets, "macos", "aarch64")?.name).toContain(
+			"macos-aarch64",
+		);
+		expect(selectReleaseAsset(assets, "linux-deb")?.name).toContain(
+			"linux-x86_64",
+		);
+		expect(selectReleaseAsset(assets, "linux-deb", "aarch64")?.name).toContain(
+			"linux-aarch64",
+		);
+	});
+	test("does not substitute a different CPU build", () => {
+		expect(
+			selectReleaseAsset(
+				assets.filter((asset) => asset.name.includes("aarch64")),
+				"macos",
+			),
+		).toBeNull();
 	});
 });

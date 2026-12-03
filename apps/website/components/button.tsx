@@ -36,8 +36,9 @@ export const Button = ({
 	const resolvedHref = usesAutomaticDownload ? getDownloadHref(platform) : href;
 	const resolvedText = text ?? getDownloadLabel(platform, t);
 	const external = href.startsWith("http");
+	const DownloadElement = usesAutomaticDownload ? "a" : Link;
 	return (
-		<Link
+		<DownloadElement
 			href={resolvedHref}
 			{...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
 			aria-label={resolvedText}
@@ -65,6 +66,6 @@ export const Button = ({
 					</kbd>
 				) : null}
 			</span>
-		</Link>
+		</DownloadElement>
 	);
 };

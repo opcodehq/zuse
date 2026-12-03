@@ -17,14 +17,14 @@ import { CopyRightIcon, XformerlyTwitter } from "@/components/icons/general";
 import { Logo } from "@/components/logo";
 import { legalPageLinks } from "@/lib/legal-pages";
 import {
+	CLOUD_AGENTS_DIRECTORY_PATH,
 	DISCORD_URL,
+	DOCS_START_URL,
 	DOWNLOAD_URL,
 	GITHUB_URL,
 	INSTAGRAM_URL,
 	RELEASES_URL,
 	X_URL,
-	CLOUD_AGENTS_DIRECTORY_PATH,
-	DOCS_START_URL,
 } from "@/lib/site";
 
 const legalLabels: Record<string, WebsiteMessageKey> = {
@@ -98,16 +98,19 @@ export const Footer = () => {
 										{t(groupLabels[key])}
 									</h3>
 									<ul className="flex flex-col gap-4">
-										{value.map((item) => (
-											<li key={item.label}>
-												<Link
-													href={item.href}
-													className="text-heading -tracking-sm text-sm leading-5 font-medium hover:underline"
-												>
-													{item.label}
-												</Link>
-											</li>
-										))}
+										{value.map((item) => {
+											const ItemLink = item.href === DOWNLOAD_URL ? "a" : Link;
+											return (
+												<li key={item.label}>
+													<ItemLink
+														href={item.href}
+														className="text-heading -tracking-sm text-sm leading-5 font-medium hover:underline"
+													>
+														{item.label}
+													</ItemLink>
+												</li>
+											);
+										})}
 									</ul>
 								</div>
 							))}

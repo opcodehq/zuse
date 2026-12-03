@@ -1,4 +1,8 @@
-export type DownloadTarget = "macos" | "windows" | "linux-appimage" | "linux-deb";
+export type DownloadTarget =
+	| "macos"
+	| "windows"
+	| "linux-appimage"
+	| "linux-deb";
 
 export type ReleaseAsset = {
 	name: string;
@@ -29,11 +33,11 @@ export const resolveDownloadTarget = ({
 	}
 
 	if (requestedPlatform === "linux") {
-		return requestedFormat === "deb" ? "linux-deb" : "linux-appimage";
+		return requestedFormat === "appimage" ? "linux-appimage" : "linux-deb";
 	}
 
 	if (isMobileUserAgent(userAgent ?? "")) return null;
-	if (/linux|x11/i.test(userAgent ?? "")) return "linux-appimage";
+	if (/linux|x11/i.test(userAgent ?? "")) return "linux-deb";
 	if (/macintosh|mac os x/i.test(userAgent ?? "")) return "macos";
 	if (/windows|win32|win64/i.test(userAgent ?? "")) return "windows";
 
@@ -67,6 +71,7 @@ const asReleaseAsset = (asset: unknown): ReleaseAsset | null => {
 export const selectReleaseAsset = (
 	assets: unknown[],
 	target: DownloadTarget,
+	architecture: "aarch64" | "x86_64" = "x86_64",
 ): ReleaseAsset | null => {
 	if (target === "windows") {
 		for (const asset of assets) {
@@ -80,7 +85,15 @@ export const selectReleaseAsset = (
 
 	for (const asset of assets) {
 		const release = asReleaseAsset(asset);
-		if (release?.name.toLowerCase().endsWith(extension)) return release;
+		if (
+			release?.name.toLowerCase().endsWith(extension) &&
+			!/^zuse-cli-/i.test(release.name) &&
+			(/universal/i.test(release.name) ||
+				(architecture === "aarch64"
+					? /(?:aarch64|arm64)/i.test(release.name)
+					: /(?:x86_64|amd64|x64)/i.test(release.name)))
+		)
+			return release;
 	}
 
 	return null;
