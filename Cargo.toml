@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["vendor/zkit"]
 members = [
+    "crates/handoff",
     "crates/analytics",
     "crates/i18n",
     "crates/simulator",

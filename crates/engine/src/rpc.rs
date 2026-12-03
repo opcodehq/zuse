@@ -59,6 +59,7 @@ mod dictation;
 mod external_chats;
 mod force_delete;
 mod git_workspace;
+mod handoff;
 mod list_watch;
 mod simulators;
 mod transcript_window;
@@ -2137,6 +2138,8 @@ fn forwardable(method: &str) -> bool {
             | methods::RELEASE_HOME_FOLDER_SEARCH
             | methods::SEARCH_FILES
             | methods::WORKSPACE_SYNC_SNAPSHOT
+            | zuse_protocol::handoff::EXPORT
+            | zuse_protocol::handoff::STAGE
             | methods::LIST_WORKSPACE_DIRECTORY
             | methods::SEARCH_WORKSPACE_FILES
             | methods::WARM_WORKSPACE_SEARCH
@@ -3390,6 +3393,12 @@ impl EngineRpc {
         ) {
             self.voice.retire();
             self.agent_accounts.forget_dictation_auth();
+        }
+        if matches!(
+            method,
+            zuse_protocol::handoff::EXPORT | zuse_protocol::handoff::STAGE
+        ) {
+            return self.task_checkpoint(method, params).await;
         }
         if method == "TranscribeDictation" {
             return self.transcribe_dictation(params).await;
