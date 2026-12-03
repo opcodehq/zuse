@@ -348,8 +348,12 @@ export class NotificationBaselines {
 
   observe(chatId: string, row: Baseline, gate: AlertGate, now: number, sendPending = false): Cue | null {
     const prev = this.entries.get(chatId);
-    // Seed the barrier at `now`, never below a prior one, before comparing.
-    this.entries.set(chatId, { row, gate, barrier: Math.max(now, prev?.barrier ?? now) });
+    // Seed the barrier before comparing: advance to `now` (never below a prior
+    // one) while allowed, but a quiet observation keeps the existing floor, so a
+    // heartbeat seen just after a wake event cannot push the barrier past the
+    // wake cutoff and swallow the waking cue on reopen.
+    const floor = prev?.barrier;
+    this.entries.set(chatId, { row, gate, barrier: floor === undefined ? now : gate.allowed ? Math.max(now, floor) : floor });
     if (!prev || !gate.allowed || row.host !== prev.row.host) return null;
     const same = sameGate(prev.gate, gate);
     const unchanged = prev.gate.policies === gate.policies;

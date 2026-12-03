@@ -3764,8 +3764,11 @@ impl Shell {
             // focused app still stays a chime — you're already looking at
             // Zuse; the sidebar dot carries the rest.
             let app_focused = cx.active_window().is_some();
-            self.sound_prev
-                .retain(|chat| sessions.iter().any(|(id, ..)| id == chat));
+            // Index live session ids once: pruning otherwise rescans every
+            // session for every retained baseline (O(baselines × sessions)).
+            let live: std::collections::HashSet<&str> =
+                sessions.iter().map(|(id, ..)| id.as_str()).collect();
+            self.sound_prev.retain(|chat| live.contains(chat));
             for (chat_id, status, send_pending, title, gate) in sessions {
                 // Baselines advance for every row; suppressed rows (quiet,
                 // side chats) and gate changes reseed
@@ -13540,6 +13543,12 @@ impl Shell {
             && !modifiers.alt
             && !modifiers.platform
         {
+            // The Snooze dialog is modal but doesn't trap focus itself: consume
+            // Tab so it can't walk to a control behind the open dialog.
+            if self.snooze_dialog.is_some() {
+                cx.stop_propagation();
+                return;
+            }
             if modifiers.shift {
                 window.focus_prev(cx);
             } else {

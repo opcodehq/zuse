@@ -279,11 +279,18 @@ impl Shell {
             return Vec::new();
         };
         let now = Utc::now();
-        let quiet = state
-            .attention_policy(&target)
-            .is_some_and(|p| p.quiet(now));
+        // Reopen targets whatever actually silences this row: a worker's
+        // captain when it is quiet only through it (matching the row label),
+        // else the row's own policy. Cloud rows aren't chats, so fall back to
+        // the own target there.
+        let reopen_target = state.attention_view().quiet_source(id, now).or_else(|| {
+            state
+                .attention_policy(&target)
+                .filter(|p| p.quiet(now))
+                .map(|_| target.clone())
+        });
         let mut items: Vec<(&'static str, &'static str, &'static str)> = Vec::new();
-        if quiet {
+        if reopen_target.is_some() {
             items.push(("reopen", "Reopen", icons::ARROW_UP_RIGHT));
         }
         items.extend([
@@ -301,6 +308,7 @@ impl Shell {
         for (action, label, glyph) in items {
             let key = SharedString::from(format!("chat-menu-{action}"));
             let target = target.clone();
+            let reopen_target = reopen_target.clone();
             rows.push(
                 popover::menu_row(theme, false, key.clone())
                     .id(key.clone())
@@ -317,7 +325,13 @@ impl Shell {
                         this.close_zapper_menu(cx);
                         let target = target.clone();
                         let request = match action {
-                            "reopen" => AttentionRequest::Active,
+                            "reopen" => {
+                                // Reopen the silencing target (the captain for a
+                                // worker quiet through it), not the row's own.
+                                let t = reopen_target.clone().unwrap_or_else(|| target.clone());
+                                this.change_attention(t, AttentionRequest::Active, cx);
+                                return;
+                            }
                             "snooze-hour" => {
                                 AttentionRequest::Snoozed(Utc::now() + chrono::Duration::hours(1))
                             }

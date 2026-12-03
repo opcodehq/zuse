@@ -2687,15 +2687,20 @@ impl Inner {
         }
     }
 
-    /// Record why `chat_id` is about to wait, for the status publish that follows.
-    /// Every request is a new urgent event, even one asked while another
-    /// question is pending (a snoozed thread wakes for it).
-    fn note_awaiting_input(&self, chat_id: &str, kind: zuse_protocol::AwaitingInputKind) {
-        let _publishing = lock(&self.publication);
-        if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
-            entry.awaiting_input = Some(kind);
-            entry.last_urgent_at = Some(Utc::now());
-        }
+    /// Publish `chat_id` as awaiting input with its approval `kind` in one
+    /// publication-locked transition: the kind, the urgency stamp and the
+    /// `AwaitingInput` status land together, so an admitted steer publishing
+    /// `Working` can never slip in between and strip the kind. Every request is
+    /// a new urgent event, even one asked while another question is pending (a
+    /// snoozed thread wakes for it).
+    fn set_awaiting_input(&self, chat_id: &str, kind: zuse_protocol::AwaitingInputKind) {
+        self.publish_status(
+            chat_id,
+            SessionStatus::AwaitingInput,
+            false,
+            None,
+            Some(kind),
+        );
     }
 
     /// Publish how many subagents of `chat_id` are streaming. A change is
@@ -2759,6 +2764,21 @@ impl Inner {
         fresh_start: bool,
         completed_turn: Option<CompletedTurn>,
     ) {
+        self.publish_status(chat_id, status, fresh_start, completed_turn, None);
+    }
+
+    /// Publish a status transition. `awaiting_input` sets the approval kind for
+    /// an explicit request (and stamps urgency for it, even a repeat while
+    /// already waiting); `None` leaves an `AwaitingInput` row's existing kind
+    /// untouched and clears it for any other status.
+    fn publish_status(
+        &self,
+        chat_id: &str,
+        status: SessionStatus,
+        fresh_start: bool,
+        completed_turn: Option<CompletedTurn>,
+        awaiting_input: Option<zuse_protocol::AwaitingInputKind>,
+    ) {
         let starting_turn = status == SessionStatus::Working
             && (fresh_start
                 || lock(&self.statuses)
@@ -2804,8 +2824,13 @@ impl Inner {
                     background_tasks: Vec::new(),
                     notice: None,
                 });
-            if status != SessionStatus::AwaitingInput {
-                entry.awaiting_input = None;
+            match awaiting_input {
+                // An explicit request carries its approval kind.
+                Some(kind) => entry.awaiting_input = Some(kind),
+                // A plain AwaitingInput publish keeps whatever kind is set;
+                // any other status clears it.
+                None if status != SessionStatus::AwaitingInput => entry.awaiting_input = None,
+                None => {}
             }
             // A reconnect notice belongs to the turn that reported it: a new
             // turn, a question or a settled run never inherits it.
@@ -2830,12 +2855,14 @@ impl Inner {
                 entry.last_completed_turn_at = Some(now);
             }
             // Entering a question or a failure is an urgent event (it can wake
-            // a snooze chosen before it); staying in one is not.
-            if matches!(
+            // a snooze chosen before it); staying in one is not. An explicit
+            // request always stamps, including a second one asked while the
+            // session is already waiting.
+            let entering = matches!(
                 status,
                 SessionStatus::AwaitingInput | SessionStatus::Errored
-            ) && (is_new || entry.status != status)
-            {
+            ) && (is_new || entry.status != status);
+            if entering || awaiting_input.is_some() {
                 entry.last_urgent_at = Some(now);
             }
             entry.status = status;
@@ -5478,9 +5505,7 @@ async fn drive_run(
                         break SessionStatus::Errored;
                     }
                 }
-                inner
-                    .note_awaiting_input(&chat_id, zuse_protocol::AwaitingInputKind::of(questions));
-                inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
+                inner.set_awaiting_input(&chat_id, zuse_protocol::AwaitingInputKind::of(questions));
             }
             AgentEvent::InputResolved { .. } => {
                 if let Some(message) = execution_message.as_deref() {
@@ -6492,19 +6517,30 @@ mod tests {
                     ),
                 })
             };
-            paused.recv().unwrap();
-            let (done_tx, done) = std::sync::mpsc::sync_channel(1);
+            // Bounded: a writer that returns without pausing fails the test
+            // promptly instead of hanging. Clear the armed pause and drop the
+            // release so a late publisher cannot stay blocked.
+            if paused
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_err()
+            {
+                *lock(&PAUSE) = None;
+                drop(release);
+                panic!("{writer} never paused before publishing");
+            }
             let newer = {
                 let (inner, chat) = (inner.clone(), chat.clone());
                 std::thread::spawn(move || {
-                    inner.note_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
-                    inner.set_status(&chat, SessionStatus::AwaitingInput, false);
-                    let _ = done_tx.send(());
+                    inner.set_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
                 })
             };
-            // Unserialized, the question would be recorded here, before the
-            // older snapshot; serialized, it waits for that write.
-            let _ = done.recv_timeout(std::time::Duration::from_millis(300));
+            // The paused older writer still holds the publication lock, so the
+            // question is serialized behind it regardless of thread scheduling:
+            // a lock-scope regression fails here rather than passing on timing.
+            assert!(
+                inner.publication.try_lock().is_err(),
+                "{writer} must hold publication while paused"
+            );
             release.send(()).unwrap();
             older.join().unwrap();
             newer.join().unwrap();
@@ -7059,12 +7095,18 @@ mod tests {
         inner.set_status(&chat, SessionStatus::Working, true);
         assert_eq!(row().last_urgent_at, Some(urgent));
         // Every question is a new request, even one asked while waiting.
-        inner.note_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
-        inner.set_status(&chat, SessionStatus::AwaitingInput, false);
+        inner.set_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
         let asked = row()
             .last_urgent_at
             .expect("question stamps the urgent time");
         assert!(asked >= urgent);
+        // A second request while already waiting still stamps a new urgent time.
+        let again = row().last_urgent_at.unwrap();
+        inner.set_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
+        assert!(
+            row().last_urgent_at.unwrap() >= again,
+            "repeat request re-stamps"
+        );
 
         // The pair survives the registry round trip a restart restores from.
         let restored: Session =

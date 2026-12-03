@@ -181,7 +181,15 @@ impl NotificationBaselines {
         let seeded = Baseline {
             state: next.clone(),
             gate,
-            barrier: barrier_floor.map_or(now, |floor| now.max(floor)),
+            // A quiet observation keeps the existing floor rather than advancing
+            // to `now`: otherwise a Working heartbeat seen just after a wake
+            // event (but before the policy reflects it) would push the barrier
+            // past the wake cutoff and suppress the waking cue on reopen.
+            barrier: match barrier_floor {
+                Some(floor) if gate.allowed => now.max(floor),
+                Some(floor) => floor,
+                None => now,
+            },
         };
         let prev = self.entries.insert(chat_id.to_owned(), seeded)?;
         if !gate.allowed || next.host != prev.state.host {
@@ -664,6 +672,62 @@ mod tests {
                 at(106)
             ),
             None
+        );
+    }
+
+    /// A repeated quiet heartbeat must not push the barrier past a later wake
+    /// cutoff and swallow the question that reopens the chat.
+    #[test]
+    fn quiet_heartbeats_do_not_block_a_later_wake_cue() {
+        let quiet = AlertGate {
+            allowed: false,
+            generation: 1,
+            policies: 5,
+            since: None,
+        };
+        let reopened = AlertGate {
+            allowed: true,
+            generation: 2,
+            policies: 5,
+            since: Some(at(99)),
+        };
+        let urgent = |indicator, urgent: Option<i64>, updated| SessionNotificationState {
+            urgent_at: urgent.map(at),
+            ..row(indicator, None, None, updated)
+        };
+        let mut b = NotificationBaselines::default();
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(Indicator::Working, None, 50),
+                quiet,
+                false,
+                at(50)
+            ),
+            None
+        );
+        // A later quiet heartbeat: the barrier stays at the first quiet frame.
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(Indicator::Working, None, 101),
+                quiet,
+                false,
+                at(101)
+            ),
+            None
+        );
+        // The question dated 100 reopens the chat: its cutoff (99) is below the
+        // heartbeat time but still above the preserved barrier, so it cues.
+        assert_eq!(
+            b.observe(
+                "c",
+                urgent(Indicator::AwaitingInput, Some(100), 105),
+                reopened,
+                false,
+                at(102)
+            ),
+            Some(Sound::Request)
         );
     }
 }
