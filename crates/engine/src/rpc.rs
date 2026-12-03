@@ -3645,15 +3645,27 @@ impl EngineRpc {
                     ));
                 }
                 let device = self.doc_host.device_id();
+                if scope.chat_id.is_some() && scope.thread_id.is_some() {
+                    return Err(RpcError::BadParams(
+                        "Choose a conversation or thread usage scope.".into(),
+                    ));
+                }
                 let chat = scope
                     .chat_id
-                    .as_deref()
+                    .as_ref()
+                    .or(scope.thread_id.as_ref())
                     .map(|id| self.workspace.chat(id))
                     .transpose()
                     .map_err(failed)?
                     .flatten();
-                let chat_allowed = scope.chat_id.is_none()
-                    || chat.as_ref().is_some_and(|chat| chat.device_id == device);
+                let chat_allowed = (scope.chat_id.is_none() && scope.thread_id.is_none())
+                    || chat.as_ref().is_some_and(|chat| {
+                        chat.device_id == device
+                            && scope
+                                .thread_id
+                                .as_deref()
+                                .is_none_or(|thread| chat.thread_id() == thread)
+                    });
                 if scope.machine_id.as_deref().is_some_and(|id| id != device) || !chat_allowed {
                     return Err(RpcError::BadParams(
                         "Usage scope is unavailable on this host.".into(),
@@ -3662,11 +3674,22 @@ impl EngineRpc {
                 let usage = self.usage.as_ref().ok_or_else(|| {
                     RpcError::Failed("Recorded usage is unavailable on this host.".into())
                 })?;
-                let records = usage.attributed(&self.workspace, device, false).await?;
-                let partial = chat.is_some_and(|chat| {
-                    chat.last_message_at.is_some()
-                        && !records.iter().any(|row| row.chat_id == chat.id)
-                });
+                let mut records = usage.attributed(&self.workspace, device, false).await?;
+                let partial = if let Some(thread) = scope.thread_id.as_deref() {
+                    let chats = self.workspace.read_chats().map_err(failed)?;
+                    let members = zuse_protocol::view::thread_usage_members(&chats, thread, device);
+                    records.retain(|row| members.contains(row.chat_id.as_str()));
+                    chats.iter().any(|chat| {
+                        members.contains(chat.id.as_str())
+                            && chat.last_message_at.is_some()
+                            && !records.iter().any(|row| row.chat_id == chat.id)
+                    })
+                } else {
+                    chat.is_some_and(|chat| {
+                        chat.last_message_at.is_some()
+                            && !records.iter().any(|row| row.chat_id == chat.id)
+                    })
+                };
                 RpcReply::value(&zuse_usage::aggregate::scoped_summary(
                     &records,
                     &scope,

@@ -1433,6 +1433,7 @@ impl CloudApi {
                 let query: Vec<_> = [
                     ("machineId", request.machine_id),
                     ("chatId", request.chat_id),
+                    ("threadId", request.thread_id),
                     ("since", request.since.map(|time| time.to_rfc3339())),
                     ("until", request.until.map(|time| time.to_rfc3339())),
                 ]

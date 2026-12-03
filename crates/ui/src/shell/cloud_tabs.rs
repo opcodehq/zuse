@@ -594,6 +594,7 @@ impl Shell {
         self.state
             .update(cx, |state, cx| state.select_chat(None, cx));
         self.active_chat = view.read(cx).target.initial_session.clone();
+        self.restore_thread_panels(cx);
         self.subscribe_cloud_conversation(&view, cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
@@ -696,6 +697,7 @@ impl Shell {
         self.subscribe_cloud_conversation(&view, cx);
         self.cloud_conversation = Some(view);
         self.active_chat = session;
+        self.restore_thread_panels(cx);
         cx.notify();
     }
     fn close_cloud_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1897,7 +1899,17 @@ mod tests {
                 );
                 assert!(shell.render_cloud_tabs(cx).is_some());
                 assert_eq!(strip(shell, cx), vec!["session1".to_owned(), added.clone()]);
+                let panel_key = shell.panel_key(cx);
+                shell.panels.update(&panel_key, |panels| {
+                    panels.changes_open = true;
+                    panels.files_open = true;
+                    panels.right_expanded = true;
+                });
                 shell.select_cloud_tab(1, cx);
+                assert_eq!(shell.panel_key(cx), panel_key);
+                assert!(shell.right_pane_open(cx));
+                assert!(shell.panels.get(&panel_key).files_open);
+                assert!(shell.right_pane_expanded);
                 // Another chat shows only its own tabs, never a draft, and
                 // its plus stays on its own computer.
                 let second = crate::state::CloudTarget {
@@ -1912,6 +1924,8 @@ mod tests {
                     cx,
                 );
                 assert_eq!(strip(shell, cx), vec!["session2".to_owned()]);
+                assert!(!shell.right_pane_open(cx));
+                assert!(!shell.right_pane_expanded);
                 shell.open_new_conversation_tab(cx);
                 let second_tabs = strip(shell, cx);
                 assert_eq!(second_tabs.len(), 2);
@@ -1929,6 +1943,8 @@ mod tests {
                 // each chat, including a repeated click on the active row.
                 shell.open_cloud_sidebar_row("cloud:task1", cx);
                 assert_eq!(shell.active_chat, added);
+                assert!(shell.right_pane_open(cx));
+                assert!(shell.right_pane_expanded);
                 shell.open_cloud_sidebar_row("cloud:task1", cx);
                 assert_eq!(shell.active_chat, added);
                 assert_eq!(strip(shell, cx), vec!["session1".to_owned(), added.clone()]);

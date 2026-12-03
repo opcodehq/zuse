@@ -315,3 +315,83 @@ fn new_journal_timestamps_preserve_legacy_replay_and_make_native_usage_readable(
     assert_eq!(data.records[0].tokens.total(), 60);
     assert!((chrono::Utc::now() - data.records[0].started_at).num_seconds() < 5);
 }
+
+#[tokio::test]
+async fn thread_cost_includes_closed_tabs_and_children_without_other_threads() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(
+        &temp.path().join("profile"),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    client.call(zuse_rpc::methods::MUTATE, json!({"op":"createSpace","spaceId":"project","deviceId":core.device_id,"path":temp.path()})).await.unwrap();
+    for id in ["thread", "other"] {
+        client
+            .call(
+                zuse_rpc::methods::MUTATE,
+                json!({"op":"createChat","chatId":id,"spaceId":"project","cwd":temp.path()}),
+            )
+            .await
+            .unwrap();
+    }
+    let mut closed: zuse_protocol::Chat = client
+        .call_as(
+            zuse_rpc::methods::CREATE_THREAD_SESSION,
+            json!({"chatId":"closed","threadId":"thread"}),
+        )
+        .await
+        .unwrap();
+    closed.archived = true;
+    core.workspace.import_chat_row(&closed).unwrap();
+    let mut worker = closed.clone();
+    worker.id = "worker".into();
+    worker.thread_id = None;
+    worker.parent_chat_id = Some("closed".into());
+    core.workspace.import_chat_row(&worker).unwrap();
+    let ledger = temp.path().join("usage.sqlite");
+    let records = [ ("thread", 1.), ("closed", 2.), ("worker", 3.), ("other", 50.) ].into_iter().map(|(id, cost)| {
+        serde_json::from_value(json!({
+            "id":id,"sourceId":"zuse","sourceLabel":"Zuse","providerId":"native","model":"test-model",
+            "sessionId":id,"startedAt":"2026-12-01T00:00:00Z","endedAt":"2026-12-01T00:01:00Z",
+            "inputTokens":10,"outputTokens":5,"cacheReadTokens":0,"cacheCreationTokens":0,"reasoningTokens":0,"costUsd":cost,"provenance":"test","confidence":"partial","possibleDuplicate":false
+        })).unwrap()
+    }).collect();
+    zuse_usage::ledger::Ledger::open(&ledger)
+        .unwrap()
+        .merge(zuse_usage::Data {
+            records,
+            ..Default::default()
+        })
+        .unwrap();
+    let usage = zuse_engine::usage::Usage::persistent(vec![], ledger);
+    let client = zuse_rpc::memory_client(Arc::new(
+        core.rpc_service().as_ref().clone().with_usage(usage),
+    ));
+    let report: zuse_protocol::usage::ScopedSummary = client
+        .call_as(zuse_protocol::usage::SUMMARY, json!({"threadId":"thread"}))
+        .await
+        .unwrap();
+    assert_eq!(report.summary.cost_usd, Some(6.));
+    assert_eq!(report.summary.record_count, 3);
+    assert_eq!(report.summary.tokens.total(), 45);
+    let tab: zuse_protocol::usage::ScopedSummary = client
+        .call_as(zuse_protocol::usage::SUMMARY, json!({"chatId":"closed"}))
+        .await
+        .unwrap();
+    assert_eq!(tab.summary.cost_usd, Some(2.));
+    for scope in [
+        json!({"threadId":"missing"}),
+        json!({"threadId":"thread","chatId":"other"}),
+        json!({"threadId":"thread","machineId":"another-device"}),
+    ] {
+        assert!(
+            client
+                .call(zuse_protocol::usage::SUMMARY, scope)
+                .await
+                .is_err()
+        );
+    }
+}

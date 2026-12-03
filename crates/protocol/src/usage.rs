@@ -189,6 +189,8 @@ pub const CHECKPOINT_RECORD_LIMIT: usize = 512;
 pub struct SummaryRequest {
     pub machine_id: Option<String>,
     pub chat_id: Option<String>,
+    /// Aggregate every conversation in this thread, including closed tabs.
+    pub thread_id: Option<String>,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
 }

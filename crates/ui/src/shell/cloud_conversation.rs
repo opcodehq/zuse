@@ -2093,6 +2093,7 @@ impl Shell {
         self.subscribe_cloud_conversation(&view, cx);
         self.cloud_conversation = Some(view);
         self.active_chat = session;
+        self.restore_thread_panels(cx);
         self.state
             .update(cx, |state, cx| state.select_chat(None, cx));
         self.set_route(Route::Chat, cx);
