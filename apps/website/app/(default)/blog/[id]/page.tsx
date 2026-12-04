@@ -29,6 +29,7 @@ export async function generateMetadata(props: {
 		description: page.data.description,
 		path: page.url,
 		image: blogOgImagePath(page.url),
+		canonical: page.data.canonicalUrl,
 	});
 	return {
 		...metadata,
@@ -58,6 +59,7 @@ export default async function BlogPostPage({
 				title={page.data.title}
 				description={page.data.description}
 				url={page.url}
+				canonicalUrl={page.data.canonicalUrl}
 				image={blogOgImagePath(page.url)}
 				date={page.data.date}
 				updated={page.data.updated}

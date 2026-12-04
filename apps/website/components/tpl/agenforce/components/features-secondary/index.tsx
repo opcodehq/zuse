@@ -39,6 +39,12 @@ export const FeaturesSecondary = () => {
 									"showcase:fork_the_session_to_another_provider_and_carry_forward_a_copied_transc",
 								)}
 							</CardDescription>
+							<a
+								href="https://docs.zuse.sh/how-to/resume-with-another-provider"
+								className="text-heading focus-visible:ring-heading/60 mt-3 inline-flex items-center rounded-sm text-sm font-medium underline decoration-border underline-offset-4 transition-colors duration-200 hover:decoration-primary focus-visible:ring-2 focus-visible:outline-none"
+							>
+								{t("showcase:resume_after_a_usage_limit_with_another_provider")}
+							</a>
 						</CardContent>
 						<CardSkeleton>
 							<SkeletonTwo />

@@ -71,4 +71,14 @@ describe("machine-readable routes", () => {
 		expect(text).not.toMatch(/^- Website: https?:\/\//m);
 		expect(text).toContain("[Compare cloud coding agents](");
 	});
+
+	it("points machines at the canonical docs guide, not its mirrored blog post", async () => {
+		const docsGuide = "https://docs.zuse.sh/how-to/resume-with-another-provider";
+		const mirror = "/blog/resume-coding-agent-session-with-another-provider";
+		expect(await getLlmsFull().text()).toContain(docsGuide);
+		expect(await getLlmsFull().text()).not.toContain(mirror);
+		expect(
+			sitemap().some((entry) => new URL(entry.url).pathname === mirror),
+		).toBe(false);
+	});
 });

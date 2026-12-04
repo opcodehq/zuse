@@ -51,6 +51,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
 		...localized("/cloud-coding-agents", CHECKED_ON),
 		...blog
 			.getPages()
+			// A post whose canonical lives elsewhere is not a canonical URL.
+			.filter((page) => !page.data.canonicalUrl)
 			.flatMap((page) =>
 				localized(page.url, page.data.updated ?? page.data.date),
 			),

@@ -14,6 +14,7 @@
 	"1_8_gb_reclaimed": "1.8 GB が再利用されました",
 	"start_another_provider_session_for_implementation_and_attach_the_plan": "実装のために別のプロバイダー セッションを開始し、必要な計画、記録、またはファイルを添付します。",
 	"fork_the_session_to_another_provider_and_carry_forward_a_copied_transc": "セッションを別のプロバイダーにフォークし、コピーされたトランスクリプトまたは明示的なハンドオフ コンテキストを転送します。",
+	"resume_after_a_usage_limit_with_another_provider": "利用上限に達したら別のプロバイダーで再開する",
 	"fork_when_a_provider_hits_its_limit": "プロバイダーが制限に達したときにフォークする",
 	"reclaim_disk_without_losing_work": "作業内容を失わずにディスクを再利用する",
 	"same_worktree_same_branch": "同じワークツリー、同じブランチ",

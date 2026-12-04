@@ -19,6 +19,7 @@
 	"start_another_provider_session_for_implementation_and_attach_the_plan": "Démarrez une autre session de fournisseur pour la mise en œuvre et joignez le plan, la transcription ou les fichiers dont il a besoin.",
 	"add_a_plan_transcript_diff_or_focused_files_when_starting_the_next_ses": "Ajoutez un plan, une transcription, un diff ou des fichiers ciblés au démarrage de la prochaine session.",
 	"fork_the_session_to_another_provider_and_carry_forward_a_copied_transc": "Transférez la session vers un autre fournisseur et transférez une transcription copiée ou un contexte de transfert explicite.",
+	"resume_after_a_usage_limit_with_another_provider": "Reprendre avec un autre fournisseur après une limite d'utilisation",
 	"choose_which_agent_handles_planning_coding_and_review_per_task_not_per": "Choisissez quel agent gère la planification, le codage et la révision – par tâche et non par projet.",
 	"planning_session": "Séance de planification",
 	"you_stay_in_control": "Vous gardez le contrôle",

@@ -11,6 +11,12 @@ const blogMetadataSchema = pageSchema.extend({
 	authorRole: z.string(),
 	authorAvatar: z.string(),
 	previewImage: z.string().optional(),
+	/**
+	 * Absolute URL of the page that holds the canonical version of this post
+	 * (for example its guide on docs.zuse.sh). Search engines are told to index
+	 * that URL; the post stays readable here but leaves the sitemap.
+	 */
+	canonicalUrl: z.url().optional(),
 	related: z.array(z.string()).max(3).optional(),
 	labels: z.array(z.object({ name: z.string(), hex: z.string() })).optional(),
 	faq: z

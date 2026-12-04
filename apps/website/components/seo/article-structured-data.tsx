@@ -4,6 +4,7 @@ export function ArticleStructuredData({
 	title,
 	description,
 	url,
+	canonicalUrl,
 	image,
 	date,
 	updated,
@@ -16,6 +17,8 @@ export function ArticleStructuredData({
 	title: string;
 	description?: string;
 	url: string;
+	/** Absolute URL of the canonical version when it is hosted elsewhere. */
+	canonicalUrl?: string;
 	image: string;
 	date: Date;
 	updated?: Date;
@@ -36,8 +39,8 @@ export function ArticleStructuredData({
 				"@id": `${absoluteUrl}#article`,
 				headline: title,
 				description,
-				url: absoluteUrl,
-				mainEntityOfPage: absoluteUrl,
+				url: canonicalUrl ?? absoluteUrl,
+				mainEntityOfPage: canonicalUrl ?? absoluteUrl,
 				datePublished: date.toISOString(),
 				dateModified: updated?.toISOString(),
 				image: new URL(image, siteConfig.url).toString(),
