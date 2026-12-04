@@ -380,6 +380,9 @@ impl Shell {
     /// `project` (the per-project `+` on a sidebar group header) homes the
     /// canvas on that project and wins over the sidebar filter.
     pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        if project.is_none() && self.route_filtered_new_session(cx) {
+            return;
+        }
         self.sync_cloud_tab_scope(cx);
         if !self.cloud_tab_navigation_ready(cx) {
             return;
@@ -455,7 +458,8 @@ impl Shell {
                     .settings
                     .space_filter
                     .as_deref()
-                    .and_then(|id| state.space_row(id));
+                    .and_then(|id| self.computer_project_filter(Some(id), cx))
+                    .and_then(|id| state.space_row(&id));
                 let explicit_local =
                     filter
                         .or_else(|| state.selected_space_row())
@@ -589,7 +593,7 @@ impl Shell {
         let target = {
             let state = self.state.read(cx);
             project
-                .or_else(|| self.settings.space_filter.clone())
+                .or_else(|| self.computer_project_filter(self.settings.space_filter.as_deref(), cx))
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);

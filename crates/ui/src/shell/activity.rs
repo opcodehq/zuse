@@ -98,7 +98,7 @@ impl Shell {
     ) -> Vec<ActivityEntry> {
         let now = Utc::now();
         let pins = self.active_sidebar_pins(cx);
-        let filter = self.settings.space_filter.clone();
+        let filter = self.computer_project_filter(self.settings.space_filter.as_deref(), cx);
         let state = self.state.read(cx);
         if self.activity_generation != state.runtime_generation {
             tracker.reset();

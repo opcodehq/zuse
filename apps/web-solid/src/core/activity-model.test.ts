@@ -157,3 +157,15 @@ test("batch keeps unseen tab errors local", () => {
   tracker.observeAll([], new Map(), 7000);
   assert.deepEqual(tracker.observeAll(["a"], new Map(), 8000).get("a"), { working: false, returnedAt: null });
 });
+
+
+test("partial reconnect catalogs keep hidden coordinator tracks while observing regular work", () => {
+  const tracker = new ActivityTracker();
+  tracker.observeAll(["coordinator", "regular"], new Map([["coordinator", RUN], ["regular", RUN]]), 10);
+  const partial = tracker.observeAll(["regular"], new Map(), 20, false);
+  assert.equal(partial.get("regular")?.working, true);
+  const restored = tracker.observeAll(["coordinator", "regular"], new Map(), 30);
+  assert.equal(restored.get("coordinator")?.working, true, "A temporarily hidden coordinator keeps its Working grace");
+  tracker.observeAll(["regular"], new Map(), 40);
+  assert.deepEqual(tracker.observeAll(["coordinator", "regular"], new Map(), 50).get("coordinator"), { working: false, returnedAt: null }, "Authoritative catalogs still prune removed rows");
+});

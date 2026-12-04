@@ -8,6 +8,7 @@ use zuse_protocol::presentation::zapper_panel::ZapperPage;
 
 pub(super) struct ChatPullRequest {
     pub(super) url: String,
+    chat_id: String,
     pub(super) page: Entity<PullRequestDetailPage>,
     _subscription: Subscription,
 }
@@ -56,7 +57,7 @@ impl Shell {
                 let id = self.chat_pull_request_seq;
                 let page = cx.new(|cx| {
                     let mut page = PullRequestDetailPage::new(
-                        self.state.clone(),
+                        self.conversation_state(cx),
                         url.clone(),
                         device,
                         self.pull_request_cache.clone(),
@@ -72,6 +73,7 @@ impl Shell {
                     id,
                     ChatPullRequest {
                         url,
+                        chat_id: self.active_chat.clone(),
                         page,
                         _subscription: subscription,
                     },
@@ -84,6 +86,22 @@ impl Shell {
         self.show_right_surface(surface, cx);
     }
 
+    pub(super) fn rebind_cloud_pr_tabs(
+        &mut self,
+        chat: &str,
+        state: &Entity<AppState>,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in self
+            .chat_pull_requests
+            .values()
+            .filter(|tab| tab.chat_id == chat)
+        {
+            tab.page
+                .update(cx, |page, cx| page.rebind_state(state.clone(), cx));
+        }
+    }
+
     /// The device a chat's pull request is read from: the one named, else
     /// the focused session's; `None` when that is this device.
     pub(super) fn chat_pull_request_device(
@@ -91,7 +109,8 @@ impl Shell {
         device: Option<String>,
         cx: &App,
     ) -> Option<String> {
-        let state = self.state.read(cx);
+        let conversation = self.conversation_state(cx);
+        let state = conversation.read(cx);
         device
             .or_else(|| state.selected_chat_row().map(|chat| chat.device_id.clone()))
             .filter(|device| Some(device.as_str()) != state.local_device_id.as_deref())

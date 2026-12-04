@@ -2,6 +2,7 @@ import { deviceOnline } from "@/core/util";
 // The Activity sidebar's live inputs (crates/ui shell/activity.rs): which conversations it lists,
 // what each is doing, and the per-scope tracker that keeps Working and return order. The pure
 // rules live in core/activity-model.ts.
+import { coordinatorShaped } from "@/core/attention-model";
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
 import { ActivityTracker, activitySignals, type Observation, type Signal, type SignalChat, type SignalSession } from "@/core/activity-model";
@@ -23,7 +24,8 @@ onScopeSwitch(() => {
 
 /** Regular thread roots, including quiet threads; Zappers retain their own section. */
 export function activityCandidates(): Chat[] {
-  return selectActivityCandidates(Object.values(state.chats), attentionView(), id => !!state.spaces[id], isArchived);
+  return selectActivityCandidates(Object.values(state.chats), attentionView(), id => !!state.spaces[id], isArchived)
+    .filter(chat => state.zappersReady || !coordinatorShaped(chat.id));
 }
 
 /** Shared reactive snapshot for list, row status and footer. */
@@ -34,9 +36,9 @@ export const activitySignalsSnapshot = createMemo(() => {
 });
 
 /** Record every candidate's already-classified signal (filtered or not), forgetting the rest. */
-export function observeAll(roots: Chat[], signals: ReadonlyMap<string, Signal>, at: number, ready: boolean): Map<string, Observation> {
+export function observeAll(roots: Chat[], signals: ReadonlyMap<string, Signal>, at: number, ready: boolean, prune = true): Map<string, Observation> {
   epoch();
-  return tracker.observeAll(ready ? roots.map((root) => root.id) : null, signals, at);
+  return tracker.observeAll(ready ? roots.map((root) => root.id) : null, signals, at, prune);
 }
 
 /** The nearest grace end: the one time a finished thread must leave Working without new data. */
