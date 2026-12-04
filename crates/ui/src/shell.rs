@@ -123,8 +123,6 @@ mod sidebar_pins;
 mod sidebar_sections;
 mod slack_link;
 pub(crate) mod spaces;
-#[cfg(test)]
-mod zapper_sidebar_tests;
 mod summary_pull_request;
 mod thread_search;
 mod usage_dashboard;
@@ -132,6 +130,8 @@ mod workspace_layout;
 mod workspace_storage;
 mod zapper_avatar;
 mod zapper_forms;
+#[cfg(test)]
+mod zapper_sidebar_tests;
 mod zappers;
 use side_chats::SideChatTab;
 mod cloud_activity;
