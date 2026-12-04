@@ -41,10 +41,13 @@ impl Shell {
             return;
         }
         let mut title = view.read(cx).tab_title(cx);
+        let mut brand = view.read(cx).tab_brand(None, cx);
         let changes = cx.observe(view, move |this, view, cx| {
             let next_title = view.read(cx).tab_title(cx);
-            if next_title != title {
+            let next_brand = view.read(cx).tab_brand(None, cx);
+            if next_title != title || next_brand != brand {
                 title = next_title;
+                brand = next_brand;
                 cx.notify();
             }
             this.report_cloud_activity(&view, cx);

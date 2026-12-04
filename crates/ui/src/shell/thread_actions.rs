@@ -214,7 +214,11 @@ impl Shell {
                 let close = id.clone();
                 Some(
                     tabs::conversation_tab_chip(key.clone(), title.to_owned().into(), false, theme)
-                        .debug_selector(move || key.to_string())
+                        .group(key.clone())
+                        .debug_selector({
+                            let key = key.clone();
+                            move || key.to_string()
+                        })
                         .child(
                             icon(glyph)
                                 .size(px(14.))
@@ -223,21 +227,21 @@ impl Shell {
                         )
                         .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
                         .child(
-                            div()
-                                .id("close-sidebar-thread-tab")
-                                .role(gpui::Role::Button)
-                                .aria_label("Close tab")
-                                .cursor_pointer()
-                                .child(
-                                    icon(icons::CLOSE)
-                                        .size(px(12.))
-                                        .text_color(theme.text_muted),
-                                )
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            tabs::tab_close_button(
+                                "close-sidebar-thread-tab".into(),
+                                "Close tab",
+                                false,
+                                key,
+                                theme,
+                            )
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.close_sidebar_thread_tab(&close, cx);
-                                })),
+                                },
+                            )),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_sidebar_thread(open.clone(), cx)

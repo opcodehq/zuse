@@ -2,18 +2,7 @@
 import type { IssueStatus } from "@/core/zapper-types";
 import "./status-icon.css";
 
-export const ISSUE_STATUS_ORDER: IssueStatus[] = ["needsYou", "inReview", "inProgress", "blocked", "todo", "backlog", "done", "canceled"];
-
-export const ISSUE_STATUS_LABELS: Record<IssueStatus, string> = {
-  needsYou: "Needs you",
-  inReview: "In review",
-  inProgress: "In progress",
-  blocked: "Blocked",
-  todo: "Todo",
-  backlog: "Backlog",
-  done: "Done",
-  canceled: "Canceled",
-};
+export { ISSUE_STATUS_LABELS, ISSUE_STATUS_ORDER } from "./issue-status";
 
 const RING = '<circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/>';
 const SHAPES: Record<IssueStatus, string> = {

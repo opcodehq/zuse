@@ -82,6 +82,7 @@ Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude
 - [OpenAPI](${siteConfig.url}/openapi.json)
 - [Markdown homepage](${siteConfig.url}/home.md)
 - [Full agent guide](${siteConfig.url}/llms-full.txt)
+- [Resume a coding agent session with a different provider after a usage limit](https://docs.zuse.sh/how-to/resume-with-another-provider): Continue a task in Codex or another agent after Claude Code hits its limit: what carries over and what stays provider-specific.
 - [Switch coding agents mid-task](${siteConfig.url}/blog/switch-coding-agents-mid-task): Continue a repository task with another supported agent without reconstructing context.
 - [Clean up agent worktrees](${siteConfig.url}/blog/clean-up-agent-worktrees): Remove leftover Git worktrees after you merge.
 

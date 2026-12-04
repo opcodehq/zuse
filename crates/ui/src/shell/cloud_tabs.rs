@@ -767,10 +767,11 @@ impl Shell {
                 };
                 let harness = {
                     let view = view.read(cx);
-                    view.harness(
+                    view.tab_brand(
                         self.state
                             .read(cx)
                             .cloud_sidebar_workspace(&view.target.workspace),
+                        cx,
                     )
                 };
                 let current = view.entity_id() == front.entity_id();
@@ -786,11 +787,13 @@ impl Shell {
                 } else {
                     live.background
                 };
+                let group: SharedString = format!("cloud-conversation-tab-{index}").into();
                 crate::surface_chrome::workspace_tab(
                     ("cloud-conversation-tab", index),
                     active,
                     &theme,
                 )
+                .group(group.clone())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -837,18 +840,18 @@ impl Shell {
                 })
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(
-                    div()
-                        .id(("close-cloud-tab", index))
-                        .cursor_pointer()
-                        .child(
-                            icon(icons::CLOSE)
-                                .size(px(12.))
-                                .text_color(theme.text_muted),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_cloud_tab(index, cx);
-                        })),
+                    super::tabs::tab_close_button(
+                        SharedString::from(format!("close-cloud-tab-{index}")),
+                        "Close chat",
+                        false,
+                        group,
+                        &theme,
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_cloud_tab(index, cx);
+                    })),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if current && main_tab_active {
@@ -1719,7 +1722,7 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
-    fn new_cloud_tab_uses_first_prompt_then_live_title(cx: &mut TestAppContext) {
+    fn new_cloud_tab_tracks_prompt_title_and_model_choice(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let dir = tempfile::tempdir().unwrap();
@@ -1793,6 +1796,25 @@ mod tests {
         assert!(
             notifications.get() > after_prompt,
             "the shell redraws when the live title arrives"
+        );
+        let before_model = notifications.get();
+        let (composer, target) = added.read_with(cx, |view, cx| {
+            assert_eq!(view.tab_brand(None, cx), None);
+            (view.composer.clone(), view.target.clone())
+        });
+        composer.update(cx, |composer, cx| {
+            composer.set_cloud_task(target, json!({"agent":"mock","model":"fixture-model"}), cx);
+        });
+        added.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.tab_brand(None, cx),
+                Some(zuse_protocol::HarnessId::Mock)
+            );
+            assert_eq!(view.tab_title(cx), "Sidebar polish");
+        });
+        assert!(
+            notifications.get() > before_model,
+            "the shell redraws when only the selected model's brand changes"
         );
         window
             .update(cx, |_, window, _| window.remove_window())

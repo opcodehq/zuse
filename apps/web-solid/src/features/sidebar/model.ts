@@ -8,8 +8,8 @@ import { isCollapsed, option, organization, shelfCollapsed, sidebarLayout } from
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
 import { isZapperChat } from "@/core/zappers";
-import { matchesFilter, takeSearchFilter } from "@/core/attention-model";
-import { chatAttentionState, chatSidebarRow } from "./attention";
+import { captainTarget, coordinatorShaped, isZapperWorker, matchesFilter, takeSearchFilter } from "@/core/attention-model";
+import { attentionView, chatAttentionState, chatSidebarRow } from "./attention";
 import { threadRoot } from "@/core/attention-model";
 import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
 import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
@@ -233,7 +233,11 @@ export function layout(input: LayoutInput): Layout {
   const at = input.at;
   const org = organization();
   const filter = option("spaceFilter");
-  const all = state.zappersReady ? Object.values(state.chats).filter(chat => !isZapperChat(chat.id)) : [];
+  const ownership = attentionView();
+  const all = Object.values(state.chats).filter(chat => {
+    const root = threadRoot(chat.id, state.chats) ?? chat.id;
+    return (state.zappersReady || !coordinatorShaped(root)) && !isZapperChat(chat.id) && !captainTarget(ownership, root) && !isZapperWorker(ownership, root);
+  });
   const topLevel = all.filter((chat) => !chat.parentChatId);
 
   // A row stands for its whole thread: a sibling conversation working lights the row too.
@@ -268,6 +272,7 @@ export function layout(input: LayoutInput): Layout {
     // `is:archived` narrow it.
     const { filter: kind, terms } = takeSearchFilter(query.toLowerCase().split(/\s+/).filter(Boolean));
     const scored = searchCandidates()
+      .filter((chat) => inProjectFilter(chat, filter))
       .filter((chat) => !kind || matchesFilter(kind, chatAttentionState(chat.id, at), isArchived(chat)))
       .map((chat) => ({ chat, score: terms.length ? scoreChat(chat, terms) : 1 }))
       .filter((entry): entry is { chat: Chat; score: number } => entry.score !== null)
@@ -353,7 +358,12 @@ export function layout(input: LayoutInput): Layout {
     }
   }
 
-  if (!items.length) items.push({ kind: "note", key: "empty", top: 0, size: 40, text: "No sessions yet", zone: null });
+  if (!items.length) {
+    const text = !state.workspaceSynced ? "Loading threads…"
+      : filter ? "No threads in this project"
+      : Object.keys(state.chats).length ? "No active threads" : "No sessions yet";
+    items.push({ kind: "note", key: "empty", top: 0, size: 40, text, zone: null });
+  }
   return { items, working, mode: "list", total: shown.length };
 }
 
@@ -368,12 +378,12 @@ export function layout(input: LayoutInput): Layout {
 export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   const at = input.at;
   const filter = option("spaceFilter");
-  const candidates = state.zappersReady ? activityCandidates() : [];
+  const candidates = state.workspaceSynced ? activityCandidates() : [];
   const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.
   const signals = activitySignalsSnapshot();
-  const observed = observeAll(candidates, signals, at, state.zappersReady);
+  const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.zappersReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
   const status = new Map<string, Indicator>();

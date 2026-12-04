@@ -57,6 +57,21 @@ describe("site metadata", () => {
 		expect(post.title).toBe("Choose where your agents run | Zuse");
 	});
 
+	it("points canonical and og:url at an external canonical page and drops hreflang", () => {
+		const mirrored = getSEO({
+			title: "Resume with another provider",
+			path: "/blog/resume-coding-agent-session-with-another-provider",
+			canonical: "https://docs.zuse.sh/how-to/resume-with-another-provider",
+		});
+		expect(mirrored.alternates?.canonical).toBe(
+			"https://docs.zuse.sh/how-to/resume-with-another-provider",
+		);
+		expect(mirrored.openGraph?.url).toBe(
+			"https://docs.zuse.sh/how-to/resume-with-another-provider",
+		);
+		expect(mirrored.alternates?.languages).toBeUndefined();
+	});
+
 	it("points robots.txt at the canonical host and sitemap", () => {
 		const manifest = robots();
 		expect(manifest.host).toBe("https://www.zuse.sh");

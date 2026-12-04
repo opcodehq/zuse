@@ -19,6 +19,7 @@
 	"start_another_provider_session_for_implementation_and_attach_the_plan": "新建另一个模型会话负责执行，并附上所需的计划、会话记录和文件。",
 	"fork_when_a_provider_hits_its_limit": "当前模型达到使用上限时，换一个模型继续",
 	"fork_the_session_to_another_provider_and_carry_forward_a_copied_transc": "从当前会话创建新会话，换用其他模型，并带上会话记录或指定的任务信息。",
+	"resume_after_a_usage_limit_with_another_provider": "达到使用上限后，如何换用其他模型继续",
 	"choose_which_agent_handles_planning_coding_and_review_per_task_not_per": "为每个任务分别选择负责规划、开发和审查的智能体，无需为整个项目固定使用同一个。",
 	"choose_the_provider_and_model_for_each_session_then_decide_what_contex": "为每个会话选择模型服务商和模型，再决定要交接哪些上下文。",
 	"add_a_plan_transcript_diff_or_focused_files_when_starting_the_next_ses": "开始下一个会话时，附上计划、会话记录、Diff 或相关文件。",

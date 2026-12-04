@@ -569,6 +569,97 @@ mod tests {
     }
 
     #[test]
+    fn turns_list_open_issues_compactly_and_never_repeat_unchanged_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let edit = |id: &str, issue: &str, status: ZapperIssueStatus| {
+            let mut details = store
+                .get("release")
+                .unwrap()
+                .issues
+                .into_iter()
+                .find(|i| i.id == issue)
+                .unwrap()
+                .details;
+            details.status = status;
+            store
+                .command(command(
+                    "release",
+                    id,
+                    ZapperAction::EditIssue {
+                        issue_id: issue.into(),
+                        details,
+                    },
+                ))
+                .unwrap();
+        };
+        for n in 1..=25 {
+            store
+                .command(command(
+                    "release",
+                    &format!("create-{n}"),
+                    ZapperAction::CreateIssue {
+                        issue_id: format!("issue-{n}"),
+                        details: ZapperIssueDetails {
+                            title: format!("Issue number {n}"),
+                            description: "d".repeat(2000),
+                            status: ZapperIssueStatus::Todo,
+                            ..Default::default()
+                        },
+                    },
+                ))
+                .unwrap();
+            if n <= 20 {
+                edit(
+                    &format!("close-{n}"),
+                    &format!("issue-{n}"),
+                    ZapperIssueStatus::Done,
+                );
+            }
+        }
+        let first = turn(&store, HarnessId::ClaudeCode, "Start");
+        assert!(
+            first.prompt.contains("5 open issues, 20 closed"),
+            "{}",
+            first.prompt
+        );
+        assert!(first.prompt.contains("ZAP-21 todo"));
+        assert!(
+            !first.prompt.contains("Issue number 3"),
+            "closed issues stay out"
+        );
+        assert!(!first.prompt.contains("ddd"), "no descriptions");
+        assert!(first.prompt.len() < 2000, "{}", first.prompt.len());
+        store
+            .command(command(
+                "release",
+                "comment",
+                ZapperAction::CommentIssue {
+                    issue_id: "issue-22".into(),
+                    text: "A note".into(),
+                    reply_to: None,
+                },
+            ))
+            .unwrap();
+        edit("reopen", "issue-3", ZapperIssueStatus::Todo);
+        let next = turn(&store, HarnessId::ClaudeCode, "Status?");
+        assert!(
+            next.prompt.contains("ZAP-3 todo (was done)"),
+            "{}",
+            next.prompt
+        );
+        for unchanged in ["ZAP-21", "ZAP-22", "ZAP-4 "] {
+            assert!(
+                !next.prompt.contains(unchanged),
+                "{unchanged}: {}",
+                next.prompt
+            );
+        }
+        assert!(next.prompt.len() < 400, "{}", next.prompt);
+    }
+
+    #[test]
     fn later_turns_list_what_changed_since_the_last_one() {
         let dir = tempfile::tempdir().unwrap();
         let store = Zappers::open(dir.path(), "local").unwrap();

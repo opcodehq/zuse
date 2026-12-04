@@ -27,6 +27,22 @@ pub(super) fn shared_project_key(space: &zuse_protocol::Space) -> String {
     }
 }
 
+pub(super) fn project_filter_id(space: &zuse_protocol::Space) -> String {
+    format!(
+        "sidebar-project:{}",
+        serde_json::to_string(&(&space.device_id, &space.id, shared_project_key(space))).unwrap()
+    )
+}
+
+fn project_filter_target(filter: &str) -> Option<(String, String, Option<String>)> {
+    let parts: Vec<String> = serde_json::from_str(filter.strip_prefix("sidebar-project:")?).ok()?;
+    match parts.as_slice() {
+        [device, space] => Some((device.clone(), space.clone(), None)),
+        [device, space, project] => Some((device.clone(), space.clone(), Some(project.clone()))),
+        _ => None,
+    }
+}
+
 pub(super) struct Workspace {
     key: String,
     label: String,
@@ -134,6 +150,95 @@ impl Shell {
         cx.notify();
     }
 
+    /// A shared filter is an explicit destination even without a checkout on this engine.
+    pub(super) fn route_filtered_new_session(&mut self, cx: &mut Context<Self>) -> bool {
+        self.route_filtered_project(false, cx)
+    }
+
+    pub(super) fn route_filtered_canvas(&mut self, cx: &mut Context<Self>) -> bool {
+        self.route_filtered_project(true, cx)
+    }
+
+    fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
+        // Standalone engines already route their own synced checkouts and Cloud destinations.
+        if self.sidebar_owner.is_none() && self.remote_workspaces.is_empty() {
+            return false;
+        }
+        let Some(space) = self
+            .settings
+            .space_filter
+            .as_deref()
+            .and_then(|id| self.sidebar_filter_space(id, cx))
+        else {
+            return false;
+        };
+        let key = shared_project_key(&space);
+        let state = self.state.read(cx);
+        if state.spaces.iter().any(|own| {
+            Some(own.device_id.as_str()) == state.local_device_id.as_deref()
+                && shared_project_key(own) == key
+        }) {
+            return false;
+        }
+        let from = carry_draft.then(|| self.composer.clone());
+        if let Some(owner) = self.sidebar_owner.clone() {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |owner, cx| {
+                    owner.open_shared_project_session(space, from, cx)
+                });
+            });
+        } else {
+            self.open_shared_project_session(space, from, cx);
+        }
+        true
+    }
+
+    fn open_shared_project_session(
+        &mut self,
+        space: zuse_protocol::Space,
+        from: Option<Entity<crate::composer::Composer>>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = shared_project_key(&space);
+        let mut sources = self.computer_sources(cx);
+        sources.sort_by_key(|source| {
+            source.state.read(cx).local_device_id.as_deref() != Some(space.device_id.as_str())
+        });
+        let destination = sources.into_iter().find_map(|source| {
+            let state = source.state.read(cx);
+            state
+                .spaces
+                .iter()
+                .find(|own| {
+                    Some(own.device_id.as_str()) == state.local_device_id.as_deref()
+                        && shared_project_key(own) == project
+                })
+                .map(|own| (source.key.clone(), own.id.clone()))
+        });
+        if let Some((key, space)) = destination {
+            if let Some(from) = from {
+                self.open_computer_canvas(key, Some(project), from, cx);
+            } else if key == "local" {
+                self.open_new_session(Some(space), cx);
+            } else if let Some(workspace) = self
+                .remote_workspaces
+                .iter()
+                .find(|workspace| workspace.key == key)
+            {
+                workspace
+                    .shell
+                    .clone()
+                    .update(cx, |shell, cx| shell.open_new_session(Some(space), cx));
+            }
+        } else {
+            self.show_notice(
+                crate::toast::ToastKind::Error,
+                "Connect to this project's computer to start a new thread",
+                cx,
+            );
+        }
+    }
+
     fn start_computer_canvas(
         &mut self,
         project: Option<String>,
@@ -202,6 +307,158 @@ impl Shell {
                 }),
         );
         sources
+    }
+
+    /// All checkouts remain available to the shared project filter, including remote-only projects.
+    pub(super) fn sidebar_project_spaces(&self, cx: &App) -> Vec<zuse_protocol::Space> {
+        if self.sidebar_owner.is_some() {
+            return self.sidebar_project_catalog.clone();
+        }
+        self.computer_sources(cx)
+            .into_iter()
+            .flat_map(|source| source.state.read(cx).spaces.clone())
+            .collect()
+    }
+
+    pub(super) fn sidebar_project_online(&self, space: &zuse_protocol::Space, cx: &App) -> bool {
+        let key = shared_project_key(space);
+        self.computer_sources(cx).iter().any(|source| {
+            let state = source.state.read(cx);
+            matches!(state.connection, ConnectionStatus::Ready)
+                && state.spaces.iter().any(|member| {
+                    shared_project_key(member) == key
+                        && state.device_online(&member.device_id, Utc::now())
+                })
+        })
+    }
+
+    /// Keep every computer's Zappers reachable regardless of the selected conversation.
+    pub(super) fn render_computer_zappers(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let multiple = !self.remote_workspaces.is_empty();
+        let mut sections = Vec::new();
+        let local_supported = self.state.read(cx).engine().is_some_and(|engine| {
+            engine
+                .engine_info()
+                .supports(zuse_protocol::zappers::CAPABILITY)
+        });
+        if multiple && local_supported {
+            sections.push(
+                div()
+                    .px(px(14.))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child("This computer")
+                    .into_any_element(),
+            );
+        }
+        sections.push(self.render_zapper_sidebar(theme, cx));
+        let computers: Vec<_> = self
+            .remote_workspaces
+            .iter()
+            .map(|workspace| (workspace.label.clone(), workspace.shell.clone()))
+            .collect();
+        for (label, shell) in computers {
+            if !shell
+                .read(cx)
+                .state
+                .read(cx)
+                .engine()
+                .is_some_and(|engine| {
+                    engine
+                        .engine_info()
+                        .supports(zuse_protocol::zappers::CAPABILITY)
+                })
+            {
+                continue;
+            }
+            let state = shell.read(cx).state.read(cx);
+            let label = state
+                .local_device_id
+                .as_deref()
+                .and_then(|id| state.device_name(id))
+                .unwrap_or(&label)
+                .to_owned();
+            sections.push(
+                div()
+                    .px(px(14.))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(label)
+                    .into_any_element(),
+            );
+            sections.push(shell.update(cx, |shell, cx| shell.render_zapper_sidebar(theme, cx)));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .children(sections)
+            .into_any_element()
+    }
+
+    pub(super) fn sidebar_filter_space(&self, id: &str, cx: &App) -> Option<zuse_protocol::Space> {
+        let spaces = self.sidebar_project_spaces(cx);
+        if let Some((device, id, project)) = project_filter_target(id) {
+            spaces
+                .iter()
+                .find(|space| space.device_id == device && space.id == id)
+                .cloned()
+                .or_else(|| {
+                    project.and_then(|key| {
+                        spaces
+                            .into_iter()
+                            .find(|space| shared_project_key(space) == key)
+                    })
+                })
+        } else {
+            spaces.into_iter().find(|space| space.id == id)
+        }
+    }
+
+    /// Only the selected computer's authoritative catalog can invalidate its checkout.
+    pub(super) fn sidebar_filter_is_missing(&self, filter: &str, cx: &App) -> bool {
+        if self.sidebar_filter_space(filter, cx).is_some() {
+            return false;
+        }
+        let Some((device, _, _)) = project_filter_target(filter) else {
+            return self.state.read(cx).spaces_synced;
+        };
+        let sources = self.computer_sources(cx);
+        for source in &sources {
+            let state = source.state.read(cx);
+            if state.local_device_id.as_deref() == Some(&device) {
+                return state.spaces_synced;
+            }
+        }
+        // A not-yet-identified connection might still be the selected computer.
+        !sources
+            .iter()
+            .any(|source| source.state.read(cx).local_device_id.is_none())
+    }
+
+    /// Resolve a shared filter to this engine's checkout, never another engine's raw space ID.
+    pub(super) fn computer_project_filter(&self, filter: Option<&str>, cx: &App) -> Option<String> {
+        let id = filter?;
+        let selected = self.sidebar_filter_space(id, cx);
+        let state = self.state.read(cx);
+        Some(match selected {
+            Some(selected) => {
+                let key = shared_project_key(&selected);
+                state
+                    .spaces
+                    .iter()
+                    .filter(|space| shared_project_key(space) == key)
+                    .min_by_key(|space| {
+                        Some(space.device_id.as_str()) != state.local_device_id.as_deref()
+                    })
+                    .map(|space| space.id.clone())
+                    .unwrap_or_else(|| project_filter_id(&selected))
+            }
+            None => id.to_owned(),
+        })
     }
 
     pub(super) fn open_computer_chat(&mut self, target: ComputerChat, cx: &mut Context<Self>) {
@@ -761,6 +1018,8 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
+                    .child(self.render_computer_zappers(theme, cx))
+                    .child(self.render_sidebar_list_heading(theme, cx))
                     .children(elements)
                     // The source slot stays in its project; paint the carried
                     // row once above the list, including its return animation.
@@ -791,9 +1050,11 @@ impl Shell {
         state: &'a AppState,
         now: chrono::DateTime<Utc>,
         filter: Option<&str>,
+        cx: &App,
     ) -> Vec<(zuse_protocol::ChatIndicator, &'a zuse_protocol::Chat)> {
+        let filter = self.computer_project_filter(filter, cx);
         state
-            .sidebar_chats(now, filter)
+            .sidebar_chats(now, filter.as_deref())
             .into_iter()
             .filter(|(_, chat)| self.sidebar_owns_device(state, &chat.device_id))
             .collect()
@@ -1084,8 +1345,11 @@ impl Shell {
     pub(super) fn sync_computer_sidebar_layout(&mut self, cx: &mut Context<Self>) {
         self.pull_settings(cx);
         let layout = self.settings.sidebar_layout;
+        let catalog = self.sidebar_project_spaces(cx);
+        self.sidebar_project_catalog = catalog.clone();
         for workspace in &self.remote_workspaces {
             workspace.shell.update(cx, |shell, cx| {
+                shell.sidebar_project_catalog = catalog.clone();
                 if shell.settings.sidebar_layout != layout {
                     shell.cancel_sidebar_session_transfer(cx);
                     shell.sidebar_prev_order.clear();
@@ -1226,6 +1490,8 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll)
             .px(px(Theme::SPACE_SM))
+            .child(self.render_computer_zappers(theme, cx))
+            .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
         div()
             .w(px(
@@ -1351,6 +1617,11 @@ mod tests {
                 assert_eq!(shell.settings.space_filter.as_deref(), Some("keep-project"));
 
                 // Deleting the owner's own filtered project still heals it.
+                remote.update(cx, |remote, cx| {
+                    remote
+                        .state
+                        .update(cx, |state, _| state.spaces_synced = false)
+                });
                 shell.state.update(cx, |state, _| {
                     state.spaces.clear();
                     state.spaces_synced = true;
@@ -1930,7 +2201,7 @@ mod tests {
                 cx.notify();
             });
             let state = root.state.read(cx);
-            let visible = root.computer_sidebar_chats(state, Utc::now(), None);
+            let visible = root.computer_sidebar_chats(state, Utc::now(), None, cx);
             assert_eq!(visible.len(), 1);
             assert_eq!(visible[0].1.id, "local-chat");
         });
@@ -2061,13 +2332,34 @@ mod tests {
         cx.simulate_click(more, gpui::Modifiers::default());
         redraw(cx);
         root.read_with(cx, |root, _| assert_eq!(root.computer_navigation.len(), 9));
+        // Zappers share the scroll area now; expanding the project can put its footer
+        // below the viewport. Bring the actual control into view before clicking it.
+        let less_bounds = cx
+            .debug_bounds("sidebar-show-more:shared:repo:shared-fixture")
+            .unwrap();
+        root.update(cx, |root, cx| {
+            let viewport = root.sidebar_scroll.bounds();
+            let offset = root.sidebar_scroll.offset();
+            let delta = (less_bounds.bottom() - viewport.bottom() + px(8.)).max(px(0.));
+            root.sidebar_scroll
+                .set_offset(gpui::point(offset.x, offset.y - delta));
+            cx.notify();
+        });
+        redraw(cx);
         let less = cx
             .debug_bounds("sidebar-show-more:shared:repo:shared-fixture")
             .unwrap()
             .center();
+        root.read_with(cx, |root, _| {
+            assert!(root.sidebar_scroll.bounds().contains(&less))
+        });
         cx.simulate_click(less, gpui::Modifiers::default());
         redraw(cx);
         root.read_with(cx, |root, _| assert_eq!(root.computer_navigation.len(), 5));
+        root.update(cx, |root, cx| {
+            root.sidebar_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
         root.update(cx, |root, cx| {
             for source in root.computer_sources(cx).into_iter().take(2) {
                 source.state.update(cx, |state, cx| {
@@ -2404,6 +2696,249 @@ mod tests {
         focus_prompt(&root, cx);
         cx.simulate_input("Carry this prompt");
         (dir, root, server, cx)
+    }
+
+    #[gpui::test]
+    fn shared_sidebar_filters_and_counts_all_computers(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        root.update(cx, |root, cx| {
+            root.state.update(cx, |state, _| {
+                state.spaces[0].repository_id = Some("shared-repository".into());
+            });
+            server.update(cx, |server, cx| {
+                server.state.update(cx, |state, _| {
+                    state.spaces[0].id = "server-checkout".into();
+                    state.spaces[0].repository_id = Some("shared-repository".into());
+                    state.chats[0].space_id = Some("server-checkout".into());
+                    state.sessions = vec![
+                        serde_json::from_value(serde_json::json!({
+                            "chatId": "server-chat", "deviceId": "server", "status": "working",
+                            "startedAt": Utc::now(), "updatedAt": Utc::now()
+                        }))
+                        .unwrap(),
+                    ];
+                });
+            });
+            let filter = project_filter_id(&root.state.read(cx).spaces[0]);
+            root.set_space_filter(Some(filter), cx);
+            root.sync_computer_sidebar_layout(cx);
+            root.sidebar_project_catalog.clear();
+            assert!(
+                !root.sidebar_filter_is_missing(root.settings.space_filter.as_deref().unwrap(), cx),
+                "The owner's live spaces must win over an unrefreshed catalog"
+            );
+            root.sync_computer_sidebar_layout(cx);
+            assert_eq!(
+                root.sidebar_working_count(cx),
+                1,
+                "The footer includes a remote agent"
+            );
+            let workspaces = std::mem::take(&mut root.remote_workspaces);
+            let remote_chat = server.read(cx).state.read(cx).chats[0].clone();
+            let remote_session = server.read(cx).state.read(cx).sessions[0].clone();
+            let remote_space = server.read(cx).state.read(cx).spaces[0].clone();
+            root.state.update(cx, |state, _| {
+                state.chats.push(remote_chat);
+                state.sessions.push(remote_session);
+                state.spaces.push(remote_space);
+            });
+            assert_eq!(
+                root.sidebar_working_count(cx),
+                1,
+                "A standalone sidebar counts its synced remote rows"
+            );
+            root.state.update(cx, |state, _| {
+                state.chats.retain(|c| c.id != "server-chat");
+                state.sessions.clear();
+                state.spaces.retain(|s| s.id != "server-checkout");
+            });
+            root.remote_workspaces = workspaces;
+
+            let ids = root
+                .computer_sidebar_chats(
+                    root.state.read(cx),
+                    Utc::now(),
+                    root.settings.space_filter.as_deref(),
+                    cx,
+                )
+                .iter()
+                .map(|(_, chat)| chat.id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, ["local-chat"]);
+            server.read_with(cx, |server, cx| {
+                let ids = server
+                    .computer_sidebar_chats(
+                        server.state.read(cx),
+                        Utc::now(),
+                        root.settings.space_filter.as_deref(),
+                        cx,
+                    )
+                    .iter()
+                    .map(|(_, chat)| chat.id.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    ids,
+                    ["server-chat"],
+                    "A repository filter matches a different checkout ID"
+                );
+            });
+            // The same space ID can exist on different computers without identifying the same project.
+            let remote_only = project_filter_id(&server.read(cx).state.read(cx).spaces[1]);
+            assert_eq!(
+                root.sidebar_filter_space(&remote_only, cx)
+                    .unwrap()
+                    .device_id,
+                "server"
+            );
+            assert!(
+                root.computer_sidebar_chats(
+                    root.state.read(cx),
+                    Utc::now(),
+                    Some(&remote_only),
+                    cx
+                )
+                .is_empty()
+            );
+            root.set_space_filter(None, cx);
+            root.settings.sidebar_organization = SidebarOrganization::InOneList;
+            root.schedule_save(cx);
+            server.update(cx, |server, cx| {
+                server.state.update(cx, |state, _| {
+                    state.spaces[1].name = Some("Remote only".into())
+                });
+            });
+        });
+        menu_redraw(cx);
+        menu_click("spaces-filter-button", cx);
+        cx.simulate_input("Remote only");
+        menu_redraw(cx);
+        menu_click("spaces-menu-row-0", cx);
+        root.read_with(cx, |root, cx| {
+            let selected = root
+                .sidebar_filter_space(root.settings.space_filter.as_deref().unwrap(), cx)
+                .unwrap();
+            assert_eq!(
+                (selected.device_id.as_str(), selected.id.as_str()),
+                ("server", "empty"),
+                "The project picker must include projects that exist only on another computer"
+            );
+            assert_eq!(
+                root.active_remote_workspace,
+                Some(1),
+                "Selecting a filter on a canvas must change the destination before Send"
+            );
+            assert_eq!(
+                server.read(cx).state.read(cx).selected_space.as_deref(),
+                Some("empty")
+            );
+        });
+        root.update(cx, |root, cx| root.open_new_session(None, cx));
+        menu_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.active_remote_workspace, Some(1));
+            assert_eq!(
+                server.read(cx).state.read(cx).selected_space.as_deref(),
+                Some("empty")
+            );
+            assert!(
+                server.read(cx).composer.read(cx).has_draft(cx),
+                "The selected computer preserves the canvas draft"
+            );
+        });
+        // Changing a filter while a chat is open must keep that chat in front.
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.selected_chat = Some("server-chat".into())
+            })
+        });
+        let local_filter = root.read_with(cx, |root, cx| {
+            project_filter_id(&root.state.read(cx).spaces[1])
+        });
+        root.update(cx, |root, cx| {
+            root.set_space_filter(Some(local_filter.clone()), cx)
+        });
+        menu_redraw(cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        // On a canvas the same selection must change the destination before Send.
+        server.update(cx, |server, cx| {
+            server
+                .state
+                .update(cx, |state, _| state.selected_chat = None)
+        });
+        root.update(cx, |root, cx| root.set_space_filter(Some(local_filter), cx));
+        menu_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.active_remote_workspace, None);
+            assert_eq!(root.state.read(cx).selected_space.as_deref(), Some("empty"));
+            assert!(root.composer.read(cx).has_draft(cx));
+        });
+        server.update(cx, |server, cx| server.land_in_space("empty".into(), cx));
+        menu_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            let chosen = root
+                .sidebar_filter_space(root.settings.space_filter.as_deref().unwrap(), cx)
+                .unwrap();
+            assert_eq!(
+                chosen.device_id, "server",
+                "Raw space producers must preserve their originating computer"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn zappers_remain_reachable_across_computers_and_archived_rows_leave(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        for (shell, name) in [(&root, "local"), (&server, "server")] {
+            shell.update(cx, |shell, cx| {
+                seed_zapper_computer(shell, name, cx);
+                shell.state.update(cx, |state, _| {
+                    let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
+                        "id": name, "revision": 1, "status": "active",
+                        "coordinatorChatId": format!("zapper-{name}-0"), "previousCoordinatorChats": [],
+                        "workers": [], "decisions": [{"id": "decision", "question": "Continue?", "answer": null}],
+                        "config": {"name": name, "purpose": "", "homeDeviceId": name,
+                            "repositories": [], "workerDeviceId": name,
+                            "coordinatorModel": {"harness": "mock", "model": null},
+                            "maxConcurrentWorkers": 1, "maxFollowups": 3}
+                    })).unwrap();
+                    let mut coordinator = state.chats[0].clone();
+                    coordinator.id = zapper.coordinator_chat_id.clone();
+                    state.chats.push(coordinator);
+                    let mut archived = zapper.clone();
+                    archived.id = format!("archived-{name}");
+                    archived.status = zuse_protocol::zappers::ZapperStatus::Archived;
+                    state.sessions = vec![serde_json::from_value(serde_json::json!({
+                        "chatId": zapper.coordinator_chat_id, "deviceId": name, "status": "working",
+                        "startedAt": Utc::now(), "updatedAt": Utc::now()
+                    })).unwrap()];
+                    state.zappers = vec![zapper, archived];
+                });
+            });
+        }
+        for active in [None, Some(1)] {
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = active;
+                cx.notify();
+            });
+            menu_redraw(cx);
+            for selector in [
+                "sidebar-zapper-local",
+                "sidebar-zapper-server",
+                "sidebar-zapper-attention-server",
+            ] {
+                assert!(cx.debug_bounds(selector).is_some(), "Missing {selector}");
+            }
+            assert!(cx.debug_bounds("sidebar-zapper-archived-local").is_none());
+            assert!(cx.debug_bounds("sidebar-zapper-archived-server").is_none());
+        }
     }
 
     #[gpui::test]

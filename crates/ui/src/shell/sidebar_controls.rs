@@ -59,17 +59,45 @@ impl Shell {
     }
     pub(super) fn update_sidebar_controls(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
+        let working = self.sidebar_working_count(cx);
         let properties = Properties {
             account: state.cloud_account.clone(),
             available: state.engine().is_some(),
             target: state.effective_device_id(),
-            working: state
-                .sidebar_chats(Utc::now(), None)
-                .into_iter()
-                .filter(|(s, _)| *s == zuse_protocol::ChatIndicator::Working)
-                .count(),
+            working,
         };
         self.sidebar_controls
             .update(cx, |controls, cx| controls.set_properties(properties, cx));
+    }
+    pub(super) fn sidebar_working_count(&self, cx: &App) -> usize {
+        // A child's state observer runs while that child is leased. Only the sidebar owner
+        // aggregates connections; reading back through its parent would re-enter the child.
+        let restrict_device = self.sidebar_owner.is_some() || !self.remote_workspaces.is_empty();
+        let states = if self.sidebar_owner.is_some() {
+            vec![self.state.clone()]
+        } else {
+            self.computer_sources(cx)
+                .into_iter()
+                .map(|source| source.state)
+                .collect()
+        };
+        states
+            .into_iter()
+            .map(|state| {
+                let state = state.read(cx);
+                state
+                    .sidebar_chats(Utc::now(), None)
+                    .into_iter()
+                    .filter(|(status, chat)| {
+                        *status == zuse_protocol::ChatIndicator::Working
+                            && (!restrict_device
+                                || state
+                                    .local_device_id
+                                    .as_deref()
+                                    .is_none_or(|id| id == chat.device_id))
+                    })
+                    .count()
+            })
+            .sum()
     }
 }

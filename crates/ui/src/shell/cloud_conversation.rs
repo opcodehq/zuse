@@ -704,10 +704,24 @@ impl CloudConversation {
             .map(str::to_owned)
     }
 
-    /// The agent this chat runs, for its tab's icon. `catalog` is the
-    /// sidebar's row for this workspace, when the account list has one.
-    pub(super) fn harness(&self, catalog: Option<&Value>) -> Option<zuse_protocol::HarnessId> {
-        resolve_cloud_harness(self.learned_harness, catalog, self.remembered_harness)
+    /// Follow the conversation's current model selection, including unsent
+    /// changes. Saved workspace agents only seed the icon while it loads.
+    pub(super) fn tab_brand(
+        &self,
+        catalog: Option<&Value>,
+        cx: &App,
+    ) -> Option<zuse_protocol::HarnessId> {
+        self.current_choice(cx)
+            .map(|choice| {
+                zuse_model::AgentIdentity {
+                    harness: choice.harness,
+                    model: choice.model,
+                }
+                .brand()
+            })
+            .or_else(|| {
+                resolve_cloud_harness(self.learned_harness, catalog, self.remembered_harness)
+            })
     }
 
     /// Adopt the agent the chat's config now names, and remember it for the
@@ -1995,6 +2009,7 @@ impl Shell {
             )
         };
         self.rebind_cloud_file_tabs(&session, &state, cx);
+        self.rebind_cloud_pr_tabs(&session, &state, cx);
         // Spawn chips and workflow rows open their agents in the right pane,
         // fed by this conversation's state: its engine reaches the computer.
         // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
@@ -2365,18 +2380,18 @@ mod tests {
         view.update(cx, |view, cx| {
             view.account = None;
             assert_eq!(
-                view.harness(None),
+                view.tab_brand(None, cx),
                 Some(HarnessId::Grok),
                 "the first frame uses the agent saved for this workspace"
             );
             // The chat's details name the real agent: adopt and remember it.
             view.config["agent"] = json!("codex");
             view.learn_harness(cx);
-            assert_eq!(view.harness(None), Some(HarnessId::Codex));
+            assert_eq!(view.tab_brand(None, cx), Some(HarnessId::Codex));
             // A reload whose config has no agent keeps the known icon.
             view.config["agent"] = Value::Null;
             view.learn_harness(cx);
-            assert_eq!(view.harness(None), Some(HarnessId::Codex));
+            assert_eq!(view.tab_brand(None, cx), Some(HarnessId::Codex));
         });
         cx.update(|cx| {
             assert_eq!(
@@ -2387,9 +2402,9 @@ mod tests {
         });
         // A brand-new chat no source knows shows the plain chat glyph.
         let fresh = open(cx, "fresh");
-        fresh.update(cx, |view, _| {
+        fresh.update(cx, |view, cx| {
             view.account = None;
-            assert_eq!(view.harness(None), None);
+            assert_eq!(view.tab_brand(None, cx), None);
         });
     }
 
@@ -2433,7 +2448,10 @@ mod tests {
         view.update(cx, |view, cx| {
             view.account = None;
             view.authorized = true;
-            assert_eq!(view.harness(None), Some(zuse_protocol::HarnessId::Codex));
+            assert_eq!(
+                view.tab_brand(None, cx),
+                Some(zuse_protocol::HarnessId::Codex)
+            );
             assert!(!view.computer_online(), "starting is not online yet");
             let mut revision = 1;
             let mut apply = |view: &mut CloudConversation, state: &str, cx: &mut Context<_>| {
@@ -2778,6 +2796,19 @@ mod tests {
             assert_eq!(
                 view.learned_harness,
                 Some(zuse_protocol::HarnessId::ClaudeCode)
+            );
+        });
+        // Workspace metadata can still name the original runtime after
+        // the conversation has selected a different model.
+        view.update(cx, |view, cx| {
+            view.config["agent"] = created["harness"].clone();
+            view.learn_harness(cx);
+            let selected = view.current_choice(cx).unwrap();
+            assert_ne!(Some(selected.harness), view.learned_harness);
+            assert_eq!(
+                view.tab_brand(Some(&view.config), cx),
+                Some(selected.harness),
+                "the tab follows the picker despite stale workspace metadata"
             );
         });
         // A later read (a turn ended) never moves the picker.
@@ -3861,6 +3892,146 @@ mod tests {
         }
     }
     #[gpui::test]
+    fn a_cloud_chats_pr_watch_waits_for_its_own_engine_instead_of_using_the_controller(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::pull_request_test_support::ScriptedRpc;
+        use std::sync::{Arc, Mutex};
+        let runtime = crate::pull_request_test_support::runtime();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let service = |owner: &'static str| {
+            let requests = requests.clone();
+            ScriptedRpc::new(move |method, params| {
+                let requests = requests.clone();
+                async move {
+                    if method == zuse_rpc::methods::OBSERVE_PR_WATCH {
+                        requests.lock().unwrap().push((owner, params));
+                        return zuse_rpc::RpcReply::value(&Value::Null);
+                    }
+                    futures::future::pending().await
+                }
+            })
+        };
+        let controller_rpc = service("controller");
+        let execution_rpc = service("execution");
+        let controller = crate::state::EngineHandle::from_test_client(controller_rpc.client());
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let shell = cx.new(|cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    account(&mut state);
+                    state.local_device_id = Some("desktop".into());
+                    state.set_test_engine(controller.clone());
+                    state
+                });
+                let mut shell = Shell::new(state, boot(directory.path()), cx);
+                shell.reduced_motion = true;
+                shell.open_cloud_conversation(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","initialSessionId":"session"}),
+                    Value::Null,
+                    cx,
+                );
+                shell
+            });
+            CloudChromeHost {
+                shell,
+                _directory: directory,
+            }
+        });
+        let shell = host.read_with(cx, |host, _| host.shell.clone());
+        let state = shell.read_with(cx, |shell, cx| shell.conversation_state(cx));
+        state.update(cx, |state, _| {
+            state.local_device_id = Some("cloud-device".into())
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            let target = shell.chat_pull_request_device(Some("cloud-device".into()), cx);
+            assert!(target.is_none(), "The PR uses the displayed chat's own engine without forwarding to the controller's device");
+            shell.open_chat_pull_request("https://github.com/example/project/pull/1".into(), target, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "A sleeping cloud computer must not fall back to the controller"
+        );
+        state.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                execution_rpc.client(),
+            ));
+            cx.notify();
+        });
+        execution_rpc.settle(cx, &runtime, |_| !requests.lock().unwrap().is_empty());
+        let observed = requests.lock().unwrap();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].0, "execution");
+        assert_eq!(observed[0].1["chatId"], "session");
+        assert!(observed[0].1["targetDeviceId"].is_null());
+        drop(observed);
+        let original = shell.read_with(cx, |shell, cx| {
+            shell
+                .cloud_conversation
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .target
+                .clone()
+        });
+        shell.update(cx, |shell, cx| {
+            let mut other = original.clone();
+            other.workspace = "other".into();
+            other.initial_session = "other-session".into();
+            shell.open_cloud_conversation(
+                other,
+                json!({"workspaceId":"other","initialSessionId":"other-session"}),
+                Value::Null,
+                cx,
+            );
+            shell.open_cloud_conversation(
+                original,
+                json!({"workspaceId":"task","initialSessionId":"session"}),
+                Value::Null,
+                cx,
+            );
+        });
+        let reopened = shell.read_with(cx, |shell, cx| shell.conversation_state(cx));
+        assert_ne!(reopened, state);
+        // Clear earlier reads only after reopening has replaced the old controls.
+        requests.lock().unwrap().clear();
+        reopened.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                execution_rpc.client(),
+            ));
+            cx.notify();
+        });
+        execution_rpc.settle(cx, &runtime, |_| !requests.lock().unwrap().is_empty());
+        assert_eq!(
+            requests.lock().unwrap()[0].0,
+            "execution",
+            "Reopened PR controls must use the new conversation state"
+        );
+    }
+
+    #[gpui::test]
     fn a_cloud_chats_file_links_open_on_its_own_computer(cx: &mut TestAppContext) {
         use crate::markdown::render::{LinkAction, LinkActivation, LinkOutcome, LinkTarget};
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4269,6 +4440,144 @@ mod tests {
                 1,
                 "the closed tab stays closed"
             )
+        });
+    }
+    #[gpui::test]
+    fn a_sleeping_cloud_chats_panel_choice_wakes_then_opens(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(PendingController),
+        ));
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let shell = cx.new(|cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    account(&mut state);
+                    state
+                });
+                let mut shell = Shell::new(state, boot(directory.path()), cx);
+                shell.reduced_motion = true;
+                shell.open_cloud_conversation(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","initialSessionId":"session"}),
+                    Value::Null,
+                    cx,
+                );
+                shell
+            });
+            CloudChromeHost {
+                shell,
+                _directory: directory,
+            }
+        });
+        let shell = host.read_with(cx, |host, _| host.shell.clone());
+        let (view, state, _transcript) = shell.update(cx, |shell, cx| {
+            let view = shell.cloud_conversation.clone().unwrap();
+            let state = view.read(cx).state.clone();
+            let transcript = view.read(cx).transcript_for_test().clone();
+            (view, state, transcript)
+        });
+        // The saved history names the chat; its computer is asleep, so no
+        // engine is attached.
+        let chat: zuse_protocol::Chat = serde_json::from_value(json!({
+            "id": "session", "deviceId": "cloud-computer", "archived": false,
+            "cwd": "/home/zuse/workspace", "spaceId": "space", "checkoutId": "checkout",
+            "createdAt": "2026-11-23T11:00:00Z",
+        }))
+        .unwrap();
+        state.update(cx, |state, cx| {
+            state.local_device_id = Some("cloud-computer".into());
+            state.apply_chats(vec![chat]);
+            cx.notify();
+        });
+        assert!(state.read_with(cx, |state, _| state.cloud_computer_asleep()));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
+            assert!(shell.pending_panel_choice.is_some());
+            assert!(
+                shell.files.is_empty(),
+                "wait for the cloud engine before building the tree"
+            );
+            // Repeated clicks share one wake and one eventual surface.
+            shell.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| state.cloud_wake_requests), 1);
+        view.read_with(cx, |view, _| assert!(view.wake_after_authorize));
+        state.update(cx, |state, cx| {
+            state.cloud_wake_failure = Some("Couldn't reach the computer.".into());
+            cx.notify();
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.finish_pending_panel_choice(window, cx);
+            assert!(
+                shell.pending_panel_choice.is_none(),
+                "a failed wake ends the wait"
+            );
+            shell.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
+            assert!(
+                shell.pending_panel_choice.is_some(),
+                "another click retries"
+            );
+        });
+        assert_eq!(state.read_with(cx, |state, _| state.cloud_wake_requests), 2);
+        view.update(cx, |view, cx| {
+            view.authorized = true;
+            view.apply_computer_metadata(
+                &json!({"workspaceId":"task","state":"ready","desiredState":"ready"}),
+                cx,
+            );
+            view.status = json!({"state":"ready"});
+            view.state.update(cx, |state, cx| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(std::sync::Arc::new(PendingController)),
+                ));
+                state.connection = ConnectionStatus::Ready;
+                cx.notify();
+            });
+            cx.notify();
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.finish_pending_panel_choice(window, cx);
+            assert!(shell.pending_panel_choice.is_none());
+            assert!(shell.files_tab_shown(cx));
+            assert_eq!(shell.files.len(), 1);
+        });
+        // Selecting a different conversation cancels the queued action.
+        state.update(cx, |state, cx| {
+            state.detach_cloud_conversation_execution(cx);
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
+            assert!(shell.pending_panel_choice.is_some());
+            shell.cloud_conversation = None;
+            shell.finish_pending_panel_choice(window, cx);
+            assert!(shell.pending_panel_choice.is_none());
         });
     }
     /// A sleeping computer that a file tab asks to wake. `fail` refuses the

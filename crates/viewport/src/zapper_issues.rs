@@ -7,6 +7,8 @@ use crate::{assets::icon, input::TextInput, palette::rgb};
 use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::presentation::zapper_panel::{ThreadRank, ordered_zapper_threads};
+pub use zuse_protocol::presentation::zapper_threads::{ThreadGlyph, ThreadMark};
+use zuse_protocol::presentation::zapper_threads::{thread_label, thread_mark};
 use zuse_protocol::zappers::*;
 
 const TEXT: u32 = 0xe5e5e5;
@@ -25,12 +27,18 @@ pub enum IssueEvent {
     NewThread,
     /// The overview's "View all" asks the host to switch to the Issues page.
     ShowIssues,
+    /// A Needs you row asks the host to open this decision's answer form.
+    OpenDecision(String),
 }
 /// How a Zapper thread is doing, as the host sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadState {
     Working,
     NeedsYou,
+    Failed,
+    /// Its chat exists, but no turn has run yet.
+    NotStarted,
+    /// Settled after running: done.
     Idle,
     /// Archived threads leave the overview.
     Archived,
@@ -123,7 +131,7 @@ impl IssuePanel {
         if self.zapper != zapper || self.overview != overview || self.pending != pending {
             // Tab switches reset the page through `show_list`; only a
             // different Zapper drops the open issue here, so "Answer" in
-            // the overview can open an issue on the Issues page.
+            // the Threads page's Needs you list can open an issue.
             if self.zapper.id != zapper.id {
                 self.selected = None;
                 self.editor = None;
@@ -222,26 +230,14 @@ impl IssuePanel {
     fn avatar(&self) -> ZapperFace {
         ZapperFace::of(&self.zapper)
     }
+    /// A thread's name, the same everywhere: `CODE · issue title`, else its
+    /// conversation's title, else its objective.
     fn thread_title(&self, id: &str) -> String {
-        self.thread_titles
-            .get(id)
-            .cloned()
-            .or_else(|| {
-                self.zapper
-                    .workers
-                    .iter()
-                    .find(|w| w.chat_id == id)
-                    .map(|w| {
-                        w.objective
-                            .lines()
-                            .next()
-                            .unwrap_or("Worker thread")
-                            .chars()
-                            .take(80)
-                            .collect()
-                    })
-            })
-            .unwrap_or_else(|| "Earlier thread".into())
+        thread_label(
+            &self.zapper,
+            id,
+            self.thread_titles.get(id).map(String::as_str),
+        )
     }
     pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {
         self.error = Some(message);
@@ -512,6 +508,10 @@ impl IssuePanel {
         let queued = self.zapper.issue_queued_worker(issue).is_some();
         row()
             .id(SharedString::from(format!("issue-row-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("issue-row-{id}")
+            })
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
                 "{} {}",
@@ -792,20 +792,172 @@ impl IssuePanel {
                     }),
             )
     }
-    /// A titled block of the overview, with an optional trailing action.
-    fn block(&self, title: &str, count: usize, action: Option<AnyElement>) -> Div {
-        column().gap(px(2.)).child(
-            row()
-                .h(px(26.))
-                .px(px(10.))
-                .gap(px(6.))
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
-                .child(title.to_owned())
-                .child(div().text_color(rgb(FAINT)).child(count.to_string()))
-                .child(div().flex_1())
-                .children(action),
-        )
+    /// The key `collapsed` holds while an Overview section is folded.
+    fn overview_key(title: &str) -> String {
+        format!("overview:{title}")
+    }
+    /// Whether the Overview section `title` is folded.
+    pub fn overview_collapsed(&self, title: &str) -> bool {
+        self.collapsed.contains(&Self::overview_key(title))
+    }
+    /// Folds or unfolds the Overview section `title`.
+    pub fn toggle_overview_section(&mut self, title: &str, cx: &mut Context<Self>) {
+        let key = Self::overview_key(title);
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+        cx.notify();
+    }
+    /// A section of the overview: a grey rounded bar with its title, count
+    /// and a chevron that folds it, plus an optional trailing action. The
+    /// rows follow unless it is folded; `rows` is only called when open.
+    fn block(
+        &self,
+        title: &'static str,
+        count: usize,
+        action: Option<AnyElement>,
+        cx: &mut Context<Self>,
+        rows: impl FnOnce(&Self, Div, &mut Context<Self>) -> Div,
+    ) -> Div {
+        let closed = self.overview_collapsed(title);
+        let slug = title.to_lowercase().replace(' ', "-");
+        let header = row()
+            .w_full()
+            .h(px(32.))
+            .pr(px(6.))
+            .rounded(px(7.))
+            .bg(rgb(0x1c1c1c))
+            .child(
+                row()
+                    .id(SharedString::from(format!("overview-section-{slug}")))
+                    .debug_selector({
+                        let slug = slug.clone();
+                        move || format!("overview-section-{slug}")
+                    })
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{title} {count}")))
+                    .aria_expanded(!closed)
+                    .flex_1()
+                    .h_full()
+                    .pl(px(10.))
+                    .gap(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .child(div().text_color(rgb(0xc9ccc8)).child(title))
+                    .child(
+                        div()
+                            .debug_selector(move || {
+                                format!("overview-section-{slug}-count-{count}")
+                            })
+                            .text_color(rgb(FAINT))
+                            .child(count.to_string()),
+                    )
+                    .child(
+                        icon(if closed {
+                            "alt-arrow-right"
+                        } else {
+                            "alt-arrow-down"
+                        })
+                        .size(px(11.))
+                        .text_color(rgb(FAINT)),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_overview_section(title, cx)),
+                    ),
+            )
+            .children(action);
+        let list = column().gap(px(2.)).child(header);
+        if closed { list } else { rows(self, list, cx) }
+    }
+    /// A Needs you row: its glyph, the title, then `CODE · for <person>`,
+    /// with priority and age on the right. Opens the issue or decision.
+    fn needs_you_row(&self, item: NeedsYouRow<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let key = item.key();
+        let (glyph, title, code, owner, priority, age) = match item {
+            NeedsYouRow::Issue(issue) => (
+                status_icon(ZapperIssueStatus::NeedsYou),
+                issue.details.title.clone(),
+                issue.code(),
+                issue.details.current_owner(),
+                Some(issue.details.priority),
+                Some(short_time(issue.updated_at)),
+            ),
+            NeedsYouRow::Decision(decision) => (
+                div()
+                    .size(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon("info-circle")
+                            .size(px(13.))
+                            .text_color(rgb(status_color(ZapperIssueStatus::NeedsYou))),
+                    ),
+                decision.question.clone(),
+                "Decision".to_owned(),
+                Some(ZapperIssueOwner::User),
+                None,
+                None,
+            ),
+        };
+        let person = match &owner {
+            Some(ZapperIssueOwner::User) => self.user_name.clone().unwrap_or_else(|| "you".into()),
+            other => self.owner_name(other.as_ref()),
+        };
+        let selector = format!("overview-needs-you-{key}");
+        row()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{code} {title}")))
+            .w_full()
+            .items_start()
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER)))
+            .child(div().pt(px(3.)).child(glyph))
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(div().truncate().text_color(rgb(TEXT)).child(title))
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(rgb(MUTED))
+                            .child(div().flex_none().child(format!("{code} · for")))
+                            .child(self.owner_avatar(owner.as_ref(), 13.).flex_none())
+                            .child(div().truncate().child(person)),
+                    ),
+            )
+            .child(
+                column()
+                    .flex_none()
+                    .items_end()
+                    .gap(px(4.))
+                    .pt(px(2.))
+                    .children(priority.map(priority_icon))
+                    .children(
+                        age.map(|age| div().text_size(px(11.5)).text_color(rgb(FAINT)).child(age)),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(id) = key.strip_prefix("issue-") {
+                    this.selected = Some(id.to_owned());
+                    this.editor = None;
+                    this.menu = None;
+                    cx.notify();
+                } else if let Some(id) = key.strip_prefix("decision-") {
+                    cx.emit(IssueEvent::OpenDecision(id.to_owned()));
+                }
+            }))
+            .into_any_element()
     }
     fn link(&self, id: &'static str, label: &'static str) -> Stateful<Div> {
         plain_button(id, label)
@@ -816,29 +968,32 @@ impl IssuePanel {
             .text_color(rgb(MUTED))
             .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)))
     }
-    /// The overview: open work first, then live threads, pull requests and
-    /// documents. Empty blocks are left out instead of showing a zero.
+    /// The overview: what waits on the user first, then open work, live
+    /// threads, pull requests and documents. Each section folds from its
+    /// header; empty ones are left out instead of showing a zero.
     fn overview_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open: Vec<&ZapperIssue> = ZapperIssueStatus::BOARD
+        let needs_you = overview_needs_you(&self.zapper);
+        let open = open_issues(&self.zapper.issues);
+        let finished = self
+            .zapper
+            .issues
             .iter()
-            .filter(|s| !s.terminal())
-            .flat_map(|s| {
-                self.zapper
-                    .issues
-                    .iter()
-                    .filter(move |i| i.details.status == *s)
-            })
-            .collect();
-        let finished = self.zapper.issues.len() - open.len();
+            .filter(|i| i.details.status.terminal())
+            .count();
         let threads = ordered_zapper_threads(
-            self.zapper
-                .workers
-                .iter()
-                .filter(|w| self.thread_state(&w.chat_id) != ThreadState::Archived),
+            self.zapper.workers.iter().filter(|w| {
+                overview_thread_shown(thread_dot(
+                    &self.zapper,
+                    &w.chat_id,
+                    self.thread_state(&w.chat_id),
+                ))
+            }),
             |w| match self.thread_state(&w.chat_id) {
                 ThreadState::Working => ThreadRank::Working,
-                ThreadState::NeedsYou => ThreadRank::NeedsYou,
-                ThreadState::Idle | ThreadState::Archived => ThreadRank::Idle,
+                ThreadState::NeedsYou | ThreadState::Failed => ThreadRank::NeedsYou,
+                ThreadState::NotStarted | ThreadState::Idle | ThreadState::Archived => {
+                    ThreadRank::Idle
+                }
             },
         );
         let prs: Vec<_> = self
@@ -855,8 +1010,8 @@ impl IssuePanel {
                 (f.path != "INSTRUCTIONS.md" || f.version > 1) && !f.content.trim().is_empty()
             })
             .collect();
-        let mut body = column().gap(px(18.));
-        if open.is_empty() && threads.is_empty() {
+        let mut body = column().gap(px(14.));
+        if needs_you.is_empty() && open.is_empty() && threads.is_empty() {
             body = body.child(self.empty_state(
                 if finished > 0 { "All caught up" } else { "Nothing on the board yet" },
                 if finished > 0 {
@@ -868,199 +1023,220 @@ impl IssuePanel {
                 cx,
             ));
         }
+        if !needs_you.is_empty() {
+            let count = needs_you.len();
+            body = body.child(
+                self.block("Needs you", count, None, cx, |this, mut list, cx| {
+                    for item in needs_you {
+                        list = list.child(this.needs_you_row(item, cx));
+                    }
+                    list
+                }),
+            );
+        }
         if !open.is_empty() {
             const SHOWN: usize = 8;
             let more = open.len() > SHOWN;
-            let mut issues = self.block(
+            let waiting = self.zapper.issues.len() - open.len() - finished;
+            let action = row()
+                .gap(px(2.))
+                .when(more || finished > 0 || waiting > 0, |d| {
+                    d.child(
+                        self.link("overview-all-issues", "View all")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(IssueEvent::ShowIssues))),
+                    )
+                })
+                .child(
+                    plain_button("overview-new-issue", "")
+                        .aria_label("New issue")
+                        .tip("New issue")
+                        .size(px(22.))
+                        .p(px(0.))
+                        .justify_center()
+                        .text_color(rgb(MUTED))
+                        .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                        .child(icon("plus").size(px(12.)))
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.open(EditorKind::Create, w, cx)),
+                        ),
+                )
+                .into_any_element();
+            let count = open.len();
+            body = body.child(self.block(
                 "Open issues",
-                open.len(),
-                Some(
-                    row()
-                        .gap(px(2.))
-                        .when(more || finished > 0, |d| {
-                            d.child(self.link("overview-all-issues", "View all").on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(IssueEvent::ShowIssues)),
-                            ))
-                        })
-                        .child(
-                            plain_button("overview-new-issue", "")
-                                .aria_label("New issue")
-                                .tip("New issue")
-                                .size(px(22.))
-                                .p(px(0.))
-                                .justify_center()
-                                .text_color(rgb(MUTED))
-                                .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                                .child(icon("plus").size(px(12.)))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.open(EditorKind::Create, w, cx)
-                                })),
-                        )
-                        .into_any_element(),
-                ),
-            );
-            for issue in open.into_iter().take(SHOWN) {
-                issues = issues.child(self.issue_row(issue, cx));
-            }
-            body = body.child(issues);
+                count,
+                Some(action),
+                cx,
+                |this, mut list, cx| {
+                    for issue in open.into_iter().take(SHOWN) {
+                        list = list.child(this.issue_row(issue, cx));
+                    }
+                    list
+                },
+            ));
         }
         if !threads.is_empty() {
-            let mut list = self.block("Threads", threads.len(), None);
-            for worker in threads {
-                let id = worker.chat_id.clone();
-                let state = self.thread_state(&id);
-                let codes = self
-                    .zapper
-                    .issues
-                    .iter()
-                    .filter(|i| i.threads.contains(&id))
-                    .map(ZapperIssue::code)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let (dot, label) = match state {
-                    ThreadState::Working => (0x00b80a, "Working"),
-                    ThreadState::NeedsYou => (0xd9bf60, "Needs you"),
-                    _ => (0x4a4a4a, "Idle"),
-                };
-                list = list.child(
-                    row()
-                        .id(SharedString::from(format!("overview-thread-{id}")))
-                        .h(px(34.))
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .child(
-                            div()
-                                .size(px(12.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().size(px(7.)).rounded_full().bg(rgb(dot))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(self.thread_title(&id)),
-                        )
-                        .when(!codes.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(FAINT))
-                                    .child(codes),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.5))
-                                .text_color(rgb(if state == ThreadState::Idle {
-                                    FAINT
-                                } else {
-                                    MUTED
-                                }))
-                                .child(label),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(IssueEvent::OpenThread(id.clone()))
-                        })),
-                );
-            }
-            body = body.child(list);
+            let count = threads.len();
+            body = body.child(
+                self.block("Threads", count, None, cx, |this, mut list, cx| {
+                    for worker in threads {
+                        list = list.child(this.overview_thread_row(&worker.chat_id, cx));
+                    }
+                    list
+                }),
+            );
         }
         if !prs.is_empty() {
-            let mut list = self.block("Pull requests", prs.len(), None);
-            for pr in prs {
-                let url = pr.url.clone();
-                list =
-                    list.child(
+            let count = prs.len();
+            body = body.child(
+                self.block("Pull requests", count, None, cx, |_, mut list, cx| {
+                    for pr in prs {
+                        let url = pr.url.clone();
+                        list = list.child(
+                            row()
+                                .id(SharedString::from(format!("overview-pr-{url}")))
+                                .h(px(34.))
+                                .gap(px(10.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgb(HOVER)))
+                                .child(icon("git-branch").size(px(13.)).text_color(rgb(0xd9bf60)))
+                                .child(div().flex_1().min_w_0().truncate().child(
+                                    if pr.title.is_empty() {
+                                        "Pull request".to_owned()
+                                    } else {
+                                        pr.title.clone()
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(FAINT))
+                                        .child(pr_label(pr)),
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(IssueEvent::OpenPullRequest(url.clone()))
+                                })),
+                        );
+                    }
+                    list
+                }),
+            );
+        }
+        if !files.is_empty() {
+            let count = files.len();
+            body = body.child(self.block("Drive", count, None, cx, |_, mut list, cx| {
+                for file in files {
+                    let f = file.clone();
+                    let preview = file
+                        .content
+                        .lines()
+                        .map(|l| l.trim_start_matches('#').trim())
+                        .find(|l| !l.is_empty())
+                        .unwrap_or_default()
+                        .to_owned();
+                    list = list.child(
                         row()
-                            .id(SharedString::from(format!("overview-pr-{url}")))
+                            .id(SharedString::from(format!("issue-document-{}", file.path)))
+                            .debug_selector({
+                                let path = file.path.clone();
+                                move || format!("issue-document-{path}")
+                            })
                             .h(px(34.))
                             .gap(px(10.))
                             .px(px(10.))
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|d| d.bg(rgb(HOVER)))
-                            .child(icon("git-branch").size(px(13.)).text_color(rgb(0xd9bf60)))
-                            .child(div().flex_1().min_w_0().truncate().child(
-                                if pr.title.is_empty() {
-                                    "Pull request".to_owned()
-                                } else {
-                                    pr.title.clone()
-                                },
-                            ))
+                            .child(icon("document").size(px(13.)).text_color(rgb(MUTED)))
+                            .child(div().flex_none().child(file.path.clone()))
                             .child(
                                 div()
-                                    .flex_none()
-                                    .text_size(px(11.5))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
                                     .text_color(rgb(FAINT))
-                                    .child(pr_label(pr)),
+                                    .child(preview),
                             )
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(IssueEvent::OpenPullRequest(url.clone()))
+                                cx.emit(IssueEvent::OpenDocument(f.clone()))
                             })),
                     );
-            }
-            body = body.child(list);
-        }
-        if !files.is_empty() {
-            let mut list = self.block("Drive", files.len(), None);
-            for file in files {
-                let f = file.clone();
-                let preview = file
-                    .content
-                    .lines()
-                    .map(|l| l.trim_start_matches('#').trim())
-                    .find(|l| !l.is_empty())
-                    .unwrap_or_default()
-                    .to_owned();
-                list = list.child(
-                    row()
-                        .id(SharedString::from(format!("issue-document-{}", file.path)))
-                        .h(px(34.))
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .child(icon("document").size(px(13.)).text_color(rgb(MUTED)))
-                        .child(div().flex_none().child(file.path.clone()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(rgb(FAINT))
-                                .child(preview),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(IssueEvent::OpenDocument(f.clone()))
-                        })),
-                );
-            }
-            body = body.child(list);
+                }
+                list
+            }));
         }
         body.into_any_element()
     }
+    /// A live thread in the Overview: its shared mark and name, the issue
+    /// codes it works on, and its state.
+    fn overview_thread_row(&self, id: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = id.to_owned();
+        let state = self.thread_state(&id);
+        let codes = self
+            .zapper
+            .issues
+            .iter()
+            .filter(|i| i.threads.contains(&id))
+            .map(ZapperIssue::code)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mark = thread_dot(&self.zapper, &id, state);
+        let label = mark.label();
+        row()
+            .id(SharedString::from(format!("overview-thread-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("overview-thread-{id}")
+            })
+            .h(px(34.))
+            .gap(px(10.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(HOVER)))
+            .child(thread_mark_icon(format!("overview-thread-mark-{id}"), mark))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.thread_title(&id)),
+            )
+            .when(!codes.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(FAINT))
+                        .child(codes),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(IssueEvent::OpenThread(id.clone()))))
+    }
     fn detail(&self, issue: &ZapperIssue, cx: &mut Context<Self>) -> AnyElement {
+        // Nothing floats above the title: linked threads live in the Thread row.
         let mut body = column()
+            .debug_selector(|| "issue-detail".into())
             .gap(px(8.))
-            .pt(px(10.))
-            .child(self.threads_control(issue, cx));
+            .pt(px(10.));
         let edit = issue.id.clone();
         // Click the title to edit it in place.
         let title = match self.editing(&issue.id, Field::Title) {
             Some(input) => inline_field(input, true, false, cx).into_any_element(),
             None => div()
                 .id("issue-title")
+                .debug_selector(|| "issue-title".into())
                 .role(Role::Button)
                 .aria_label("Edit title")
                 .mx(px(-6.))
@@ -1374,7 +1550,14 @@ impl IssuePanel {
                                         row()
                                             .min_w_0()
                                             .gap(px(6.))
-                                            .child(icon("chat-round-line").size(px(12.)))
+                                            .child(thread_mark_icon(
+                                                format!("issue-thread-dot-{id}"),
+                                                thread_dot(
+                                                    &self.zapper,
+                                                    &id,
+                                                    self.thread_state(&id),
+                                                ),
+                                            ))
                                             .child(div().truncate().child(name)),
                                     )
                                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -2014,111 +2197,6 @@ impl IssuePanel {
                 .child(div().min_w_0().child(text)),
         )
     }
-    /// "Threads N": the Zapper and each linked thread, the owner marked,
-    /// each one opening its conversation.
-    fn threads_control(&self, issue: &ZapperIssue, cx: &mut Context<Self>) -> AnyElement {
-        let owner = match issue.details.current_owner() {
-            Some(ZapperIssueOwner::Thread { chat_id }) => Some(chat_id),
-            Some(ZapperIssueOwner::Zapper) => Some(self.zapper.coordinator_chat_id.clone()),
-            _ => None,
-        };
-        let chats: Vec<String> = std::iter::once(self.zapper.coordinator_chat_id.clone())
-            .chain(issue.threads.iter().cloned())
-            .collect();
-        let open = self.menu == Some("issue-threads");
-        let mut control = row().relative().w_full().justify_end().child(
-            button("issue-threads", "")
-                .aria_label(SharedString::from(format!("Threads, {}", chats.len())))
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(5.))
-                .border_1()
-                .border_color(rgb(0x2a2a2a))
-                .rounded(px(8.))
-                .text_size(px(12.5))
-                .child(pixel_glyph(GLYPH_DOTS, 0xd9bf60))
-                .child("Threads")
-                .child(div().text_color(rgb(MUTED)).child(chats.len().to_string()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = if this.menu == Some("issue-threads") {
-                        None
-                    } else {
-                        Some("issue-threads")
-                    };
-                    cx.notify();
-                })),
-        );
-        if open {
-            let mut menu = menu_card("issue-threads-menu", 300.)
-                .top(px(34.))
-                .left_auto()
-                .right_0()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    cx.notify();
-                }));
-            for (index, chat) in chats.iter().enumerate() {
-                let coordinator = index == 0;
-                let state = match self.run_states.get(chat) {
-                    Some(RunState::Running) => "Working",
-                    Some(RunState::AwaitingInput) => "Needs input",
-                    Some(RunState::Failed) => "Failed",
-                    Some(RunState::Unconfirmed) => "Not confirmed",
-                    None if !coordinator
-                        && !self.zapper.workers.iter().any(|w| w.chat_id == *chat) =>
-                    {
-                        "Left the Zapper"
-                    }
-                    None => "",
-                };
-                let role = match (coordinator, owner.as_deref() == Some(chat.as_str())) {
-                    (true, true) => "Coordinator · owner".to_owned(),
-                    (true, false) => "Coordinator".to_owned(),
-                    (false, true) => "Owner".to_owned(),
-                    (false, false) => "Linked".to_owned(),
-                };
-                let lead = if coordinator {
-                    zapper_face(&self.avatar(), 18.).into_any_element()
-                } else {
-                    pixel_glyph(GLYPH_DOTS, 0x8a8a8a).into_any_element()
-                };
-                let target = chat.clone();
-                menu = menu.child(
-                    button(format!("issue-threads-{index}"), "")
-                        .aria_label(SharedString::from(format!("Open {}", self.name_of(chat))))
-                        .w_full()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .child(lead)
-                        .child(
-                            column()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .child(self.name_of(chat)),
-                                )
-                                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                                    if state.is_empty() {
-                                        role
-                                    } else {
-                                        format!("{role} · {state}")
-                                    },
-                                )),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            cx.emit(IssueEvent::OpenThread(target.clone()));
-                        })),
-                );
-            }
-            control = control.child(deferred(menu).priority(3));
-        }
-        control.into_any_element()
-    }
     /// A comment or worker report, its replies, and an inline reply box.
     #[allow(clippy::too_many_arguments)]
     fn activity_card(
@@ -2430,11 +2508,10 @@ impl IssuePanel {
         );
         body.into_any_element()
     }
-    /// Visual fixtures: open the threads menu (`threads`), every folded
-    /// event group (`events`), or show a failed write (`error`).
+    /// Visual fixtures: open every folded event group (`events`), or show a
+    /// failed write (`error`).
     pub fn fixture_show(&mut self, what: &str, cx: &mut Context<Self>) {
         match what {
-            "threads" => self.menu = Some("issue-threads"),
             "events" => {
                 if let Some(issue) = self.selected.as_ref().and_then(|id| self.zapper.issues.iter().find(|i| i.id == *id)) {
                     for item in timeline::timeline(&issue.activity) {
@@ -2492,6 +2569,130 @@ impl Render for IssuePanel {
             })
     }
 }
+/// The mark for `chat`, from the shared mapping: a thread waiting in the
+/// start queue has no chat yet, so the queue decides first; otherwise the
+/// host's live state.
+pub fn thread_dot(zapper: &Zapper, chat: &str, state: ThreadState) -> ThreadMark {
+    use zuse_protocol::ChatIndicator as C;
+    let queued = zapper
+        .workers
+        .iter()
+        .any(|w| w.chat_id == chat && w.queued());
+    let (indicator, started) = match state {
+        ThreadState::Working => (Some(C::Working), true),
+        ThreadState::NeedsYou => (Some(C::AwaitingInput), true),
+        ThreadState::Failed => (Some(C::Errored), true),
+        ThreadState::NotStarted => (None, false),
+        ThreadState::Idle | ThreadState::Archived => (Some(C::Idle), true),
+    };
+    thread_mark(queued, indicator, started)
+}
+/// A thread's mark in a 12px slot, drawn the same on every surface: a dot
+/// in the matching issue status's colour, the clock while queued, the Done
+/// check, or a hollow ring before the first turn.
+pub fn thread_mark_icon(selector: String, mark: ThreadMark) -> Div {
+    let selector = format!("{selector}-{}", mark.key());
+    let slot = div()
+        .debug_selector(move || selector.clone())
+        .size(px(12.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center();
+    let tone = mark.tone().map(status_color);
+    match mark.glyph() {
+        ThreadGlyph::Dot => slot.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(tone.unwrap_or(MUTED))),
+        ),
+        ThreadGlyph::Clock => slot.child(icon("clock-circle").size(px(12.)).text_color(rgb(MUTED))),
+        ThreadGlyph::Check => slot.child(
+            icon("check")
+                .size(px(11.))
+                .text_color(rgb(tone.unwrap_or(FAINT))),
+        ),
+        ThreadGlyph::Ring => slot.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(FAINT)),
+        ),
+    }
+}
+
+/// The Overview's Open issues, in board order: live work, then queued.
+/// Issues waiting on the user (Needs you) have their own section above, so
+/// they are left out here.
+pub fn open_issues(issues: &[ZapperIssue]) -> Vec<&ZapperIssue> {
+    ZapperIssueStatus::BOARD
+        .iter()
+        .filter(|s| !s.terminal() && **s != ZapperIssueStatus::NeedsYou)
+        .flat_map(|s| issues.iter().filter(move |i| i.details.status == *s))
+        .collect()
+}
+
+/// One row of the Overview's Needs you section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeedsYouRow<'a> {
+    Issue(&'a ZapperIssue),
+    Decision(&'a ZapperDecision),
+}
+
+impl NeedsYouRow<'_> {
+    /// The row's id, also its debug selector suffix.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Issue(issue) => format!("issue-{}", issue.id),
+            Self::Decision(decision) => format!("decision-{}", decision.id),
+        }
+    }
+}
+
+/// What waits on the user, for the Overview's Needs you section: every issue
+/// with the Needs you status, most urgent first, then each decision with no
+/// answer yet. Empty means the section is hidden.
+pub fn overview_needs_you(zapper: &Zapper) -> Vec<NeedsYouRow<'_>> {
+    let mut issues: Vec<_> = zapper
+        .issues
+        .iter()
+        .filter(|i| i.details.status == ZapperIssueStatus::NeedsYou)
+        .collect();
+    issues.sort_by_key(|i| priority_rank(i.details.priority));
+    issues
+        .into_iter()
+        .map(NeedsYouRow::Issue)
+        .chain(
+            zapper
+                .decisions
+                .iter()
+                .filter(|d| d.answer.is_none())
+                .map(NeedsYouRow::Decision),
+        )
+        .collect()
+}
+
+fn priority_rank(priority: ZapperIssuePriority) -> u8 {
+    match priority {
+        ZapperIssuePriority::Urgent => 0,
+        ZapperIssuePriority::High => 1,
+        ZapperIssuePriority::Normal => 2,
+        ZapperIssuePriority::Low => 3,
+    }
+}
+
+/// Whether the Overview's Threads section lists a thread with this mark:
+/// only live ones (working, needs you, queued, failed). Finished and
+/// not-started threads stay in the Threads tab.
+pub fn overview_thread_shown(mark: ThreadMark) -> bool {
+    matches!(
+        mark,
+        ThreadMark::Working | ThreadMark::NeedsYou | ThreadMark::Queued | ThreadMark::Failed
+    )
+}
+
 fn row() -> Div {
     div().flex().items_center()
 }
@@ -2633,17 +2834,31 @@ fn input_box(input: Entity<TextInput>, height: f32) -> Div {
         .border_color(rgb(BORDER))
         .child(input)
 }
-/// The Needs-you amber, shared by its status, question cards and badges.
+/// The Needs you orange, shared by its status, question cards and badges.
 pub const NEEDS_YOU: u32 = 0xf2a14a;
+/// Every issue status's glyph colour, as `(dark, light)`: one entry per
+/// status, each distinct, so a glyph's colour alone tells the statuses
+/// apart. The greys are palette tokens, so a custom theme's muted and
+/// faint ink replace them.
+pub const STATUS_COLORS: [(ZapperIssueStatus, u32, u32); 8] = [
+    (ZapperIssueStatus::Backlog, 0x6b716a, 0x6b716a),
+    (ZapperIssueStatus::Todo, 0xa4a8a3, 0xa4a8a3),
+    (ZapperIssueStatus::InProgress, 0xe2c541, 0xa8870a),
+    (ZapperIssueStatus::NeedsYou, NEEDS_YOU, 0xc8680e),
+    (ZapperIssueStatus::Blocked, 0xe5534b, 0xc0362f),
+    (ZapperIssueStatus::InReview, 0xa78bfa, 0x7c4ddb),
+    (ZapperIssueStatus::Done, 0x3fb950, 0x1f8a35),
+    (ZapperIssueStatus::Canceled, 0xb07a86, 0x9a5a68),
+];
+/// The status's glyph colour for the current theme. Pass it to `rgb`, which
+/// maps the grey tokens to the light palette or a custom theme.
 pub fn status_color(status: ZapperIssueStatus) -> u32 {
-    match status {
-        ZapperIssueStatus::NeedsYou => NEEDS_YOU,
-        ZapperIssueStatus::InProgress | ZapperIssueStatus::InReview | ZapperIssueStatus::Done => {
-            0x00b80a
-        }
-        ZapperIssueStatus::Blocked => 0xd9bf60,
-        _ => MUTED,
-    }
+    let light = crate::palette::is_light();
+    STATUS_COLORS
+        .iter()
+        .find(|(s, _, _)| *s == status)
+        .map(|&(_, dark, day)| if light { day } else { dark })
+        .unwrap_or(MUTED)
 }
 pub fn status_icon(status: ZapperIssueStatus) -> Div {
     let color = status_color(status);
@@ -3005,5 +3220,194 @@ fn relative_time(millis: i64) -> String {
         format!("{}h ago", seconds / 3600)
     } else {
         format!("{}d ago", seconds / 86400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STATUS_COLORS, ZapperIssue, ZapperIssueDetails, ZapperIssueStatus, open_issues};
+
+    fn issue(n: u32, status: ZapperIssueStatus) -> ZapperIssue {
+        ZapperIssue {
+            id: format!("issue-{n}"),
+            number: n,
+            details: ZapperIssueDetails {
+                title: format!("Issue {n}"),
+                status,
+                ..Default::default()
+            },
+            created_at: 0,
+            updated_at: 0,
+            threads: vec![],
+            pull_requests: vec![],
+            activity: vec![],
+        }
+    }
+
+    fn zapper(issues: Vec<ZapperIssue>) -> zuse_protocol::zappers::Zapper {
+        let mut zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
+            "id": "z", "revision": 1, "status": "active",
+            "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
+            "decisions": [
+                { "id": "open", "workerChatId": null, "question": "Ship it?", "answer": null },
+                { "id": "answered", "workerChatId": null, "question": "Done?", "answer": "yes" },
+            ],
+            "workers": [],
+            "config": {
+                "name": "Z", "purpose": "", "homeDeviceId": "d", "repositories": [],
+                "workerDeviceId": "d", "coordinatorModel": { "harness": "codex", "model": null },
+                "maxConcurrentWorkers": 1, "maxFollowups": 0
+            }
+        }))
+        .unwrap();
+        zapper.issues = issues;
+        zapper
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_overview_splits_needs_you_out_of_open_issues() {
+        use super::{NeedsYouRow, ZapperIssuePriority as P, overview_needs_you};
+        use ZapperIssueStatus as S;
+        let mut urgent = issue(6, S::NeedsYou);
+        urgent.details.priority = P::Urgent;
+        let issues = vec![
+            issue(1, S::Todo),
+            issue(2, S::InProgress),
+            issue(3, S::Done),
+            issue(4, S::NeedsYou),
+            issue(5, S::Blocked),
+            urgent,
+            issue(7, S::Canceled),
+        ];
+        // Open issues keep live and queued work, never a needs-you issue.
+        let open: Vec<_> = open_issues(&issues).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(open, ["issue-2", "issue-5", "issue-1"]);
+        // Needs you lists those issues, most urgent first, then open decisions.
+        let zapper = zapper(issues);
+        let keys: Vec<_> = overview_needs_you(&zapper)
+            .iter()
+            .map(NeedsYouRow::key)
+            .collect();
+        assert_eq!(keys, ["issue-issue-6", "issue-issue-4", "decision-open"]);
+        // Nothing waiting: the section has no rows, so it is hidden.
+        let mut calm = super::tests::zapper(vec![issue(1, S::Todo)]);
+        calm.decisions.clear();
+        assert!(overview_needs_you(&calm).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_overview_threads_show_only_live_marks() {
+        use super::{ThreadMark, overview_thread_shown};
+        for (mark, shown) in [
+            (ThreadMark::Working, true),
+            (ThreadMark::NeedsYou, true),
+            (ThreadMark::Queued, true),
+            (ThreadMark::Failed, true),
+            (ThreadMark::Done, false),
+            (ThreadMark::NotStarted, false),
+        ] {
+            assert_eq!(overview_thread_shown(mark), shown, "{mark:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn zapper_overview_sections_fold_independently(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let panel = cx.new(|_| super::IssuePanel::new(zapper(vec![]), true));
+        panel.update(cx, |p, cx| {
+            assert!(!p.overview_collapsed("Needs you"));
+            p.toggle_overview_section("Needs you", cx);
+            assert!(p.overview_collapsed("Needs you"));
+            // Other sections, and the Issues page's status groups, are untouched.
+            assert!(!p.overview_collapsed("Threads"));
+            assert!(!p.overview_collapsed("Done"));
+            p.toggle_overview_section("Threads", cx);
+            p.toggle_overview_section("Needs you", cx);
+            assert!(!p.overview_collapsed("Needs you"));
+            assert!(p.overview_collapsed("Threads"));
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_issue_status_colours_are_distinct_in_both_themes() {
+        // One colour per status, covering all of them.
+        for status in ZapperIssueStatus::ALL {
+            assert_eq!(
+                STATUS_COLORS
+                    .iter()
+                    .filter(|(s, _, _)| *s == status)
+                    .count(),
+                1,
+                "{status:?}"
+            );
+        }
+        for light in [false, true] {
+            crate::palette::set_light(light);
+            let shown: Vec<_> = STATUS_COLORS
+                .iter()
+                .map(|(s, _, _)| crate::palette::rgb(super::status_color(*s)))
+                .collect();
+            for (i, a) in shown.iter().enumerate() {
+                for (j, b) in shown.iter().enumerate().skip(i + 1) {
+                    assert_ne!(
+                        a, b,
+                        "{:?} and {:?} share a colour (light: {light})",
+                        STATUS_COLORS[i].0, STATUS_COLORS[j].0
+                    );
+                }
+            }
+        }
+        crate::palette::set_light(false);
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_issue_thread_row_marks_follow_the_queue_then_live_state() {
+        use super::{ThreadMark as ThreadDot, ThreadState, thread_dot};
+        let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
+            "id": "z", "revision": 1, "status": "active",
+            "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
+            "decisions": [],
+            "workers": [
+                { "chatId": "queued", "deviceId": "d", "spaceId": "s", "objective": "o", "followups": 0, "queuePosition": 1 },
+                { "chatId": "started", "deviceId": "d", "spaceId": "s", "objective": "o", "followups": 0 },
+            ],
+            "config": {
+                "name": "Z", "purpose": "", "homeDeviceId": "d", "repositories": [],
+                "workerDeviceId": "d", "coordinatorModel": { "harness": "codex", "model": null },
+                "maxConcurrentWorkers": 1, "maxFollowups": 0
+            }
+        }))
+        .unwrap();
+        // Waiting for a slot wins over whatever the host reports.
+        assert_eq!(
+            thread_dot(&zapper, "queued", ThreadState::Working),
+            ThreadDot::Queued
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Working),
+            ThreadDot::Working
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::NeedsYou),
+            ThreadDot::NeedsYou
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Idle),
+            ThreadDot::Done
+        );
+        // A thread that left the Zapper has finished.
+        assert_eq!(
+            thread_dot(&zapper, "gone", ThreadState::Archived),
+            ThreadDot::Done
+        );
+        // Failed and not-started threads keep their own marks.
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Failed),
+            ThreadDot::Failed
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::NotStarted),
+            ThreadDot::NotStarted
+        );
     }
 }

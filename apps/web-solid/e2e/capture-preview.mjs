@@ -38,7 +38,7 @@ try {
  await page.eval('parity.zapper()');
  await page.waitFor("document.querySelectorAll('.zp-issue-row').length === 2 && !document.querySelector('.app-right')");
  await page.click('.zp-tabs [aria-label="Overview"]');
- await page.waitFor("!!document.querySelector('.zp-needs-you')");
+ await page.waitFor("!!document.querySelector('.zp-ov-section[data-section=\"Open issues\"]')");
  await page.screenshot(`${out}/zapper-overview.png`);
  await page.click('.zp-tabs [aria-label="Issues"]');
  await page.waitFor("!!document.querySelector('[aria-label=\"Search Zapper issues\"]')");

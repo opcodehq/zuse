@@ -22,8 +22,10 @@ import type {
 import { Button, Dialog } from "@/ui/primitives";
 import { Markdown } from "@/features/transcript/Markdown";
 import { WorkerDialog } from "./Threads";
-import { Conversation, ThreadsControl } from "./Conversation";
-import { act, command, commandState, threadTitle } from "./state";
+import { Conversation } from "./Conversation";
+import { act, command, commandState, workerLabel, workerMark } from "./state";
+import { overviewIssues } from "./issues-model";
+import { ThreadMarkIcon } from "./ThreadMark";
 const statusOptions = () => ISSUE_STATUS_ORDER.map(value => ({ value, label: ISSUE_STATUS_LABELS[value], glyph: () => <StatusIcon status={value} /> }));
 const priorities: IssuePriority[] = ["urgent", "high", "normal", "low"];
 export function Issues(props: { zapper: Zapper; compact?: boolean; onOpen?: (id:string)=>void }) {
@@ -72,7 +74,7 @@ export function Issues(props: { zapper: Zapper; compact?: boolean; onOpen?: (id:
         </div>
       </Show>
       <Show when={!props.compact}><div class="zp-list-summary">{filtered().length} {filtered().length === 1 ? "issue" : "issues"}<Show when={query() || filter() !== "open"}><button type="button" class="zp-link" onClick={() => { setQuery(""); setFilter("open"); }}>Clear filters</button></Show></div></Show>
-      <div class="zp-issue-list"><For each={props.compact ? filtered().slice(0, 5) : filtered()} fallback={<div class="zp-list-empty"><Icon name="list" size={24} /><strong>{props.zapper.issues.length ? "No matching issues" : "A clear place for the next task"}</strong><p>{props.zapper.issues.length ? "Try another search or status." : "Track tasks, decisions, and progress with your Zapper."}</p><Show when={!props.compact && !props.zapper.issues.length}><Button size="sm" onClick={() => setCreating(true)}>Create an issue</Button></Show></div>}>
+      <div class="zp-issue-list"><For each={props.compact ? overviewIssues(props.zapper.issues).slice(0, 5) : filtered()} fallback={<div class="zp-list-empty"><Icon name="list" size={24} /><strong>{props.zapper.issues.length ? "No matching issues" : "A clear place for the next task"}</strong><p>{props.zapper.issues.length ? "Try another search or status." : "Track tasks, decisions, and progress with your Zapper."}</p><Show when={!props.compact && !props.zapper.issues.length}><Button size="sm" onClick={() => setCreating(true)}>Create an issue</Button></Show></div>}>
         {issue => <button type="button" class="zp-issue-row" onClick={() => { if(props.onOpen) props.onOpen(issue.id); else {setEditing(false);setSelected(issue.id);} }}>
           <span class="zp-issue-status" title={issueStatus(props.zapper,issue)}><StatusIcon status={issue.details.status} /></span>
           <div class="zp-issue-content"><div class="zp-issue-title"><span class="zp-issue-number">ZAP-{issue.number}</span><strong>{issue.details.title}</strong></div><div class="zp-issue-meta"><span>{issueStatus(props.zapper,issue)}</span><span data-priority={issue.details.priority}>{issue.details.priority}</span><Show when={issue.details.owner || issue.details.assigned}><span>{ownerLabel(props.zapper,issue)}</span></Show><Show when={issue.details.dueDate}><span>Due {issue.details.dueDate}</span></Show><For each={issue.details.labels}>{label => <span class="zp-label">{label}</span>}</For></div></div>
@@ -108,9 +110,9 @@ export function IssuePage(props: { zapper: Zapper; id: string; onOpen: (id:strin
   return <Show when={issue()} fallback={<p class="zp-muted">This issue is no longer available.</p>}>{issue=><div class="zp-issue-page"><div class="zp-issue-page-title"><span>ZAP-{issue().number}</span><h2>{issue().details.title}</h2></div><Show when={editing()} fallback={<IssueDetail zapper={props.zapper} issue={issue()} edit={()=>setEditing(true)} onOpen={props.onOpen} onOpenPr={props.onOpenPr} />}><IssueEditor zapper={props.zapper} issue={issue()} embedded close={()=>setEditing(false)} /></Show></div>}</Show>;
 }
 function ownerValue(details: IssueDetails) { const owner=details.owner;return owner?.type === "thread" ? `thread:${owner.chatId}` : owner?.type ?? (details.assigned ? "zapper" : "none"); }
-function ownerLabel(zapper: Zapper, issue: ZapperIssue) {
+export function ownerLabel(zapper: Zapper, issue: ZapperIssue) {
   const owner=issue.details.owner;
-  return owner?.type === "user" ? "You" : owner?.type === "thread" ? threadTitle(owner.chatId,"Thread") : owner?.type === "zapper" || issue.details.assigned ? zapper.config.name : "Unassigned";
+  return owner?.type === "user" ? "You" : owner?.type === "thread" ? workerLabel(zapper,owner.chatId) : owner?.type === "zapper" || issue.details.assigned ? zapper.config.name : "Unassigned";
 }
 function issueStatus(zapper: Zapper, issue: ZapperIssue) {
   const owner=issue.details.owner;
@@ -214,7 +216,7 @@ function IssueEditor(props: {
             />
           </label>
         </div>
-        <label>Owner<ZapperSelect label="Issue owner" value={ownerValue(draft())} options={[{value:"none",label:"Unassigned"},{value:"user",label:"You"},{value:"zapper",label:props.zapper.config.name},...props.zapper.workers.map(worker=>({value:`thread:${worker.chatId}`,label:threadTitle(worker.chatId,worker.objective)}))]} onChange={value => setDraft(draft=>({...draft,owner:value === "none" ? undefined : value.startsWith("thread:") ? {type:"thread",chatId:value.slice(7)} : {type:value as "user"|"zapper"},assigned:value === "zapper" || value.startsWith("thread:")}))} /></label>
+        <label>Owner<ZapperSelect label="Issue owner" value={ownerValue(draft())} options={[{value:"none",label:"Unassigned"},{value:"user",label:"You"},{value:"zapper",label:props.zapper.config.name},...props.zapper.workers.map(worker=>({value:`thread:${worker.chatId}`,label:workerLabel(props.zapper,worker.chatId)}))]} onChange={value => setDraft(draft=>({...draft,owner:value === "none" ? undefined : value.startsWith("thread:") ? {type:"thread",chatId:value.slice(7)} : {type:value as "user"|"zapper"},assigned:value === "zapper" || value.startsWith("thread:")}))} /></label>
         <label>Parent issue<ZapperSelect label="Parent issue" value={draft().parent ?? ""} options={[{value:"",label:"No parent"},...props.zapper.issues.filter(issue=>issue.id!==id).map(issue=>({value:issue.id,label:`ZAP-${issue.number} · ${issue.details.title}`}))]} onChange={value=>change("parent",value || undefined)} /></label>
         <label>Done when<textarea rows={2} placeholder="What needs to be true to close this issue?" value={draft().doneCriteria ?? ""} onInput={e => change("doneCriteria",e.currentTarget.value)} /></label>
         <label>Out of scope<textarea rows={2} placeholder="What should this task leave alone?" value={draft().outOfScope ?? ""} onInput={e => change("outOfScope",e.currentTarget.value)} /></label>
@@ -272,7 +274,6 @@ function IssueDetail(props: {
   const [outcome,setOutcome]=createSignal<"merged"|"dropped">("merged");
   return (
     <div class="zp-issue-detail">
-      <ThreadsControl zapper={props.zapper} issue={props.issue} />
       <div class="zp-section-heading">
         <span class="zp-issue-detail-status">
           <StatusIcon status={props.issue.details.status} />
@@ -304,8 +305,9 @@ function IssueDetail(props: {
       <For each={props.issue.threads}>
         {(id) => (
           <div class="zp-section-heading">
-            <button class="zp-link" onClick={() => openChat(id)}>
-              {threadTitle(id)}
+            <button class="zp-link zp-issue-thread" onClick={() => openChat(id)}>
+              <ThreadMarkIcon mark={workerMark(props.zapper, id)} />
+              {workerLabel(props.zapper, id)}
             </button>
             <Button
               size="sm"
@@ -323,7 +325,7 @@ function IssueDetail(props: {
         )}
       </For>
       <div class="zp-filters">
-        <ZapperSelect label="Link issue thread" value={link()} onChange={setLink} options={[{value:"",label:"Choose a worker thread"},...props.zapper.workers.filter(worker => !props.issue.threads.includes(worker.chatId)).map(worker => ({value:worker.chatId,label:threadTitle(worker.chatId,worker.objective),icon:"chat-round-line"}))]} />
+        <ZapperSelect label="Link issue thread" value={link()} onChange={setLink} options={[{value:"",label:"Choose a worker thread"},...props.zapper.workers.filter(worker => !props.issue.threads.includes(worker.chatId)).map(worker => ({value:worker.chatId,label:workerLabel(props.zapper,worker.chatId),icon:"chat-round-line"}))]} />
         <Button
           disabled={!link() || commandState.busy}
           onClick={() =>

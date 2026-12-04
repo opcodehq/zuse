@@ -17,6 +17,8 @@ function llmsFullText(): string {
 	};
 	const posts = blog
 		.getPages()
+		// Posts that defer to a canonical page elsewhere are listed there instead.
+		.filter((page) => !page.data.canonicalUrl)
 		.toSorted((a, b) => time(b.data.date) - time(a.data.date))
 		.map((page) => {
 			const published = iso(page.data.date);

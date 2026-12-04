@@ -156,7 +156,8 @@ impl Shell {
             .settings
             .space_filter
             .as_deref()
-            .and_then(|id| state.space_row(id))
+            .and_then(|id| self.sidebar_filter_space(id, cx))
+            .as_ref()
             .map(zuse_protocol::view::project_key);
         let projects = state.cloud_sidebar_projects();
         let labels = state.project_labels(&projects);
@@ -388,7 +389,7 @@ impl Shell {
                     .as_ref()
                     .map(|view| view.read(cx))
                     .filter(|view| view.target.workspace == workspace)
-                    .and_then(|view| view.harness(Some(row)))
+                    .and_then(|view| view.tab_brand(Some(row), cx))
                     .or_else(|| super::cloud_conversation::cloud_harness(row))
                     .or_else(|| settings::remembered_cloud_agent(&workspace, cx))
             })

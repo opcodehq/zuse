@@ -423,7 +423,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        self.add_files_surface(window, cx);
+        self.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
     }
 }
 

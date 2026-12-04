@@ -18,9 +18,16 @@
   --control-shadow: none;
   --dither-ink: #97b74c;
   --slider-knob: #fff;
-  --status-progress: #facc15;
-  --status-waiting: #60a5fa;
-  --status-done: #a78bfa;
+  /* Issue status glyphs: one colour per status, the same values as
+     STATUS_COLORS in crates/viewport/src/zapper_issues.rs. */
+  --issue-backlog: #6b716a;
+  --issue-todo: #a4a8a3;
+  --issue-in-progress: #e2c541;
+  --issue-needs-you: #f2a14a;
+  --issue-blocked: #e5534b;
+  --issue-in-review: #a78bfa;
+  --issue-done: #3fb950;
+  --issue-canceled: #b07a86;
   --status-merged: #c084fc;
   --status-remote: var(--busy);
   --code-bg: #1a1a1a;
@@ -49,9 +56,14 @@
   --user-bubble: rgb(26 26 26 / 0.04);
   --control-selected: #fff;
   --control-shadow: none;
-  --status-progress: #ca8a04;
-  --status-waiting: #2563eb;
-  --status-done: #7c3aed;
+  --issue-backlog: #748175;
+  --issue-todo: #5a685b;
+  --issue-in-progress: #a8870a;
+  --issue-needs-you: #c8680e;
+  --issue-blocked: #c0362f;
+  --issue-in-review: #7c4ddb;
+  --issue-done: #1f8a35;
+  --issue-canceled: #9a5a68;
   --status-merged: #9333ea;
   --status-remote: var(--busy);
   --code-bg: #f6f6f6;

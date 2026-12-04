@@ -130,6 +130,8 @@ mod workspace_layout;
 mod workspace_storage;
 mod zapper_avatar;
 mod zapper_forms;
+#[cfg(test)]
+mod zapper_sidebar_tests;
 mod zappers;
 use side_chats::SideChatTab;
 mod cloud_activity;
@@ -2296,6 +2298,7 @@ pub struct Shell {
     computer_jump_hints: bool,
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
+    sidebar_project_catalog: Vec<zuse_protocol::Space>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -2553,6 +2556,8 @@ pub struct Shell {
     /// Per chat, the files opened in editor tabs, most recent first.
     recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
     pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
+    /// A panel selection waiting for its cloud computer's tools.
+    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
     /// A composer file chip's path, opened by the next render.
     pending_chip_file: Option<String>,
     /// The sidebar's space-filter dropdown.
@@ -3311,6 +3316,7 @@ impl Shell {
             search_warm: None,
             recent_files: std::collections::HashMap::new(),
             pending_workspace_command: None,
+            pending_panel_choice: None,
             pending_chip_file: None,
             spaces_menu: popover::Popup::default(),
             spaces_menu_bar: popover::MenuScrollbarState::default(),
@@ -3369,6 +3375,7 @@ impl Shell {
             computer_jump_hints: false,
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
+            sidebar_project_catalog: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -3926,7 +3933,9 @@ impl Shell {
                 // own last pick stands (`last_space_id` also follows opened
                 // chats, so it is only the fallback), unless opted out.
                 let exists = |id: &String| state.read(cx).space_row(id).is_some();
-                let filter = self.settings.space_filter.clone().filter(&exists);
+                let filter = self
+                    .computer_project_filter(self.settings.space_filter.as_deref(), cx)
+                    .filter(&exists);
                 let target = match filter {
                     Some(filter) => Some(filter),
                     None if !state.read(cx).no_project => {
@@ -3959,7 +3968,7 @@ impl Shell {
         if self.sidebar_owner.is_none()
             && state.read(cx).spaces_synced
             && let Some(filter) = self.settings.space_filter.clone()
-            && state.read(cx).space_row(&filter).is_none()
+            && self.sidebar_filter_is_missing(&filter, cx)
         {
             self.settings.space_filter = None;
             self.schedule_save(cx);
@@ -4636,6 +4645,7 @@ impl Shell {
     }
 
     fn set_right_active(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
+        self.pending_panel_choice = None;
         if let RightSurface::Subagent(id) = surface
             && let Some(tab) = self.subagent_tabs.get(&id)
         {
@@ -6158,6 +6168,7 @@ impl Shell {
         // controller's bottom terminal. Reuse its existing terminal tab.
         if let Some(conversation) = &self.cloud_conversation {
             if !conversation.read(cx).ready(cx) {
+                self.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
                 return;
             }
             let terminal =
@@ -11772,30 +11783,21 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (nav, zappers) = if let Some(index) = self.active_remote_workspace {
-            self.remote_workspaces[index]
-                .shell
-                .clone()
-                .update(cx, |shell, cx| {
-                    (
-                        shell.render_sidebar_nav(theme, cx),
-                        shell.render_zapper_sidebar(theme, cx),
-                    )
-                })
-        } else {
-            (
-                self.render_sidebar_nav(theme, cx),
-                self.render_zapper_sidebar(theme, cx),
-            )
-        };
+        let nav = self.render_sidebar_nav(theme, cx);
         div()
             .flex_none()
             .flex()
             .flex_col()
             .child(nav)
-            .child(zappers)
-            .child(self.render_sidebar_modes(theme, cx))
             .children(self.render_cloud_sidebar_status(theme, cx))
+            .into_any_element()
+    }
+
+    fn render_sidebar_list_heading(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(self.render_sidebar_modes(theme, cx))
             .child(self.render_spaces_filter(theme, cx))
             .into_any_element()
     }
@@ -11891,6 +11893,8 @@ impl Shell {
                         // No "Sessions" header (user request) — the list
                         // is the whole column; a little air stands in.
                         .pt(px(SIDEBAR_LIST_PAD_TOP))
+                        .child(self.render_computer_zappers(theme, cx))
+                        .child(self.render_sidebar_list_heading(theme, cx))
                         .child(active_list)
                         .children(fit_probe)
                         .children(moving_row),
@@ -16633,6 +16637,7 @@ impl Render for Shell {
         self.sync_voice_stage(window, cx);
         self.navigation_focus
             .remember(&self.shortcut_focus, window, cx);
+        self.finish_pending_panel_choice(window, cx);
         if let Some(path) = self.pending_chip_file.take()
             && !self.active_chat.is_empty()
         {
@@ -22855,7 +22860,19 @@ mod right_tab_mouse_regressions {
     #[gpui::test]
     fn subagent_close_press_does_not_start_parent_drag(cx: &mut TestAppContext) {
         let (shell, cx) = setup(cx);
-        let start = cx.debug_bounds("right-surface-close-0").unwrap().center();
+        let close_bounds =
+            |cx: &mut VisualTestContext| cx.debug_bounds("right-surface-close-0").unwrap();
+        assert_eq!(close_bounds(cx).size.width, px(0.));
+        let tab = cx.debug_bounds("right-surface-tab-0").unwrap();
+        cx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let close = close_bounds(cx);
+        assert!(
+            close.size.width > px(0.),
+            "hover must reveal the close button"
+        );
+        assert_eq!(cx.debug_bounds("right-surface-tab-0").unwrap(), tab);
+        let start = close.center();
         let end = start + gpui::point(px(6.), px(0.));
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
         cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
