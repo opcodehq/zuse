@@ -55,14 +55,17 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
   const [picked, setPicked] = createStore<number[][]>(questions().map(() => []));
   const [typed, setTyped] = createStore<string[]>(questions().map((q) => q.prefill ?? ""));
   const current = () => questions()[page()];
-  const finish = () => {
+  // Store writes commit on the next microtask, so a pick made in this tick is passed in as `choice`, not read back.
+  const finish = (choice?: { page: number; option: number }) => {
     const answers = questions().map((q, ix) => {
+      if (choice?.page === ix) return { questionId: q.id, labels: [q.options[choice.option]!] };
       const text = q.multiline ? typed[ix] ?? "" : (typed[ix] ?? "").trim();
       return { questionId: q.id, labels: text || q.multiline ? [text] : (picked[ix] ?? []).map((p) => q.options[p]!).filter(Boolean) };
     });
     void respondInput(props.chatId, props.part.requestId, answers);
   };
-  const advance = () => (page() + 1 < questions().length ? setPage(page() + 1) : finish());
+  const advance = (option?: number) =>
+    page() + 1 < questions().length ? setPage(page() + 1) : finish(option === undefined ? undefined : { page: page(), option });
   const answerWith = (label: string) => {
     const q = current();
     if (!q) return;
@@ -70,7 +73,7 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
     if (ix < 0) return;
     setPicked(draft => { draft[page()] = [ix]; });
     setTyped(draft => { draft[page()] = ""; });
-    advance();
+    advance(ix);
   };
   return (
     <div class="t-dock">
@@ -96,7 +99,7 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
                     setPicked(draft => { draft[page()] = list.includes(ix) ? list.filter((p) => p !== ix) : [...list, ix]; });
                   } else {
                     setPicked(draft => { draft[page()] = [ix]; });
-                    if (!typed[page()]?.trim() && !q().multiline) advance();
+                    if (!typed[page()]?.trim() && !q().multiline) advance(ix);
                   }
                 }}
                 onType={(text) => setTyped(draft => { draft[page()] = text; })}
