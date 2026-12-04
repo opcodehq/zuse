@@ -970,6 +970,11 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_last_request(&self, chat_id: &str, request: RunRequest) {
+        lock(&self.inner.last_requests).insert(chat_id.to_string(), request);
+    }
+
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.

@@ -4021,7 +4021,6 @@ impl DocHost {
                 .sessions()
                 .and_then(|sessions| sessions.last_request(chat_id))
             {
-                request.auto_approve = previous.auto_approve;
                 request.worktree = previous.worktree;
             }
             request.attachments = attachments.clone();
@@ -4887,7 +4886,6 @@ impl DocHost {
             self.continuation_request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
                         current.worktree = previous.worktree.clone();
                     }
                     current
@@ -7720,6 +7718,95 @@ mod continuation_request_tests {
                 .unwrap();
             assert!(!request.auto_approve, "{sandbox:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn queued_follow_up_respects_upgraded_full_access_after_restricted_run() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open_durable(root.path()).unwrap());
+        let host = DocHost::new(
+            store.clone(),
+            DocHostConfig {
+                device_id: "host".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        let workspace = WorkspaceHost::open(
+            store,
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "host".into(),
+                device_name: "Test host".into(),
+                platform: "linux".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat(
+                "chat",
+                None,
+                Some("host"),
+                Some(ChatConfig {
+                    plan: false,
+                    harness: HarnessId::Mock,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                }),
+                None,
+            )
+            .unwrap();
+        host.set_workspace(workspace);
+        let sessions = crate::sessions::SessionsEngine::new(
+            "host".into(),
+            Arc::new(crate::RunJournal::open(root.path()).unwrap()),
+            Arc::new(crate::HarnessRegistry::new()),
+        );
+        sessions.seed_last_request(
+            "chat",
+            zuse_protocol::RunRequest {
+                plan: false,
+                mcp: None,
+                prompt: "initial".into(),
+                harness: Some(zuse_protocol::HarnessId::Opencode),
+                model: None,
+                reasoning: None,
+                model_options: Default::default(),
+                cwd: root.path().to_str().unwrap().into(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                resume: None,
+                attachments: Vec::new(),
+                worktree: None,
+            },
+        );
+        host.set_sessions(sessions);
+        host.workspace()
+            .unwrap()
+            .set_chat_config(
+                "chat",
+                &zuse_protocol::ChatConfig {
+                    plan: false,
+                    harness: zuse_protocol::HarnessId::Opencode,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: SandboxLevel::DangerFullAccess,
+                },
+            )
+            .unwrap();
+        let id = host
+            .queue_message_with_behavior("chat", "check git status", Vec::new(), true)
+            .unwrap();
+        let handle = host.open("chat").unwrap();
+        let queued_request = handle.doc.queued_run_request(&id).unwrap().unwrap();
+        assert_eq!(queued_request.sandbox, SandboxLevel::DangerFullAccess);
+        assert!(queued_request.auto_approves_tools());
     }
 }
 

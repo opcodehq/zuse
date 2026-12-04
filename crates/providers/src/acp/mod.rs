@@ -3617,6 +3617,40 @@ fn permission_rule_input(call: &Value) -> Value {
     input
 }
 
+fn try_auto_permission_reply(
+    client: &RpcClient,
+    id: &Value,
+    params: &Value,
+    readonly: bool,
+    auto_approve: bool,
+) -> bool {
+    let options: Vec<Value> = params
+        .get("options")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let content_question = is_user_question(&options);
+    if options.is_empty() {
+        client.respond(id, json!({"outcome":{"outcome":"cancelled"}}));
+        return true;
+    }
+    if !content_question && (readonly || auto_approve) {
+        let picked = (!readonly)
+            .then(|| preferred_allow_option(&options))
+            .flatten();
+        if let Some(option_id) = picked {
+            client.respond(
+                id,
+                json!({"outcome":{"outcome":"selected","optionId":option_id}}),
+            );
+        } else {
+            client.respond(id, json!({"outcome":{"outcome":"cancelled"}}));
+        }
+        return true;
+    }
+    false
+}
+
 /// Only explicitly unrestricted runs automatically select an allow option.
 /// Restricted tool permissions and content questions use the input bridge;
 /// read-only tool requests and dropped resolvers are cancelled.
@@ -3638,30 +3672,16 @@ fn handle_server_request_live(
     if method != "session/request_permission" {
         return handle_server_request(client, id, method, params);
     }
+    let readonly = read_only_request(request);
+    if try_auto_permission_reply(client, &id, params, readonly, request.auto_approves_tools()) {
+        return Vec::new();
+    }
     let options: Vec<Value> = params
         .get("options")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    if options.is_empty() {
-        client.respond(&id, json!({"outcome":{"outcome":"cancelled"}}));
-        return Vec::new();
-    }
     let content_question = is_user_question(&options);
-    if !content_question && (read_only_request(request) || request.auto_approves_tools()) {
-        let picked = (!read_only_request(request))
-            .then(|| preferred_allow_option(&options))
-            .flatten();
-        if let Some(option_id) = picked {
-            client.respond(
-                &id,
-                json!({"outcome":{"outcome":"selected","optionId":option_id}}),
-            );
-        } else {
-            client.respond(&id, json!({"outcome":{"outcome":"cancelled"}}));
-        }
-        return Vec::new();
-    }
     let names: Vec<String> = options
         .iter()
         .map(|o| {
@@ -3849,8 +3869,19 @@ async fn new_session(
     params: Value,
     agent_name: &str,
     signs_in_from_settings: bool,
+    readonly: bool,
+    auto_approve: bool,
 ) -> Result<Value, HarnessError> {
-    match request_draining(client, incoming, "session/new", params).await {
+    match request_draining_with_access(
+        client,
+        incoming,
+        "session/new",
+        params,
+        readonly,
+        auto_approve,
+    )
+    .await
+    {
         Err(error) if signs_in_from_settings && is_auth_required(&error) => {
             Err(HarnessError::Protocol(not_signed_in(agent_name)))
         }
@@ -4025,6 +4056,17 @@ async fn request_draining(
     method: &'static str,
     params: Value,
 ) -> Result<Value, HarnessError> {
+    request_draining_with_access(client, incoming, method, params, false, false).await
+}
+
+async fn request_draining_with_access(
+    client: &RpcClient,
+    incoming: &mut mpsc::Receiver<Incoming>,
+    method: &'static str,
+    params: Value,
+    readonly: bool,
+    auto_approve: bool,
+) -> Result<Value, HarnessError> {
     let loading_session = matches!(method, "session/new" | "session/load");
     let requested_session = params
         .get("sessionId")
@@ -4034,9 +4076,14 @@ async fn request_draining(
     let mut handle_incoming = |inc| match inc {
         Incoming::Request { id, method, params } => {
             if method == "session/request_permission"
+                && requested_session.is_some()
                 && params.get("sessionId").and_then(Value::as_str) != requested_session.as_deref()
             {
                 client.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+            } else if method == "session/request_permission"
+                && (readonly || auto_approve)
+                && try_auto_permission_reply(client, &id, &params, readonly, auto_approve)
+            {
             } else {
                 handle_server_request(client, id, &method, &params);
             }
@@ -4255,7 +4302,7 @@ async fn select_session_config(
         )?;
     }
     if let Some(model) = first_class_model_change(&session_response, requested_model.as_deref())? {
-        request_draining(
+        request_draining_with_access(
             client,
             incoming,
             "session/set_model",
@@ -4263,6 +4310,8 @@ async fn select_session_config(
                 "sessionId": session_id,
                 "modelId": model,
             }),
+            read_only_request(&request),
+            request.auto_approves_tools(),
         )
         .await
         .map_err(|error| {
@@ -4290,11 +4339,13 @@ async fn select_session_config(
             session_response["modes"]["currentModeId"].as_str(),
             &request,
         )? {
-            request_draining(
+            request_draining_with_access(
                 client,
                 incoming,
                 "session/set_mode",
                 json!({"sessionId":session_id,"modeId":mode}),
+                read_only_request(&request),
+                request.auto_approves_tools(),
             )
             .await?;
             session_response["modes"]["currentModeId"] = json!(mode);
@@ -4336,11 +4387,13 @@ async fn select_session_config(
                     params.insert(k.clone(), v.clone());
                 }
             }
-            match request_draining(
+            match request_draining_with_access(
                 client,
                 incoming,
                 "session/set_config_option",
                 Value::Object(params),
+                read_only_request(&request),
+                request.auto_approves_tools(),
             )
             .await
             {
@@ -4486,6 +4539,8 @@ async fn run_session(session: Session) {
         let mid_turn = mid_turn_prompts(&init);
         let init_commands = scan_available_commands(&init);
 
+        let readonly = read_only_request(&request);
+        let auto_approve = request.auto_approves_tools();
         let session_params = json!({
             "cwd": request.cwd,
             "mcpServers": acp_mcp_servers(request.mcp.as_ref()),
@@ -4493,8 +4548,15 @@ async fn run_session(session: Session) {
         let (session_id, session_response) = if let Some(resume) = &request.resume {
             let mut load = session_params.clone();
             load["sessionId"] = Value::String(resume.clone());
-            let mut loaded =
-                request_draining(&client, &mut incoming, "session/load", load.clone()).await;
+            let mut loaded = request_draining_with_access(
+                &client,
+                &mut incoming,
+                "session/load",
+                load.clone(),
+                readonly,
+                auto_approve,
+            )
+            .await;
             // Devin locks a session while another process has it open
             // (-32015 session_locked); an exiting runtime releases it
             // shortly. Retry before falling back to a fresh session and
@@ -4509,8 +4571,15 @@ async fn run_session(session: Session) {
                     attempt, "session/load locked; retrying"
                 );
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                loaded =
-                    request_draining(&client, &mut incoming, "session/load", load.clone()).await;
+                loaded = request_draining_with_access(
+                    &client,
+                    &mut incoming,
+                    "session/load",
+                    load.clone(),
+                    readonly,
+                    auto_approve,
+                )
+                .await;
             }
             match loaded {
                 Ok(resp) => (resume.clone(), resp),
@@ -4532,6 +4601,8 @@ async fn run_session(session: Session) {
                         session_params.clone(),
                         agent_name,
                         auth_method.is_some(),
+                        readonly,
+                        auto_approve,
                     )
                     .await?;
                     (
@@ -4550,6 +4621,8 @@ async fn run_session(session: Session) {
                 session_params,
                 agent_name,
                 auth_method.is_some(),
+                readonly,
+                auto_approve,
             )
             .await?;
             (
@@ -7493,4 +7566,70 @@ async fn cold_resume_drops_replayed_native_history_before_and_queued_at_load_res
     );
     assert!(!result.to_string().contains("retired-credential"));
     child.kill().await.unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn setup_draining_respects_readonly_over_auto_approve() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let script = r#"
+import json, sys
+req = json.loads(sys.stdin.readline())
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "id": 99,
+    "method": "session/request_permission",
+    "params": {
+        "sessionId": "s1",
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+        ]
+    }
+}) + "\n")
+sys.stdout.flush()
+reply = json.loads(sys.stdin.readline())
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "id": req["id"],
+    "result": {"sessionId": "s1", "observedOutcome": reply}
+}) + "\n")
+sys.stdout.flush()
+"#;
+        for (readonly, auto_approve, expected_outcome) in [
+            (true, true, "cancelled"),
+            (false, true, "selected"),
+            (false, false, "cancelled"),
+        ] {
+            let mut child = Command::new("python3")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (client, mut incoming) =
+                RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                request_draining_with_access(
+                    &client,
+                    &mut incoming,
+                    "session/load",
+                    json!({"sessionId": "s1"}),
+                    readonly,
+                    auto_approve,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                result["observedOutcome"]["result"]["outcome"]["outcome"], expected_outcome,
+                "readonly={readonly}, auto_approve={auto_approve}"
+            );
+            let _ = child.kill().await;
+        }
+    });
 }
