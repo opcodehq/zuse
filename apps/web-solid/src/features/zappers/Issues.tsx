@@ -24,6 +24,7 @@ import { Markdown } from "@/features/transcript/Markdown";
 import { WorkerDialog } from "./Threads";
 import { Conversation, ThreadsControl } from "./Conversation";
 import { act, command, commandState, threadTitle } from "./state";
+import { overviewIssues } from "./issues-model";
 const statusOptions = () => ISSUE_STATUS_ORDER.map(value => ({ value, label: ISSUE_STATUS_LABELS[value], glyph: () => <StatusIcon status={value} /> }));
 const priorities: IssuePriority[] = ["urgent", "high", "normal", "low"];
 export function Issues(props: { zapper: Zapper; compact?: boolean; onOpen?: (id:string)=>void }) {
@@ -72,7 +73,7 @@ export function Issues(props: { zapper: Zapper; compact?: boolean; onOpen?: (id:
         </div>
       </Show>
       <Show when={!props.compact}><div class="zp-list-summary">{filtered().length} {filtered().length === 1 ? "issue" : "issues"}<Show when={query() || filter() !== "open"}><button type="button" class="zp-link" onClick={() => { setQuery(""); setFilter("open"); }}>Clear filters</button></Show></div></Show>
-      <div class="zp-issue-list"><For each={props.compact ? filtered().slice(0, 5) : filtered()} fallback={<div class="zp-list-empty"><Icon name="list" size={24} /><strong>{props.zapper.issues.length ? "No matching issues" : "A clear place for the next task"}</strong><p>{props.zapper.issues.length ? "Try another search or status." : "Track tasks, decisions, and progress with your Zapper."}</p><Show when={!props.compact && !props.zapper.issues.length}><Button size="sm" onClick={() => setCreating(true)}>Create an issue</Button></Show></div>}>
+      <div class="zp-issue-list"><For each={props.compact ? overviewIssues(props.zapper.issues).slice(0, 5) : filtered()} fallback={<div class="zp-list-empty"><Icon name="list" size={24} /><strong>{props.zapper.issues.length ? "No matching issues" : "A clear place for the next task"}</strong><p>{props.zapper.issues.length ? "Try another search or status." : "Track tasks, decisions, and progress with your Zapper."}</p><Show when={!props.compact && !props.zapper.issues.length}><Button size="sm" onClick={() => setCreating(true)}>Create an issue</Button></Show></div>}>
         {issue => <button type="button" class="zp-issue-row" onClick={() => { if(props.onOpen) props.onOpen(issue.id); else {setEditing(false);setSelected(issue.id);} }}>
           <span class="zp-issue-status" title={issueStatus(props.zapper,issue)}><StatusIcon status={issue.details.status} /></span>
           <div class="zp-issue-content"><div class="zp-issue-title"><span class="zp-issue-number">ZAP-{issue.number}</span><strong>{issue.details.title}</strong></div><div class="zp-issue-meta"><span>{issueStatus(props.zapper,issue)}</span><span data-priority={issue.details.priority}>{issue.details.priority}</span><Show when={issue.details.owner || issue.details.assigned}><span>{ownerLabel(props.zapper,issue)}</span></Show><Show when={issue.details.dueDate}><span>Due {issue.details.dueDate}</span></Show><For each={issue.details.labels}>{label => <span class="zp-label">{label}</span>}</For></div></div>

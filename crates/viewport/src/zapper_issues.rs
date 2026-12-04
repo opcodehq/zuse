@@ -2639,17 +2639,31 @@ fn input_box(input: Entity<TextInput>, height: f32) -> Div {
         .border_color(rgb(BORDER))
         .child(input)
 }
-/// The Needs-you amber, shared by its status, question cards and badges.
+/// The Needs you orange, shared by its status, question cards and badges.
 pub const NEEDS_YOU: u32 = 0xf2a14a;
+/// Every issue status's glyph colour, as `(dark, light)`: one entry per
+/// status, each distinct, so a glyph's colour alone tells the statuses
+/// apart. The greys are palette tokens, so a custom theme's muted and
+/// faint ink replace them.
+pub const STATUS_COLORS: [(ZapperIssueStatus, u32, u32); 8] = [
+    (ZapperIssueStatus::Backlog, 0x6b716a, 0x6b716a),
+    (ZapperIssueStatus::Todo, 0xa4a8a3, 0xa4a8a3),
+    (ZapperIssueStatus::InProgress, 0xe2c541, 0xa8870a),
+    (ZapperIssueStatus::NeedsYou, NEEDS_YOU, 0xc8680e),
+    (ZapperIssueStatus::Blocked, 0xe5534b, 0xc0362f),
+    (ZapperIssueStatus::InReview, 0xa78bfa, 0x7c4ddb),
+    (ZapperIssueStatus::Done, 0x3fb950, 0x1f8a35),
+    (ZapperIssueStatus::Canceled, 0xb07a86, 0x9a5a68),
+];
+/// The status's glyph colour for the current theme. Pass it to `rgb`, which
+/// maps the grey tokens to the light palette or a custom theme.
 pub fn status_color(status: ZapperIssueStatus) -> u32 {
-    match status {
-        ZapperIssueStatus::NeedsYou => NEEDS_YOU,
-        ZapperIssueStatus::InProgress | ZapperIssueStatus::InReview | ZapperIssueStatus::Done => {
-            0x00b80a
-        }
-        ZapperIssueStatus::Blocked => 0xd9bf60,
-        _ => MUTED,
-    }
+    let light = crate::palette::is_light();
+    STATUS_COLORS
+        .iter()
+        .find(|(s, _, _)| *s == status)
+        .map(|&(_, dark, day)| if light { day } else { dark })
+        .unwrap_or(MUTED)
 }
 pub fn status_icon(status: ZapperIssueStatus) -> Div {
     let color = status_color(status);
@@ -3016,7 +3030,7 @@ fn relative_time(millis: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ZapperIssue, ZapperIssueDetails, ZapperIssueStatus, open_issues};
+    use super::{STATUS_COLORS, ZapperIssue, ZapperIssueDetails, ZapperIssueStatus, open_issues};
 
     fn issue(n: u32, status: ZapperIssueStatus) -> ZapperIssue {
         ZapperIssue {
@@ -3052,5 +3066,37 @@ mod tests {
             open,
             ["issue-4", "issue-6", "issue-2", "issue-5", "issue-1"]
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_issue_status_colours_are_distinct_in_both_themes() {
+        // One colour per status, covering all of them.
+        for status in ZapperIssueStatus::ALL {
+            assert_eq!(
+                STATUS_COLORS
+                    .iter()
+                    .filter(|(s, _, _)| *s == status)
+                    .count(),
+                1,
+                "{status:?}"
+            );
+        }
+        for light in [false, true] {
+            crate::palette::set_light(light);
+            let shown: Vec<_> = STATUS_COLORS
+                .iter()
+                .map(|(s, _, _)| crate::palette::rgb(super::status_color(*s)))
+                .collect();
+            for (i, a) in shown.iter().enumerate() {
+                for (j, b) in shown.iter().enumerate().skip(i + 1) {
+                    assert_ne!(
+                        a, b,
+                        "{:?} and {:?} share a colour (light: {light})",
+                        STATUS_COLORS[i].0, STATUS_COLORS[j].0
+                    );
+                }
+            }
+        }
+        crate::palette::set_light(false);
     }
 }

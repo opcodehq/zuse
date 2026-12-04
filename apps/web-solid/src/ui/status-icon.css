@@ -1,7 +1,11 @@
 .status-icon { display: inline-block; flex: none; vertical-align: middle; color: var(--text-muted); }
-.status-icon[data-status="needsYou"] { color: var(--danger); }
-.status-icon[data-status="inReview"] { color: var(--success); }
-.status-icon[data-status="inProgress"] { color: var(--status-progress); }
-.status-icon[data-status="blocked"] { color: var(--status-waiting); }
-.status-icon[data-status="done"] { color: var(--status-done); }
+/* One colour per status; the tokens live in tokens.css. */
+.status-icon[data-status="backlog"] { color: var(--issue-backlog); }
+.status-icon[data-status="todo"] { color: var(--issue-todo); }
+.status-icon[data-status="inProgress"] { color: var(--issue-in-progress); }
+.status-icon[data-status="needsYou"] { color: var(--issue-needs-you); }
+.status-icon[data-status="blocked"] { color: var(--issue-blocked); }
+.status-icon[data-status="inReview"] { color: var(--issue-in-review); }
+.status-icon[data-status="done"] { color: var(--issue-done); }
+.status-icon[data-status="canceled"] { color: var(--issue-canceled); }
 .status-icon .status-icon-knock { stroke: var(--bg); }
