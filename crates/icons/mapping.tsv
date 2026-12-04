@@ -150,3 +150,13 @@ cloud-cpu	CpuIcon
 cloud-memory	RamMemoryIcon
 cloud-activity	Activity01Icon
 brain	BrainIcon
+automation-webhook	WebhookIcon
+automation-security	SecurityCheckIcon
+automation-manual	Cursor01Icon
+automation-mail	Mail01Icon
+automation-describe	AiChat02Icon
+automation-suggest	SparklesIcon
+automation-templates	DashboardSquare01Icon
+automation-runs	Time04Icon
+automation-edit	PencilEdit02Icon
+automation-sidebar	TaskDone01Icon

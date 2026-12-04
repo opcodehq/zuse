@@ -448,6 +448,46 @@ fn catalog() -> Vec<ToolDef> {
         tools.push(ToolDef{name,description,input_schema:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})});
     }
     tools.extend(crate::simulators::definitions());
+    for (name, description, properties, required) in [
+        (
+            "automation_catalog",
+            "Discover this project's saved automations, capabilities, templates and a config example. Call this first whenever the user asks to create, change or suggest automations (scheduled tasks, Slack/GitHub triggers, webhooks). Uses your originating chat's project, or supply project when running from a terminal.",
+            json!({"project":{"type":"string"}}),
+            json!([]),
+        ),
+        (
+            "automation_save",
+            "Create or update a project automation. configJson is an AutomationConfig JSON object, using the example returned by automation_catalog. Save new automations with enabled:false so the user can review them on the Automations page, and ask before enabling one. Check triggers against the catalog's capabilities, ask for missing details (channel IDs, repositories, schedule), and only report success with the returned ID. Updating requires id and expectedRevision. Unsupported policy fields are rejected.",
+            json!({"project":{"type":"string"},"configJson":{"type":"string"},"id":{"type":"string"},"expectedRevision":{"type":"integer","minimum":1}}),
+            json!(["configJson"]),
+        ),
+        (
+            "automation_run",
+            "Run an enabled automation now. Reuse requestId when retrying the same request to avoid duplicate execution.",
+            json!({"project":{"type":"string"},"id":{"type":"string"},"requestId":{"type":"string","minLength":1,"maxLength":200}}),
+            json!(["id", "requestId"]),
+        ),
+        (
+            "automation_runs",
+            "Read the last 50 runs of a project automation, including session IDs, status and errors.",
+            json!({"project":{"type":"string"},"id":{"type":"string"}}),
+            json!(["id"]),
+        ),
+        (
+            "automation_cancel",
+            "Cancel one queued or active automation run in this project.",
+            json!({"project":{"type":"string"},"id":{"type":"string"},"runId":{"type":"string"}}),
+            json!(["id", "runId"]),
+        ),
+        (
+            "automation_delete",
+            "Delete a project automation. Cancel active runs first.",
+            json!({"project":{"type":"string"},"id":{"type":"string"}}),
+            json!(["id"]),
+        ),
+    ] {
+        tools.push(ToolDef {name,description,input_schema:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})});
+    }
     tools.push(ToolDef {
         name: SHOW_VISUAL,
         description: SHOW_VISUAL_DESCRIPTION,
@@ -1285,6 +1325,8 @@ impl Tools {
             }
             "device_list" | "device_open" | "device_close" | "device_screenshot"
             | "device_input" => self.device_tool(name, args).await,
+            "automation_catalog" | "automation_save" | "automation_run" | "automation_runs"
+            | "automation_cancel" | "automation_delete" => self.automation_tool(name, args).await,
             "whoami" => self.whoami().await,
             "list_devices" => self.list_devices().await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -1416,6 +1458,102 @@ impl Tools {
             .as_deref()
             .context("Device tools require an originating chat")?;
         self.zuse.call_once(zuse_rpc::methods::SIMULATOR_TOOL, json!({"chatId":chat,"targetDeviceId":origin.device_id,"name":name,"arguments":arguments})).await
+    }
+
+    async fn automation_tool(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        use zuse_protocol::automation as a;
+        let origin = if let Some(id) = self.zuse.origin().chat_id.as_deref() {
+            Some(self.zuse.resolve_chat(id).await?)
+        } else {
+            None
+        };
+        let space = if let Some(origin) = &origin {
+            anyhow::ensure!(
+                origin.parent_chat_id.is_none(),
+                "Side chats cannot administer persistent automations. Ask the parent chat to do this."
+            );
+            let project = origin
+                .space_id
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("Automations require a project session"))?;
+            let space = self.zuse.resolve_space(project).await?;
+            if let Some(requested) = args["project"].as_str() {
+                anyhow::ensure!(
+                    self.zuse.resolve_space(requested).await?.id == space.id,
+                    "Automations must belong to your current project"
+                );
+            }
+            space
+        } else {
+            self.zuse
+                .resolve_space(args["project"].as_str().ok_or_else(|| {
+                    anyhow::anyhow!("project is required outside an agent session")
+                })?)
+                .await?
+        };
+        let route = |mut params: Value| {
+            params["targetDeviceId"] = json!(space.device_id);
+            params
+        };
+        if name == "automation_catalog" {
+            let rows = self
+                .zuse
+                .call(a::LIST, route(json!({"projectId":space.id})))
+                .await?;
+            let capabilities = self.zuse.call(a::CAPABILITIES, route(json!({}))).await?;
+            let templates = self.zuse.call(a::TEMPLATES, route(json!({}))).await?;
+            let agent = origin
+                .as_ref()
+                .and_then(|c| c.config.clone())
+                .unwrap_or(ChatConfig {
+                    plan: false,
+                    harness: HarnessId::ClaudeCode,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                });
+            return Ok(
+                json!({"projectId":space.id,"automations":rows,"capabilities":capabilities,"templates":templates,
+                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None}}),
+            );
+        }
+        let id = args["id"].as_str();
+        if let Some(id) = id {
+            let existing: a::Automation =
+                serde_json::from_value(self.zuse.call(a::GET, route(json!({"id":id}))).await?)?;
+            anyhow::ensure!(
+                existing.config.project_id == space.id,
+                "Automation belongs to another project"
+            );
+        } else {
+            anyhow::ensure!(name == "automation_save", "id is required");
+        }
+        let (method, params) = match name {
+            "automation_save" => {
+                let config: a::AutomationConfig = serde_json::from_str(
+                    args["configJson"]
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("configJson is required"))?,
+                )?;
+                anyhow::ensure!(
+                    config.project_id == space.id,
+                    "Automation must belong to the current project"
+                );
+                (
+                    a::SAVE,
+                    json!({"id":id,"expectedRevision":args["expectedRevision"],"config":config}),
+                )
+            }
+            "automation_run" => (a::RUN, json!({"id":id,"requestId":args["requestId"]})),
+            "automation_runs" => (a::RUNS, json!({"id":id,"limit":50})),
+            "automation_delete" => (a::DELETE, json!({"id":id})),
+            // The host checks ownership against every retained run, not
+            // only the most recent page of history.
+            "automation_cancel" => (a::CANCEL, json!({"runId":args["runId"],"automationId":id})),
+            _ => anyhow::bail!("Unknown automation operation"),
+        };
+        self.zuse.call_once(method, route(params)).await
     }
 
     async fn plugin_tool(&self, name: &str, args: Value) -> anyhow::Result<Value> {
@@ -2875,6 +3013,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automation_tools_fence_project_and_side_chat_before_mutation() {
+        use zuse_protocol::automation as a;
+        struct AutomationWorld {
+            world: World,
+            calls: Mutex<Vec<(String, Value)>>,
+        }
+        #[async_trait]
+        impl RpcService for AutomationWorld {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                if a::handles(method) {
+                    self.calls.lock().unwrap().push((method.into(), params));
+                    return Ok(RpcReply::Value(match method {
+                        a::LIST => json!([]),
+                        a::CAPABILITIES => json!({"schedules":true}),
+                        a::TEMPLATES => json!([]),
+                        _ => json!({"saved":true}),
+                    }));
+                }
+                self.world.handle(method, params).await
+            }
+        }
+        let world = Arc::new(AutomationWorld {
+            world: World {
+                beta_parent: Some("chat-alpha-1".into()),
+                ..Default::default()
+            },
+            calls: Default::default(),
+        });
+        let make = |chat: Option<&str>| {
+            Tools::new(Arc::new(Zuse::with_client(
+                memory_client(world.clone()),
+                Origin {
+                    chat_id: chat.map(str::to_owned),
+                    device_id: Some("dev-local".into()),
+                },
+            )))
+        };
+        let parent = make(Some("chat-alpha-1"));
+        let catalog = parent.call("automation_catalog", json!({})).await.unwrap();
+        assert_eq!(catalog["configExample"]["projectId"], "space-1");
+        assert_eq!(catalog["configExample"]["agent"]["model"], "opus");
+        world.calls.lock().unwrap().clear();
+        assert!(
+            parent
+                .call("automation_catalog", json!({"project":"space-remote"}))
+                .await
+                .unwrap_err()
+                .contains("current project")
+        );
+        assert!(
+            make(Some("chat-beta-2"))
+                .call("automation_catalog", json!({}))
+                .await
+                .unwrap_err()
+                .contains("Side chats")
+        );
+        assert!(
+            make(None)
+                .call("automation_catalog", json!({}))
+                .await
+                .unwrap_err()
+                .contains("project is required")
+        );
+        let mut config = catalog["configExample"].clone();
+        config["projectId"] = json!("space-remote");
+        assert!(
+            parent
+                .call("automation_save", json!({"configJson":config.to_string()}))
+                .await
+                .unwrap_err()
+                .contains("current project")
+        );
+        assert!(world.calls.lock().unwrap().is_empty());
+        config["projectId"] = json!("space-1");
+        parent
+            .call("automation_save", json!({"configJson":config.to_string()}))
+            .await
+            .unwrap();
+        let calls = world.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, a::SAVE);
+        assert_eq!(calls[0].1["targetDeviceId"], "dev-local");
+        assert_eq!(calls[0].1["config"]["projectId"], "space-1");
+    }
+
+    #[tokio::test]
     async fn plugin_calls_are_bound_to_origin_and_reject_invalid_arguments() {
         #[derive(Default)]
         struct Capture(Mutex<Vec<Value>>);
@@ -3002,7 +3226,17 @@ mod tests {
             .call("test_setup_script", json!({"setup_script":"echo ready"}))
             .await
             .unwrap();
-        assert_eq!(tested["output"], "ready");
+        assert_eq!(tested["succeeded"], true);
+        let output = tested["output"].as_str().unwrap();
+        assert_eq!(output.lines().next(), Some("ready"));
+        // The real tool also reports warnings about this computer's agent
+        // folders. Their permissions are not part of this routing test.
+        assert!(
+            output
+                .lines()
+                .skip(1)
+                .all(|line| line.starts_with("WARNING: "))
+        );
         assert_eq!(capture.0.lock().unwrap().len(), 3, "tests run locally");
     }
 

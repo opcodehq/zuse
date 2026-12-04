@@ -19,6 +19,7 @@ uuid.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
 futures.workspace = true
+clap.workspace = true
 zuse-ui-block.workspace = true
 
 [target.'cfg(unix)'.dependencies]

@@ -24,6 +24,10 @@ pub struct Authority {
     origin: reqwest::Url,
 }
 impl Authority {
+    #[cfg(feature = "engine")]
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.client
+    }
     pub fn new(origin: &str) -> Result<Self> {
         let parsed = reqwest::Url::parse(origin)?;
         let loopback = parsed.host_str().is_some_and(|h| {
@@ -324,6 +328,8 @@ impl Authority {
                 "machine_setup_notes_too_long",
                 "machine_recipe_text_too_large",
                 "invalid_machine_recipe",
+                "automation_event_missing",
+                "automation_result_not_admitted",
             ];
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES

@@ -159,6 +159,11 @@ enum Command {
     Serve,
     /// Serve only the workspace WebSocket relay and health endpoints.
     Gateway,
+    /// Deliver automation ingress, schedules, wakes and notifications using persisted deadlines.
+    AutomationWorker {
+        #[arg(long, default_value_t = false)]
+        once: bool,
+    },
     /// Inspect existing schema/data counts without changing ownership or data.
     Inspect,
     /// Apply the plugin metadata and pinned Executor SDK migrations explicitly.
@@ -1077,6 +1082,14 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::AutomationWorker { once } => {
+            writable_runtime(Role::Worker)
+                .await?
+                .0
+                .automation_worker(once)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e.code))?;
+        }
         Command::Worker {
             once,
             check,
@@ -1709,6 +1722,24 @@ async fn main() -> Result<()> {
                 None => None,
             };
             let runtime_enabled = runtime.is_some();
+            let _automation_listener =
+                runtime
+                    .as_ref()
+                    .filter(|r| r.automations_enabled())
+                    .map(|r| {
+                        let r = r.clone();
+                        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                            loop {
+                                if let Err(error) = r.automation_notifications_listener().await {
+                                    tracing::warn!(
+                                        code = error.code,
+                                        "Automation notifications reconnecting"
+                                    );
+                                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                }
+                            }
+                        }))
+                    });
             let wakeups = db.wakeups().await;
             if let Some(runtime) = &runtime {
                 runtime.attach_wakeups(wakeups.clone());

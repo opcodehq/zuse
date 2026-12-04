@@ -42,6 +42,8 @@ macro_rules! icon_assets {
 }
 
 icon_assets![
+    // Slack's full-colour mark; render with `img`, not `icon`.
+    (SLACK_MARK, "slack-mark"),
     (PROJECT_DEFAULT, "project-default"),
     (REMOTE_SERVER, "remote-server"),
     (FAST_TIER, "fast-tier"),
@@ -292,6 +294,19 @@ pub const CLOUD_ACTIVITY: &str = "icons/cloud-activity.svg";
 
 /// Serves both the compact control-icon set and the complete file-identity
 /// icon theme through the single asset source registered at app startup.
+
+// Automations (Hugeicons served by `zuse_icons`).
+pub const AUTOMATION_WEBHOOK: &str = "icons/automation-webhook.svg";
+pub const AUTOMATION_SECURITY: &str = "icons/automation-security.svg";
+pub const AUTOMATION_MANUAL: &str = "icons/automation-manual.svg";
+pub const AUTOMATION_MAIL: &str = "icons/automation-mail.svg";
+pub const AUTOMATION_DESCRIBE: &str = "icons/automation-describe.svg";
+pub const AUTOMATION_SUGGEST: &str = "icons/automation-suggest.svg";
+pub const AUTOMATION_TEMPLATES: &str = "icons/automation-templates.svg";
+pub const AUTOMATION_RUNS: &str = "icons/automation-runs.svg";
+pub const AUTOMATION_EDIT: &str = "icons/automation-edit.svg";
+pub const AUTOMATION_SIDEBAR: &str = "icons/automation-sidebar.svg";
+
 pub struct Assets;
 
 impl AssetSource for Assets {

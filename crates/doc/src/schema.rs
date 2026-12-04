@@ -637,7 +637,9 @@ impl SessionDoc {
     /// Append a command entry (rule 1: own entries only, append-only).
     pub fn queue_command(&self, entry: &SessionCommandEntry) -> Result<(), DocError> {
         let commands = self.doc.get_list("commands");
-        let map = commands.push_container(LoroMap::new())?;
+        // Fill the entry while detached and attach it whole, so a concurrent
+        // `read_commands` never sees a half-written map (no `id` yet).
+        let map = LoroMap::new();
         map.insert("id", entry.id.as_str())?;
         map.insert(
             "kind",
@@ -666,6 +668,7 @@ impl SessionDoc {
                 .as_str()
                 .ok_or_else(|| DocError::Schema("status not a string".into()))?,
         )?;
+        commands.push_container(map)?;
         self.doc.commit();
         Ok(())
     }

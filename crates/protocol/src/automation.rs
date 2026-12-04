@@ -1,0 +1,288 @@
+//! Project automations, owned and executed by the project's host engine.
+use crate::ChatConfig;
+use serde::{Deserialize, Serialize};
+
+pub const LIST: &str = "automation.list";
+pub const GET: &str = "automation.get";
+pub const SAVE: &str = "automation.save";
+pub const DELETE: &str = "automation.delete";
+pub const RUN: &str = "automation.run";
+pub const RUNS: &str = "automation.runs";
+pub const CANCEL: &str = "automation.cancel";
+pub const DISPATCH: &str = "automation.dispatch";
+pub const CAPABILITIES: &str = "automation.capabilities";
+pub const TEMPLATES: &str = "automation.templates";
+pub fn handles(method: &str) -> bool {
+    matches!(
+        method,
+        LIST | GET | SAVE | DELETE | RUN | RUNS | CANCEL | DISPATCH | CAPABILITIES | TEMPLATES
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AutomationTrigger {
+    #[serde(rename_all = "camelCase")]
+    Schedule {
+        cron: String,
+        timezone: String,
+        #[serde(default)]
+        once_at: Option<String>,
+    },
+    Manual {},
+    Webhook {},
+    SecurityScan {},
+    SnapshotBuild {},
+    Github {
+        events: Vec<String>,
+        repositories: Vec<String>,
+        actions: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Slack {
+        events: Vec<String>,
+        channel_ids: Vec<String>,
+        keywords: Vec<String>,
+        include_bot_messages: bool,
+        #[serde(default)]
+        bot_ids: Vec<String>,
+        #[serde(default)]
+        alerts_only: bool,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationAction {
+    NewSession,
+    ExistingSession,
+    CodeScan,
+    AutoTriage,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationConfig {
+    pub project_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub enabled: bool,
+    pub triggers: Vec<AutomationTrigger>,
+    pub action: AutomationAction,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub prompt: String,
+    #[serde(deserialize_with = "automation_agent")]
+    pub agent: ChatConfig,
+    #[serde(default)]
+    pub queue: AutomationQueue,
+    #[serde(default)]
+    pub rate_limit: AutomationRateLimit,
+    #[serde(default)]
+    pub notifications: Vec<AutomationNotification>,
+    #[serde(default)]
+    pub cloud_machine: Option<AutomationCloudMachine>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationQueue {
+    pub enabled: bool,
+    pub max_concurrency: usize,
+}
+impl Default for AutomationQueue {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_concurrency: 1,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationRateLimit {
+    pub count: usize,
+    pub window_seconds: i64,
+}
+impl Default for AutomationRateLimit {
+    fn default() -> Self {
+        Self {
+            count: 60,
+            window_seconds: 3600,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Automation {
+    pub id: String,
+    pub revision: u64,
+    pub config: AutomationConfig,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub next_run_at: Option<i64>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationRunStatus {
+    Queued,
+    Running,
+    Cancelling,
+    Completed,
+    Failed,
+    Cancelled,
+    Skipped,
+}
+impl AutomationRunStatus {
+    pub fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Skipped
+        )
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRun {
+    pub id: String,
+    pub automation_id: String,
+    pub revision: u64,
+    pub event_id: String,
+    pub source: String,
+    pub status: AutomationRunStatus,
+    pub chat_id: String,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub cloud: Option<AutomationCloudRun>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationDispatch {
+    pub automation_id: String,
+    pub event_id: String,
+    pub source: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub context: std::collections::BTreeMap<String, String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationSave {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    pub config: AutomationConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationNotification {
+    pub channel: NotificationChannel,
+    pub destination: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationChannel {
+    Slack,
+    Email,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationCloudMachine {
+    pub project_id: String,
+    pub provider_id: String,
+    pub base_ref: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationCloudRun {
+    pub workspace_id: String,
+    pub chat_id: String,
+    pub provider_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationRegistration {
+    pub id: String,
+    pub revision: u64,
+    pub enabled: bool,
+    pub triggers: Vec<AutomationTrigger>,
+    #[serde(default)]
+    pub notifications: Vec<AutomationNotification>,
+    pub next_run_at: Option<i64>,
+}
+impl From<&Automation> for AutomationRegistration {
+    fn from(a: &Automation) -> Self {
+        Self {
+            id: a.id.clone(),
+            revision: a.revision,
+            enabled: a.config.enabled,
+            triggers: a.config.triggers.clone(),
+            notifications: a.config.notifications.clone(),
+            next_run_at: a.next_run_at,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationSnapshot {
+    pub definitions: Vec<AutomationRegistration>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationHook {
+    pub automation_id: String,
+    pub url: String,
+    pub token: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationDelivery {
+    pub id: String,
+    pub revision: u64,
+    pub event: AutomationDispatch,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationResult {
+    pub id: String,
+    pub run_id: String,
+    pub status: AutomationRunStatus,
+    pub text: String,
+}
+
+// Before plan mode was independent of permissions, saved automations used
+// `read-only`. Preserve that intent when upgrading an existing store.
+fn automation_agent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ChatConfig, D::Error> {
+    let mut value = serde_json::Value::deserialize(deserializer)?;
+    // ChatConfig ignores unknown keys; an automation must reject policies it
+    // cannot store (for example network access) instead of dropping them.
+    const FIELDS: &[&str] = &[
+        "harness",
+        "model",
+        "reasoning",
+        "modelOptions",
+        "sandbox",
+        "plan",
+    ];
+    if let Some(unknown) = value
+        .as_object()
+        .and_then(|agent| agent.keys().find(|k| !FIELDS.contains(&k.as_str())))
+    {
+        return Err(serde::de::Error::custom(format!(
+            "unknown agent field `{unknown}`"
+        )));
+    }
+    if value["sandbox"] == "read-only" {
+        value["sandbox"] = serde_json::json!("workspace-write");
+        value["plan"] = serde_json::json!(true);
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}

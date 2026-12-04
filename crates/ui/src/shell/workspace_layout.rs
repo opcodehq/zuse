@@ -10,6 +10,7 @@ impl Shell {
             self.route,
             Route::Chat
                 | Route::PullRequests
+                | Route::Automations
                 | Route::Plugins
                 | Route::Archives
                 | Route::Usage

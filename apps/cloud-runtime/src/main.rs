@@ -593,12 +593,12 @@ async fn run() -> Result<()> {
     };
     let mut phase =
         zuse_cloud_runtime::startup::Phase::new(&binding.workspace, "guest-engine-assembly");
-    let core = Arc::new(EngineCore::assemble_with_profile_locked(
+    let core = Arc::new(EngineCore::assemble_hosted(
         profile,
         Arc::new(zuse_engine::HarnessRegistry::new()),
         default_harness,
-        None,
         lock,
+        Some(bootstrap.chat_id.as_str()),
     )?);
     phase.complete();
     drop(phase);
@@ -1383,6 +1383,32 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("runtime_not_enrolled"))?
                 .clone(),
         );
+        // Automations are optional: a failed attach leaves them off for this
+        // run instead of ending startup before the health signal.
+        let automations = bootstrap.extra.get("automationsEnabled")
+            == Some(&serde_json::Value::Bool(true))
+            && match zuse_cloud_runtime::automations::attach_project(&core, &bootstrap, &checkout)
+            {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "automations unavailable for this runtime start");
+                    false
+                }
+            };
+        let _automation_task =
+            if automations {
+                let core = core.clone();
+                let authority = authority.clone();
+                let updates = updates.clone();
+                let cancel = cancel.clone();
+                Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+                    async move {
+                        zuse_cloud_runtime::automations::run(core, authority, updates, cancel).await
+                    },
+                )))
+            } else {
+                None
+            };
         // Enrolled, storage committed, engine adopted: an updated runtime in
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]

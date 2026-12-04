@@ -27,6 +27,7 @@ members = [
     "crates/sync",
     "crates/providers",
     "crates/engine",
+    "crates/automations",
     "crates/rpc",
     "crates/update",
     "crates/ui",
@@ -66,6 +67,7 @@ publish = false
 zuse-analytics = { path = "crates/analytics" }
 zuse-i18n = { path = "crates/i18n" }
 zuse-simulator = { path = "crates/simulator" }
+zuse-automations = { path = "crates/automations" }
 zuse-usage = { path = "crates/usage" }
 zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
@@ -144,7 +146,7 @@ json5 = "0.4"
 # user's comments and unquoted keys have to survive our read of the same file.
 deser-hjson = "2.2"
 plist = "1"
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 # storage
 rusqlite = { version = "0.32", features = ["bundled"] }

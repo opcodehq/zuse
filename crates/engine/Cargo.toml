@@ -12,6 +12,7 @@ test-support = ["zuse-plugins/test-support"]
 zuse-handoff = { path = "../handoff" }
 zuse-analytics.workspace = true
 zuse-simulator.workspace = true
+zuse-automations.workspace = true
 zuse-usage.workspace = true
 zuse-cloud-projection.workspace = true
 jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }

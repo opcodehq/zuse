@@ -13,10 +13,10 @@ path = "src/main.rs"
 hosted-browser = ["zuse-cloud/hosted-browser"]
 
 [dependencies]
+tokio-util = { workspace = true, features = ["rt"] }
 zuse-cloud = { path = "../../crates/cloud" }
 anyhow.workspace = true
 tokio.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
 clap = { workspace = true, features = ["env"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -967,7 +967,7 @@ impl Shell {
     /// `session_info_folded` records the sections toggled away from
     /// `default_open`.
     #[allow(clippy::too_many_arguments)]
-    fn session_info_section(
+    pub(super) fn session_info_section(
         &mut self,
         key: &'static str,
         default_open: bool,

@@ -72,6 +72,7 @@ use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 mod actions_ui;
 mod activity;
 mod attention;
+mod automations;
 mod chat_dropzone;
 #[cfg(test)]
 mod chat_dropzone_tests;
@@ -846,6 +847,8 @@ pub enum Route {
     PullRequests,
     /// The Plugins and Skills catalogs in the main area.
     Plugins,
+    /// Project automations, a main-area page beside the sidebar.
+    Automations,
     Archives,
     Usage,
     /// The New Zapper page; [`zappers::ZapperUi`] holds the form.
@@ -1046,6 +1049,7 @@ pub enum NavEntry {
     Settings(SettingsSection),
     Plugins,
     Skills,
+    Automations,
     Archives(String),
     NewZapper,
     Usage {
@@ -2385,6 +2389,7 @@ pub struct Shell {
     cloud_info: cloud_info::CloudInfo,
     /// Host-owned project Actions cached per (device, space).
     project_actions: crate::project_actions::ProjectActionsController,
+    automations: automations::AutomationsUi,
     /// Diff surfaces by id — each tab its own [`Changes`] viewer with its own
     /// scope/base pick and diff watch (multiple diff panels, user request).
     diffs: std::collections::HashMap<u64, Entity<Changes>>,
@@ -3072,6 +3077,7 @@ impl Shell {
             Some("pull-requests") => Route::PullRequests,
             Some("plugins" | "skills") => Route::Plugins,
             Some("zappers/new") => Route::Zapper,
+            Some("automations") => Route::Automations,
             Some(route) if route == "settings" || route.starts_with("settings/") => {
                 match settings_open_route(
                     route,
@@ -3120,6 +3126,7 @@ impl Shell {
             Route::PullRequests => NavEntry::PullRequests,
             Route::Plugins if open_route.as_deref() == Some("skills") => NavEntry::Skills,
             Route::Plugins => NavEntry::Plugins,
+            Route::Automations => NavEntry::Automations,
             Route::Archives => NavEntry::Archives(String::new()),
             Route::Zapper => NavEntry::NewZapper,
             Route::Usage => NavEntry::Usage {
@@ -3190,6 +3197,7 @@ impl Shell {
             branch_menu: top_bar::BranchMenu::default(),
             cloud_info: cloud_info::CloudInfo::default(),
             project_actions: crate::project_actions::ProjectActionsController::default(),
+            automations: automations::AutomationsUi::default(),
             diffs: std::collections::HashMap::new(),
             files: std::collections::HashMap::new(),
             files_subs: std::collections::HashMap::new(),
@@ -6388,6 +6396,7 @@ impl Shell {
     fn record_route(&self, route: Route, cx: &mut Context<Self>) {
         use zuse_analytics::desktop::{Screen, SettingsPage};
         let (screen, section) = match route {
+            Route::Automations => (Screen::Automations, None),
             Route::Chat => (Screen::Chat, None),
             Route::PullRequests => (Screen::PullRequests, None),
             Route::Plugins => (Screen::Plugins, None),
@@ -6982,6 +6991,7 @@ impl Shell {
                 project,
                 project_scope,
             } => self.enter_usage(project, project_scope, cx),
+            NavEntry::Automations => self.set_route(Route::Automations, cx),
             NavEntry::Archives(project) => {
                 if self.archive_project.as_ref() != Some(&project) {
                     if let Some(page) = self
@@ -8874,7 +8884,10 @@ impl Shell {
                 .titlebar_drag_region("plugins-titlebar", div().size_full(), cx)
                 .into_any_element();
         }
-        if matches!(self.route, Route::Archives | Route::Usage | Route::Zapper) {
+        if matches!(
+            self.route,
+            Route::Automations | Route::Archives | Route::Usage | Route::Zapper
+        ) {
             return self
                 .titlebar_drag_region("plugins-titlebar", div().size_full(), cx)
                 .into_any_element();
@@ -9890,7 +9903,11 @@ impl Shell {
             && self.sidebar_is_active
             && !matches!(
                 self.route,
-                Route::Plugins | Route::Archives | Route::Usage | Route::Zapper
+                Route::Plugins
+                    | Route::Automations
+                    | Route::Archives
+                    | Route::Usage
+                    | Route::Zapper
             );
         // Cards show an activity mark or the elapsed time in the top-right
         // corner. Row hover offers Archive and More in that same corner.
@@ -11927,6 +11944,7 @@ impl Shell {
             crate::settings::badge_combo(self.settings.keymap.get(ShortcutId::NewSession)).into();
         let plugins_open = matches!(self.route, Route::Plugins);
         let pull_requests_open = matches!(self.route, Route::PullRequests);
+        let automations_open = matches!(self.route, Route::Automations);
         let row = |id: &'static str, glyph: &'static str, label: &'static str, active: bool| {
             let fade = format!("{id}-hover");
             div()
@@ -12013,6 +12031,16 @@ impl Shell {
                 )
                 .aria_label(tr(cx, msg::projects::projects_sidebar_new_project))
                 .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
+            )
+            .child(
+                row(
+                    "sidebar-automations-row",
+                    icons::AUTOMATION_SIDEBAR,
+                    "Automations",
+                    automations_open,
+                )
+                .aria_label("Automations")
+                .on_click(cx.listener(|this, _, _, cx| this.open_automations_page(None, cx))),
             )
             // Plugins need the Zuse account, which local-only builds hide.
             .when(zuse_viewport::cloud_gate::enabled(), |view| {
@@ -13511,14 +13539,15 @@ impl Shell {
         if let Some((project, _)) = self.space_menu.as_open().cloned() {
             match event.keystroke.key.as_str() {
                 "escape" => self.close_space_menu(cx),
-                "up" => self.space_menu_active = (self.space_menu_active + 3) % 4,
-                "down" => self.space_menu_active = (self.space_menu_active + 1) % 4,
+                "up" => self.space_menu_active = (self.space_menu_active + 4) % 5,
+                "down" => self.space_menu_active = (self.space_menu_active + 1) % 5,
                 "home" => self.space_menu_active = 0,
-                "end" => self.space_menu_active = 3,
+                "end" => self.space_menu_active = 4,
                 "enter" | "space" => match self.space_menu_active {
                     0 => self.open_rename_space(project, cx),
                     1 => self.open_project_archives(project, window, cx),
                     2 => self.open_usage(Some(project), true, cx),
+                    3 => self.open_automations(project, cx),
                     _ => {
                         self.close_space_menu(cx);
                         self.delete_space_confirm = Some(project);
@@ -13845,6 +13874,9 @@ impl Shell {
         if let Some(overlay) = self.render_add_space_overlay(viewport, window, cx) {
             overlays.push(overlay);
         }
+        if let Some(overlay) = self.render_automation_overlay(viewport, window, cx) {
+            overlays.push(overlay);
+        }
         if let Some(overlay) = self.render_project_action_overlay(viewport, window, cx) {
             overlays.push(overlay);
         }
@@ -14154,6 +14186,9 @@ impl Shell {
                     )
                     .into_any_element()
                 });
+        }
+        if matches!(self.route, Route::Automations) {
+            return self.render_automations_page(cx);
         }
         if matches!(self.route, Route::Plugins) {
             let page = if self.nav.current() == &NavEntry::Skills {
@@ -22005,6 +22040,7 @@ impl Shell {
             None => self.close_settings(cx),
         }
         match route {
+            "automations" => self.fixture_automations(variant, cx),
             "settings/plugins" => settings::plugins::fixture_seed(self.state.clone(), variant, cx),
             "settings/providers" => {
                 let state = self.state.clone();

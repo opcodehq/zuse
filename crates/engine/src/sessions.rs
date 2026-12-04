@@ -970,6 +970,46 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }
 
+    /// Bounded journal tail reads for persisted automation run cursors.
+    pub(crate) fn journal_cursor(&self, chat_id: &str) -> Result<u64, EngineError> {
+        Ok(self
+            .inner
+            .journal
+            .last_event(chat_id)?
+            .map_or(0, |(seq, _)| seq))
+    }
+
+    pub(crate) fn completion_after(
+        &self,
+        chat_id: &str,
+        after: u64,
+        message_id: &str,
+    ) -> Result<Option<(zuse_protocol::DoneStatus, Option<String>, Option<String>)>, EngineError>
+    {
+        let mut completion = None;
+        for event in self.inner.journal.events_rev(chat_id)? {
+            let (seq, event) = event?;
+            if seq <= after {
+                break;
+            }
+            match event {
+                AgentEvent::Done {
+                    status,
+                    error,
+                    result,
+                    ..
+                } => completion = Some((status, error, result)),
+                AgentEvent::DeliveryAcknowledged { message_id: id } if id == message_id => {
+                    return Ok(completion);
+                }
+                _ => {}
+            }
+        }
+        // Records admitted before exact receipts were introduced retain the
+        // first completion after their durable journal cursor.
+        Ok(completion)
+    }
+
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.
@@ -1318,6 +1358,14 @@ impl SessionsEngine {
                     handle.record_message_source(&user_id, source)?;
                 }
                 self.record_agent_context(chat_id, &user_id, harness_id, request.model.clone())?;
+                if user_id.starts_with("automation-message:") {
+                    self.inner.publish(
+                        chat_id,
+                        &AgentEvent::DeliveryAcknowledged {
+                            message_id: user_id.clone(),
+                        },
+                    );
+                }
                 if self.is_live(chat_id, &run_id) {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
@@ -1390,6 +1438,14 @@ impl SessionsEngine {
                 handle.record_message_source(&user_id, source)?;
             }
             self.record_agent_context(chat_id, &user_id, harness_id, request.model.clone())?;
+            if user_id.starts_with("automation-message:") {
+                self.inner.publish(
+                    chat_id,
+                    &AgentEvent::DeliveryAcknowledged {
+                        message_id: user_id.clone(),
+                    },
+                );
+            }
         }
 
         // Engine-owned resume (zuse sessions.ts:736 — every dispatch read the
@@ -8500,5 +8556,69 @@ mod slack_tests {
         assert_eq!(results["slack-user"]["text"], "Fixed the test.");
         assert_eq!(results["slack-user"]["status"], "completed");
         assert!(!results.to_string().contains("Private reasoning"));
+    }
+}
+
+#[cfg(test)]
+mod automation_completion_tests {
+    use super::*;
+    #[test]
+    fn completion_receipt_does_not_capture_a_later_manual_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path()).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let append = |event: AgentEvent| {
+            sessions.inner.journal.append("chat", &event).unwrap();
+        };
+        let done = |text: &str, status| AgentEvent::Done {
+            status,
+            result: Some(text.into()),
+            error: None,
+            session_id: None,
+        };
+        append(done("prior", DoneStatus::Errored));
+        let cursor = sessions.journal_cursor("chat").unwrap();
+        append(AgentEvent::DeliveryAcknowledged {
+            message_id: "automation-message:run".into(),
+        });
+        append(done("automation", DoneStatus::Completed));
+        append(AgentEvent::DeliveryAcknowledged {
+            message_id: "manual".into(),
+        });
+        append(done("later manual", DoneStatus::Errored));
+        let (status, _, result) = sessions
+            .completion_after("chat", cursor, "automation-message:run")
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, DoneStatus::Completed);
+        assert_eq!(result.as_deref(), Some("automation"));
+        // An uncertain startup retries the same message. The newest receipt
+        // owns the successful retry, while old runs without receipts still
+        // resolve to the earliest completion following their captured cursor.
+        append(AgentEvent::DeliveryAcknowledged {
+            message_id: "automation-message:run".into(),
+        });
+        append(done("retried", DoneStatus::Completed));
+        assert_eq!(
+            sessions
+                .completion_after("chat", cursor, "automation-message:run")
+                .unwrap()
+                .unwrap()
+                .2
+                .as_deref(),
+            Some("retried")
+        );
+        assert_eq!(
+            sessions
+                .completion_after("chat", cursor, "legacy")
+                .unwrap()
+                .unwrap()
+                .2
+                .as_deref(),
+            Some("automation")
+        );
     }
 }

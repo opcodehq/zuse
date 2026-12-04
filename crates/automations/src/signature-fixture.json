@@ -1,0 +1,7 @@
+{
+  "secret": "fixture-signing-secret",
+  "timestamp": "1800000000",
+  "body": "{\"event\":{\"text\":\"error 😀\"}}",
+  "slack_signature": "v0=6c09723156eb126287cc4ac768d273d2e8fbc927172da50f9d7765399950ce05",
+  "github_signature": "sha256=8b9b1e60f588263f25ef8f572dffa14a8fd442f654cad436d7df4e49fc43b4c0"
+}

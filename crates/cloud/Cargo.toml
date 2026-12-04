@@ -16,6 +16,8 @@ required-features = ["runtime-acceptance"]
 
 [dependencies]
 brokeboy = { git = "https://github.com/opcodehq/brokeboy", rev = "1e35dc7925f7b4df49c05283f687f51a77886e8a", default-features = false, features = ["postgres", "stripe", "polar"] }
+tracing.workspace = true
+zuse-automations.workspace = true
 zuse-cloud-projection.workspace = true
 zuse-engine = { workspace = true, optional = true }
 zuse-serve = { workspace = true, optional = true }
@@ -49,7 +51,6 @@ sha2.workspace = true
 subtle.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 tokio.workspace = true
-tracing.workspace = true
 tower-http = { workspace = true, features = ["cors"] }
 uuid.workspace = true
 zuse-protocol.workspace = true
@@ -60,7 +61,6 @@ zeroize = "1"
 tracing-subscriber.workspace = true
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 zuse-rpc.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
 zuse-doc.workspace = true
 rusqlite.workspace = true
 tokio-tungstenite.workspace = true

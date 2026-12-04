@@ -68,6 +68,8 @@ pub struct ServeArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Manage project automations through the running engine.
+    Automations(zuse_mcp::automation_cli::AutomationArgs),
     Serve(Box<ServeArgs>),
     Headless,
     Pair {

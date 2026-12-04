@@ -1,6 +1,7 @@
 mod account_events;
 #[cfg(test)]
 mod account_events_test;
+mod automations;
 pub(crate) mod body_deadline;
 mod bridge_approvals;
 mod bridge_computers;
@@ -237,6 +238,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 async move { account_events::upgrade(state, headers, ws, origins).await }
             }),
         )
+        .merge(automations::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/environments", get(environments))

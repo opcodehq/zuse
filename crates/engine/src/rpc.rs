@@ -53,6 +53,7 @@
 mod archive_review;
 #[cfg(test)]
 mod attention_tests;
+mod automations;
 mod creation_sources;
 mod desktop_import;
 mod dictation;
@@ -865,6 +866,7 @@ pub struct EngineRpc {
     workspace_files: crate::WorkspaceFiles,
     terminals: Terminals,
     project_actions: ProjectActionsStore,
+    automations: Option<crate::automations::Automations>,
     project_creation: Option<crate::project_creation::ProjectCreationService>,
     previews: Option<zuse_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
@@ -937,6 +939,7 @@ impl EngineRpc {
             workspace_files,
             terminals,
             project_actions,
+            automations: None,
             project_creation: None,
             previews: None,
             change_requests,
@@ -954,6 +957,11 @@ impl EngineRpc {
             engine_info,
             desktop_import_profile: None,
         }
+    }
+
+    pub fn with_automations(mut self, service: crate::automations::Automations) -> Self {
+        self.automations = Some(service);
+        self
     }
 
     pub fn with_project_creation(
@@ -2052,7 +2060,10 @@ fn forwardable(method: &str) -> bool {
     ) {
         return true;
     }
-    if simulators::handles(method) || voice_remote::handles(method) {
+    if zuse_protocol::automation::handles(method)
+        || simulators::handles(method)
+        || voice_remote::handles(method)
+    {
         return true;
     }
     matches!(
@@ -3509,6 +3520,9 @@ impl EngineRpc {
         } else {
             None
         };
+        if zuse_protocol::automation::handles(method) {
+            return self.automation_rpc(method, params).await;
+        }
         match method {
             methods::REQUEST_PRIVATE_OPERATION => {
                 let chat = params["chatId"]

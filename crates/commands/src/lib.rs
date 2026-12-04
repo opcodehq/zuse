@@ -27,7 +27,7 @@ impl Command {
         match self {
             Command::Headless => Logging::Headless,
             Command::Serve(_) => Logging::Serve,
-            Command::Mcp | Command::SshProxy { .. } => Logging::Stdio,
+            Command::Automations(_) | Command::Mcp | Command::SshProxy { .. } => Logging::Stdio,
             _ => Logging::Brief,
         }
     }
@@ -98,6 +98,11 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
         Command::Logout => block_on(auth::logout(config::engine_config(port))),
         Command::Sync => block_on(sync::run(port)),
         Command::Mcp => mcp(),
+        Command::Automations(args) => block_on(async {
+            let mut config = zuse_mcp::McpConfig::from_env();
+            config.ipc_port = port;
+            zuse_mcp::automation_cli::run(config, args).await
+        }),
         Command::SshProxy { host } => block_on(ssh_proxy::run(port, &host)),
         Command::Update { check } => block_on(update::update(&config::edge_url_from_env(), check)),
         Command::Daemon { command } => match command {

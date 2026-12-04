@@ -3181,3 +3181,81 @@ mod context_failure_tests {
         assert!(!withdraws_access(&conflict));
     }
 }
+
+/// Automation launches share the normal account-scoped cloud creation endpoint.
+pub(crate) async fn automation_launch(
+    identity: &Auth,
+    machine: &zuse_protocol::automation::AutomationCloudMachine,
+    agent: &zuse_protocol::ChatConfig,
+    run: &str,
+    prompt: &str,
+    expected_owner: &str,
+) -> Result<zuse_protocol::automation::AutomationCloudRun> {
+    let api = CloudApi::shared()?;
+    let owner = identity
+        .user_id()
+        .ok_or_else(|| anyhow::anyhow!("Sign in to launch cloud agents"))?;
+    ensure!(
+        owner == expected_owner,
+        "The cloud account changed before launch"
+    );
+    ensure!(
+        identity.state().org_id().is_none(),
+        "Select your personal cloud account"
+    );
+    let token = identity.access_token().await?;
+    ensure!(
+        identity.user_id().as_deref() == Some(owner.as_str()),
+        "The cloud account changed"
+    );
+    ensure!(
+        !agent.plan,
+        "Cloud-machine handoff does not support plan mode"
+    );
+    let mode = match agent.sandbox {
+        zuse_protocol::SandboxLevel::DangerFullAccess => "full-access",
+        zuse_protocol::SandboxLevel::WorkspaceWrite => "approval-required",
+        _ => anyhow::bail!("This cloud runtime cannot enforce the selected automation access mode"),
+    };
+    let value=api.request(&token,&["v1","cloud","workspaces"],Some(json!({"projectId":machine.project_id,"providerId":machine.provider_id,"baseRef":machine.base_ref,"agent":agent.harness,"model":agent.model.as_deref().unwrap_or("default"),"reasoning":agent.reasoning,"modelOptions":agent.model_options,"idempotencyKey":format!("automation:{run}"),"firstMessage":prompt,"runtimeMode":mode}))).await?;
+    let workspace = value.get("workspace").unwrap_or(&value);
+    Ok(zuse_protocol::automation::AutomationCloudRun {
+        workspace_id: workspace["workspaceId"]
+            .as_str()
+            .or_else(|| workspace["id"].as_str())
+            .ok_or_else(|| anyhow::anyhow!("Cloud launch did not return a workspace"))?
+            .into(),
+        chat_id: workspace["chatId"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Cloud launch did not return a chat"))?
+            .into(),
+        provider_id: machine.provider_id.clone(),
+    })
+}
+
+pub(crate) async fn automation_cancel_launch(
+    identity: &Auth,
+    run: &str,
+    expected_owner: &str,
+) -> Result<bool> {
+    let owner = identity
+        .user_id()
+        .ok_or_else(|| anyhow::anyhow!("Reconnect the cloud account"))?;
+    ensure!(
+        owner == expected_owner,
+        "The cloud account changed before cancellation"
+    );
+    let token = identity.access_token().await?;
+    ensure!(
+        identity.user_id().as_deref() == Some(owner.as_str()),
+        "The cloud account changed"
+    );
+    let result = CloudApi::shared()?
+        .request(
+            &token,
+            &["v1", "cloud", "automations", "cancel-launch"],
+            Some(json!({"runId":run})),
+        )
+        .await?;
+    Ok(result["done"] == true)
+}

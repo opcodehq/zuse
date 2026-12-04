@@ -5415,6 +5415,53 @@ impl DocHost {
             .await
     }
 
+    /// Automation admission uses the same durable queue transaction and exact-ID
+    /// replay as cloud mailbox commands; the worker persists the entry first.
+    pub(crate) async fn admit_automation_command(
+        &self,
+        chat_id: &str,
+        entry: SessionCommandEntry,
+    ) -> Result<(), EngineError> {
+        if !self.is_host(chat_id)
+            || !entry.issued_by.starts_with("automation:")
+            || !matches!(entry.payload, SessionCommandPayload::Run { .. })
+        {
+            return Err(EngineError::Other(
+                "automation_command_identity_rejected".into(),
+            ));
+        }
+        let sessions = self
+            .sessions()
+            .ok_or_else(|| EngineError::Other("executor unavailable".into()))?;
+        let execution = sessions.execution_admission().enter()?;
+        execution
+            .scope(self.admit_mailbox_admitted(chat_id, entry, None, sessions))
+            .await
+    }
+
+    /// Cancel an automation across both the command ledger and any held
+    /// turn-boundary row. Share the normal drain locks so a cancelled row
+    /// cannot survive a restart and run later.
+    pub(crate) async fn cancel_automation_command(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        message_id: &str,
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        if let Some(sessions) = self.sessions() {
+            sessions.cancel_sent_messages(chat_id, vec![message_id.to_owned()]);
+        }
+        let _prompt = handle.command_drain_lock.lock().await;
+        handle.doc.set_command_status(
+            command_id,
+            SessionCommandStatus::Cancelled,
+            Some("Automation run cancelled"),
+        )?;
+        self.remove_queued_message(chat_id, message_id).await?;
+        self.flush_chat_checked(&handle)
+    }
+
     async fn admit_mailbox_admitted(
         &self,
         chat_id: &str,

@@ -9,7 +9,7 @@ build=(--locked --profile ci)
 tests=(--locked --cargo-profile ci --profile ci --test-threads "${CI_TEST_THREADS:-16}")
 case "$suite" in
   rust)
-    packages=(zuse-analytics zuse-cli zuse-client zuse-commands zuse-control zuse-doc
+    packages=(zuse-analytics zuse-automations zuse-cli zuse-client zuse-commands zuse-control zuse-doc
       zuse-engine zuse-handoff zuse-harness zuse-harness-extensions zuse-i18n zuse-mcp zuse-model
       zuse-model-accounts zuse-orb zuse-plugins zuse-protocol zuse-providers zuse-relay
       zuse-remote zuse-rpc zuse-serve zuse-sync zuse-update zuse-voice-session)

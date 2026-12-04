@@ -39,6 +39,7 @@ pub mod agent_accounts;
 mod api_origins;
 pub mod archives;
 pub mod auth;
+pub mod automations;
 mod branch_graph;
 pub mod browser_access;
 mod change_request_store;
@@ -225,6 +226,7 @@ pub struct EngineCore {
     pub workspace_files: WorkspaceFiles,
     pub terminals: Terminals,
     pub project_actions: ProjectActionsStore,
+    pub automations: automations::Automations,
     pub project_creation: project_creation::ProjectCreationService,
     pub previews: zuse_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
@@ -310,6 +312,35 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
+        Self::assemble_profile_locked(profile, registry, default_harness, edge, lock, None)
+    }
+
+    /// Hosted automation schedules are disabled locally before any worker starts.
+    pub fn assemble_hosted(
+        profile: EngineProfile,
+        registry: Arc<HarnessRegistry>,
+        default_harness: HarnessId,
+        lock: InstanceLock,
+        automation_thread: Option<&str>,
+    ) -> Result<Self, EngineError> {
+        Self::assemble_profile_locked(
+            profile,
+            registry,
+            default_harness,
+            None,
+            lock,
+            automation_thread,
+        )
+    }
+
+    fn assemble_profile_locked(
+        profile: EngineProfile,
+        registry: Arc<HarnessRegistry>,
+        default_harness: HarnessId,
+        edge: Option<EdgeConfig>,
+        lock: InstanceLock,
+        automation_thread: Option<&str>,
+    ) -> Result<Self, EngineError> {
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
@@ -387,6 +418,13 @@ impl EngineCore {
             WorkspaceFiles::new(repos.clone(), workspace.clone(), device_id.clone());
         let terminals = Terminals::new();
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        let automations = automations::Automations::open(
+            profile.store_root(),
+            workspace.clone(),
+            doc_host.clone(),
+            sessions.clone(),
+        )
+        .map_err(EngineError::Other)?;
         let project_creation =
             project_creation::ProjectCreationService::open(profile.store_root(), device_id.clone())
                 .map_err(EngineError::Other)?;
@@ -636,7 +674,7 @@ impl EngineCore {
             doc_host.clone(),
             sessions.clone(),
         );
-        Ok(Self {
+        let core = Self {
             analytics,
             pr_watches,
             usage,
@@ -663,6 +701,7 @@ impl EngineCore {
             workspace_files,
             terminals,
             project_actions,
+            automations,
             project_creation,
             previews,
             change_requests,
@@ -686,7 +725,12 @@ impl EngineCore {
             updater_wake: std::sync::Mutex::new(None),
             cloud_mirror_reconcile: std::sync::Mutex::new(None),
             _instance_lock: lock,
-        })
+        };
+        if let Some(thread) = automation_thread {
+            core.automations.set_hosted(thread);
+        }
+        core.automations.start();
+        Ok(core)
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
@@ -695,6 +739,10 @@ impl EngineCore {
 
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
+        self.automations.set_cloud_identity(
+            cloud::identity::CloudIdentity::workspace(auth.clone())
+                .with_account(Some(self.account.clone())),
+        );
         if tokio::runtime::Handle::try_current().is_ok() {
             let mut task = self
                 .cloud_mirror_reconcile
@@ -840,6 +888,7 @@ impl EngineCore {
         )
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
+        .with_automations(self.automations.clone())
         .with_project_creation(self.project_creation.clone())
         .with_github_launcher(self.github_launcher.clone())
         .with_usage(self.usage.clone())
@@ -891,6 +940,7 @@ impl EngineCore {
     pub async fn shutdown(&self) {
         self.direct_access.begin_close();
         self.pr_watches.shutdown();
+        self.automations.shutdown().await;
         self.managed_host.begin_close();
         self.browser_access.begin_close();
         self.relay_access.begin_close();

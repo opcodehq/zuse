@@ -24,6 +24,8 @@ pub(crate) struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage project automations through the running engine.
+    Automations(zuse_mcp::automation_cli::AutomationArgs),
     Mcp,
     Pair {
         #[arg(long)]
@@ -97,6 +99,14 @@ pub fn main(arguments: Vec<OsString>, l10n: &Localizer) -> anyhow::Result<()> {
             crate::init_logging(crate::Logging::Serve);
             return crate::serve::main(args.serve, args.ipc_port, l10n);
         }
+        Some(Command::Automations(command)) => {
+            crate::init_logging(crate::Logging::Stdio);
+            return crate::block_on(async {
+                let mut config = zuse_mcp::McpConfig::from_env();
+                config.ipc_port = args.ipc_port.unwrap_or_else(crate::default_ipc_port);
+                zuse_mcp::automation_cli::run(config, command).await
+            });
+        }
         Some(Command::Mcp) => {
             crate::init_logging(crate::Logging::Stdio);
             return crate::mcp();
@@ -135,6 +145,24 @@ mod tests {
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(Into::into).collect()
+    }
+
+    #[test]
+    fn legacy_automation_commands_keep_the_explicit_engine_port() {
+        let matches = localized_command(&Localizer::new(Locale::En))
+            .try_get_matches_from([
+                "zuse-server",
+                "--ipc-port",
+                "27994",
+                "automations",
+                "--project",
+                "demo",
+                "catalog",
+            ])
+            .unwrap();
+        let args = Args::from_arg_matches(&matches).unwrap();
+        assert_eq!(args.ipc_port, Some(27994));
+        assert!(matches!(args.command, Some(Command::Automations(_))));
     }
 
     #[test]

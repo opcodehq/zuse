@@ -85,6 +85,7 @@ macro_rules! catalog {
 catalog!(Screen {
     Chat,
     PullRequests,
+    Automations,
     Plugins,
     Archives,
     Usage,

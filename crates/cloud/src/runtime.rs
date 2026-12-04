@@ -23,6 +23,7 @@ mod agent_usage;
 pub mod allocation;
 mod allocation_scope;
 pub mod assets;
+pub mod automations;
 pub mod creation;
 pub mod deletion;
 pub mod due;
@@ -157,6 +158,7 @@ pub struct RuntimeControl {
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
+    pub(crate) automations: Option<Arc<automations::Settings>>,
     pub(crate) mailbox_changes: tokio::sync::broadcast::Sender<()>,
     /// Set once database NOTIFY forwards mailbox changes from other processes.
     mailbox_push: std::sync::atomic::AtomicBool,
@@ -285,6 +287,9 @@ impl RuntimeControl {
                     .map_err(|error| anyhow::anyhow!("{}", error.code))?,
             ));
         }
+        if let Some(settings) = automations::Settings::from_env()? {
+            control = control.with_automations(settings);
+        }
         control
             .ready()
             .await
@@ -327,6 +332,7 @@ impl RuntimeControl {
             transcript_objects: None,
             object_writes: Arc::new(tokio::sync::Semaphore::new(1)),
             mailbox_changes: tokio::sync::broadcast::channel(128).0,
+            automations: None,
             mailbox_push: std::sync::atomic::AtomicBool::new(false),
             bridge_changes: tokio::sync::broadcast::channel(128).0,
             bridge_push: std::sync::atomic::AtomicBool::new(false),
@@ -336,6 +342,9 @@ impl RuntimeControl {
         }
     }
     pub async fn ready(&self) -> Result<(), ApiError> {
+        if self.automations.is_some() {
+            self.automation_ready().await?;
+        }
         self.statement_batch_available().await?;
         if let Some(authority) = &self.authority {
             authority.ready().await?;
@@ -860,6 +869,7 @@ impl RuntimeControl {
             if let Some(agent) = config.get("agent").filter(|v| v.is_string()) {
                 response["agent"] = agent.clone();
             }
+            response["automationsEnabled"] = json!(self.automations.is_some());
             response["commandMailboxEnabled"] = json!(config["rustCommandMailboxEnabled"] == true);
             if config["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE
                 && config["rustCommandAdmissionVersion"]
