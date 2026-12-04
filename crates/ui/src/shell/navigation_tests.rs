@@ -831,6 +831,65 @@ fn zapper_overview_shows_needs_you_issues_as_open_issue_rows_without_a_card(
 }
 
 #[gpui::test]
+fn zapper_issue_page_lists_linked_threads_with_dots_and_nothing_above_the_title(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = setup(cx);
+    shell.update(cx, |shell, cx| {
+        let worker = |chat: &str, queue: Option<u32>| {
+            serde_json::json!({
+                "chatId": chat, "deviceId": "d", "spaceId": "s", "objective": chat,
+                "followups": 0, "queuePosition": queue,
+            })
+        };
+        let zapper = serde_json::from_value(serde_json::json!({
+            "id": "zapper", "revision": 1, "status": "active",
+            "coordinatorChatId": "parent", "previousCoordinatorChats": [],
+            "workers": [worker("waiting", Some(1)), worker("finished", None)],
+            "decisions": [],
+            "issues": [{
+                "id": "issue-1", "number": 1, "createdAt": 0, "updatedAt": 0,
+                "threads": ["waiting", "finished"], "pullRequests": [], "activity": [],
+                "details": {
+                    "title": "Issue 1", "description": "", "status": "inProgress",
+                    "owner": { "type": "zapper" }
+                },
+            }],
+            "config": {
+                "name": "Captain", "purpose": "", "homeDeviceId": "d",
+                "repositories": [], "workerDeviceId": "d",
+                "coordinatorModel": { "harness": "codex", "model": null },
+                "maxConcurrentWorkers": 1, "maxFollowups": 3
+            }
+        }))
+        .unwrap();
+        shell
+            .state
+            .update(cx, |state, _| state.zappers = vec![zapper]);
+        if !shell.zapper_panel_on_right(cx) {
+            shell.toggle_right_pane(cx);
+        }
+    });
+    // The first paint starts this Zapper's panel on its Overview.
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    shell.update(cx, |shell, cx| {
+        shell.show_zapper_page(ZapperPage::Issue("issue-1".into()), cx)
+    });
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("issue-detail").is_some());
+    // Every linked thread is in the Thread row with its own mark.
+    assert!(cx.debug_bounds("issue-thread-dot-waiting-queued").is_some());
+    assert!(cx.debug_bounds("issue-thread-dot-finished-done").is_some());
+    // No floating Threads chip: the title opens the page.
+    let detail = cx.debug_bounds("issue-detail").expect("issue page");
+    let title = cx.debug_bounds("issue-title").expect("issue title");
+    assert!(title.origin.y - detail.origin.y <= px(12.));
+}
+
+#[gpui::test]
 fn pending_delete_dialog_can_be_dismissed_without_releasing_submission_guard(
     cx: &mut TestAppContext,
 ) {

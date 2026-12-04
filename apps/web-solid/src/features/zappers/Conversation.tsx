@@ -190,35 +190,3 @@ function Composer(props: { zapper: Zapper; issue: ZapperIssue; replyTo?: string;
     </form>
   );
 }
-
-/** "Threads N": the Zapper and each linked thread, the owner marked, each opening its conversation. */
-export function ThreadsControl(props: { zapper: Zapper; issue: ZapperIssue }) {
-  const [open, setOpen] = createSignal(false);
-  const chats = () => [props.zapper.coordinatorChatId, ...props.issue.threads];
-  const owner = () => props.issue.details.owner?.type === "thread" ? props.issue.details.owner.chatId : props.issue.details.owner?.type === "zapper" || (!props.issue.details.owner && props.issue.details.assigned) ? props.zapper.coordinatorChatId : undefined;
-  const label = (chat: string, index: number) => {
-    const run = runState(state.sessions[chat] as never, now());
-    const role = index === 0 ? (owner() === chat ? "Coordinator · owner" : "Coordinator") : owner() === chat ? "Owner" : "Linked";
-    const live = run === "running" ? "Working" : run === "awaitingInput" ? "Needs input" : run === "failed" ? "Failed" : run === "unconfirmed" ? "Not confirmed" : index > 0 && !props.zapper.workers.some(w => w.chatId === chat) ? "Left the Zapper" : "";
-    return live ? `${role} · ${live}` : role;
-  };
-  return (
-    <div class="zp-threads-control">
-      <button type="button" class="zp-threads-button" aria-haspopup="menu" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <span class="zp-run-dots" aria-hidden="true" />Threads <span class="zp-muted">{chats().length}</span>
-      </button>
-      <Show when={open()}>
-        <div class="zp-threads-menu" role="menu" onKeyDown={e => { if (e.key === "Escape") setOpen(false); }}>
-          <For each={chats()}>
-            {(chat, index) => (
-              <button type="button" role="menuitem" onClick={() => { setOpen(false); openChat(chat); }}>
-                <Show when={index() === 0} fallback={<Icon name="chat-round-line" size={14} />}><Avatar avatar={avatarOf(props.zapper)} image={props.zapper.config.avatarImage} size={18} /></Show>
-                <span><strong>{index() === 0 ? props.zapper.config.name : threadTitle(chat, props.zapper.workers.find(w => w.chatId === chat)?.objective.split("\n")[0] ?? "Earlier thread")}</strong><small>{label(chat, index())}</small></span>
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
-  );
-}

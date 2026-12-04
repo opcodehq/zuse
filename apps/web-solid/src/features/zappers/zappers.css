@@ -803,3 +803,10 @@
 
 .zp-tree-conflict { color: var(--warning); }
 .zp-file-role { flex-shrink: 0; font-size: var(--text-xs); color: var(--text-muted); }
+/* Linked threads on the issue page: a sidebar-sized mark before each title. */
+.zp-issue-thread { display: inline-flex; align-items: center; gap: 6px; }
+.zp-thread-dot { flex: none; width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.zp-thread-dot[data-dot="working"]::before, .zp-thread-dot[data-dot="needsYou"]::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--issue-in-progress); }
+.zp-thread-dot[data-dot="needsYou"]::before { background: var(--issue-needs-you); }
+.zp-thread-dot[data-dot="queued"] { color: var(--text-muted); }
+.zp-thread-dot[data-dot="done"] { color: var(--text-faint); }

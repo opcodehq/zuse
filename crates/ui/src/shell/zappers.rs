@@ -3215,8 +3215,8 @@ impl Shell {
                     self.show_zapper_page(page, cx);
                 }
             }
-            // `issue-threads`, `issue-events`, `issue-error`: the first issue
-            // with its threads menu, folded events or a failed write shown.
+            // `issue-events`, `issue-error`: the first issue with its folded
+            // events or a failed write shown.
             step if step.starts_with("issue-") => {
                 self.show_zapper_page(ZapperPage::Section(ZapperTab::Issues), cx);
                 let first = zapper.issues.first().map(|i| i.id.clone());

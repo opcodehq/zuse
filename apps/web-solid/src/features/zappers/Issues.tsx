@@ -11,6 +11,7 @@ import {
   untrack,
 } from "solid-js";
 import { openChat } from "@/core/view";
+import { state } from "@/core/store";
 import { uuid } from "@/core/util";
 import type {
   Zapper,
@@ -22,9 +23,9 @@ import type {
 import { Button, Dialog } from "@/ui/primitives";
 import { Markdown } from "@/features/transcript/Markdown";
 import { WorkerDialog } from "./Threads";
-import { Conversation, ThreadsControl } from "./Conversation";
+import { Conversation } from "./Conversation";
 import { act, command, commandState, threadTitle } from "./state";
-import { overviewIssues } from "./issues-model";
+import { overviewIssues, threadDot, type ThreadDot } from "./issues-model";
 const statusOptions = () => ISSUE_STATUS_ORDER.map(value => ({ value, label: ISSUE_STATUS_LABELS[value], glyph: () => <StatusIcon status={value} /> }));
 const priorities: IssuePriority[] = ["urgent", "high", "normal", "low"];
 export function Issues(props: { zapper: Zapper; compact?: boolean; onOpen?: (id:string)=>void }) {
@@ -273,7 +274,6 @@ function IssueDetail(props: {
   const [outcome,setOutcome]=createSignal<"merged"|"dropped">("merged");
   return (
     <div class="zp-issue-detail">
-      <ThreadsControl zapper={props.zapper} issue={props.issue} />
       <div class="zp-section-heading">
         <span class="zp-issue-detail-status">
           <StatusIcon status={props.issue.details.status} />
@@ -305,7 +305,8 @@ function IssueDetail(props: {
       <For each={props.issue.threads}>
         {(id) => (
           <div class="zp-section-heading">
-            <button class="zp-link" onClick={() => openChat(id)}>
+            <button class="zp-link zp-issue-thread" onClick={() => openChat(id)}>
+              <ThreadDotMark dot={threadDot(props.zapper.workers.find(worker => worker.chatId === id), state.sessions[id]?.status)} />
               {threadTitle(id)}
             </button>
             <Button
@@ -417,3 +418,11 @@ function IssueDetail(props: {
     </div>
   );
 }
+/** A linked thread's mark on the issue page, in the sidebar's vocabulary. */
+function ThreadDotMark(props: { dot: ThreadDot }) {
+  return <span class="zp-thread-dot" data-dot={props.dot} title={THREAD_DOT_LABELS[props.dot]}>
+    <Show when={props.dot === "queued"}><Icon name="clock-circle" size={12} /></Show>
+    <Show when={props.dot === "done"}><Icon name="check" size={11} /></Show>
+  </span>;
+}
+const THREAD_DOT_LABELS: Record<ThreadDot, string> = { working: "Working", needsYou: "Needs you", queued: "Queued", done: "Done" };

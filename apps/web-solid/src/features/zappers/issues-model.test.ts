@@ -2,7 +2,8 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { IssuePriority, IssueStatus, ZapperIssue } from "@/core/zapper-types";
-import { overviewIssues } from "./issues-model";
+import { overviewIssues, threadDot } from "./issues-model";
+import type { ZapperWorker } from "@/core/zapper-types";
 
 const issue = (number: number, status: IssueStatus, priority: IssuePriority = "normal"): ZapperIssue => ({
   id: `issue-${number}`, number, createdAt: 0, updatedAt: 0, threads: [], pullRequests: [], activity: [],
@@ -49,4 +50,26 @@ describe("issue status colours", () => {
       assert.equal(new Set(colours).size, STATUSES.length, colours.join(" "));
     });
   }
+});
+
+describe("issue page threads", () => {
+  const worker = (queuePosition?: number): ZapperWorker => ({ chatId: "c", deviceId: "d", spaceId: "s", objective: "o", followups: 0, queuePosition });
+
+  test("each linked thread's mark follows the queue, then its session", () => {
+    assert.equal(threadDot(worker(1), "working"), "queued");
+    assert.equal(threadDot(worker(), "working"), "working");
+    assert.equal(threadDot(worker(), "awaitingInput"), "needsYou");
+    assert.equal(threadDot(worker(), "errored"), "needsYou");
+    assert.equal(threadDot(worker(), "idle"), "done");
+    // A thread that left the Zapper has finished.
+    assert.equal(threadDot(undefined, undefined), "done");
+  });
+
+  test("the issue page has no floating Threads chip", () => {
+    const source = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.ok(!source("./Issues.tsx").includes("ThreadsControl"));
+    assert.ok(!source("./Conversation.tsx").includes("zp-threads-button"));
+    assert.ok(!source("./conversation.css").includes(".zp-threads-"));
+    assert.ok(source("./Issues.tsx").includes("<ThreadDotMark"));
+  });
 });
