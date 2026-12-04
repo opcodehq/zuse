@@ -90,6 +90,11 @@ function install() {
     setTransportFactory(() => Promise.reject(new ConnectionBlocked({ kind: "pairingRequired", message: "This computer connection is no longer saved." })), { ownerSession: false });
     return;
   }
+  // Public cloud builds open their account controller; explicit computer links still choose their transport.
+  if (import.meta.env.VITE_ZUSE_HOSTED === "1" && !["#pair=", "#token=", "#computer=", "#cloud="].some(prefix => location.hash.startsWith(prefix))) {
+    notePrimaryRecipe({ kind: "owner" });
+    return;
+  }
   const saved = savedPrimaryRecipe();
   if (saved && !["#pair=", "#token=", "#computer=", "#cloud="].some(prefix => location.hash.startsWith(prefix))) {
     installRecipe(saved); notePrimaryRecipe(saved); return;

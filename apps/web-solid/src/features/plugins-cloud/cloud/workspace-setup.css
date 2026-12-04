@@ -1,0 +1,19 @@
+/* Setup checklist: a flat card above the sidebar account controls. */
+.ws-setup { flex: none; margin: 0 8px 8px; padding: 10px 10px 6px; border: 1px solid var(--card-border); border-radius: 8px; background: var(--card); }
+.ws-setup-head { display: flex; align-items: center; gap: 6px; }
+.ws-setup-head h2 { flex: 1; margin: 0; font-size: 11px; line-height: 16px; font-weight: 500; color: var(--text-strong); }
+.ws-setup-count { font-size: 10px; line-height: 16px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.sb .ws-setup-dismiss { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: -4px; border-radius: 4px; color: var(--text-faint); }
+.sb .ws-setup-dismiss:hover { background: var(--hover); color: var(--text); }
+.ws-setup-progress { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; margin: 8px 0 6px; }
+.ws-setup-progress > span { height: 2px; border-radius: 1px; background: var(--border); }
+.ws-setup-progress > span[data-done] { background: var(--text-muted); }
+.ws-setup-steps { display: flex; flex-direction: column; margin: 0 -6px; padding: 0; list-style: none; }
+.sb .ws-setup-steps button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; padding: 0 6px; border-radius: 5px; color: var(--text-muted); font-size: 11px; line-height: 16px; text-align: left; }
+.sb .ws-setup-steps button:hover { background: var(--hover); color: var(--text-strong); }
+.sb .ws-setup-steps button[data-current] { color: var(--text-strong); }
+.ws-setup-steps button > [data-icon] { color: var(--text-faint); }
+.ws-setup-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-setup-mark { flex: none; width: 10px; height: 10px; margin: 1px; border: 1px solid var(--text-faint); border-radius: 50%; }
+.ws-setup-steps button[data-current] .ws-setup-mark { border-color: var(--text-muted); }
+.ws-setup-steps button[data-state="error"] .ws-setup-mark { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 20%, transparent); }

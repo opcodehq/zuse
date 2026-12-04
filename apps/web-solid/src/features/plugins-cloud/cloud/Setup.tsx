@@ -10,8 +10,8 @@ import { buildImage, buildRetry, canManageRepositories, clearRepoNotice, cloud, 
 import type { GithubRepository, ImageBuild } from "./types";
 
 const identity = (value: string) => value.replace(/^github\.com\//, "").toLowerCase();
-const githubConnected = () => !!cloud.repos.github?.installations.some((install) => !install.suspended);
-const repositoryBusy = () => cloud.repos.listing || cloud.repos.githubLoading || cloud.repos.connecting.length > 0 || !!cloud.repos.removing;
+export const githubConnected = () => !!cloud.repos.github?.installations.some((install) => !install.suspended);
+export const repositoryBusy = () => cloud.repos.listing || cloud.repos.githubLoading || cloud.repos.connecting.length > 0 || !!cloud.repos.removing;
 
 export function Avatar(props: { name: string; url?: string | null; size: number }) {
   const [failed, setFailed] = createSignal(false);
@@ -118,7 +118,7 @@ function Repositories() {
 }
 
 /** Desktop's anchored repository picker: search, multi-select, then add the selection one by one. */
-function RepositoryPicker(props: { iconOnly?: boolean }) {
+export function RepositoryPicker(props: { iconOnly?: boolean; label?: string }) {
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [selected, setSelected] = createSignal<string[]>([]);
@@ -181,7 +181,7 @@ function RepositoryPicker(props: { iconOnly?: boolean }) {
       >
         <span class="pc-action-label">
           <Icon name="plus" size={14} />
-          <Show when={!props.iconOnly}>Repository</Show>
+          <Show when={!props.iconOnly}>{props.label ?? "Repository"}</Show>
         </span>
       </button>
       <Show when={open()}>
@@ -430,7 +430,7 @@ function logs(build: ImageBuild) {
   return "Build completed. No output was retained.";
 }
 
-function BuildHistory(props: { open: boolean; onClose: () => void }) {
+export function BuildHistory(props: { open: boolean; onClose: () => void }) {
   const [previous, setPrevious] = createSignal(false);
   const [page, setPage] = createSignal(0);
   const builds = () => cloud.image.value?.builds ?? [];

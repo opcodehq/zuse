@@ -3,9 +3,10 @@
   "name": "zuse-web-solid",
   "compatibility_date": "2026-11-01",
   "main": "cloudflare/worker.js",
+  "keep_vars": true,
   "assets": {
     "directory": "../../dist/web-solid",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/v1/*"]
   }
 }

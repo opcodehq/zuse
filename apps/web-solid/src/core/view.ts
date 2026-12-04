@@ -5,6 +5,7 @@ import { zapperForChat } from "./zappers";
 
 export type Route =
   | { kind: "chat" }
+  | { kind: "webWorkspace"; section: "chats" | "projects" | "usage" }
   | { kind: "zappers"; zapperId: string }
   | { kind: "newZapper"; zapperId?: string }
   | { kind: "newProject" }

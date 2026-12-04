@@ -19,7 +19,7 @@ export async function unlockFromLink(location: Location = window.location): Prom
   return response.ok;
 }
 
-export type SessionCheck = "owner" | "signedOut" | "noOwnerSessions" | "unreachable";
+export type SessionCheck = "owner" | "signedOut" | "noOwnerSessions" | "hostedUnavailable" | "unreachable";
 
 /** Whether this origin offers an owner session, and if so whether the cookie is valid. */
 export async function checkSession(): Promise<SessionCheck> {
@@ -35,6 +35,13 @@ export async function checkSession(): Promise<SessionCheck> {
       const body = await response.json().catch(() => null);
       setHostedBrowser(body?.controllerReady === true);
       return "owner";
+    }
+    if (response.status === 503) {
+      const body = await response.json().catch(() => null);
+      if (body?.controllerUnavailable === true) {
+        setHostedBrowser(true);
+        return "hostedUnavailable";
+      }
     }
     if (response.status === 401 || response.status === 403) return "signedOut";
     // Listeners without owner sessions (paired-only, relay) answer 404/405.

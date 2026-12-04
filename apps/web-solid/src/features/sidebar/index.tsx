@@ -1,5 +1,8 @@
 // The left column (crates/ui shell.rs render_chat_sidebar): the title strip, global actions, the list
 // heading, the project filter, search, the session list and the footer.
+import { hostedBrowser } from "@/core/auth";
+import { WorkspaceSetup } from "@/features/plugins-cloud/cloud/WorkspaceSetup";
+import "@/features/plugins-cloud/cloud/workspace-setup.css";
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
 import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
@@ -302,6 +305,7 @@ export function Sidebar() {
       <FilterChip />
       <Search />
       <List />
+      <Show when={hostedBrowser() && !location.hash.startsWith("#cloud=")}><WorkspaceSetup /></Show>
       <Footer />
       <Dialogs />
     </div>

@@ -54,6 +54,20 @@ interface Repositories {
   error: string | null;
   notice: string | null;
 }
+/** One GitHub connection in progress: authorize in a browser tab, pick an installation, then confirm. */
+export interface GithubOperation {
+  operationId: string;
+  state: string;
+  expiresAt?: number | null;
+  user?: { login?: string } | null;
+  installations?: { installationId: number; accountLogin: string; suspended?: boolean }[];
+  installUrl?: string | null;
+}
+interface GithubConnect {
+  operation: GithubOperation | null;
+  busy: "start" | "status" | "select" | "confirm" | "cancel" | null;
+  error: string | null;
+}
 interface Image {
   value: AccountImage | null;
   loading: boolean;
@@ -117,6 +131,7 @@ const initial = () => ({
   } as Billing,
   repos: { loaded: false, projects: [], github: null, listing: false, githubLoading: false, connecting: [], removing: null, error: null, notice: null } as Repositories,
   image: { value: null, loading: false, building: false, deleting: false, error: null } as Image,
+  githubConnect: { operation: null, busy: null, error: null } as GithubConnect,
   workspaces: { loaded: false, loading: false, rows: [], error: null, pending: {}, rowError: null } as Workspaces,
   context: { loaded: false, loading: false, projects: [], agents: [], capabilities: null, error: null } as Context,
   launches: [] as Launch[],
@@ -159,6 +174,7 @@ onConnected(() => {
     (() => { Object.assign(draft["workspaces"], { loading: false, pending: {} }); })();
     (() => { draft["context"]["loading"] = false; })();
     (() => { draft["history"]["loading"] = false; })();
+    (() => { draft["githubConnect"]["busy"] = null; })();
   });
 });
 
@@ -673,3 +689,67 @@ export async function deleteImage(snapshotId: string) {
 
 export const clearRepoNotice = () => setCloud(draft => { Object.assign(draft["repos"], { notice: null, error: null }); });
 export const clearBillingNotice = () => setCloud(draft => { Object.assign(draft["billing"], { notice: null, error: null }); });
+
+// GitHub connection ------------------------------------------------------------------------------
+
+const operationLive = (op: GithubOperation | null) => !!op && ["created", "authorizing", "exchanging"].includes(op.state);
+function pollGithub() {
+  const mine = generation;
+  later(2000, () => {
+    if (mine !== generation || !operationLive(cloud.githubConnect.operation)) return;
+    const expiry = cloud.githubConnect.operation?.expiresAt;
+    if (typeof expiry === "number" && expiry <= Date.now()) return setCloud(draft => { if (draft["githubConnect"]["operation"]) draft["githubConnect"]["operation"]["state"] = "expired"; });
+    void githubAction("status");
+  });
+}
+
+/** Opens GitHub in a new tab; the operation then moves through authorizing, choosing and confirming. */
+export async function connectGithub() {
+  const who = owner();
+  if (!who || cloud.githubConnect.busy || !canManageRepositories()) return;
+  setCloud(draft => { Object.assign(draft["githubConnect"], { busy: "start", error: null, operation: null }); });
+  const result = await call<unknown>(M.CLOUD_GITHUB_INSTALL, {}, who);
+  if (!result) return;
+  setCloud(draft => { draft["githubConnect"]["busy"] = null; });
+  if ("error" in result) return setCloud(draft => { draft["githubConnect"]["error"] = result.error; });
+  const reply = data<{ url?: unknown; operationId?: unknown; expiresAt?: unknown }>(result.value);
+  if (typeof reply?.url !== "string" || !reply.url.startsWith("https://")) return setCloud(draft => { draft["githubConnect"]["error"] = "GitHub returned an invalid connection link. Try again."; });
+  openExternal(reply.url);
+  if (typeof reply.operationId === "string") {
+    const operation: GithubOperation = { operationId: reply.operationId, state: "authorizing", expiresAt: typeof reply.expiresAt === "number" ? reply.expiresAt : null };
+    setCloud(draft => { draft["githubConnect"]["operation"] = operation; });
+    pollGithub();
+  }
+}
+
+export async function githubAction(action: "status" | "select" | "confirm" | "cancel", extra: { installationId?: number; confirmationCode?: string } = {}) {
+  const who = owner();
+  const operation = cloud.githubConnect.operation;
+  if (!who || !operation || (cloud.githubConnect.busy && cloud.githubConnect.busy !== "status")) return;
+  if (action === "confirm" && !extra.confirmationCode?.trim()) return setCloud(draft => { draft["githubConnect"]["error"] = "Enter the code shown in the GitHub tab."; });
+  setCloud(draft => { Object.assign(draft["githubConnect"], { busy: action, error: null }); });
+  const result = await call<unknown>(M.CLOUD_GITHUB_INSTALL, { action, operationId: operation.operationId, installationId: extra.installationId ?? null, ...(extra.confirmationCode ? { confirmationCode: extra.confirmationCode.trim() } : {}) }, who);
+  if (!result) return;
+  setCloud(draft => { draft["githubConnect"]["busy"] = null; });
+  if ("error" in result) {
+    setCloud(draft => { draft["githubConnect"]["error"] = result.error; });
+    if (action === "status") pollGithub();
+    return;
+  }
+  if (action !== "status") {
+    setCloud(draft => { draft["githubConnect"]["operation"] = null; });
+    if (action !== "cancel") void loadRepositories();
+    return;
+  }
+  const next = data<GithubOperation>(result.value);
+  if (!next || next.operationId !== operation.operationId) return;
+  if (next.state === "complete") {
+    setCloud(draft => { draft["githubConnect"]["operation"] = null; });
+    void loadRepositories();
+    return;
+  }
+  setCloud(draft => { draft["githubConnect"]["operation"] = next; });
+  if (operationLive(next)) pollGithub();
+}
+
+export const dismissGithubOperation = () => setCloud(draft => { Object.assign(draft["githubConnect"], { operation: null, error: null }); });

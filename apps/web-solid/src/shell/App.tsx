@@ -286,7 +286,7 @@ function Frame() {
         <main class="app-pane">
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
-              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper"].includes(view.route.kind)}><CloudHome /></Match>
+              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper", "webWorkspace"].includes(view.route.kind)}><CloudHome /></Match>
               <Match when={view.route.kind === "zappers"}><Zappers /></Match>
               <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
