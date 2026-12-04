@@ -289,6 +289,68 @@ impl WorkspaceFilesClient {
         ))
     }
 
+    pub async fn read_preview_file(
+        &self,
+        path: String,
+        checkout_id: Option<String>,
+    ) -> Result<(String, Vec<u8>), FilesClientError> {
+        use base64::Engine as _;
+        use zuse_protocol::{MAX_WORKSPACE_FILE_PREVIEW_BYTES, WORKSPACE_FILE_CHUNK_BYTES};
+        let mut request = zuse_protocol::ReadWorkspaceFileChunkRequest {
+            target: self.context.target.clone(),
+            path,
+            expected_checkout_id: checkout_id,
+            offset: 0,
+            expected_content_hash: None,
+        };
+        let mut bytes = Vec::new();
+        let mut mime = None;
+        let mut size = None;
+        for _ in 0..=MAX_WORKSPACE_FILE_PREVIEW_BYTES / WORKSPACE_FILE_CHUNK_BYTES {
+            let chunk: zuse_protocol::WorkspaceFileChunk = self
+                .call(methods::READ_WORKSPACE_FILE_CHUNK, &request)
+                .await?;
+            if request
+                .expected_checkout_id
+                .as_ref()
+                .is_some_and(|id| id != &chunk.checkout_id)
+                || chunk.content_hash.is_empty()
+                || chunk.size > MAX_WORKSPACE_FILE_PREVIEW_BYTES
+                || chunk.data.len() > WORKSPACE_FILE_CHUNK_BYTES.div_ceil(3) * 4
+                || request
+                    .expected_content_hash
+                    .as_ref()
+                    .is_some_and(|hash| hash != &chunk.content_hash)
+                || mime.as_ref().is_some_and(|m| m != &chunk.mime_type)
+                || size.is_some_and(|s| s != chunk.size)
+            {
+                return Err(FilesClientError::Decode(
+                    "File identity or size changed".into(),
+                ));
+            }
+            let part = base64::engine::general_purpose::STANDARD
+                .decode(&chunk.data)
+                .map_err(|e| FilesClientError::Decode(e.to_string()))?;
+            if (part.is_empty() && !(request.offset == 0 && chunk.size == 0 && chunk.done))
+                || request.offset.checked_add(part.len()) != Some(chunk.next_offset)
+                || chunk.next_offset > chunk.size
+                || chunk.done != (chunk.next_offset == chunk.size)
+            {
+                return Err(FilesClientError::Decode("Invalid file chunk offset".into()));
+            }
+            bytes.extend(part);
+            if chunk.done {
+                return Ok((chunk.mime_type, bytes));
+            }
+            request.offset = chunk.next_offset;
+            request.expected_checkout_id = Some(chunk.checkout_id);
+            request.expected_content_hash = Some(chunk.content_hash);
+            mime = Some(chunk.mime_type);
+            size = Some(chunk.size);
+        }
+        Err(FilesClientError::Decode("File chunk limit exceeded".into()))
+    }
+
     pub async fn write_file(
         &self,
         request: WriteWorkspaceFileRequest,
