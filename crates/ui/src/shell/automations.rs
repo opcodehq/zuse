@@ -111,9 +111,9 @@ impl Shell {
         self.set_voice_stage_open(false, cx);
         self.close_space_menu(cx);
         self.close_session_info_overlay(cx);
-        if project.is_some() {
-            self.automations.requested = project;
-        }
+        // The sidebar entry (None) follows the selected project rather than a
+        // project chosen earlier from another project's menu.
+        self.automations.requested = project;
         self.set_route(Route::Automations, cx);
         self.close_user_menu(cx);
         self.close_chat_menu(cx);
@@ -781,7 +781,7 @@ impl Shell {
             controls::notice(
                 &theme,
                 NoticeTone::Error,
-                div().child(format!("Couldn’t load automations.{error}")),
+                div().child(format!("Couldn’t load automations. {error}")),
                 Some(
                     controls::btn(&theme, "automations-retry", Variant::Ghost, None, "Retry")
                         .when(retrying, |b| b.opacity(0.6))

@@ -417,3 +417,11 @@ fn legacy_read_only_automation_keeps_plan_mode_on_upgrade() {
     assert!(restored.agent.plan);
     assert_eq!(restored.agent.sandbox, SandboxLevel::WorkspaceWrite);
 }
+
+#[test]
+fn unsupported_agent_policies_are_rejected_not_dropped() {
+    let mut value = serde_json::to_value(config(AutomationTrigger::Manual {})).unwrap();
+    value["agent"]["networkAccess"] = json!(false);
+    let error = serde_json::from_value::<AutomationConfig>(value).unwrap_err();
+    assert!(error.to_string().contains("networkAccess"), "{error}");
+}

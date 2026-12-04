@@ -353,6 +353,16 @@ impl Automations {
             .map(|r| r.view)
             .collect()
     }
+    /// The automation that owns a retained run, regardless of history depth.
+    pub fn run_automation(&self, run_id: &str) -> Option<String> {
+        self.inner
+            .store
+            .read()
+            .runs
+            .into_iter()
+            .find(|r| r.view.id == run_id)
+            .map(|r| r.view.automation_id)
+    }
     pub async fn dispatch(&self, event: AutomationDispatch) -> Result<AutomationRun> {
         zuse_automations::validate_event(&event)?;
         let _gate = self.inner.gate.lock().await;

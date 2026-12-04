@@ -271,7 +271,33 @@ async fn queued_run_can_be_cancelled_before_a_session_is_created() {
         .dispatch(event(&a.id, "cancel"))
         .await
         .unwrap();
-    let cancelled = core.automations.cancel(&accepted.id).await.unwrap();
+    assert_eq!(
+        core.automations.run_automation(&accepted.id).as_deref(),
+        Some(a.id.as_str())
+    );
+    let rpc = core.rpc_service();
+    // Cancellation scoped to another automation is refused, without depending
+    // on how much newer history exists.
+    assert!(
+        rpc.handle(
+            CANCEL,
+            serde_json::json!({"runId":accepted.id,"automationId":"another"}),
+        )
+        .await
+        .is_err()
+    );
+    let RpcReply::Value(cancelled) = rpc
+        .handle(
+            CANCEL,
+            serde_json::json!({"runId":accepted.id,"automationId":a.id}),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unary cancel reply")
+    };
+    drop(rpc);
+    let cancelled: AutomationRun = serde_json::from_value(cancelled).unwrap();
     assert_eq!(cancelled.status, AutomationRunStatus::Cancelled);
     assert!(core.workspace.chat(&accepted.chat_id).unwrap().is_none());
     core.shutdown().await;

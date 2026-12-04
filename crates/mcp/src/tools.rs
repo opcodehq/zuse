@@ -1548,19 +1548,9 @@ impl Tools {
             "automation_run" => (a::RUN, json!({"id":id,"requestId":args["requestId"]})),
             "automation_runs" => (a::RUNS, json!({"id":id,"limit":50})),
             "automation_delete" => (a::DELETE, json!({"id":id})),
-            "automation_cancel" => {
-                let runs: Vec<a::AutomationRun> = serde_json::from_value(
-                    self.zuse
-                        .call(a::RUNS, route(json!({"id":id,"limit":500})))
-                        .await?,
-                )?;
-                anyhow::ensure!(
-                    runs.iter()
-                        .any(|r| Some(r.id.as_str()) == args["runId"].as_str()),
-                    "Run does not belong to this automation"
-                );
-                (a::CANCEL, json!({"runId":args["runId"]}))
-            }
+            // The host checks ownership against every retained run, not
+            // only the most recent page of history.
+            "automation_cancel" => (a::CANCEL, json!({"runId":args["runId"],"automationId":id})),
             _ => anyhow::bail!("Unknown automation operation"),
         };
         self.zuse.call_once(method, route(params)).await

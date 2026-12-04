@@ -262,6 +262,24 @@ fn automation_agent<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<ChatConfig, D::Error> {
     let mut value = serde_json::Value::deserialize(deserializer)?;
+    // ChatConfig ignores unknown keys; an automation must reject policies it
+    // cannot store (for example network access) instead of dropping them.
+    const FIELDS: &[&str] = &[
+        "harness",
+        "model",
+        "reasoning",
+        "modelOptions",
+        "sandbox",
+        "plan",
+    ];
+    if let Some(unknown) = value
+        .as_object()
+        .and_then(|agent| agent.keys().find(|k| !FIELDS.contains(&k.as_str())))
+    {
+        return Err(serde::de::Error::custom(format!(
+            "unknown agent field `{unknown}`"
+        )));
+    }
     if value["sandbox"] == "read-only" {
         value["sandbox"] = serde_json::json!("workspace-write");
         value["plan"] = serde_json::json!(true);

@@ -87,8 +87,15 @@ impl EngineRpc {
                 #[serde(rename_all = "camelCase")]
                 struct P {
                     run_id: String,
+                    /// When given, the run must belong to this automation.
+                    automation_id: Option<String>,
                 }
                 let p: P = parse_params(params)?;
+                if let Some(owner) = &p.automation_id
+                    && service.run_automation(&p.run_id).as_ref() != Some(owner)
+                {
+                    return Err(fail("Run does not belong to this automation".into()));
+                }
                 RpcReply::value(&service.cancel(&p.run_id).await.map_err(fail)?)
             }
             a::CAPABILITIES => RpcReply::value(&service.capabilities()),

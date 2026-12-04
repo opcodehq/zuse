@@ -8918,11 +8918,11 @@ impl Shell {
                     })),
                 )
                 .child(
-                    popover::menu_row(
+                    compact(popover::menu_row(
                         &theme,
                         self.space_menu_active == 3,
                         format!("space-menu-automations-{space_id}"),
-                    )
+                    ))
                     .id("space-menu-automations")
                     .role(gpui::Role::MenuItem)
                     .aria_label("Automations")

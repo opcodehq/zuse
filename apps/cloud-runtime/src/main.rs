@@ -1383,9 +1383,20 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("runtime_not_enrolled"))?
                 .clone(),
         );
+        // Automations are optional: a failed attach leaves them off for this
+        // run instead of ending startup before the health signal.
+        let automations = bootstrap.extra.get("automationsEnabled")
+            == Some(&serde_json::Value::Bool(true))
+            && match zuse_cloud_runtime::automations::attach_project(&core, &bootstrap, &checkout)
+            {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "automations unavailable for this runtime start");
+                    false
+                }
+            };
         let _automation_task =
-            if bootstrap.extra.get("automationsEnabled") == Some(&serde_json::Value::Bool(true)) {
-                zuse_cloud_runtime::automations::attach_project(&core, &bootstrap, &checkout)?;
+            if automations {
                 let core = core.clone();
                 let authority = authority.clone();
                 let updates = updates.clone();
