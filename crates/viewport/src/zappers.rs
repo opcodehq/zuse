@@ -21,6 +21,8 @@ pub(super) struct ZapperView {
     issues: Option<Entity<crate::zapper_issues::IssuePanel>>,
     pull_request: Option<String>,
     document: Option<ZapperFile>,
+    /// A decision the Overview asked to answer, opened on the next render.
+    decision: Option<String>,
     history: bool,
     pending: Option<u64>,
     /// Whether the pending command came from the issue panel, so only its own
@@ -1264,6 +1266,19 @@ impl WorkspaceView {
         if let Some(file) = self.zappers.document.take() {
             self.open_zapper_form(Some(zapper.clone()), FormKind::File(file), window, cx);
         }
+        if let Some(decision) = self
+            .zappers
+            .decision
+            .take()
+            .and_then(|id| zapper.decisions.iter().find(|d| d.id == id).cloned())
+        {
+            self.open_zapper_form(
+                Some(zapper.clone()),
+                FormKind::Decision(decision),
+                window,
+                cx,
+            );
+        }
         let body = match self.zappers.tabs.active {
             ZapperTab::Issues => self.zapper_issue_surface(&zapper, false, cx),
             ZapperTab::Overview => self.zapper_issue_surface(&zapper, true, cx),
@@ -1401,6 +1416,10 @@ impl WorkspaceView {
                     if this.zappers.tabs.select(ZapperTab::Issues) {
                         cx.notify();
                     }
+                }
+                IssueEvent::OpenDecision(id) => {
+                    this.zappers.decision = Some(id.clone());
+                    cx.notify();
                 }
             })
             .detach();

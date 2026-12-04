@@ -1863,6 +1863,14 @@ impl Shell {
                 IssueEvent::ShowIssues => {
                     this.show_zapper_page(ZapperPage::Section(ZapperTab::Issues), cx);
                 }
+                IssueEvent::OpenDecision(id) => {
+                    if let Some(zapper) = this.selected_zapper(cx)
+                        && let Some(decision) =
+                            zapper.decisions.iter().find(|d| &d.id == id).cloned()
+                    {
+                        this.open_zapper_dialog(zapper, Kind::Decision(decision), cx);
+                    }
+                }
             })
             .detach();
             // The surface opens issues itself (a list row, a relation, a new
@@ -2057,7 +2065,7 @@ impl Shell {
                     )
                 },
             );
-        let mut view = div().flex().flex_col().gap(px(14.0)).child(hero).when(
+        let view = div().flex().flex_col().gap(px(14.0)).child(hero).when(
             !zapper.config.purpose.trim().is_empty(),
             |d| {
                 d.child(
@@ -2070,34 +2078,8 @@ impl Shell {
                 )
             },
         );
-        // Issues waiting on the user are ordinary rows in Open issues, with
-        // the Needs you status. Open decisions have no issue to open, so
-        // they keep a plain row here that opens the answer form.
-        let open: Vec<_> = zapper
-            .decisions
-            .iter()
-            .filter(|d| d.answer.is_none())
-            .collect();
-        if !open.is_empty() {
-            let mut questions = div().flex().flex_col();
-            for decision in open {
-                let z = zapper.clone();
-                let answer = decision.clone();
-                questions = questions.child(list_row(
-                    format!("zapper-decision-{}", decision.id),
-                    icons::INFO_CIRCLE,
-                    theme.text_muted,
-                    decision.question.clone(),
-                    Some("Answer".into()),
-                    theme,
-                    move |this, _, _, cx| {
-                        this.open_zapper_dialog(z.clone(), Kind::Decision(answer.clone()), cx)
-                    },
-                    cx,
-                ));
-            }
-            view = view.child(questions);
-        }
+        // Issues and decisions waiting on the user are the Needs you section
+        // of the shared issue surface below.
         view.into_any_element()
     }
 
@@ -3289,6 +3271,19 @@ impl Shell {
         .collect();
         match step {
             "overview" => self.show_zapper_page(ZapperPage::Section(ZapperTab::Overview), cx),
+            // The Overview with Open issues and Drive folded to their headers.
+            "overview-folded" => {
+                self.show_zapper_page(ZapperPage::Section(ZapperTab::Overview), cx);
+                if let Some(panel) = self.zapper_ui.issues.clone() {
+                    panel.update(cx, |p, cx| {
+                        for title in ["Open issues", "Drive"] {
+                            if !p.overview_collapsed(title) {
+                                p.toggle_overview_section(title, cx);
+                            }
+                        }
+                    });
+                }
+            }
             "issue" => {
                 self.show_zapper_page(ZapperPage::Section(ZapperTab::Issues), cx);
                 if let Some(page) = issue {
