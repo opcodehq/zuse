@@ -123,7 +123,7 @@ impl IssuePanel {
         if self.zapper != zapper || self.overview != overview || self.pending != pending {
             // Tab switches reset the page through `show_list`; only a
             // different Zapper drops the open issue here, so "Answer" in
-            // the overview can open an issue on the Issues page.
+            // the Threads page's Needs you list can open an issue.
             if self.zapper.id != zapper.id {
                 self.selected = None;
                 self.editor = None;
@@ -512,6 +512,10 @@ impl IssuePanel {
         let queued = self.zapper.issue_queued_worker(issue).is_some();
         row()
             .id(SharedString::from(format!("issue-row-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("issue-row-{id}")
+            })
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
                 "{} {}",
@@ -819,16 +823,7 @@ impl IssuePanel {
     /// The overview: open work first, then live threads, pull requests and
     /// documents. Empty blocks are left out instead of showing a zero.
     fn overview_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open: Vec<&ZapperIssue> = ZapperIssueStatus::BOARD
-            .iter()
-            .filter(|s| !s.terminal())
-            .flat_map(|s| {
-                self.zapper
-                    .issues
-                    .iter()
-                    .filter(move |i| i.details.status == *s)
-            })
-            .collect();
+        let open = open_issues(&self.zapper.issues);
         let finished = self.zapper.issues.len() - open.len();
         let threads = ordered_zapper_threads(
             self.zapper
@@ -2492,6 +2487,17 @@ impl Render for IssuePanel {
             })
     }
 }
+/// The Overview's Open issues, in board order: issues waiting on the user
+/// (Needs you) first, then live work, then queued. Needs you is a status
+/// like any other, so those issues are ordinary rows and count here.
+pub fn open_issues(issues: &[ZapperIssue]) -> Vec<&ZapperIssue> {
+    ZapperIssueStatus::BOARD
+        .iter()
+        .filter(|s| !s.terminal())
+        .flat_map(|s| issues.iter().filter(move |i| i.details.status == *s))
+        .collect()
+}
+
 fn row() -> Div {
     div().flex().items_center()
 }
@@ -3005,5 +3011,46 @@ fn relative_time(millis: i64) -> String {
         format!("{}h ago", seconds / 3600)
     } else {
         format!("{}d ago", seconds / 86400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ZapperIssue, ZapperIssueDetails, ZapperIssueStatus, open_issues};
+
+    fn issue(n: u32, status: ZapperIssueStatus) -> ZapperIssue {
+        ZapperIssue {
+            id: format!("issue-{n}"),
+            number: n,
+            details: ZapperIssueDetails {
+                title: format!("Issue {n}"),
+                status,
+                ..Default::default()
+            },
+            created_at: 0,
+            updated_at: 0,
+            threads: vec![],
+            pull_requests: vec![],
+            activity: vec![],
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_overview_lists_needs_you_issues_first_and_counts_them() {
+        use ZapperIssueStatus as S;
+        let issues = [
+            issue(1, S::Todo),
+            issue(2, S::InProgress),
+            issue(3, S::Done),
+            issue(4, S::NeedsYou),
+            issue(5, S::Blocked),
+            issue(6, S::NeedsYou),
+            issue(7, S::Canceled),
+        ];
+        let open: Vec<_> = open_issues(&issues).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            open,
+            ["issue-4", "issue-6", "issue-2", "issue-5", "issue-1"]
+        );
     }
 }

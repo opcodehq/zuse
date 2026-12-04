@@ -770,6 +770,67 @@ fn the_right_pane_toggle_closes_the_zapper_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn zapper_overview_shows_needs_you_issues_as_open_issue_rows_without_a_card(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = setup(cx);
+    shell.update(cx, |shell, cx| {
+        let issue = |n: u32, status: &str, owner: serde_json::Value, activity: serde_json::Value| {
+            serde_json::json!({
+                "id": format!("issue-{n}"), "number": n, "createdAt": 0, "updatedAt": 0,
+                "threads": [], "pullRequests": [], "activity": activity,
+                "details": {
+                    "title": format!("Issue {n}"), "description": "", "status": status, "owner": owner
+                },
+            })
+        };
+        let zapper = serde_json::from_value(serde_json::json!({
+            "id": "zapper", "revision": 1, "status": "active",
+            "coordinatorChatId": "parent", "previousCoordinatorChats": [],
+            "workers": [],
+            "decisions": [
+                { "id": "d1", "workerChatId": null, "question": "Ship it?", "answer": null },
+                { "id": "d2", "workerChatId": null, "question": "Done?", "answer": "yes" },
+            ],
+            "issues": [
+                issue(1, "inProgress", serde_json::json!({ "type": "zapper" }), serde_json::json!([])),
+                issue(2, "needsYou", serde_json::json!({ "type": "user" }), serde_json::json!([
+                    { "id": "a1", "createdAt": 1, "kind": "question", "text": "Which one?" }
+                ])),
+            ],
+            "config": {
+                "name": "Captain", "purpose": "", "homeDeviceId": "d",
+                "repositories": [], "workerDeviceId": "d",
+                "coordinatorModel": { "harness": "codex", "model": null },
+                "maxConcurrentWorkers": 4, "maxFollowups": 3
+            }
+        }))
+        .unwrap();
+        shell
+            .state
+            .update(cx, |state, _| state.zappers = vec![zapper]);
+        if !shell.zapper_panel_on_right(cx) {
+            shell.toggle_right_pane(cx);
+        }
+        assert!(shell.zapper_panel_on_right(cx));
+    });
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    // The waiting issue is an ordinary Open issues row, listed first.
+    let waiting = cx.debug_bounds("issue-row-issue-2").expect("needs-you row");
+    let working = cx
+        .debug_bounds("issue-row-issue-1")
+        .expect("in-progress row");
+    assert!(waiting.origin.y < working.origin.y);
+    // No separate Needs you card row for the issue.
+    assert!(cx.debug_bounds("zapper-asked-issue-2").is_none());
+    // An open decision has no issue to open, so it keeps its answer row.
+    assert!(cx.debug_bounds("zapper-decision-d1").is_some());
+    assert!(cx.debug_bounds("zapper-decision-d2").is_none());
+}
+
+#[gpui::test]
 fn pending_delete_dialog_can_be_dismissed_without_releasing_submission_guard(
     cx: &mut TestAppContext,
 ) {
