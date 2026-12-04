@@ -2,10 +2,17 @@
 use super::*;
 use futures::StreamExt;
 use serde_json::{Value, json};
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Scope {
     account: String,
     organization: Option<String>,
+}
+/// Cloud catalogs belong to an API and account scope, independent of which
+/// connected computer fetched them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CloudSidebarScope {
+    origin: String,
+    account: Scope,
 }
 impl Scope {
     fn from_value(value: &Value) -> Option<Self> {
@@ -159,6 +166,18 @@ pub(crate) struct ProjectLabels {
     pub cloud: HashMap<String, String>,
 }
 impl AppState {
+    pub(crate) fn cloud_sidebar_catalog_scope(&self) -> Option<CloudSidebarScope> {
+        let account = self
+            .cloud_sidebar
+            .scope
+            .as_ref()
+            .filter(|scope| scope.matches(self))?;
+        Some(CloudSidebarScope {
+            origin: self.cloud_sidebar.origin.clone()?,
+            account: account.clone(),
+        })
+    }
+
     /// Labels for every local project and `cloud_projects`: short names,
     /// with `owner/repo` only where two repositories share a name.
     pub(crate) fn project_labels(&self, cloud_projects: &[Value]) -> ProjectLabels {

@@ -1341,15 +1341,26 @@ impl Shell {
         }
     }
 
-    /// Layout is shared by the sidebar, while state, pins and attention stay with each shell.
+    /// Layout is shared. Each cloud account has one catalog source even when
+    /// several computers are connected to it; merging their independently
+    /// refreshed copies could bring archived rows back from a stale computer.
     pub(super) fn sync_computer_sidebar_layout(&mut self, cx: &mut Context<Self>) {
         self.pull_settings(cx);
         let layout = self.settings.sidebar_layout;
         let catalog = self.sidebar_project_spaces(cx);
         self.sidebar_project_catalog = catalog.clone();
+        let mut cloud_scopes = HashSet::new();
+        if let Some(scope) = self.state.read(cx).cloud_sidebar_catalog_scope() {
+            cloud_scopes.insert(scope);
+        }
         for workspace in &self.remote_workspaces {
             workspace.shell.update(cx, |shell, cx| {
                 shell.sidebar_project_catalog = catalog.clone();
+                shell.sidebar_cloud_catalog_owner = shell
+                    .state
+                    .read(cx)
+                    .cloud_sidebar_catalog_scope()
+                    .filter(|scope| !cloud_scopes.insert(scope.clone()));
                 if shell.settings.sidebar_layout != layout {
                     shell.cancel_sidebar_session_transfer(cx);
                     shell.sidebar_prev_order.clear();
@@ -3624,6 +3635,134 @@ mod tests {
         settings_redraw(cx_ref);
         assert_eq!(workspace_keys(&root, cx_ref).len(), 2);
         (dir, runtime, boot, root, cx)
+    }
+
+    fn seed_cloud_catalog(
+        shell: &mut Shell,
+        (account, organization, origin): (&str, Option<&str>, &str),
+        archived: bool,
+        cx: &mut Context<Shell>,
+    ) {
+        let owner = organization
+            .map(|org| format!("organization:{org}"))
+            .unwrap_or_else(|| account.to_owned());
+        shell.state.update(cx, |state, cx| {
+            state.apply_cloud_account(serde_json::json!({"user":{"id":account},"orgId":organization}));
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(std::sync::Arc::new(PendingCloud))));
+            assert!(state.apply_cloud_sidebar_catalog(
+                &serde_json::json!({"accountId":account,"organizationId":organization,"ownerId":owner,"apiOrigin":origin,"projects":[{"projectId":"cloud-project","displayName":"Cloud project","repositoryIdentity":"github.com/owner/cloud-project"}]}),
+                &serde_json::json!({"accountId":account,"organizationId":organization,"apiOrigin":origin,"workspaces":[{"workspaceId":"task","projectId":"cloud-project","title":"Cloud task","initialSessionId":"session","state":if archived {"archived"} else {"ready"},"desiredState":if archived {"archived"} else {"ready"},"updatedAt":1}]}),
+            ));
+            cx.notify();
+        });
+    }
+
+    #[gpui::test]
+    fn cloud_catalog_ownership_keeps_accounts_organizations_and_apis_separate(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let _entered = runtime.enter();
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| SidebarHost(root.clone(), false));
+        });
+        let remote = root.read_with(&mut cx, |root, _| root.remote_workspaces[0].shell.clone());
+        root.update(&mut cx, |root, cx| {
+            seed_cloud_catalog(root, ("owner", None, "https://cloud.test"), true, cx)
+        });
+        for scope in [
+            ("other-owner", None, "https://cloud.test"),
+            ("owner", Some("team"), "https://cloud.test"),
+            ("owner", None, "https://other-cloud.test"),
+        ] {
+            remote.update(&mut cx, |remote, cx| {
+                seed_cloud_catalog(remote, scope, false, cx)
+            });
+            settings_redraw(&mut cx);
+            root.read_with(&mut cx, |root, _| {
+                assert!(
+                    root.computer_navigation
+                        .iter()
+                        .any(|row| row.chat == "cloud:task"),
+                    "a distinct cloud scope must still contribute its own chats: {scope:?}"
+                );
+            });
+        }
+        // The first remote owns the account catalog when this computer is signed out.
+        root.update(&mut cx, |root, cx| {
+            root.state.update(cx, |state, _| {
+                state.apply_cloud_account(serde_json::json!({"user":null,"orgId":null}));
+            });
+        });
+        settings_redraw(&mut cx);
+        root.read_with(&mut cx, |root, _| {
+            assert!(
+                root.computer_navigation
+                    .iter()
+                    .any(|row| row.chat == "cloud:task")
+            );
+        });
+        settings_redraw(&mut cx);
+    }
+
+    #[gpui::test]
+    fn stale_computer_catalog_cannot_restore_archived_cloud_row(cx: &mut TestAppContext) {
+        let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let _entered = runtime.enter();
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| SidebarHost(root.clone(), false));
+        });
+        let remote = root.read_with(&mut cx, |root, _| root.remote_workspaces[0].shell.clone());
+        let seed = |shell: &mut Shell, archived: bool, cx: &mut Context<Shell>| {
+            seed_cloud_catalog(shell, ("owner", None, "https://cloud.test"), archived, cx);
+        };
+        root.update(&mut cx, |root, cx| seed(root, false, cx));
+        remote.update(&mut cx, |remote, cx| seed(remote, false, cx));
+        settings_redraw(&mut cx);
+        assert!(cx.debug_bounds("chat-cloud:task").is_some());
+        root.read_with(&mut cx, |root, _| {
+            assert_eq!(
+                root.computer_navigation
+                    .iter()
+                    .filter(|row| row.chat == "cloud:task")
+                    .count(),
+                1
+            );
+        });
+        root.update(&mut cx, |root, cx| {
+            seed(root, true, cx);
+        });
+        settings_redraw(&mut cx);
+        assert!(cx.debug_bounds("chat-cloud:task").is_none());
+        root.read_with(&mut cx, |root, _| {
+            assert!(
+                root.computer_navigation
+                    .iter()
+                    .all(|row| row.chat != "cloud:task"),
+                "another computer's stale catalog must not restore the archived row"
+            );
+        });
+        remote.read_with(&mut cx, |remote, cx| {
+            assert_eq!(
+                remote.state.read(cx).cloud_sidebar_workspaces().len(),
+                1,
+                "the other computer still has its stale active copy"
+            );
+        });
+        root.update(&mut cx, |root, cx| {
+            seed(root, false, cx);
+        });
+        settings_redraw(&mut cx);
+        assert!(cx.debug_bounds("chat-cloud:task").is_some());
+        root.read_with(&mut cx, |root, _| {
+            let row = root
+                .computer_navigation
+                .iter()
+                .find(|row| row.chat == "cloud:task")
+                .expect("restoring the chat lists it again");
+            assert_eq!(row.computer, "local");
+        });
+        settings_redraw(&mut cx);
     }
 
     fn seed_server_chat(server: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {

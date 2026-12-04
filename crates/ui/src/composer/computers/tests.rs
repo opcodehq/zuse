@@ -152,23 +152,20 @@ fn approval_choices_send_their_decision_and_show_the_next_request(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn stop_cancels_the_running_command(cx: &mut gpui::TestAppContext) {
+fn running_commands_stay_in_the_transcript_without_a_composer_tray(cx: &mut gpui::TestAppContext) {
     let runtime = runtime();
     let _entered = runtime.enter();
     let (composer, _, mut requests, replies) = cloud_composer(cx, true);
     serve(cx, &runtime, &mut requests, &replies, account);
     composer.update(cx, |c, cx| {
         let theme = Theme::of(cx).clone();
-        assert_eq!(c.computer_tray_rows(&theme, cx).len(), 1, "one running row");
-        c.stop_computer_request("run", cx);
+        assert!(c.computers.runs.iter().any(|run| run.state == "running"));
+        assert!(c.computer_tray_rows(&theme, cx).is_empty());
+        assert!(
+            c.computer_request_waiting().is_some(),
+            "approvals remain available"
+        );
     });
-    let asked = serve(cx, &runtime, &mut requests, &replies, account);
-    let cancel = asked
-        .iter()
-        .find(|r| r["params"]["action"] == "cancel")
-        .expect("cancel sent");
-    assert_eq!(cancel["params"]["requestId"], "run");
-    assert_eq!(cancel["params"]["chatId"], "session");
 }
 
 #[gpui::test]
