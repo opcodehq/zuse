@@ -130,6 +130,8 @@ mod workspace_layout;
 mod workspace_storage;
 mod zapper_avatar;
 mod zapper_forms;
+#[cfg(test)]
+mod zapper_sidebar_tests;
 mod zappers;
 use side_chats::SideChatTab;
 mod cloud_activity;
