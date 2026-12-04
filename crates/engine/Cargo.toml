@@ -26,7 +26,7 @@ zuse-harness.workspace = true
 zuse-harness-extensions = { path = "../harness-extensions" }
 zuse-mcp.workspace = true
 zuse-preview.workspace = true
-zuse-protocol.workspace = true
+zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-plugins.workspace = true
 zuse-model-accounts.workspace = true
 zuse-doc.workspace = true

@@ -158,6 +158,9 @@ pub struct RuntimeControl {
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
+    /// Older apps still send attachment chunks through this server; they get
+    /// their own few writers instead of queueing behind transcript writes.
+    asset_writes: Arc<tokio::sync::Semaphore>,
     pub(crate) automations: Option<Arc<automations::Settings>>,
     pub(crate) mailbox_changes: tokio::sync::broadcast::Sender<()>,
     /// Set once database NOTIFY forwards mailbox changes from other processes.
@@ -331,6 +334,7 @@ impl RuntimeControl {
             authority: None,
             transcript_objects: None,
             object_writes: Arc::new(tokio::sync::Semaphore::new(1)),
+            asset_writes: Arc::new(tokio::sync::Semaphore::new(4)),
             mailbox_changes: tokio::sync::broadcast::channel(128).0,
             automations: None,
             mailbox_push: std::sync::atomic::AtomicBool::new(false),

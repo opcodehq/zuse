@@ -463,6 +463,82 @@ fn bmp_to_png(bmp: &Image) -> Result<Image, String> {
     Ok(Image::from_bytes(ImageFormat::Png, png.into_inner()))
 }
 
+/// The most image a cloud agent can use: current models look at no more than
+/// 2576 px on the long edge and 3.75 megapixels and scale anything larger
+/// down themselves, so the extra pixels only cost upload time.
+pub(crate) const CLOUD_IMAGE_MAX_EDGE: u32 = 2576;
+pub(crate) const CLOUD_IMAGE_MAX_PIXELS: u64 = 3_750_000;
+/// Smaller images go as they are.
+const CLOUD_IMAGE_SHRINK_ABOVE: usize = 512 * 1024;
+
+/// `files` as a cloud computer gets them: a PNG or JPEG bigger than any model
+/// looks at is scaled down to that size, same name, format and id, when that
+/// makes it smaller. Everything else goes byte for byte. Deterministic, so a
+/// resend uploads the very same bytes.
+pub(crate) fn shrink_for_cloud(files: Vec<StagedAttachment>) -> Vec<StagedAttachment> {
+    files
+        .into_iter()
+        .map(|mut file| {
+            if let Some(smaller) = file.image().and_then(|image| shrink_image(image)) {
+                file.content = AttachmentContent::Image(Arc::new(smaller));
+            }
+            file
+        })
+        .collect()
+}
+
+fn shrink_image(image: &Image) -> Option<Image> {
+    let format = match image.format {
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        _ => return None,
+    };
+    if image.bytes.len() <= CLOUD_IMAGE_SHRINK_ABOVE {
+        return None;
+    }
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(&image.bytes), format)
+            .into_dimensions()
+            .ok()?;
+    let (w, h) = cloud_image_size(width, height)?;
+    let decoded = image::load_from_memory_with_format(&image.bytes, format).ok()?;
+    let resized = decoded.resize_exact(w, h, image::imageops::FilterType::CatmullRom);
+    let mut out = std::io::Cursor::new(Vec::new());
+    match format {
+        image::ImageFormat::Png => resized
+            .write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(
+                &mut out,
+                image::codecs::png::CompressionType::Fast,
+                image::codecs::png::FilterType::Adaptive,
+            ))
+            .ok()?,
+        _ => resized
+            .to_rgb8()
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut out, 92,
+            ))
+            .ok()?,
+    }
+    let bytes = out.into_inner();
+    (bytes.len() < image.bytes.len()).then(|| Image::from_bytes(image.format, bytes))
+}
+
+/// The size a `width`×`height` image is scaled to for a cloud agent, keeping
+/// its aspect; `None` when it already fits.
+pub(crate) fn cloud_image_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let edge = f64::from(CLOUD_IMAGE_MAX_EDGE) / w.max(h);
+    let area = (CLOUD_IMAGE_MAX_PIXELS as f64 / (w * h)).sqrt();
+    let scale = edge.min(area);
+    if scale >= 1.0 {
+        return None;
+    }
+    Some((
+        ((w * scale).floor() as u32).max(1),
+        ((h * scale).floor() as u32).max(1),
+    ))
+}
+
 /// Stage native macOS capture bytes without a temporary file. The capture
 /// service already encoded PNG and enforces the shared size limit.
 pub fn stage_png_bytes(name: String, bytes: Vec<u8>) -> StagedAttachment {
@@ -1712,6 +1788,66 @@ fn gallery_arrow(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloud_images_fit_what_models_look_at() {
+        use super::{CLOUD_IMAGE_MAX_EDGE, CLOUD_IMAGE_MAX_PIXELS, cloud_image_size};
+        assert_eq!(cloud_image_size(1920, 1080), None);
+        assert_eq!(cloud_image_size(2576, 1400), None);
+        for (w, h) in [(2880, 1800), (3456, 2234), (6000, 400), (400, 9000)] {
+            let (sw, sh) = cloud_image_size(w, h).unwrap();
+            assert!(sw.max(sh) <= CLOUD_IMAGE_MAX_EDGE, "{w}x{h}");
+            assert!(u64::from(sw) * u64::from(sh) <= CLOUD_IMAGE_MAX_PIXELS);
+            // Same shape.
+            let (a, b) = (f64::from(w) / f64::from(h), f64::from(sw) / f64::from(sh));
+            assert!((a - b).abs() / a < 0.01, "{w}x{h} -> {sw}x{sh}");
+        }
+    }
+
+    /// A big screenshot goes scaled to what models see, as the same kind of
+    /// file; small images and other files go byte for byte.
+    #[test]
+    fn only_oversized_images_shrink_for_cloud() {
+        use super::*;
+        let png = |w: u32, h: u32| {
+            // Noise, so it doesn't compress away.
+            let mut seed = 0x2545_f491_u32;
+            let pixels = image::RgbImage::from_fn(w, h, |_, _| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
+            });
+            let mut out = std::io::Cursor::new(Vec::new());
+            pixels.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            StagedAttachment::from_image(
+                "shot.png".into(),
+                Image::from_bytes(ImageFormat::Png, out.into_inner()),
+            )
+        };
+        let big = png(2600, 1500);
+        let small = png(200, 100);
+        let notes = StagedAttachment::from_file("notes.txt", vec![1; 2_000_000]);
+        let sent = shrink_for_cloud(vec![big.clone(), small.clone(), notes.clone()]);
+        assert_eq!(sent[0].id, big.id);
+        assert_eq!(sent[0].name, "shot.png");
+        assert!(sent[0].bytes().len() < big.bytes().len());
+        let (w, h) = image::load_from_memory(sent[0].bytes())
+            .unwrap()
+            .into_rgb8()
+            .dimensions();
+        assert_eq!(Some((w, h)), cloud_image_size(2600, 1500));
+        assert_eq!(sent[0].image().unwrap().format, ImageFormat::Png);
+        assert_eq!(sent[1].bytes(), small.bytes());
+        assert_eq!(sent[2].bytes(), notes.bytes());
+        // Deterministic: a resend uploads the same bytes, and shrinking again
+        // changes nothing.
+        assert_eq!(shrink_for_cloud(vec![big])[0].bytes(), sent[0].bytes());
+        assert_eq!(
+            shrink_for_cloud(vec![sent[0].clone()])[0].bytes(),
+            sent[0].bytes()
+        );
+    }
+
     #[test]
     fn file_type_labels_are_short_and_safe() {
         assert_eq!(super::file_type_label("report.pdf"), "PDF");

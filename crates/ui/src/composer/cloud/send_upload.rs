@@ -145,6 +145,13 @@ pub(super) async fn deliver(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // Images bigger than any model looks at go scaled down (off the UI thread).
+    let files = staged.to_vec();
+    let shrunk = cx
+        .background_executor()
+        .spawn(async move { crate::attachments::shrink_for_cloud(files) })
+        .await;
+    let staged = shrunk.as_slice();
     let stored_before = this
         .read_with(cx, |this, _| {
             this.cloud

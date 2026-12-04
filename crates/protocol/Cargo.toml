@@ -16,6 +16,12 @@ url = "2.5"
 # change the generated TypeScript shape.
 ts-rs = { version = "11", features = ["serde-json-impl", "no-serde-warnings"] }
 schemars = "1"
+aes-gcm = { version = "0.10.3", features = ["std"], optional = true }
+base64 = { version = "0.22", optional = true }
+
+[features]
+# Sealing for directly uploaded attachment parts (app, server and computer).
+asset-cipher = ["dep:aes-gcm", "dep:base64"]
 
 [dev-dependencies]
 base64 = "0.22"

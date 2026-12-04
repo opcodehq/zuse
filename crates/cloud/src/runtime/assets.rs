@@ -1,4 +1,5 @@
 //! Encrypted prelaunch assets share the future workspace's purge namespace.
+mod direct;
 mod release;
 mod workspace;
 use super::*;
@@ -463,6 +464,20 @@ impl RuntimeControl {
         id: &str,
         at: i64,
     ) -> Result<Download, ApiError> {
+        self.runtime_asset_with(workspace, credential, id, at, false)
+            .await
+    }
+    /// A computer's fetch of one file. With `links` (a computer that reads
+    /// object storage itself) a directly uploaded file comes back as signed
+    /// part links; without, only files stored through this server load.
+    pub async fn runtime_asset_with(
+        &self,
+        workspace: &str,
+        credential: &str,
+        id: &str,
+        at: i64,
+        links: bool,
+    ) -> Result<Download, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;
         super::mailbox::runtime_auth(&row, credential, at)?;
@@ -473,7 +488,7 @@ impl RuntimeControl {
         tx.commit().await?;
         self.scope_access(workspace, None, true).await?;
         let result = self
-            .read_asset(required(&row, "account_id")?, workspace, id)
+            .read_asset(required(&row, "account_id")?, workspace, id, links, at)
             .await?;
         self.scope_access(workspace, None, true).await?;
         let mut tx = self.pool.begin().await?;
@@ -494,9 +509,38 @@ impl RuntimeControl {
         owner: &str,
         workspace: &str,
         id: &str,
+        links: bool,
+        now: i64,
     ) -> Result<Download, ApiError> {
         if !valid_id(id) || !id.starts_with("asset_") || !(22..=86).contains(&id.len()) {
             return Err(invalid());
+        }
+        // A directly uploaded file is described by its sealed record alone; its
+        // bytes go from object storage straight to the computer.
+        let recorded: Option<Value> = sqlx::query_scalar("SELECT manifest FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2 AND state='ready'").bind(workspace).bind(id).fetch_optional(&self.pool).await?.flatten();
+        if let Some(recorded) = recorded {
+            let plain = self
+                .master
+                .open_api(&context(owner, workspace, id, ""), &recorded.to_string())
+                .map_err(|_| failed())?;
+            let manifest: Value = serde_json::from_slice(&plain).map_err(|_| failed())?;
+            if let Some(found) = self.direct_links(workspace, &manifest, now)? {
+                // Older computers read only inline bytes, which this server
+                // never relays: they fetch these once their runtime updates.
+                if !links {
+                    return Err(ApiError::conflict("cloud_runtime_update_required"));
+                }
+                let asset: Asset =
+                    serde_json::from_value(manifest["asset"].clone()).map_err(|_| failed())?;
+                if asset.asset_id != id {
+                    return Err(failed());
+                }
+                return Ok(Download {
+                    asset,
+                    bytes: String::new(),
+                    links: Some(found),
+                });
+            }
         }
         let objects = self.transcript_objects.as_ref().ok_or_else(failed)?;
         let key = format!("{}.json", prefix(workspace, id));
@@ -574,6 +618,7 @@ impl RuntimeControl {
         Ok(Download {
             asset,
             bytes: URL_SAFE_NO_PAD.encode(bytes),
+            links: None,
         })
     }
 }
