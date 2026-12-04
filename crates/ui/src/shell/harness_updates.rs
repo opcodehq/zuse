@@ -267,6 +267,16 @@ fn update_status_text(row: &UpdateRow) -> String {
     }
 }
 
+/// The full explanation behind a row's compact status line.
+fn guidance(row: &UpdateRow) -> String {
+    row.status
+        .error
+        .as_ref()
+        .map(|error| error.message.clone())
+        .or_else(|| row.status.manual_command.clone())
+        .unwrap_or_else(|| update_status_text(row))
+}
+
 fn update_detail(row: &UpdateRow, theme: &Theme) -> gpui::Div {
     let failed = row.connected && row.status.phase == Phase::Failed;
     let text = if failed {
@@ -301,16 +311,9 @@ struct UpdateTooltip {
 
 impl UpdateTooltip {
     fn attach<E: TooltipExt + Styled>(element: E, row: &UpdateRow) -> E {
-        let detail = row
-            .status
-            .error
-            .as_ref()
-            .map(|error| error.message.clone())
-            .or_else(|| row.status.manual_command.clone())
-            .unwrap_or_else(|| update_status_text(row));
         let tooltip = Self {
             agent: crate::pickers::harness_display_name(row.status.harness),
-            detail: detail.into(),
+            detail: guidance(row).into(),
             device: row.device_name.clone().into(),
         };
         element
@@ -416,6 +419,83 @@ impl Shell {
         self.harnesses_page = Some(page);
     }
 
+    /// The compact status line. A failed row's label is also a keyboard
+    /// control that expands the pointer tooltip's guidance inline.
+    fn render_harness_update_detail(
+        &self,
+        row: &UpdateRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let detail = update_detail(row, theme);
+        if !(row.connected && row.status.phase == Phase::Failed) {
+            return detail.into_any_element();
+        }
+        let key = (row.device_id.clone(), row.status.harness);
+        let open = self.harness_update_details.as_ref() == Some(&key);
+        let id = format!(
+            "harness-update-details-{}-{:?}",
+            row.device_id, row.status.harness
+        );
+        let accent = theme.accent;
+        let keyboard_key = key.clone();
+        let toggle = detail
+            .id(SharedString::from(id.clone()))
+            .debug_selector(|| id)
+            .min_w_0()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "{} details · {} · {}",
+                failure_label(&row.status),
+                crate::pickers::harness_display_name(row.status.harness),
+                row.device_name
+            ))
+            .aria_description(guidance(row))
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus_visible(move |el| el.border_color(accent))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_harness_update_details(key.clone(), cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.toggle_harness_update_details(keyboard_key.clone(), cx);
+                }
+            }));
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(toggle)
+            .when(open, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "harness-update-details-text".into())
+                        .pt(px(2.0))
+                        .text_size(crate::typography::text_xs())
+                        .line_height(crate::typography::ui_rems(15.0))
+                        .text_color(theme.text_muted)
+                        .child(guidance(row)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn toggle_harness_update_details(&mut self, key: (String, HarnessId), cx: &mut Context<Self>) {
+        self.harness_update_details = if self.harness_update_details.as_ref() == Some(&key) {
+            None
+        } else {
+            Some(key)
+        };
+        cx.notify();
+    }
+
     fn render_harness_update_action(
         &self,
         row: &UpdateRow,
@@ -426,11 +506,6 @@ impl Shell {
         let device = row.device_id.clone();
         let key_device = device.clone();
         let (label, method) = action(status)?;
-        let accessible_label = if status.phase == Phase::Failed {
-            "Check again"
-        } else {
-            label
-        };
         let harness = status.harness;
         let id = format!("harness-update-action-{device}-{harness:?}");
         // The settings/details link is local UI and remains usable offline.
@@ -443,7 +518,7 @@ impl Shell {
                 .debug_selector(|| id)
                 .opacity(if enabled { 1.0 } else { 0.45 })
                 .aria_label(format!(
-                    "{accessible_label} · {} · {}",
+                    "{label} · {} · {}",
                     crate::pickers::harness_display_name(harness),
                     row.device_name
                 ))
@@ -678,7 +753,12 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().flex_1().min_w_0().child(update_detail(row, theme)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.render_harness_update_detail(row, theme, cx)),
+                            )
                             .children(self.render_harness_update_action(row, theme, cx)),
                     ),
                     row,
@@ -810,7 +890,7 @@ impl Shell {
                                 .child(row.device_name.clone()),
                         )
                     })
-                    .child(update_detail(row, theme)),
+                    .child(self.render_harness_update_detail(row, theme, cx)),
             )
             .when(status.phase == Phase::Updated, |el| {
                 el.child(
@@ -1080,15 +1160,22 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn updates_fit_the_narrow_sidebar_and_scroll_in_the_popover(cx: &mut gpui::TestAppContext) {
-        fn redraw(cx: &mut gpui::VisualTestContext) {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
-        }
+    fn redraw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+    }
 
+    /// A ready Shell at the narrowest sidebar width with the given inventory.
+    fn narrow_sidebar_shell(
+        cx: &mut gpui::TestAppContext,
+        devices: BTreeMap<String, DeviceUpdates>,
+    ) -> (
+        Entity<Shell>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             gpui_base::init(cx);
@@ -1105,7 +1192,8 @@ mod tests {
             settings.sidebar_width = SIDEBAR_MIN;
             settings::init(settings, directory.path(), cx);
         });
-        let (shell, cx) = cx.add_window_view(|_, cx| {
+        let data_dir = directory.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |_, cx| {
             let state = cx.new(|_| {
                 let mut state = AppState::new();
                 state.connection = ConnectionStatus::Ready;
@@ -1115,7 +1203,7 @@ mod tests {
                 state,
                 EngineBootConfig {
                     target: None,
-                    data_dir: directory.path().into(),
+                    data_dir,
                     ipc_port: 0,
                     edge_url: "http://127.0.0.1:1".into(),
                     edge_token: None,
@@ -1128,21 +1216,28 @@ mod tests {
             shell.debug_gate = Some(GatePhase::Ready);
             shell.splash = SplashPhase::Gone;
             shell.reduced_motion = true;
-            shell.harness_update_devices = (0..8)
-                .map(|index| {
-                    let phase = if index == 0 {
-                        Phase::Failed
-                    } else {
-                        Phase::Available
-                    };
-                    (format!("device-{index}"), device(phase))
-                })
-                .collect();
+            shell.harness_update_devices = devices;
             shell
         });
         cx.simulate_resize(gpui::size(px(1100.0), px(550.0)));
         cx.update(|_, cx| motion::set_reduced_motion(cx, true));
         redraw(cx);
+        (shell, cx, directory)
+    }
+
+    #[gpui::test]
+    fn updates_fit_the_narrow_sidebar_and_scroll_in_the_popover(cx: &mut gpui::TestAppContext) {
+        let devices = (0..8)
+            .map(|index| {
+                let phase = if index == 0 {
+                    Phase::Failed
+                } else {
+                    Phase::Available
+                };
+                (format!("device-{index}"), device(phase))
+            })
+            .collect();
+        let (shell, cx, _directory) = narrow_sidebar_shell(cx, devices);
         let sidebar = cx.debug_bounds("sidebar-column").unwrap();
         let footer = cx.debug_bounds("sidebar-footer-row").unwrap();
         let compact = cx.debug_bounds("home-harness-update-card").unwrap();
@@ -1202,6 +1297,35 @@ mod tests {
         assert_eq!(cx.debug_bounds("harness-update-all").unwrap(), bulk);
         cx.simulate_click(summary.center(), gpui::Modifiers::default());
         assert!(!shell.read_with(cx, |shell, _| shell.harness_update_menu.is_open()));
+    }
+
+    #[gpui::test]
+    fn failed_check_guidance_is_reachable_without_a_pointer(cx: &mut gpui::TestAppContext) {
+        let mut failed = device(Phase::Failed);
+        failed.statuses[0].error = Some(HarnessUpdateFailure {
+            message: "Couldn't reach the update server. Check the network connection.".into(),
+            retryable: true,
+            code: Default::default(),
+            step: HarnessUpdateStep::Check,
+            details: None,
+        });
+        let devices = BTreeMap::from([("device-0".to_owned(), failed)]);
+        let (shell, cx, _directory) = narrow_sidebar_shell(cx, devices);
+        assert!(cx.debug_bounds("harness-update-details-text").is_none());
+        let toggle = cx
+            .debug_bounds("harness-update-details-device-0-Codex")
+            .unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        redraw(cx);
+        assert!(cx.debug_bounds("harness-update-details-text").is_some());
+        assert!(shell.read_with(cx, |shell, _| shell.harness_update_details.is_some()));
+        // The footer card grows upward, so find the control again.
+        let toggle = cx
+            .debug_bounds("harness-update-details-device-0-Codex")
+            .unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        redraw(cx);
+        assert!(cx.debug_bounds("harness-update-details-text").is_none());
     }
 
     #[test]

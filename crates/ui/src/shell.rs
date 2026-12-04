@@ -2600,6 +2600,8 @@ pub struct Shell {
     /// banner during this viewport lifetime.
     harness_update_seen: std::collections::HashSet<String>,
     harness_update_dismissed: std::collections::HashSet<String>,
+    /// The failed update row whose guidance is expanded inline for keyboard users.
+    harness_update_details: Option<(String, zuse_protocol::HarnessId)>,
     /// Short debounce that aggregates providers finishing the same check at
     /// slightly different times into one banner.
     harness_update_banner_task: Option<Task<()>>,
@@ -3334,6 +3336,7 @@ impl Shell {
             attention_sound_gate: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
             harness_update_dismissed: std::collections::HashSet::new(),
+            harness_update_details: None,
             harness_update_banner_task: None,
             harness_update_devices: Default::default(),
             pr_watch_devices: Default::default(),
@@ -12682,8 +12685,28 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let width = self.sidebar_content_width() - self.workspace_gutter() - 2.0 * Theme::SPACE_SM;
+        // The shared sidebar belongs to the owner Shell, but the update card
+        // follows the active computer: its inventory, dismissals, menu state,
+        // and actions all live on that computer's Shell, exactly as they do in
+        // the collapsed-sidebar fallback.
+        let active_remote = self
+            .active_remote_workspace
+            .and_then(|index| self.remote_workspaces.get(index))
+            .map(|workspace| workspace.shell.clone());
         let update_card = (self.sidebar_target() > 0.0)
-            .then(|| self.render_harness_update_card(theme, width, false, cx))
+            .then(|| match active_remote {
+                Some(shell) => {
+                    // Only the active computer's card is visible; a menu left
+                    // open on this Shell must not reappear later as stale state.
+                    if self.harness_update_menu.is_open() {
+                        self.harness_update_menu = popover::Popup::default();
+                    }
+                    shell.update(cx, |shell, cx| {
+                        shell.render_harness_update_card(theme, width, false, cx)
+                    })
+                }
+                None => self.render_harness_update_card(theme, width, false, cx),
+            })
             .flatten();
         div()
             .px(px(Theme::SPACE_SM))
