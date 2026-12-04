@@ -29,6 +29,9 @@ impl Render for UpdateNotesCard {
                 break;
             }
             let shown = section.items.len().min(remaining);
+            if shown == 0 {
+                continue;
+            }
             remaining -= shown;
             changes = changes.child(
                 div()
@@ -64,19 +67,17 @@ impl Render for UpdateNotesCard {
             );
         }
         let hidden = total.saturating_sub(MAX_ITEMS);
-        let card = div()
+        let card = crate::popover::glass_surface(theme, div())
             .occlude()
             .w(px(340.0))
             .p(px(14.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(crate::popover::surface_bg(theme))
-            .text_size(px(11.0))
-            .line_height(px(16.0))
+            .rounded(px(crate::popover::CARD_RADIUS))
+            .font_family(theme.font_sans.clone())
+            .text_size(crate::typography::text_xs())
+            .line_height(crate::typography::ui_rems(17.0))
             .text_color(theme.text_muted)
             .child(div().w_full().min_w_0().child(self.status.clone()))
             .child(
@@ -108,12 +109,13 @@ impl Render for UpdateNotesCard {
                         div()
                             .id("update-notes-release-page")
                             .cursor_pointer()
+                            .role(gpui::Role::Link)
                             .text_color(theme.accent)
                             .hover(|el| el.underline())
                             .child("Full release notes")
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
             );
-        crate::frost::frosted(6.0, crate::frost::MENU_BLUR, card)
+        crate::frost::floating_glass(crate::popover::CARD_RADIUS, crate::frost::MENU_BLUR, card)
     }
 }
