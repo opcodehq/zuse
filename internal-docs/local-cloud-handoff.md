@@ -50,8 +50,9 @@ outside fast-path claims. No fast automatic continuation path is implemented yet
 ## Implemented: portable checkpoint transport
 
 `zuse-handoff` captures a Git bundle containing the current HEAD and its local
-history, separate binary patches for the index and worktree, non-ignored untracked
-files, the relative working directory, and caller-owned conversation data. It
+history, separate binary patches for the index and worktree, `git add -N`
+(intent-to-add) paths, non-ignored untracked files, the relative working
+directory, and caller-owned conversation data. It
 does not commit, stash, reset, or otherwise change the source checkout. Ignored
 files, Git credentials/configuration, native provider session stores and running
 processes are not transferred. The receiving admission layer must install the
@@ -63,7 +64,9 @@ The engine exposes two device-addressable RPCs:
    The owning engine holds its filesystem admission barrier during capture and
    refuses active agents, background work for that chat, and queued messages.
    Conversation data contains the title, configuration and transcript, with
-   historical input requests resolved. It omits native runtime session ids.
+   historical input requests resolved, plus the full tool results (`toolOutputs`,
+   keyed by the transcript's output/diff reference) saved on that computer.
+   It omits native runtime session ids.
 2. Copy the returned attachment through `ReadAttachmentChunk` and the receiving
    engine's existing `UploadChunk` / `UploadCommit` transport. Use its existing
    chunk encoding conventions. Cloud RPC uses the authenticated workspace
@@ -79,9 +82,12 @@ The library publishes the restored checkout and receipt together by renaming a
 fully written temporary directory. On Unix, file/directory data is synced before
 the receipt is acknowledged. Validation/apply failures leave no usable checkout.
 Limits are 20 MB of transport and expanded archive data, 10,000 untracked files,
-and a 20 MB/10,000-file committed tree and index. Symbolic links, submodules, image
-or visual attachments and external transcript sidecars/subagent documents are refused explicitly in
-this first format. Shell commands, native provider credentials, provider session
+and a 20 MB/10,000-file committed tree and index. Symbolic links, submodules,
+nested repositories, non-UTF-8 file names, attached images/files (user prompt
+attachments as well as agent images and visuals), tool results missing from the
+local store and subagent documents are refused explicitly in this first format,
+naming the reason and, for files, the path. Staging folders a crashed receive
+leaves behind are swept after an hour. Shell commands, native provider credentials, provider session
 ids, and historical permission grants must never become destination authority.
 
 Staging is intentionally inert: it creates no conversation, changes no source
@@ -115,7 +121,7 @@ Only after destination adoption is confirmed may the source mark the handoff
 complete. A dropped connection or timed-out activation has an unknown outcome:
 query/retry the same request; never automatically restart the source. A failure
 known to precede activation may roll back source fencing without discarding its
-checkpoint. Queued messages, transcript sidecars, local MCP dependencies and
+checkpoint. Queued messages, attachments, subagent documents, local MCP dependencies and
 machine-specific paths need explicit portability policies before active-task
 handoff is enabled.
 
