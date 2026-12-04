@@ -704,10 +704,24 @@ impl CloudConversation {
             .map(str::to_owned)
     }
 
-    /// The agent this chat runs, for its tab's icon. `catalog` is the
-    /// sidebar's row for this workspace, when the account list has one.
-    pub(super) fn harness(&self, catalog: Option<&Value>) -> Option<zuse_protocol::HarnessId> {
-        resolve_cloud_harness(self.learned_harness, catalog, self.remembered_harness)
+    /// Follow the conversation's current model selection, including unsent
+    /// changes. Saved workspace agents only seed the icon while it loads.
+    pub(super) fn tab_brand(
+        &self,
+        catalog: Option<&Value>,
+        cx: &App,
+    ) -> Option<zuse_protocol::HarnessId> {
+        self.current_choice(cx)
+            .map(|choice| {
+                zuse_model::AgentIdentity {
+                    harness: choice.harness,
+                    model: choice.model,
+                }
+                .brand()
+            })
+            .or_else(|| {
+                resolve_cloud_harness(self.learned_harness, catalog, self.remembered_harness)
+            })
     }
 
     /// Adopt the agent the chat's config now names, and remember it for the
@@ -2366,18 +2380,18 @@ mod tests {
         view.update(cx, |view, cx| {
             view.account = None;
             assert_eq!(
-                view.harness(None),
+                view.tab_brand(None, cx),
                 Some(HarnessId::Grok),
                 "the first frame uses the agent saved for this workspace"
             );
             // The chat's details name the real agent: adopt and remember it.
             view.config["agent"] = json!("codex");
             view.learn_harness(cx);
-            assert_eq!(view.harness(None), Some(HarnessId::Codex));
+            assert_eq!(view.tab_brand(None, cx), Some(HarnessId::Codex));
             // A reload whose config has no agent keeps the known icon.
             view.config["agent"] = Value::Null;
             view.learn_harness(cx);
-            assert_eq!(view.harness(None), Some(HarnessId::Codex));
+            assert_eq!(view.tab_brand(None, cx), Some(HarnessId::Codex));
         });
         cx.update(|cx| {
             assert_eq!(
@@ -2388,9 +2402,9 @@ mod tests {
         });
         // A brand-new chat no source knows shows the plain chat glyph.
         let fresh = open(cx, "fresh");
-        fresh.update(cx, |view, _| {
+        fresh.update(cx, |view, cx| {
             view.account = None;
-            assert_eq!(view.harness(None), None);
+            assert_eq!(view.tab_brand(None, cx), None);
         });
     }
 
@@ -2434,7 +2448,10 @@ mod tests {
         view.update(cx, |view, cx| {
             view.account = None;
             view.authorized = true;
-            assert_eq!(view.harness(None), Some(zuse_protocol::HarnessId::Codex));
+            assert_eq!(
+                view.tab_brand(None, cx),
+                Some(zuse_protocol::HarnessId::Codex)
+            );
             assert!(!view.computer_online(), "starting is not online yet");
             let mut revision = 1;
             let mut apply = |view: &mut CloudConversation, state: &str, cx: &mut Context<_>| {
@@ -2779,6 +2796,19 @@ mod tests {
             assert_eq!(
                 view.learned_harness,
                 Some(zuse_protocol::HarnessId::ClaudeCode)
+            );
+        });
+        // Workspace metadata can still name the original runtime after
+        // the conversation has selected a different model.
+        view.update(cx, |view, cx| {
+            view.config["agent"] = created["harness"].clone();
+            view.learn_harness(cx);
+            let selected = view.current_choice(cx).unwrap();
+            assert_ne!(Some(selected.harness), view.learned_harness);
+            assert_eq!(
+                view.tab_brand(Some(&view.config), cx),
+                Some(selected.harness),
+                "the tab follows the picker despite stale workspace metadata"
             );
         });
         // A later read (a turn ended) never moves the picker.
