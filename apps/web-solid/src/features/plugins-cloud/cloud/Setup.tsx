@@ -3,10 +3,10 @@ import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog, IconButton, toast } from "@/ui/primitives";
-import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { Action, Badge, Group, Note, Row } from "../ui";
 import { usd } from "./money";
-import { buildImage, buildRetry, canManageRepositories, clearRepoNotice, cloud, connectRepositories, deleteImage, loadImage, loadRepositories, removeRepository, } from "./state";
+import { buildImage, buildRetry, canManageRepositories, clearRepoNotice, cloud, connectGithub, connectRepositories, deleteImage, dismissGithubOperation, githubAction, loadImage, loadRepositories, removeRepository, } from "./state";
 import type { GithubRepository, ImageBuild } from "./types";
 
 const identity = (value: string) => value.replace(/^github\.com\//, "").toLowerCase();
@@ -244,7 +244,19 @@ function GithubGroup() {
         when={configured()}
         fallback={<Row title="GitHub App is not configured" description="Add the GitHub App credentials to the API, deploy it, then retry." action={<Badge tone="error">Unavailable</Badge>} />}
       >
-        <Show when={(cloud.repos.github?.installations.length ?? 0) > 0} fallback={<Row title="Connect repositories" action={refresh("Check connection")} />}>
+        <GithubOperation />
+        <Show
+          when={(cloud.repos.github?.installations.length ?? 0) > 0}
+          fallback={
+            <Show when={!cloud.githubConnect.operation}>
+              <Row
+                title="Connect GitHub"
+                description="Choose repositories and let cloud agents push branches and open pull requests as you."
+                action={<><Action primary icon="site-github" busy={cloud.githubConnect.busy === "start"} disabled={!canManageRepositories()} onClick={() => void connectGithub()}>Connect GitHub</Action>{refresh("Refresh")}</>}
+              />
+            </Show>
+          }
+        >
           <For each={cloud.repos.github?.installations ?? []}>
             {(install) => (
               <Row
@@ -277,6 +289,57 @@ function GithubGroup() {
         </Show>
       </Show>
     </Group>
+  );
+}
+
+/** A GitHub connection in progress: authorize in the GitHub tab, pick an installation, then confirm the code. */
+function GithubOperation() {
+  const [code, setCode] = createSignal("");
+  const busy = () => cloud.githubConnect.busy;
+  const cancel = () => <Action disabled={!!busy() && busy() !== "status"} busy={busy() === "cancel"} onClick={() => void githubAction("cancel")}>Cancel</Action>;
+  return (
+    <>
+      <Show when={cloud.githubConnect.operation}>
+        {op => (
+          <Switch>
+            <Match when={["created", "authorizing", "exchanging"].includes(op().state)}>
+              <Row title="Finish signing in with GitHub" description="Complete authorization in the GitHub tab. Zuse continues here." action={<><GlyphSpinner box={14} decorative />{cancel()}</>} />
+            </Match>
+            <Match when={op().state === "choosing"}>
+              <Row title="Choose where Zuse can access repositories" description={op().user?.login ? `Signed in as ${op().user!.login}.` : undefined} action={cancel()} />
+              <For each={op().installations ?? []} fallback={<Row title="No installations yet" description="Install the app on your account or an organization, then refresh." />}>
+                {install => (
+                  <Row
+                    title={install.accountLogin}
+                    description={install.suspended ? "Installation suspended" : undefined}
+                    action={<Action primary disabled={install.suspended || !!busy()} busy={busy() === "select"} onClick={() => void githubAction("select", { installationId: install.installationId })}>Connect</Action>}
+                  />
+                )}
+              </For>
+              <Show when={op().installUrl?.startsWith("https://github.com/apps/") ? op().installUrl : null}>
+                {url => <Row title="Add an installation" description="Install the app or request organization approval, then refresh." action={<Action onClick={() => window.open(url(), "_blank", "noopener")}>Open GitHub</Action>} />}
+              </Show>
+            </Match>
+            <Match when={op().state === "confirming"}>
+              <Row title="Confirm the GitHub connection" description={`Signed in as ${op().user?.login ?? "a GitHub account"}. Enter the code shown in the GitHub tab. If you didn't just sign in, cancel.`}>
+                <form class="pc-github-code" onSubmit={e => { e.preventDefault(); void githubAction("confirm", { confirmationCode: code() }); }}>
+                  <input class="field pc-mono" aria-label="Confirmation code" placeholder="Code" autocomplete="one-time-code" value={code()} onInput={e => setCode(e.currentTarget.value)} />
+                  <Action primary busy={busy() === "confirm"} onClick={() => void githubAction("confirm", { confirmationCode: code() })}>Confirm</Action>
+                  {cancel()}
+                </form>
+              </Row>
+            </Match>
+            <Match when={["expired", "cancelled", "failed"].includes(op().state)}>
+              <Row
+                title={op().state === "expired" ? "GitHub sign-in expired" : op().state === "cancelled" ? "GitHub sign-in cancelled" : "GitHub connection failed"}
+                action={<><Action onClick={dismissGithubOperation}>Dismiss</Action><Action primary busy={busy() === "start"} onClick={() => void connectGithub()}>Try again</Action></>}
+              />
+            </Match>
+          </Switch>
+        )}
+      </Show>
+      <Show when={cloud.githubConnect.error}>{error => <div class="pc-inline-alert" role="alert">{error()}</div>}</Show>
+    </>
   );
 }
 

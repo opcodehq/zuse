@@ -3,22 +3,20 @@ import { createSignal } from "solid-js";
 import { owner, ownerKey, signedIn } from "../account";
 import { cloud } from "./state";
 
-export type Section = "chats" | "projects" | "usage";
 export interface Step {
   id: "account" | "repository" | "plan" | "environment" | "task";
   title: string;
-  section: Section;
   done: () => boolean;
 }
 
 const environmentReady = () => ["ready", "outdated"].includes(cloud.image.value?.state ?? "");
 
 export const steps: Step[] = [
-  { id: "account", title: "Sign in", section: "chats", done: signedIn },
-  { id: "repository", title: "Connect a repository", section: "projects", done: () => cloud.repos.projects.length > 0 || cloud.context.projects.length > 0 },
-  { id: "plan", title: "Choose a cloud plan", section: "usage", done: () => cloud.billing.subscribed === true },
-  { id: "environment", title: "Prepare the environment", section: "projects", done: environmentReady },
-  { id: "task", title: "Start your first task", section: "chats", done: () => cloud.workspaces.rows.length > 0 || cloud.launches.some(item => item.state === "accepted") },
+  { id: "account", title: "Sign in", done: signedIn },
+  { id: "repository", title: "Connect a repository", done: () => cloud.repos.projects.length > 0 || cloud.context.projects.length > 0 },
+  { id: "plan", title: "Choose a cloud plan", done: () => cloud.billing.subscribed === true },
+  { id: "environment", title: "Prepare the environment", done: environmentReady },
+  { id: "task", title: "Start your first task", done: () => cloud.workspaces.rows.length > 0 || cloud.launches.some(item => item.state === "accepted") },
 ];
 
 export const completed = () => steps.filter(step => step.done()).length;

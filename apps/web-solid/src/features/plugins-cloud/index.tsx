@@ -8,7 +8,7 @@ import { Installed } from "./plugins/Installed";
 import { openDetail } from "./plugins/state";
 import { CloudSettings, selectCloudTab, type CloudTab } from "./cloud";
 import { Archives } from "./cloud/Archives";
-import { WebWorkspace } from "./cloud/WebWorkspace";
+import { CloudLanding } from "./cloud/CloudLanding";
 import "./plugins-cloud.css";
 
 const settingsSection = () => (view.route.kind === "settings" ? view.route.section ?? null : null);
@@ -59,5 +59,5 @@ export { Archives as CloudArchives };
 
 /** Hosted controllers start conversations in cloud repositories rather than local folders. */
 export function CloudHome() {
-  return <WebWorkspace />;
+  return <CloudLanding />;
 }
