@@ -1414,16 +1414,11 @@ impl WorkspaceView {
             .workers
             .iter()
             .map(|w| {
-                use crate::zapper_issues::ThreadState;
-                let state = if self.zapper_thread_archived(&w.chat_id) {
-                    ThreadState::Archived
-                } else {
-                    match self.zapper_thread_status(&w.chat_id) {
-                        "working" => ThreadState::Working,
-                        "awaitingInput" | "errored" => ThreadState::NeedsYou,
-                        _ => ThreadState::Idle,
-                    }
-                };
+                let state = worker_thread_state(
+                    self.zapper_thread_archived(&w.chat_id),
+                    self.zapper_thread_status(&w.chat_id),
+                    self.chats.iter().find(|c| c["id"] == w.chat_id.as_str()),
+                );
                 (w.chat_id.clone(), state)
             })
             .collect();
@@ -2292,11 +2287,72 @@ fn list_row(
         })
 }
 
+/// A worker's state for the shared issue panel. Settled threads are Idle
+/// (Done) only once a turn has run; with no chat or no turn yet they are
+/// NotStarted. A queued worker also lands here, and `thread_dot` lets the
+/// queue win.
+fn worker_thread_state(
+    archived: bool,
+    status: &str,
+    chat: Option<&serde_json::Value>,
+) -> crate::zapper_issues::ThreadState {
+    use crate::zapper_issues::ThreadState;
+    if archived {
+        return ThreadState::Archived;
+    }
+    match status {
+        "working" => ThreadState::Working,
+        "awaitingInput" => ThreadState::NeedsYou,
+        "errored" => ThreadState::Failed,
+        _ if chat.is_some_and(|c| !c["lastMessageAt"].is_null()) => ThreadState::Idle,
+        _ => ThreadState::NotStarted,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::FormKind;
     use crate::{Transport, WorkspaceView, initialize};
     use serde_json::{Value, json};
+
+    /// ZAP-15: a worker with no chat or no turn yet is NotStarted, not
+    /// Done, and the start queue still wins in `thread_dot`.
+    #[test]
+    fn zapper_workers_that_never_ran_are_not_started() {
+        use super::worker_thread_state as state;
+        use crate::zapper_issues::{ThreadState as S, thread_dot};
+        use zuse_protocol::presentation::zapper_threads::ThreadMark;
+        let ran = json!({"id":"w","lastMessageAt":"2026-12-04T00:00:00Z"});
+        let fresh = json!({"id":"w","lastMessageAt":null});
+        assert_eq!(state(false, "unknown", None), S::NotStarted);
+        assert_eq!(state(false, "idle", Some(&fresh)), S::NotStarted);
+        assert_eq!(state(false, "unknown", Some(&ran)), S::Idle);
+        assert_eq!(state(false, "working", None), S::Working);
+        assert_eq!(state(false, "awaitingInput", Some(&ran)), S::NeedsYou);
+        assert_eq!(state(false, "errored", Some(&ran)), S::Failed);
+        assert_eq!(state(true, "working", Some(&ran)), S::Archived);
+
+        let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(json!({
+            "id": "z", "revision": 1,
+            "config": {
+                "name": "Z", "purpose": "", "homeDeviceId": "local", "repositories": [],
+                "coordinatorModel": {"harness": "mock", "model": null},
+                "workerDeviceId": "local", "maxConcurrentWorkers": 1, "maxFollowups": 3
+            },
+            "status": "active", "coordinatorChatId": "zapper-z-0",
+            "previousCoordinatorChats": [], "decisions": [],
+            "workers": [
+                {"chatId": "queued", "deviceId": "local", "spaceId": "repo",
+                 "objective": "wait", "followups": 0, "queuePosition": 1},
+                {"chatId": "fresh", "deviceId": "local", "spaceId": "repo",
+                 "objective": "go", "followups": 0},
+            ],
+        }))
+        .unwrap();
+        let mark = |chat: &str| thread_dot(&zapper, chat, state(false, "unknown", None));
+        assert_eq!(mark("queued"), ThreadMark::Queued);
+        assert_eq!(mark("fresh"), ThreadMark::NotStarted);
+    }
 
     fn claude() -> Value {
         json!({"id":"claude-code","name":"Claude Code","installed":true,"enabled":true})

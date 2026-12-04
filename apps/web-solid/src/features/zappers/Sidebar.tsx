@@ -13,9 +13,11 @@ import {
   openZapper,
   statusLabel,
   threadActive,
-  threadTitle,
+  workerLabel,
+  workerMark,
   workerVisible,
 } from "./state";
+import { ThreadMarkIcon } from "./ThreadMark";
 import "./zappers.css";
 
 export function ZapperSidebar() {
@@ -134,22 +136,15 @@ export function ZapperSidebar() {
                         title={workerStatus(worker)}
                         onClick={() => openChat(worker.chatId)}
                       >
-                        <Icon
-                          name={
-                            worker.queuePosition !== undefined || state.sessions[worker.chatId]?.status === "working"
-                              ? "clock-circle"
-                              : "git-branch"
-                          }
-                          size={12}
-                        />
+                        <ThreadMarkIcon mark={workerMark(zapper, worker.chatId)} />
                         <span class="zp-sidebar-worker-label">
-                          {threadTitle(worker.chatId, worker.objective)}
+                          {workerLabel(zapper, worker.chatId)}
                         </span><Show when={worker.queuePosition !== undefined}><small class="zp-queued-badge">Queued</small></Show>
                       </button>
                       <button
                         type="button"
                         class="zp-icon"
-                        aria-label={`Archive ${threadTitle(worker.chatId, worker.objective)}`}
+                        aria-label={`Archive ${workerLabel(zapper, worker.chatId)}`}
                         onClick={() =>
                           act(zapper.id, {
                             type: "archiveWorker",

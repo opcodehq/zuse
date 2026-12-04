@@ -863,9 +863,19 @@ fn zapper_issue_page_lists_linked_threads_with_dots_and_nothing_above_the_title(
             }
         }))
         .unwrap();
-        shell
-            .state
-            .update(cx, |state, _| state.zappers = vec![zapper]);
+        shell.state.update(cx, |state, _| {
+            state.zappers = vec![zapper];
+            // The finished thread ran a turn; the queued one has no chat yet.
+            let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+            state.chats.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "finished", "title": "finished", "deviceId": "d",
+                    "archived": false, "createdAt": at, "lastMessageAt": at,
+                    "lastSeenAt": at,
+                }))
+                .unwrap(),
+            );
+        });
         if !shell.zapper_panel_on_right(cx) {
             shell.toggle_right_pane(cx);
         }

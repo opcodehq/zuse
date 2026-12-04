@@ -805,8 +805,11 @@
 .zp-file-role { flex-shrink: 0; font-size: var(--text-xs); color: var(--text-muted); }
 /* Linked threads on the issue page: a sidebar-sized mark before each title. */
 .zp-issue-thread { display: inline-flex; align-items: center; gap: 6px; }
-.zp-thread-dot { flex: none; width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; }
-.zp-thread-dot[data-dot="working"]::before, .zp-thread-dot[data-dot="needsYou"]::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--issue-in-progress); }
-.zp-thread-dot[data-dot="needsYou"]::before { background: var(--issue-needs-you); }
-.zp-thread-dot[data-dot="queued"] { color: var(--text-muted); }
-.zp-thread-dot[data-dot="done"] { color: var(--text-faint); }
+/* A thread's mark: one dot, clock, check or ring, coloured like the issue status it matches (thread-model.ts). */
+.zp-thread-mark { flex: none; width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
+.zp-thread-mark[data-glyph="dot"]::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.zp-thread-mark[data-glyph="ring"]::before { content: ""; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--text-faint); }
+.zp-thread-mark[data-tone="inProgress"] { color: var(--issue-in-progress); }
+.zp-thread-mark[data-tone="needsYou"] { color: var(--issue-needs-you); }
+.zp-thread-mark[data-tone="blocked"] { color: var(--issue-blocked); }
+.zp-thread-mark[data-tone="done"] { color: var(--issue-done); }

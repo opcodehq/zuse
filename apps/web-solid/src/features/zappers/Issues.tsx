@@ -11,7 +11,6 @@ import {
   untrack,
 } from "solid-js";
 import { openChat } from "@/core/view";
-import { state } from "@/core/store";
 import { uuid } from "@/core/util";
 import type {
   Zapper,
@@ -24,8 +23,9 @@ import { Button, Dialog } from "@/ui/primitives";
 import { Markdown } from "@/features/transcript/Markdown";
 import { WorkerDialog } from "./Threads";
 import { Conversation } from "./Conversation";
-import { act, command, commandState, threadTitle } from "./state";
-import { overviewIssues, threadDot, type ThreadDot } from "./issues-model";
+import { act, command, commandState, workerLabel, workerMark } from "./state";
+import { overviewIssues } from "./issues-model";
+import { ThreadMarkIcon } from "./ThreadMark";
 const statusOptions = () => ISSUE_STATUS_ORDER.map(value => ({ value, label: ISSUE_STATUS_LABELS[value], glyph: () => <StatusIcon status={value} /> }));
 const priorities: IssuePriority[] = ["urgent", "high", "normal", "low"];
 export function Issues(props: { zapper: Zapper; compact?: boolean; onOpen?: (id:string)=>void }) {
@@ -112,7 +112,7 @@ export function IssuePage(props: { zapper: Zapper; id: string; onOpen: (id:strin
 function ownerValue(details: IssueDetails) { const owner=details.owner;return owner?.type === "thread" ? `thread:${owner.chatId}` : owner?.type ?? (details.assigned ? "zapper" : "none"); }
 function ownerLabel(zapper: Zapper, issue: ZapperIssue) {
   const owner=issue.details.owner;
-  return owner?.type === "user" ? "You" : owner?.type === "thread" ? threadTitle(owner.chatId,"Thread") : owner?.type === "zapper" || issue.details.assigned ? zapper.config.name : "Unassigned";
+  return owner?.type === "user" ? "You" : owner?.type === "thread" ? workerLabel(zapper,owner.chatId) : owner?.type === "zapper" || issue.details.assigned ? zapper.config.name : "Unassigned";
 }
 function issueStatus(zapper: Zapper, issue: ZapperIssue) {
   const owner=issue.details.owner;
@@ -216,7 +216,7 @@ function IssueEditor(props: {
             />
           </label>
         </div>
-        <label>Owner<ZapperSelect label="Issue owner" value={ownerValue(draft())} options={[{value:"none",label:"Unassigned"},{value:"user",label:"You"},{value:"zapper",label:props.zapper.config.name},...props.zapper.workers.map(worker=>({value:`thread:${worker.chatId}`,label:threadTitle(worker.chatId,worker.objective)}))]} onChange={value => setDraft(draft=>({...draft,owner:value === "none" ? undefined : value.startsWith("thread:") ? {type:"thread",chatId:value.slice(7)} : {type:value as "user"|"zapper"},assigned:value === "zapper" || value.startsWith("thread:")}))} /></label>
+        <label>Owner<ZapperSelect label="Issue owner" value={ownerValue(draft())} options={[{value:"none",label:"Unassigned"},{value:"user",label:"You"},{value:"zapper",label:props.zapper.config.name},...props.zapper.workers.map(worker=>({value:`thread:${worker.chatId}`,label:workerLabel(props.zapper,worker.chatId)}))]} onChange={value => setDraft(draft=>({...draft,owner:value === "none" ? undefined : value.startsWith("thread:") ? {type:"thread",chatId:value.slice(7)} : {type:value as "user"|"zapper"},assigned:value === "zapper" || value.startsWith("thread:")}))} /></label>
         <label>Parent issue<ZapperSelect label="Parent issue" value={draft().parent ?? ""} options={[{value:"",label:"No parent"},...props.zapper.issues.filter(issue=>issue.id!==id).map(issue=>({value:issue.id,label:`ZAP-${issue.number} · ${issue.details.title}`}))]} onChange={value=>change("parent",value || undefined)} /></label>
         <label>Done when<textarea rows={2} placeholder="What needs to be true to close this issue?" value={draft().doneCriteria ?? ""} onInput={e => change("doneCriteria",e.currentTarget.value)} /></label>
         <label>Out of scope<textarea rows={2} placeholder="What should this task leave alone?" value={draft().outOfScope ?? ""} onInput={e => change("outOfScope",e.currentTarget.value)} /></label>
@@ -306,8 +306,8 @@ function IssueDetail(props: {
         {(id) => (
           <div class="zp-section-heading">
             <button class="zp-link zp-issue-thread" onClick={() => openChat(id)}>
-              <ThreadDotMark dot={threadDot(props.zapper.workers.find(worker => worker.chatId === id), state.sessions[id]?.status)} />
-              {threadTitle(id)}
+              <ThreadMarkIcon mark={workerMark(props.zapper, id)} />
+              {workerLabel(props.zapper, id)}
             </button>
             <Button
               size="sm"
@@ -325,7 +325,7 @@ function IssueDetail(props: {
         )}
       </For>
       <div class="zp-filters">
-        <ZapperSelect label="Link issue thread" value={link()} onChange={setLink} options={[{value:"",label:"Choose a worker thread"},...props.zapper.workers.filter(worker => !props.issue.threads.includes(worker.chatId)).map(worker => ({value:worker.chatId,label:threadTitle(worker.chatId,worker.objective),icon:"chat-round-line"}))]} />
+        <ZapperSelect label="Link issue thread" value={link()} onChange={setLink} options={[{value:"",label:"Choose a worker thread"},...props.zapper.workers.filter(worker => !props.issue.threads.includes(worker.chatId)).map(worker => ({value:worker.chatId,label:workerLabel(props.zapper,worker.chatId),icon:"chat-round-line"}))]} />
         <Button
           disabled={!link() || commandState.busy}
           onClick={() =>
@@ -418,11 +418,3 @@ function IssueDetail(props: {
     </div>
   );
 }
-/** A linked thread's mark on the issue page, in the sidebar's vocabulary. */
-function ThreadDotMark(props: { dot: ThreadDot }) {
-  return <span class="zp-thread-dot" data-dot={props.dot} title={THREAD_DOT_LABELS[props.dot]}>
-    <Show when={props.dot === "queued"}><Icon name="clock-circle" size={12} /></Show>
-    <Show when={props.dot === "done"}><Icon name="check" size={11} /></Show>
-  </span>;
-}
-const THREAD_DOT_LABELS: Record<ThreadDot, string> = { working: "Working", needsYou: "Needs you", queued: "Queued", done: "Done" };

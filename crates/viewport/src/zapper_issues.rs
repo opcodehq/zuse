@@ -7,6 +7,8 @@ use crate::{assets::icon, input::TextInput, palette::rgb};
 use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::presentation::zapper_panel::{ThreadRank, ordered_zapper_threads};
+pub use zuse_protocol::presentation::zapper_threads::{ThreadGlyph, ThreadMark};
+use zuse_protocol::presentation::zapper_threads::{thread_label, thread_mark};
 use zuse_protocol::zappers::*;
 
 const TEXT: u32 = 0xe5e5e5;
@@ -31,6 +33,10 @@ pub enum IssueEvent {
 pub enum ThreadState {
     Working,
     NeedsYou,
+    Failed,
+    /// Its chat exists, but no turn has run yet.
+    NotStarted,
+    /// Settled after running: done.
     Idle,
     /// Archived threads leave the overview.
     Archived,
@@ -222,26 +228,14 @@ impl IssuePanel {
     fn avatar(&self) -> ZapperFace {
         ZapperFace::of(&self.zapper)
     }
+    /// A thread's name, the same everywhere: `CODE · issue title`, else its
+    /// conversation's title, else its objective.
     fn thread_title(&self, id: &str) -> String {
-        self.thread_titles
-            .get(id)
-            .cloned()
-            .or_else(|| {
-                self.zapper
-                    .workers
-                    .iter()
-                    .find(|w| w.chat_id == id)
-                    .map(|w| {
-                        w.objective
-                            .lines()
-                            .next()
-                            .unwrap_or("Worker thread")
-                            .chars()
-                            .take(80)
-                            .collect()
-                    })
-            })
-            .unwrap_or_else(|| "Earlier thread".into())
+        thread_label(
+            &self.zapper,
+            id,
+            self.thread_titles.get(id).map(String::as_str),
+        )
     }
     pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {
         self.error = Some(message);
@@ -832,8 +826,10 @@ impl IssuePanel {
                 .filter(|w| self.thread_state(&w.chat_id) != ThreadState::Archived),
             |w| match self.thread_state(&w.chat_id) {
                 ThreadState::Working => ThreadRank::Working,
-                ThreadState::NeedsYou => ThreadRank::NeedsYou,
-                ThreadState::Idle | ThreadState::Archived => ThreadRank::Idle,
+                ThreadState::NeedsYou | ThreadState::Failed => ThreadRank::NeedsYou,
+                ThreadState::NotStarted | ThreadState::Idle | ThreadState::Archived => {
+                    ThreadRank::Idle
+                }
             },
         );
         let prs: Vec<_> = self
@@ -912,11 +908,8 @@ impl IssuePanel {
                     .map(ZapperIssue::code)
                     .collect::<Vec<_>>()
                     .join(", ");
-                let (dot, label) = match state {
-                    ThreadState::Working => (0x00b80a, "Working"),
-                    ThreadState::NeedsYou => (0xd9bf60, "Needs you"),
-                    _ => (0x4a4a4a, "Idle"),
-                };
+                let mark = thread_dot(&self.zapper, &id, state);
+                let label = mark.label();
                 list = list.child(
                     row()
                         .id(SharedString::from(format!("overview-thread-{id}")))
@@ -926,15 +919,7 @@ impl IssuePanel {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(HOVER)))
-                        .child(
-                            div()
-                                .size(px(12.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().size(px(7.)).rounded_full().bg(rgb(dot))),
-                        )
+                        .child(thread_mark_icon(format!("overview-thread-mark-{id}"), mark))
                         .child(
                             div()
                                 .flex_1()
@@ -955,7 +940,7 @@ impl IssuePanel {
                             div()
                                 .flex_none()
                                 .text_size(px(11.5))
-                                .text_color(rgb(if state == ThreadState::Idle {
+                                .text_color(rgb(if mark == ThreadMark::Done {
                                     FAINT
                                 } else {
                                     MUTED
@@ -1371,8 +1356,8 @@ impl IssuePanel {
                                         row()
                                             .min_w_0()
                                             .gap(px(6.))
-                                            .child(thread_dot_mark(
-                                                &id,
+                                            .child(thread_mark_icon(
+                                                format!("issue-thread-dot-{id}"),
                                                 thread_dot(
                                                     &self.zapper,
                                                     &id,
@@ -2390,45 +2375,29 @@ impl Render for IssuePanel {
             })
     }
 }
-/// A linked thread's mark on the issue's Thread row, in the sidebar's
-/// vocabulary: running, waiting on the user, waiting for a slot, or done.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThreadDot {
-    Working,
-    NeedsYou,
-    Queued,
-    Done,
-}
-impl ThreadDot {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Working => "working",
-            Self::NeedsYou => "needs-you",
-            Self::Queued => "queued",
-            Self::Done => "done",
-        }
-    }
-}
-/// The mark for `chat`: a thread waiting in the start queue has no chat yet,
-/// so the queue decides first; otherwise the host's live state. A thread
-/// that is neither running nor waiting has finished its turn.
-pub fn thread_dot(zapper: &Zapper, chat: &str, state: ThreadState) -> ThreadDot {
-    if zapper
+/// The mark for `chat`, from the shared mapping: a thread waiting in the
+/// start queue has no chat yet, so the queue decides first; otherwise the
+/// host's live state.
+pub fn thread_dot(zapper: &Zapper, chat: &str, state: ThreadState) -> ThreadMark {
+    use zuse_protocol::ChatIndicator as C;
+    let queued = zapper
         .workers
         .iter()
-        .any(|w| w.chat_id == chat && w.queued())
-    {
-        return ThreadDot::Queued;
-    }
-    match state {
-        ThreadState::Working => ThreadDot::Working,
-        ThreadState::NeedsYou => ThreadDot::NeedsYou,
-        ThreadState::Idle | ThreadState::Archived => ThreadDot::Done,
-    }
+        .any(|w| w.chat_id == chat && w.queued());
+    let (indicator, started) = match state {
+        ThreadState::Working => (Some(C::Working), true),
+        ThreadState::NeedsYou => (Some(C::AwaitingInput), true),
+        ThreadState::Failed => (Some(C::Errored), true),
+        ThreadState::NotStarted => (None, false),
+        ThreadState::Idle | ThreadState::Archived => (Some(C::Idle), true),
+    };
+    thread_mark(queued, indicator, started)
 }
-/// The sidebar-sized slot (12px) holding a thread's mark.
-fn thread_dot_mark(chat: &str, dot: ThreadDot) -> Div {
-    let selector = format!("issue-thread-dot-{chat}-{}", dot.key());
+/// A thread's mark in a 12px slot, drawn the same on every surface: a dot
+/// in the matching issue status's colour, the clock while queued, the Done
+/// check, or a hollow ring before the first turn.
+pub fn thread_mark_icon(selector: String, mark: ThreadMark) -> Div {
+    let selector = format!("{selector}-{}", mark.key());
     let slot = div()
         .debug_selector(move || selector.clone())
         .size(px(12.))
@@ -2436,11 +2405,27 @@ fn thread_dot_mark(chat: &str, dot: ThreadDot) -> Div {
         .flex()
         .items_center()
         .justify_center();
-    match dot {
-        ThreadDot::Working => slot.child(div().size(px(7.)).rounded_full().bg(rgb(0xd9bf60))),
-        ThreadDot::NeedsYou => slot.child(div().size(px(7.)).rounded_full().bg(rgb(NEEDS_YOU))),
-        ThreadDot::Queued => slot.child(icon("clock-circle").size(px(12.)).text_color(rgb(MUTED))),
-        ThreadDot::Done => slot.child(icon("check").size(px(11.)).text_color(rgb(FAINT))),
+    let tone = mark.tone().map(status_color);
+    match mark.glyph() {
+        ThreadGlyph::Dot => slot.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(tone.unwrap_or(MUTED))),
+        ),
+        ThreadGlyph::Clock => slot.child(icon("clock-circle").size(px(12.)).text_color(rgb(MUTED))),
+        ThreadGlyph::Check => slot.child(
+            icon("check")
+                .size(px(11.))
+                .text_color(rgb(tone.unwrap_or(FAINT))),
+        ),
+        ThreadGlyph::Ring => slot.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(FAINT)),
+        ),
     }
 }
 
@@ -3059,7 +3044,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn zapper_issue_thread_row_marks_follow_the_queue_then_live_state() {
-        use super::{ThreadDot, ThreadState, thread_dot};
+        use super::{ThreadMark as ThreadDot, ThreadState, thread_dot};
         let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
             "id": "z", "revision": 1, "status": "active",
             "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
@@ -3096,6 +3081,15 @@ mod tests {
         assert_eq!(
             thread_dot(&zapper, "gone", ThreadState::Archived),
             ThreadDot::Done
+        );
+        // Failed and not-started threads keep their own marks.
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Failed),
+            ThreadDot::Failed
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::NotStarted),
+            ThreadDot::NotStarted
         );
     }
 }
