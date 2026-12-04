@@ -719,6 +719,121 @@ pub fn parse_command(value: serde_json::Value) -> Result<ZapperCommand, String> 
     })
 }
 
+/// The board as a coordinator lists it: one short line per issue (code, id,
+/// title, status, owner, its newest thread, pull request count, last update),
+/// open issues only unless `closed`, plus the threads and open decisions.
+/// Full issues are a `zapper_issue {zapperId, issueId}` read away.
+///
+/// Takes the Zapper as JSON so it also reads the board view older engines
+/// answer with, whose closed issues carry only id, code, title and status.
+pub fn board_list(state: &serde_json::Value, closed: bool) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let terminal = |status: &Value| matches!(status.as_str(), Some("done" | "canceled"));
+    let field = |issue: &Value, name: &str| {
+        let nested = &issue["details"][name];
+        if nested.is_null() {
+            issue[name].clone()
+        } else {
+            nested.clone()
+        }
+    };
+    let workers = state["workers"].as_array().cloned().unwrap_or_default();
+    let all = state["issues"].as_array().cloned().unwrap_or_default();
+    let mut hidden = 0;
+    let issues: Vec<Value> = all
+        .iter()
+        .filter(|issue| {
+            let keep = closed || !terminal(&field(issue, "status"));
+            hidden += usize::from(!keep);
+            keep
+        })
+        .map(|issue| {
+            let owner = match field(issue, "owner") {
+                Value::Null => Value::Null,
+                owner => match owner["type"].as_str() {
+                    Some("thread") => owner["chatId"].clone(),
+                    other => json!(other),
+                },
+            };
+            let thread = issue["threads"].as_array().and_then(|t| t.last()).cloned();
+            let code = issue["code"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| issue["number"].as_u64().map(|n| format!("ZAP-{n}")));
+            let mut line = json!({
+                "code": code,
+                "id": issue["id"],
+                "title": field(issue, "title"),
+                "status": field(issue, "status"),
+                "owner": owner,
+            });
+            if let Some(thread) = thread {
+                line["thread"] = thread;
+            }
+            if let Some(prs) = issue["pullRequests"].as_array() {
+                line["pullRequests"] = json!(prs.len());
+            }
+            if !issue["updatedAt"].is_null() {
+                line["updatedAt"] = issue["updatedAt"].clone();
+            }
+            // Its thread waits for a slot: the stored inProgress isn't running yet.
+            let queued = issue["queued"].as_bool().unwrap_or(false)
+                || workers.iter().any(|w| {
+                    !w["queuePosition"].is_null()
+                        && line["owner"] == w["chatId"]
+                        && !terminal(&line["status"])
+                });
+            if queued {
+                line["queued"] = json!(true);
+            }
+            line
+        })
+        .collect();
+    let threads: Vec<Value> = workers
+        .iter()
+        .map(|w| {
+            let mut t = json!({"chatId": w["chatId"], "followups": w["followups"]});
+            if !w["queuePosition"].is_null() {
+                t["queuePosition"] = w["queuePosition"].clone();
+            }
+            t
+        })
+        .collect();
+    let decisions: Vec<Value> = state["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["answer"].is_null())
+        .map(|d| json!({"id": d["id"], "question": d["question"]}))
+        .collect();
+    let mut out = json!({
+        "revision": state["revision"],
+        "issues": issues,
+        "threads": threads,
+        "decisions": decisions,
+    });
+    if hidden > 0 {
+        out["closedIssues"] = json!(hidden);
+    }
+    out["more"] = json!(
+        "One issue in full: zapper_issue {zapperId, issueId}. Closed issues too: closed: true. Every issue with recent activity: full: true."
+    );
+    out
+}
+
+/// Events still waiting for `zapper_acknowledge`, unless `history` asks for
+/// every event, handled ones included. Reads any event list as JSON, so it
+/// filters what older engines answer with too.
+pub fn pending_events(events: serde_json::Value, history: bool) -> serde_json::Value {
+    match events {
+        serde_json::Value::Array(events) if !history => events
+            .into_iter()
+            .filter(|e| e["acknowledged"] != serde_json::Value::Bool(true))
+            .collect(),
+        other => other,
+    }
+}
+
 fn issue_summary(issue: &ZapperIssue) -> serde_json::Value {
     serde_json::json!({
         "id": issue.id,
@@ -1153,6 +1268,77 @@ impl Zapper {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn board_list_is_compact_open_by_default_and_reads_old_board_views() {
+        let issue = |n: u32, status: &str| {
+            json!({
+                "id": format!("issue-{n}"), "number": n,
+                "details": {"title": format!("Issue {n}"), "description": "d".repeat(2000),
+                    "status": status, "owner": {"type": "thread", "chatId": format!("w{n}")}},
+                "createdAt": 1, "updatedAt": 2, "threads": [format!("w{n}")],
+                "pullRequests": [{"url": "https://github.com/o/r/pull/1", "title": "t"}],
+                "activity": [{"id": "a", "createdAt": 1, "kind": "comment", "text": "c".repeat(500)}],
+            })
+        };
+        let mut issues: Vec<_> = (1..=20).map(|n| issue(n, "done")).collect();
+        issues.extend((21..=25).map(|n| issue(n, "inProgress")));
+        let state = json!({
+            "id": "z", "revision": 7, "config": {"purpose": "p".repeat(5000)},
+            "workers": [{"chatId": "w21", "followups": 1, "queuePosition": 1}],
+            "decisions": [{"id": "d", "question": "Q?", "answer": null}, {"id": "e", "question": "R?", "answer": "yes"}],
+            "issues": issues,
+        });
+        let list = board_list(&state, false);
+        assert_eq!(list["revision"], 7);
+        let lines = list["issues"].as_array().unwrap();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(
+            lines[0],
+            json!({"code": "ZAP-21", "id": "issue-21", "title": "Issue 21", "status": "inProgress",
+                "owner": "w21", "thread": "w21", "pullRequests": 1, "updatedAt": 2, "queued": true})
+        );
+        assert_eq!(list["closedIssues"], 20);
+        assert_eq!(list["decisions"], json!([{"id": "d", "question": "Q?"}]));
+        assert_eq!(
+            list["threads"],
+            json!([{"chatId": "w21", "followups": 1, "queuePosition": 1}])
+        );
+        assert!(list.to_string().len() * 20 < state.to_string().len());
+        let all = board_list(&state, true);
+        assert_eq!(all["issues"].as_array().unwrap().len(), 25);
+        assert!(all.get("closedIssues").is_none());
+        // The board view older engines answer with: closed issues are one line.
+        let old = json!({"revision": 3, "config": {}, "workers": [], "decisions": [], "issues": [
+            {"id": "a", "code": "ZAP-1", "title": "Old", "status": "done"},
+            {"id": "b", "code": "ZAP-2", "number": 2, "details": {"title": "Live", "status": "todo", "owner": {"type": "zapper"}},
+             "updatedAt": 5, "threads": [], "pullRequests": [], "recentActivity": []},
+        ]});
+        assert_eq!(
+            board_list(&old, false)["issues"],
+            json!([{"code": "ZAP-2", "id": "b", "title": "Live", "status": "todo", "owner": "zapper", "pullRequests": 0, "updatedAt": 5}])
+        );
+        assert_eq!(
+            board_list(&old, true)["issues"][0],
+            json!({"code": "ZAP-1", "id": "a", "title": "Old", "status": "done", "owner": null})
+        );
+    }
+
+    #[test]
+    fn pending_events_drop_acknowledged_ones_unless_history_is_asked() {
+        let events = json!([
+            {"id": "a", "acknowledged": true}, {"id": "b", "acknowledged": false}, {"id": "c"}
+        ]);
+        assert_eq!(
+            pending_events(events.clone(), false),
+            json!([{"id": "b", "acknowledged": false}, {"id": "c"}])
+        );
+        assert_eq!(pending_events(events.clone(), true), events);
+        assert_eq!(
+            pending_events(json!({"other": 1}), false),
+            json!({"other": 1})
+        );
+    }
 
     #[test]
     fn action_may_arrive_as_a_json_string() {
