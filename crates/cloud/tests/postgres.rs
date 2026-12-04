@@ -173,6 +173,10 @@ async fn fixture() -> (PgPool, PgPool, String) {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::raw_sql(zuse_cloud::runtime::automations::MIGRATION)
+        .execute(&pool)
+        .await
+        .unwrap();
     // Provider grants and credential delivery journal their receipts.
     sqlx::raw_sql(include_str!(
         "../migrations/0024_credential_delivery_journal.sql"
@@ -3283,12 +3287,32 @@ for line in sys.stdin:
         async fn start_with_projections() -> Self {
             Self::start_options_with_grants(true, true, false, false, true).await
         }
+        async fn start_with_automations() -> Self {
+            // Hosted automations read the same environment as the API process.
+            // SAFETY: set before this test starts its server, guest or worker.
+            unsafe {
+                std::env::set_var("ZUSE_AUTOMATIONS_ENABLED", "true");
+                std::env::set_var("API_ISSUER", "https://automations.fixture.test");
+            }
+            Self::start_configured(false, true, false, false, false, true).await
+        }
         async fn start_options_with_grants(
             mailbox: bool,
             launch_prompt: bool,
             withhold_ack: bool,
             grants: bool,
             projections: bool,
+        ) -> Self {
+            Self::start_configured(mailbox, launch_prompt, withhold_ack, grants, projections, false)
+                .await
+        }
+        async fn start_configured(
+            mailbox: bool,
+            launch_prompt: bool,
+            withhold_ack: bool,
+            grants: bool,
+            projections: bool,
+            automations: bool,
         ) -> Self {
             use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
             use ed25519_dalek::SigningKey;
@@ -3357,6 +3381,13 @@ for line in sys.stdin:
             }
             if let Some(issuer) = &grant_issuer {
                 control = control.with_grant_issuer(issuer.clone());
+            }
+            if automations {
+                control = control.with_automations(
+                    zuse_cloud::runtime::automations::Settings::from_env()
+                        .unwrap()
+                        .expect("automation settings"),
+                );
             }
             let control = Arc::new(control);
             let app = router(
@@ -4287,6 +4318,156 @@ for line in sys.stdin:
         .unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
         db
+    }
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
+    async fn hosted_automation_runs_once_per_webhook_delivery() {
+        use zuse_protocol::automation as a;
+        let api = GuestApi::start_with_automations().await;
+        let worker = {
+            let control = api.control.clone();
+            tokio::spawn(async move { control.automation_worker(false).await })
+        };
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("runtime");
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let boot = temporary.path().join("boot-token");
+        std::fs::write(&boot, "packaged-guest-boot").unwrap();
+        let log = temporary.path().join("guest.log");
+        let mut child = guest_command(&api, &directory, &checkout, Some(&boot), &log)
+            .spawn()
+            .unwrap();
+        let guest_log = || std::fs::read_to_string(&log).unwrap_or_default();
+        let client = api.client().await;
+        let call = |method: &'static str, params: Value| {
+            let client = client.client.clone();
+            async move { client.call(method, params).await }
+        };
+        let config = json!({
+            "projectId":"cloud-project:ws-bob","name":"Alert triage","enabled":true,
+            "triggers":[{"_tag":"webhook"},{"_tag":"manual"}],"action":"new_session",
+            "prompt":"Investigate the alert","agent":{"harness":"mock","model":"fixture",
+            "sandbox":"workspace-write","plan":false}
+        });
+        // Enabled external triggers wait until the bridge has registered.
+        let saved = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("Guest exited {status}: {}", guest_log());
+                }
+                match call(a::SAVE, json!({ "config": config })).await {
+                    Ok(saved) => break saved,
+                    Err(error) => {
+                        let text = error.to_string();
+                        assert!(
+                            text.contains("not ready") || text.contains("Project not found"),
+                            "save: {text}"
+                        );
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("automation bridge never registered: {}", guest_log()));
+        let id = saved["id"].as_str().unwrap().to_owned();
+        // The hook credential reaches the engine with the registration reply.
+        let hook = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let got = call(a::GET, json!({ "id": id })).await.unwrap();
+                if got["webhook"]["token"].is_string() {
+                    break got["webhook"].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("hook credential");
+        let url = hook["url"].as_str().unwrap().to_owned();
+        let path = url
+            .strip_prefix("https://automations.fixture.test")
+            .unwrap_or_else(|| panic!("unexpected hook URL {url}"))
+            .to_owned();
+        assert_eq!(path, format!("/v1/cloud/automation-hooks/ws-bob/{id}"));
+        let http = reqwest::Client::new();
+        let deliver = |event: &str, token: &str| {
+            http.post(format!("{}{path}", api.origin))
+                .bearer_auth(token)
+                .json(&json!({"eventId":event,"source":"webhook",
+                    "prompt":"Checkout returns 500","context":{"service":"api"}}))
+                .send()
+        };
+        let token = hook["token"].as_str().unwrap();
+        let rejected = deliver("delivery-1", "wrong").await.unwrap();
+        assert!(rejected.status().is_client_error(), "{}", rejected.status());
+        // A provider retrying the same delivery must not start another run.
+        for _ in 0..3 {
+            let response = deliver("delivery-1", token).await.unwrap();
+            assert!(
+                response.status().is_success(),
+                "{}",
+                response.text().await.unwrap()
+            );
+        }
+        let response = deliver("delivery-2", token).await.unwrap();
+        assert!(response.status().is_success());
+        for _ in 0..2 {
+            call(a::RUN, json!({"id":id,"requestId":"manual-1"}))
+                .await
+                .unwrap();
+        }
+        let runs = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let runs = call(a::RUNS, json!({ "id": id })).await.unwrap();
+                let runs = runs.as_array().unwrap().clone();
+                if runs.len() >= 3
+                    && runs.iter().all(|r| {
+                        matches!(
+                            r["status"].as_str(),
+                            Some("completed" | "failed" | "cancelled")
+                        )
+                    })
+                {
+                    break runs;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("hosted automation runs did not settle: {}", guest_log()));
+        let mut events: Vec<(String, String)> = runs
+            .iter()
+            .map(|r| {
+                assert_eq!(r["status"], "completed", "{r}");
+                (
+                    r["source"].as_str().unwrap().to_owned(),
+                    r["eventId"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        events.sort();
+        assert_eq!(
+            events,
+            [
+                ("manual".to_owned(), "manual-1".to_owned()),
+                ("webhook".to_owned(), "delivery-1".to_owned()),
+                ("webhook".to_owned(), "delivery-2".to_owned()),
+            ]
+        );
+        // Each delivery is retained once.
+        let retained: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM zuse_rust_automation_events WHERE workspace_id='ws-bob'",
+        )
+        .fetch_one(&api.pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, 2);
+        client.closed.cancel();
+        drop(client);
+        stop_guest(&mut child).await;
+        worker.abort();
+        api.finish().await;
     }
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]

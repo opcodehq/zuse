@@ -14682,7 +14682,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-automations"
-version = "0.27.13"
+version = "0.27.15"
 dependencies = [
  "chrono",
  "chrono-tz",

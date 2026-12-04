@@ -13,19 +13,21 @@ use zuse_protocol::{ChatConfig, HarnessId, SandboxLevel};
 mod options;
 mod triggers;
 
-/// Agents offered in the Agent select, in the PR's provider order.
+/// Agents offered in the Agent select. Every entry must be one the engine
+/// registers, or saved automations fail at run time with "binary not found".
 const HARNESSES: &[HarnessId] = &[
     HarnessId::ClaudeCode,
     HarnessId::Codex,
     HarnessId::Cursor,
-    HarnessId::Gemini,
     HarnessId::Opencode,
     HarnessId::Grok,
     HarnessId::Devin,
     HarnessId::Kiro,
     HarnessId::Antigravity,
     HarnessId::Pi,
+    HarnessId::OhMyPi,
     HarnessId::Hermes,
+    HarnessId::Muse,
 ];
 
 /// Permissions select (the PR's runtime modes, as this engine's sandboxes).
@@ -1439,6 +1441,24 @@ mod tests {
             "rateLimit":{"count":50,"windowSeconds":3600},"queue":{"enabled":true,"maxConcurrency":1}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn offered_agents_are_registered_by_the_engine() {
+        let registered: Vec<HarnessId> = zuse_engine::registry::default_registry()
+            .descriptors()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        for harness in HARNESSES {
+            assert!(registered.contains(harness), "{harness:?} is not registered");
+        }
+        for harness in registered {
+            assert!(
+                harness == HarnessId::Mock || HARNESSES.contains(&harness),
+                "{harness:?} is registered but not offered"
+            );
+        }
     }
 
     #[test]
