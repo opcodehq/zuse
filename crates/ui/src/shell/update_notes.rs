@@ -56,6 +56,7 @@ impl Render for UpdateNotesCard {
                                     .flex_1()
                                     .min_w_0()
                                     .line_clamp(2)
+                                    .text_ellipsis()
                                     .text_color(theme.text)
                                     .child(item.clone()),
                             )
