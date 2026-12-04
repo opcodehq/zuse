@@ -4340,10 +4340,8 @@ for line in sys.stdin:
             .unwrap();
         let guest_log = || std::fs::read_to_string(&log).unwrap_or_default();
         let client = api.client().await;
-        let call = |method: &'static str, params: Value| {
-            let client = client.client.clone();
-            async move { client.call(method, params).await }
-        };
+        let rpc = &client.client;
+        let call = |method: &'static str, params: Value| rpc.call(method, params);
         let config = json!({
             "projectId":"cloud-project:ws-bob","name":"Alert triage","enabled":true,
             "triggers":[{"_tag":"webhook"},{"_tag":"manual"}],"action":"new_session",
