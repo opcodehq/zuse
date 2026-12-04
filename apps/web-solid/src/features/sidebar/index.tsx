@@ -38,7 +38,7 @@ function HeadButton(props: { label: string; icon: string; active?: boolean; onCl
   );
 }
 
-function Nav() {
+export function Nav() {
   const row = (label: string, icon: string, onClick: () => void, current?: () => boolean) => (
     <button type="button" class="sb-nav-row" aria-current={current?.() ? "page" : undefined} onClick={onClick}>
       <Icon name={icon} size={14} />
@@ -50,6 +50,7 @@ function Nav() {
       {row("New thread", "dither-chat", () => newChat())}
       {row("New project", "dither-folder", newProject, () => view.route.kind === "newProject")}
       {row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}
+      {row("Reviews", "eye", () => navigate({kind:"reviews"}), () => view.route.kind==="reviews")}
       {row("Pull requests", "pull-request", () => navigate({ kind: "pullRequests" }), () => view.route.kind === "pullRequests")}
     </nav>
   );

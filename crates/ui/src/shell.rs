@@ -844,6 +844,7 @@ fn settings_open_route(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
     Chat,
+    Reviews,
     PullRequests,
     /// The Plugins and Skills catalogs in the main area.
     Plugins,
@@ -1039,6 +1040,7 @@ impl SessionPanels {
 pub enum NavEntry {
     /// A chat route; the id of the selected chat ("" = the new-chat canvas).
     Chat(String),
+    Reviews,
     PullRequests,
     /// One pull request's detail view over the board, and the device whose
     /// `gh` reads it (`None` = this device).
@@ -2453,6 +2455,7 @@ pub struct Shell {
     /// Route history behind the titlebar back/forward buttons (§ nav history).
     nav: NavHistory,
     pull_requests_page: Option<Entity<PullRequestsPage>>,
+    code_reviews_page: Option<Entity<crate::code_reviews::CodeReviewsPage>>,
     /// Opened pull requests, as tabs in a pane beside the board.
     pull_request_pane: pull_request_pane::PullRequestPane,
     /// A detail view a history step landed on, opened by the next render
@@ -3074,6 +3077,7 @@ impl Shell {
         // remembered like any other link to a section.
         let open_route = std::env::var("ZUSE_OPEN_ROUTE").ok();
         let route = match open_route.as_deref() {
+            Some("reviews") => Route::Reviews,
             Some("pull-requests") => Route::PullRequests,
             Some("plugins" | "skills") => Route::Plugins,
             Some("zappers/new") => Route::Zapper,
@@ -3123,6 +3127,7 @@ impl Shell {
         };
         let nav = NavHistory::new(match route {
             Route::Chat => NavEntry::Chat(String::new()),
+            Route::Reviews => NavEntry::Reviews,
             Route::PullRequests => NavEntry::PullRequests,
             Route::Plugins if open_route.as_deref() == Some("skills") => NavEntry::Skills,
             Route::Plugins => NavEntry::Plugins,
@@ -3243,6 +3248,7 @@ impl Shell {
             settings_return_route: Route::Chat,
             nav,
             pull_requests_page: None,
+            code_reviews_page: None,
             pull_request_pane: Default::default(),
             pending_pull_request: None,
             pull_request_cache: Default::default(),
@@ -4927,6 +4933,7 @@ impl Shell {
                 .unwrap_or_default();
             self.pull_request_cache = Default::default();
             self.pull_requests_page = None;
+            self.code_reviews_page = None;
             self.reset_pull_request_pane();
             // Their tabs read as closed; rows skip a missing surface.
             self.chat_pull_requests.clear();
@@ -6398,7 +6405,7 @@ impl Shell {
         let (screen, section) = match route {
             Route::Automations => (Screen::Automations, None),
             Route::Chat => (Screen::Chat, None),
-            Route::PullRequests => (Screen::PullRequests, None),
+            Route::Reviews | Route::PullRequests => (Screen::PullRequests, None),
             Route::Plugins => (Screen::Plugins, None),
             Route::Archives => (Screen::Archives, None),
             Route::Usage => (Screen::Usage, None),
@@ -6437,6 +6444,9 @@ impl Shell {
     }
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.route == Route::Reviews && route != Route::Reviews {
+            self.code_reviews_page = None;
+        }
         self.activate_sidebar_computer(cx);
         self.record_route(route, cx);
         // Your computers refreshes only while it is the page on screen.
@@ -6975,6 +6985,9 @@ impl Shell {
                 if self.state.read(cx).selected_chat != target {
                     self.state.update(cx, |s, cx| s.select_chat(target, cx));
                 }
+            }
+            NavEntry::Reviews => {
+                self.set_route(Route::Reviews, cx);
             }
             NavEntry::PullRequests => {
                 self.enter_pull_requests_route(cx);
@@ -12062,6 +12075,20 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.open_skills_page(cx))),
                 )
             })
+            .child(
+                row(
+                    "sidebar-reviews-row",
+                    icons::EYE,
+                    "Reviews",
+                    matches!(self.route, Route::Reviews),
+                )
+                .aria_label("Reviews")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_route(Route::Reviews, cx);
+                    this.nav.push(NavEntry::Reviews);
+                    cx.notify();
+                })),
+            )
             // Pull requests span every chat, so the entry lives with the
             // other global destinations rather than in a chat's top bar.
             .child(
@@ -14171,6 +14198,20 @@ impl Shell {
                 .into_any_element();
         }
 
+        if matches!(self.route, Route::Reviews) {
+            if self.code_reviews_page.is_none() {
+                self.code_reviews_page =
+                    Some(cx.new(|cx| {
+                        crate::code_reviews::CodeReviewsPage::new(self.state.clone(), cx)
+                    }));
+            }
+            return self
+                .code_reviews_page
+                .as_ref()
+                .unwrap()
+                .clone()
+                .into_any_element();
+        }
         if matches!(self.route, Route::Usage) {
             return self.usage_view(window, cx);
         }
@@ -17007,6 +17048,25 @@ impl Render for Shell {
                     let text = action.0.clone();
                     this.composer
                         .update(cx, |composer, cx| composer.send_prompt(text, cx));
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &crate::code_reviews::OpenCodeReviews, _, cx| {
+                    this.set_route(Route::Reviews, cx);
+                    this.nav.push(NavEntry::Reviews);
+                    if this.code_reviews_page.is_none() {
+                        this.code_reviews_page = Some(cx.new(|cx| {
+                            crate::code_reviews::CodeReviewsPage::new(this.state.clone(), cx)
+                        }));
+                    }
+                    this.code_reviews_page
+                        .as_ref()
+                        .unwrap()
+                        .clone()
+                        .update(cx, |page, cx| {
+                            page.open(action.url.clone(), action.device.clone(), cx)
+                        });
+                    cx.notify();
                 },
             ))
             .on_action(cx.listener(

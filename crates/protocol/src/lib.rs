@@ -18,6 +18,7 @@ pub mod cloud_computers;
 pub mod cloud_connections;
 pub mod cloud_gateway;
 pub mod cloud_task_commands;
+pub mod code_review;
 pub mod control;
 pub mod creation_source;
 pub mod custom_acp;

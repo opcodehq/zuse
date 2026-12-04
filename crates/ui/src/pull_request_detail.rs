@@ -1147,6 +1147,19 @@ impl PullRequestDetailPage {
                 action("pr-open-github", "Open on GitHub", &theme)
                     .on_click(move |_, _, cx| cx.open_url(&external_url)),
             )
+            .child(
+                action("pr-zuse-review", "Run Zuse Review", &theme).on_click(cx.listener(
+                    |page, _, window, cx| {
+                        window.dispatch_action(
+                            Box::new(crate::code_reviews::OpenCodeReviews {
+                                url: Some(page.url.clone()),
+                                device: page.target.clone(),
+                            }),
+                            cx,
+                        );
+                    },
+                )),
+            )
             .child(self.overflow_menu(star_url, copy_url, &theme, cx))
             .into_any_element()
     }

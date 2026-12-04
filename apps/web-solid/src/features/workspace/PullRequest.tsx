@@ -5,7 +5,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
-import { openChat, setView } from "@/core/view";
+import { navigate, openChat, setView } from "@/core/view";
 import { zapperForChat } from "@/core/zappers";
 import { setCatalog } from "@/features/composer/catalog";
 import { draftFor, focusComposer, setDraft } from "@/features/composer/drafts";
@@ -522,6 +522,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           )}
         </Show>
         <div class="ws-grow" />
+        <Button size="sm" variant="ghost" onClick={()=>navigate({kind:"reviews",url:props.url,deviceId:props.target.deviceId})}>Run Zuse Review</Button>
         <Show when={updating()}>
           <span class="ws-muted ws-small">{updating()}…</span>
         </Show>

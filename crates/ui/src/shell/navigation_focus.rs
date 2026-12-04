@@ -104,7 +104,8 @@ impl Shell {
         let right_open = match self.route {
             Route::Chat => self.right_pane_open(cx),
             Route::PullRequests => self.pull_request_pane_open(),
-            Route::Automations
+            Route::Reviews
+            | Route::Automations
             | Route::Plugins
             | Route::Archives
             | Route::Usage

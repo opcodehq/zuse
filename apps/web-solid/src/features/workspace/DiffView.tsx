@@ -8,10 +8,11 @@ import { diffRows, type DiffRow, type FileDiff } from "./diff";
 import { DiffStat, FileIcon, statusTone } from "./parts";
 import { basename, dirname } from "./util";
 
+export interface DiffAnnotation {id:string;path:string;revision:"base"|"head";line:number;title:string}
 const FILE_ROW = 34;
 const LINE_ROW = 20;
 
-export function DiffView(props: { files: FileDiff[]; wrap?: boolean; onOpenFile?: (path: string) => void; label: string }) {
+export function DiffView(props: { files: FileDiff[]; annotations?:DiffAnnotation[]; onFinding?:(id:string)=>void; wrap?: boolean; onOpenFile?: (path: string) => void; label: string }) {
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set());
   const rows = createMemo(() => diffRows(props.files, collapsed()));
   let scroller!: HTMLDivElement;
@@ -66,7 +67,7 @@ export function DiffView(props: { files: FileDiff[]; wrap?: boolean; onOpenFile?
                       ref={(el) => queueMicrotask(() => el.isConnected && virtualizer.measureElement(el))}
                       style={{ transform: `translateY(${item.start}px)` }}
                     >
-                      <Row row={r()} files={props.files} collapsed={collapsed()} onToggle={toggle} onOpenFile={props.onOpenFile} />
+                      <Row row={r()} files={props.files} collapsed={collapsed()} onToggle={toggle} onOpenFile={props.onOpenFile} annotations={props.annotations} onFinding={props.onFinding} />
                     </div>
                   )}
                 </Show>
@@ -79,7 +80,7 @@ export function DiffView(props: { files: FileDiff[]; wrap?: boolean; onOpenFile?
   );
 }
 
-function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<string>; onToggle: (path: string) => void; onOpenFile?: (path: string) => void }) {
+function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<string>; annotations?:DiffAnnotation[];onFinding?:(id:string)=>void; onToggle: (path: string) => void; onOpenFile?: (path: string) => void }) {
   const file = () => props.files[props.row.file]!;
   return (
     <>
@@ -113,12 +114,12 @@ function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<st
         {(r) => {
           const line = () => (r() as Extract<DiffRow, { kind: "line" }>).line;
           return (
-            <div class="ws-diff-line" data-kind={line().kind}>
+            <><div class="ws-diff-line" data-kind={line().kind}>
               <span class="ws-diff-no">{line().oldNo ?? ""}</span>
               <span class="ws-diff-no">{line().newNo ?? ""}</span>
               <span class="ws-diff-mark" aria-hidden="true">{line().kind === "add" ? "+" : line().kind === "del" ? "−" : ""}</span>
               <span class="ws-diff-text">{line().text || " "}</span>
-            </div>
+            </div><For each={props.annotations?.filter(a=>a.path===file().path && a.line===(a.revision==="head"?line().newNo:line().oldNo))??[]}>{a=><button class="ws-diff-finding" onClick={()=>props.onFinding?.(a.id)}><Icon name="eye" size={12}/> {a.title}</button>}</For></>
           );
         }}
       </Show>
