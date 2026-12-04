@@ -66,6 +66,22 @@ struct TriggerDraft {
     list_a: Entity<ComposerInput>,
     /// Actions (GitHub) or keywords (Slack).
     list_b: Entity<ComposerInput>,
+    /// The user chose "Custom schedule". A preset-shaped cron (such as the
+    /// daily default) would otherwise read back as that preset and hide the
+    /// cron input, so the choice is remembered here.
+    custom: bool,
+}
+
+/// The schedule form the editor shows, honouring an explicit custom choice.
+fn schedule_form(trigger: &a::AutomationTrigger, custom: bool) -> Option<f::ScheduleForm> {
+    let a::AutomationTrigger::Schedule { cron, once_at, .. } = trigger else {
+        return None;
+    };
+    let mut form = f::schedule_form(cron, once_at.as_deref());
+    if custom && form.kind != f::ScheduleKind::Once {
+        form.kind = f::ScheduleKind::Custom;
+    }
+    Some(form)
 }
 
 struct NotificationDraft {
@@ -195,6 +211,7 @@ fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
 /// shows is the source of truth.
 fn apply_schedule_inputs(
     trigger: &mut a::AutomationTrigger,
+    custom: bool,
     minute: &str,
     time: &str,
     once: &str,
@@ -209,7 +226,10 @@ fn apply_schedule_inputs(
     else {
         return;
     };
-    let form = f::schedule_form(cron, once_at.as_deref());
+    let mut form = f::schedule_form(cron, once_at.as_deref());
+    if custom && form.kind != f::ScheduleKind::Once {
+        form.kind = f::ScheduleKind::Custom;
+    }
     match form.kind {
         f::ScheduleKind::Hourly => {
             if let Ok(minute) = minute.trim().parse::<u32>()
@@ -452,6 +472,7 @@ impl Shell {
             timezone: self.automation_input("Timezone", true, &zone, field, subscriptions, cx),
             list_a: self.automation_input(a_placeholder, true, &list_a, field, subscriptions, cx),
             list_b: self.automation_input(b_placeholder, true, &list_b, field, subscriptions, cx),
+            custom: false,
         }
     }
 
@@ -675,6 +696,7 @@ impl Shell {
                     return;
                 };
                 let d = &e.triggers[index];
+                let custom = d.custom;
                 let (minute, time, once, cron, zone, list_a, list_b) = (
                     text(&d.minute),
                     text(&d.time),
@@ -687,7 +709,7 @@ impl Shell {
                 let trigger = &mut e.config.triggers[index];
                 match trigger {
                     a::AutomationTrigger::Schedule { .. } => {
-                        apply_schedule_inputs(trigger, &minute, &time, &once, &cron, &zone)
+                        apply_schedule_inputs(trigger, custom, &minute, &time, &once, &cron, &zone)
                     }
                     a::AutomationTrigger::Github {
                         repositories,
@@ -1382,9 +1404,17 @@ impl Shell {
             );
         }
 
+        // The prompt only spans its text lines; clicks anywhere in the box
+        // should still place focus in it, as a multi-line field does.
+        let focus_prompt = prompt.clone();
         c::section(theme, "Instructions", None)
             .child(
                 div()
+                    .id("automation-prompt-frame")
+                    .cursor_text()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        window.focus(&focus_prompt.focus_handle(cx), cx);
+                    })
                     .min_h(px(112.0))
                     .w_full()
                     .px(px(10.0))
@@ -1451,7 +1481,10 @@ mod tests {
             .map(|d| d.id)
             .collect();
         for harness in HARNESSES {
-            assert!(registered.contains(harness), "{harness:?} is not registered");
+            assert!(
+                registered.contains(harness),
+                "{harness:?} is not registered"
+            );
         }
         for harness in registered {
             assert!(
@@ -1501,19 +1534,39 @@ mod tests {
     }
 
     #[test]
+    fn custom_choice_on_a_preset_cron_edits_the_cron() {
+        let mut t = a::AutomationTrigger::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: "UTC".into(),
+            once_at: None,
+        };
+        let custom = set_schedule_kind(&t, f::ScheduleKind::Custom);
+        assert_eq!(
+            schedule_form(&custom, false).unwrap().kind,
+            f::ScheduleKind::Daily
+        );
+        assert_eq!(
+            schedule_form(&custom, true).unwrap().kind,
+            f::ScheduleKind::Custom
+        );
+        apply_schedule_inputs(&mut t, true, "", "09:00", "", "*/5 * * * *", "UTC");
+        assert!(matches!(&t, a::AutomationTrigger::Schedule { cron, .. } if cron == "*/5 * * * *"));
+    }
+
+    #[test]
     fn schedule_inputs_follow_the_visible_frequency() {
         let mut t = a::AutomationTrigger::Schedule {
             cron: "0 9 * * *".into(),
             timezone: "UTC".into(),
             once_at: None,
         };
-        apply_schedule_inputs(&mut t, "15", "18:30", "", "ignored", "Europe/London");
+        apply_schedule_inputs(&mut t, false, "15", "18:30", "", "ignored", "Europe/London");
         assert!(
             matches!(&t, a::AutomationTrigger::Schedule { cron, timezone, .. }
             if cron == "30 18 * * *" && timezone == "Europe/London")
         );
         // An invalid time keeps the previous cron.
-        apply_schedule_inputs(&mut t, "", "25:00", "", "", "UTC");
+        apply_schedule_inputs(&mut t, false, "", "25:00", "", "", "UTC");
         assert!(matches!(&t, a::AutomationTrigger::Schedule { cron, .. } if cron == "30 18 * * *"));
         let hourly = set_schedule_kind(&t, f::ScheduleKind::Hourly);
         assert!(
@@ -1535,7 +1588,7 @@ mod tests {
         assert!(
             matches!(&custom, a::AutomationTrigger::Schedule { cron, once_at: None, .. } if cron == "30 9 * * 1-5")
         );
-        apply_schedule_inputs(&mut custom, "", "", "", " 0 7 * * 2 ", "UTC");
+        apply_schedule_inputs(&mut custom, false, "", "", "", " 0 7 * * 2 ", "UTC");
         assert!(
             matches!(&custom, a::AutomationTrigger::Schedule { cron, .. } if cron == "0 7 * * 2")
         );

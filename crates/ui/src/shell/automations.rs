@@ -1094,7 +1094,18 @@ impl Shell {
                     )
             });
         let projects: HashSet<&str> = rows.iter().map(|r| r.config.project_id.as_str()).collect();
-        let many_projects = projects.len() > 1;
+        // Name the project on each row whenever this host has several: new
+        // automations default to the selected project, so a single-project
+        // list must still say which one it is.
+        let device = self.automations.project.as_ref().map(|(_, d)| d.as_str());
+        let host_projects = self
+            .state
+            .read(cx)
+            .spaces
+            .iter()
+            .filter(|s| Some(s.device_id.as_str()) == device)
+            .count();
+        let many_projects = projects.len() > 1 || host_projects > 1;
         section = section.child(
             div()
                 .h(px(28.0))
@@ -1855,7 +1866,25 @@ impl Shell {
                                             .text_color(theme.danger)
                                             .child(error),
                                     )
-                                }),
+                                })
+                                .when_some(
+                                    run.error
+                                        .is_none()
+                                        .then(|| format::output_preview(run.output.as_deref()))
+                                        .flatten(),
+                                    |el, preview| {
+                                        el.child(
+                                            div()
+                                                .mt(px(4.0))
+                                                .pl(px(16.0))
+                                                .max_h(px(34.0))
+                                                .overflow_hidden()
+                                                .text_size(controls::xxs())
+                                                .text_color(theme.text_muted)
+                                                .child(preview),
+                                        )
+                                    },
+                                ),
                         );
                 }
                 body = body.child(list);

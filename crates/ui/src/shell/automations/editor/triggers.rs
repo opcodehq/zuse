@@ -445,9 +445,10 @@ impl Shell {
         let a::AutomationTrigger::Schedule { cron, once_at, .. } = trigger else {
             return div().into_any_element();
         };
-        let form = f::schedule_form(cron, once_at.as_deref());
         let editor = self.automations.editor.as_ref().unwrap();
         let draft = &editor.triggers[index];
+        let form = super::schedule_form(trigger, draft.custom)
+            .unwrap_or_else(|| f::schedule_form(cron, once_at.as_deref()));
         let (minute, time, once, cron_input, zone) = (
             draft.minute.clone(),
             draft.time.clone(),
@@ -476,6 +477,7 @@ impl Shell {
                 };
                 this.update_editor(cx, |e, cx| {
                     if let Some(index) = e.trigger_index(key) {
+                        e.triggers[index].custom = kind == f::ScheduleKind::Custom;
                         e.config.triggers[index] =
                             set_schedule_kind(&e.config.triggers[index], kind);
                         Shell::sync_trigger_inputs(e, index, cx);

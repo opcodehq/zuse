@@ -51,9 +51,9 @@
 //! whose checkout always lives on the routed target device.
 
 mod archive_review;
-mod automations;
 #[cfg(test)]
 mod attention_tests;
+mod automations;
 mod creation_sources;
 mod desktop_import;
 mod dictation;

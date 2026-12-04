@@ -3303,8 +3303,15 @@ for line in sys.stdin:
             grants: bool,
             projections: bool,
         ) -> Self {
-            Self::start_configured(mailbox, launch_prompt, withhold_ack, grants, projections, false)
-                .await
+            Self::start_configured(
+                mailbox,
+                launch_prompt,
+                withhold_ack,
+                grants,
+                projections,
+                false,
+            )
+            .await
         }
         async fn start_configured(
             mailbox: bool,

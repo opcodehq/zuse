@@ -70,9 +70,9 @@ use crate::theme::Theme;
 use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
-mod automations;
 mod activity;
 mod attention;
+mod automations;
 mod chat_dropzone;
 #[cfg(test)]
 mod chat_dropzone_tests;

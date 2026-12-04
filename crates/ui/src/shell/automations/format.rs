@@ -320,7 +320,47 @@ pub(super) fn describe_schedule(cron: &str, timezone: &str, once_at: Option<&str
             WEEKDAYS[form.weekday as usize % 7],
             format_clock(form.hour, form.minute)
         ),
-        _ => format!("Cron {cron}{zone}"),
+        _ => match minute_interval(cron) {
+            Some(1) => "Every minute".into(),
+            Some(n) => format!("Every {n} minutes"),
+            None => format!("Cron {cron}{zone}"),
+        },
+    }
+}
+
+/// A short plain-text glimpse of a run's output for the history list:
+/// the first few non-empty lines without Markdown heading or list marks.
+pub(super) fn output_preview(output: Option<&str>) -> Option<String> {
+    let text = output?
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>']).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+        .replace(['`'], "")
+        .replace("**", "");
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.char_indices().nth(180) {
+        Some((at, _)) => format!("{}\u{2026}", &text[..at]),
+        None => text,
+    })
+}
+
+/// `* * * * *` or `*/N * * * *`: a plain minute interval reads better in words.
+fn minute_interval(cron: &str) -> Option<u32> {
+    let parts: Vec<&str> = cron.split_whitespace().collect();
+    if parts.len() != 5 || parts[1..].iter().any(|p| *p != "*") {
+        return None;
+    }
+    match parts[0] {
+        "*" => Some(1),
+        step => step
+            .strip_prefix("*/")
+            .and_then(|n| n.parse().ok())
+            .filter(|n| (1..60).contains(n)),
     }
 }
 
@@ -487,7 +527,7 @@ pub(super) fn filter_automations<'a>(
     query: &str,
 ) -> Vec<&'a a::Automation> {
     let search = query.trim().to_lowercase();
-    records
+    let mut matched: Vec<&a::Automation> = records
         .iter()
         .filter(|record| {
             search.is_empty() || {
@@ -497,7 +537,17 @@ pub(super) fn filter_automations<'a>(
                 haystack.join(" ").to_lowercase().contains(&search)
             }
         })
-        .collect()
+        .collect();
+    // The engine lists definitions by random ID, and a just-created rule is
+    // prepended locally; a stable name order keeps rows from jumping.
+    matched.sort_by(|x, y| {
+        x.config
+            .name
+            .to_lowercase()
+            .cmp(&y.config.name.to_lowercase())
+            .then_with(|| x.id.cmp(&y.id))
+    });
+    matched
 }
 
 #[cfg(test)]
@@ -510,6 +560,55 @@ mod tests {
             timezone: zone.into(),
             once_at: None,
         }
+    }
+
+    #[test]
+    fn output_preview_is_short_plain_text() {
+        assert_eq!(output_preview(None), None);
+        assert_eq!(output_preview(Some("  \n")), None);
+        assert_eq!(
+            output_preview(Some("## Recent commits\n\n- `abc` Fix login\n```\nx\n")).unwrap(),
+            "Recent commits \u{b7} abc Fix login \u{b7} x"
+        );
+        assert!(
+            output_preview(Some(&"a".repeat(500)))
+                .unwrap()
+                .ends_with('\u{2026}')
+        );
+    }
+
+    #[test]
+    fn minute_intervals_read_as_words() {
+        assert_eq!(describe_schedule("* * * * *", "UTC", None), "Every minute");
+        assert_eq!(
+            describe_schedule("*/5 * * * *", "UTC", None),
+            "Every 5 minutes"
+        );
+        assert!(describe_schedule("*/5 9 * * *", "UTC", None).starts_with("Cron"));
+    }
+
+    #[test]
+    fn automations_list_in_stable_name_order() {
+        let record = |id: &str, name: &str| -> a::Automation {
+            serde_json::from_value(serde_json::json!({
+                "id":id,"revision":1,"createdAt":0,"updatedAt":0,"nextRunAt":null,
+                "config":{"projectId":"p","name":name,"enabled":false,"action":"new_session",
+                "prompt":"Do it","triggers":[{"_tag":"manual"}],
+                "agent":{"harness":"codex","model":null,"reasoning":null,"modelOptions":{},
+                "sandbox":"workspace-write"}}
+            }))
+            .unwrap()
+        };
+        let rows = [
+            record("c", "summarize"),
+            record("a", "Daily"),
+            record("b", "Long audit"),
+        ];
+        let names: Vec<&str> = filter_automations(&rows, "")
+            .iter()
+            .map(|r| r.config.name.as_str())
+            .collect();
+        assert_eq!(names, ["Daily", "Long audit", "summarize"]);
     }
 
     #[test]
