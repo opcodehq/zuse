@@ -2,6 +2,35 @@
 
 Status: proposal for owner review (ZAP-24, step 1). No product code changes with this doc.
 
+## What you'll see
+
+These are proposed desktop views rendered in the app's dark theme with sample issues. They are a visual preview for approval, before the real Issues page is built.
+
+- One Issues page brings work from all your Zappers together, so you don't have to open each Zapper to find an issue.
+- Start with For you, or switch to Assigned to me, Created by me, Mentioned, or All. Narrow the list to one Zapper when you need to.
+- Status groups show what needs your attention, what's moving, and what's blocked. Open a row to see its details, owner, linked work, and conversation, or use New issue to add work.
+- Issues get workspace-wide numbers such as ZUS-12. Old ZAP-n references still work within their original Zapper.
+- You'll be able to view issues on the web. On desktop, you can browse and edit offline; your changes sync when you're connected again.
+- A later step can automatically link issues to GitHub pull requests. That automation is future work.
+
+**For you — work across all three Zappers**
+
+![Issues: For you, grouped by status](https://raw.githubusercontent.com/swarajbachu/zapper-ui-screenshots/main/issues-mock/for-you.png)
+
+**All — filtered to one Zapper**
+
+![Issues: All with a Zapper filter](https://raw.githubusercontent.com/swarajbachu/zapper-ui-screenshots/main/issues-mock/all-zapper.png)
+
+**Open an issue**
+
+![Issue detail with owner, blocking work, thread and activity](https://raw.githubusercontent.com/swarajbachu/zapper-ui-screenshots/main/issues-mock/issue-detail.png)
+
+**Create an issue**
+
+![New issue form](https://raw.githubusercontent.com/swarajbachu/zapper-ui-screenshots/main/issues-mock/new-issue.png)
+
+---
+
 ## 1. Why
 
 Today a Zapper's issues are a `Vec<ZotIssue>` inside its state: one JSON blob per
