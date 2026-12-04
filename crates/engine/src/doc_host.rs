@@ -547,7 +547,8 @@ enum QueueSend {
 }
 
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
-const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open them to view):";
+pub(crate) const ATTACHMENT_PROMPT_HEADER: &str =
+    "Attached images (local files — open them to view):";
 
 /// Queue rows keep the user's editable text separate from attachment paths.
 /// Rebuild the transcript/harness transport only when the row is dispatched.

@@ -3,7 +3,95 @@ use super::*;
 use sha2::{Digest, Sha256};
 use zuse_protocol::handoff as wire;
 
+/// Full tool results ride inside the checkpoint so the transcript keeps its
+/// "show full output" history; this bounds them before capture adds files.
+const MAX_TOOL_OUTPUT_BYTES: usize = zuse_handoff::MAX_BYTES;
+const TOOL_OUTPUT_PAGE: usize = 64 * 1024;
+
 impl EngineRpc {
+    /// Make transcript entries portable, or explain why they are not yet.
+    /// Resolves historical input requests and returns the full tool results
+    /// their sidecar references name, keyed by reference.
+    fn portable_history(
+        &self,
+        messages: &mut [zuse_doc::SessionMessageEntry],
+    ) -> Result<std::collections::BTreeMap<String, String>, RpcError> {
+        let refuse = |message: &str| Err(RpcError::Failed(message.to_owned()));
+        let mut references = std::collections::BTreeSet::new();
+        for entry in messages.iter_mut() {
+            let user = entry.role == zuse_doc::MessageRole::User;
+            for part in &mut entry.parts {
+                match part {
+                    MessagePart::Input { resolved, .. } => *resolved = true,
+                    // Attached images and files ride the prompt as paths on
+                    // this computer; the checkpoint does not carry their bytes.
+                    MessagePart::Text { text, .. }
+                        if user && text.contains(crate::doc_host::ATTACHMENT_PROMPT_HEADER) =>
+                    {
+                        return refuse(
+                            "Checkpoint handoff does not support chats with attached images or files yet.",
+                        );
+                    }
+                    // References to uploads/visuals on this host are not portable.
+                    MessagePart::Image { .. } | MessagePart::Visual { .. } => {
+                        return refuse(
+                            "Checkpoint handoff does not support image or visual attachments yet.",
+                        );
+                    }
+                    MessagePart::Tool {
+                        subagent_ref: Some(_),
+                        ..
+                    } => {
+                        return refuse(
+                            "Checkpoint handoff does not support chats with subagents yet.",
+                        );
+                    }
+                    MessagePart::Tool {
+                        output_ref,
+                        diff_ref,
+                        ..
+                    } => {
+                        references.extend(output_ref.iter().chain(diff_ref.iter()).cloned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut outputs = std::collections::BTreeMap::new();
+        let mut total = 0usize;
+        for reference in references {
+            let mut text = String::new();
+            loop {
+                let page = self
+                    .doc_host
+                    .read_local_tool_blob_page(&reference, text.len(), TOOL_OUTPUT_PAGE)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed(
+                            "Some tool results in this chat are not saved on this computer, so it can't be prepared for handoff.".into(),
+                        )
+                    })?;
+                total = total.saturating_add(page.text.len());
+                if total > MAX_TOOL_OUTPUT_BYTES {
+                    return refuse(
+                        "Chat history and project changes exceed the 20 MB handoff limit",
+                    );
+                }
+                text.push_str(&page.text);
+                if page.done {
+                    break;
+                }
+                if page.next_offset != text.len() || page.text.is_empty() {
+                    return refuse(
+                        "A saved tool result in this chat could not be read. Try again.",
+                    );
+                }
+            }
+            outputs.insert(reference, text);
+        }
+        Ok(outputs)
+    }
+
     pub(super) async fn task_checkpoint(
         &self,
         method: &str,
@@ -28,28 +116,16 @@ impl EngineRpc {
                     return Err(RpcError::Failed("Export an active conversation on its owning computer.".into()));
                 }
                 if this.sessions.any_active() || this.sessions.holds_background_work(&chat.id) {
-                    return Err(RpcError::Failed("Stop running tasks before capturing a handoff checkpoint.".into()));
+                    return Err(RpcError::Failed("Wait until no chat on this computer is running, then prepare the handoff again.".into()));
                 }
                 let doc = this.doc_host.open(&chat.id).map_err(failed)?;
                 if !doc.doc().read_queue().map_err(|e| RpcError::Failed(e.to_string()))?.is_empty() {
                     return Err(RpcError::Failed("Send or remove queued messages before exporting a checkpoint.".into()));
                 }
                 let mut messages = doc.doc().read_entries().map_err(|e| RpcError::Failed(e.to_string()))?;
-                for entry in &mut messages {
-                    for part in &mut entry.parts {
-                        match part {
-                            MessagePart::Input { resolved, .. } => *resolved = true,
-                            // References to uploads/sidecars on this host are not
-                            // portable. Refuse rather than claim to copy them.
-                            MessagePart::Image { .. } | MessagePart::Visual { .. } => return Err(RpcError::Failed("Checkpoint handoff does not support image or visual attachments yet.".into())),
-                            MessagePart::Tool { output_ref, diff_ref, subagent_ref, .. }
-                                if output_ref.is_some() || diff_ref.is_some() || subagent_ref.is_some() => return Err(RpcError::Failed("Checkpoint handoff does not support external transcript files yet.".into())),
-                            _ => {}
-                        }
-                    }
-                }
+                let tool_outputs = this.portable_history(&mut messages)?;
                 let cwd = chat.cwd.clone().ok_or_else(|| RpcError::Failed("This conversation has no working directory.".into()))?;
-                let conversation = serde_json::json!({"version":1,"sourceChatId":chat.id,"title":chat.title,"config":chat.config,"messages":messages});
+                let conversation = serde_json::json!({"version":1,"sourceChatId":chat.id,"title":chat.title,"config":chat.config,"messages":messages,"toolOutputs":tool_outputs});
                 tokio::task::spawn_blocking(move || {
                     let _guard = guard;
                     let checkpoint = zuse_handoff::capture(std::path::Path::new(&cwd), conversation)

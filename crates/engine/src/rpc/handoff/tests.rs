@@ -135,3 +135,216 @@ async fn checkpoint_rpc_transfers_a_conversation_without_admitting_execution() {
     cloud.sessions.shutdown().await;
     local.sessions.shutdown().await;
 }
+
+/// A local engine with one Git-backed chat holding `entries`.
+struct Source {
+    _temporary: tempfile::TempDir,
+    core: crate::EngineCore,
+}
+
+fn source_with(
+    entries: impl FnOnce(&crate::EngineCore) -> Vec<zuse_doc::SessionMessageEntry>,
+) -> Source {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("repository");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("work.txt"), "local work\n").unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "Initial state",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let core = crate::EngineCore::assemble_with_profile(
+        crate::EngineProfile::local(&temporary.path().join("local")).unwrap(),
+        std::sync::Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "source",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(root.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let doc = core.doc_host.open("source").unwrap();
+    for entry in entries(&core) {
+        doc.doc().push_message(&entry).unwrap();
+    }
+    Source {
+        _temporary: temporary,
+        core,
+    }
+}
+
+fn entry(
+    core: &crate::EngineCore,
+    id: &str,
+    role: zuse_doc::MessageRole,
+    parts: Vec<MessagePart>,
+) -> zuse_doc::SessionMessageEntry {
+    zuse_doc::SessionMessageEntry {
+        id: id.into(),
+        role,
+        parts,
+        created_at: 0,
+        device_id: core.device_id.clone(),
+        status: Some(zuse_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    }
+}
+
+fn tool(
+    id: &str,
+    output_ref: Option<String>,
+    diff_ref: Option<String>,
+    subagent_ref: Option<String>,
+) -> MessagePart {
+    MessagePart::Tool {
+        id: id.into(),
+        call: zuse_protocol::ToolCall::Exec {
+            command: "cargo test".into(),
+        },
+        is_error: false,
+        resolved: true,
+        output: Some("ok".into()),
+        diff: None,
+        output_ref,
+        output_bytes: None,
+        diff_ref,
+        diff_stats: None,
+        subagent_ref,
+        subagent_status: None,
+        subagent_tail: None,
+    }
+}
+
+async fn export_error(source: &Source) -> String {
+    match source
+        .core
+        .rpc_service()
+        .handle(wire::EXPORT, json!({"chatId":"source"}))
+        .await
+    {
+        Err(RpcError::Failed(message)) => message,
+        Err(other) => panic!("unexpected error {other}"),
+        Ok(_) => panic!("export should be refused"),
+    }
+}
+
+fn exported_manifest(reply: Value) -> Value {
+    let bytes = std::fs::read(reply["path"].as_str().unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn checkpoint_carries_full_tool_results_saved_on_this_computer() {
+    let long_output = "line of build output\n".repeat(10_000);
+    let source = source_with(|core| {
+        let payload = zuse_doc::SidecarPayload {
+            part_id: "tool-1".into(),
+            output: Some(long_output.clone()),
+            diff: None,
+        };
+        let (output_ref, diff_ref) = core
+            .doc_host
+            .persist_tool_sidecar("source", "reply", &payload)
+            .unwrap();
+        vec![entry(
+            core,
+            "reply",
+            zuse_doc::MessageRole::Assistant,
+            vec![tool("tool-1", output_ref, diff_ref, None)],
+        )]
+    });
+    let reply = value(
+        &source.core.rpc_service(),
+        wire::EXPORT,
+        json!({"chatId":"source"}),
+    )
+    .await;
+    let conversation = &exported_manifest(reply)["conversation"];
+    let reference = conversation["messages"][0]["parts"][0]["outputRef"]
+        .as_str()
+        .unwrap();
+    assert_eq!(conversation["toolOutputs"][reference], long_output.as_str());
+    source.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn tool_results_missing_on_this_computer_are_refused_by_name() {
+    let source = source_with(|core| {
+        vec![entry(
+            core,
+            "reply",
+            zuse_doc::MessageRole::Assistant,
+            vec![tool("tool-1", Some("source/elsewhere".into()), None, None)],
+        )]
+    });
+    assert_eq!(
+        export_error(&source).await,
+        "Some tool results in this chat are not saved on this computer, so it can't be prepared for handoff."
+    );
+    source.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn attached_images_and_files_are_refused_instead_of_exporting_local_paths() {
+    let source = source_with(|core| {
+        let text = format!(
+            "Look at these\n\n{}\n- /home/me/.zuse/uploads/ab12-shot.png\n- /home/me/.zuse/uploads/cd34-notes.txt",
+            crate::doc_host::ATTACHMENT_PROMPT_HEADER
+        );
+        vec![entry(
+            core,
+            "ask",
+            zuse_doc::MessageRole::User,
+            vec![MessagePart::Text {
+                id: "t0".into(),
+                text,
+            }],
+        )]
+    });
+    assert_eq!(
+        export_error(&source).await,
+        "Checkpoint handoff does not support chats with attached images or files yet."
+    );
+    source.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn subagent_transcripts_are_refused_by_name() {
+    let source = source_with(|core| {
+        vec![entry(
+            core,
+            "reply",
+            zuse_doc::MessageRole::Assistant,
+            vec![tool("spawn", None, None, Some("source--sub--1".into()))],
+        )]
+    });
+    assert_eq!(
+        export_error(&source).await,
+        "Checkpoint handoff does not support chats with subagents yet."
+    );
+    source.core.sessions.shutdown().await;
+}

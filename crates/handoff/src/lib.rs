@@ -18,6 +18,20 @@ const MAX_FILES: usize = 10_000;
 const FORMAT: u32 = 1;
 pub mod receive;
 
+const UNSUPPORTED_LINK: &str = "Symbolic links and submodules are not supported by handoff yet";
+const TOO_LARGE: &str = "exceed the 20 MB handoff limit";
+const TOO_MANY: &str = "exceed the 10,000-file handoff limit";
+
+/// Git reports names as bytes. Explain names the portable format cannot carry.
+fn name(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| {
+        anyhow::anyhow!(
+            "File names that are not valid UTF-8 are not supported by handoff yet: {}",
+            String::from_utf8_lossy(bytes)
+        )
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
@@ -29,6 +43,10 @@ pub struct Manifest {
     /// Caller-owned conversation checkpoint; no engine-local provider session ids.
     pub conversation: serde_json::Value,
     pub untracked: Vec<String>,
+    /// Paths recorded with `git add -N`: tracked by the index, content only in
+    /// the worktree. Omitted when empty so older receivers accept the archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intent_to_add: Vec<String>,
 }
 
 pub struct Checkpoint {
@@ -41,15 +59,17 @@ fn regular_tree(root: &Path, revision: &str) -> Result<()> {
     let mut total = 0usize;
     let mut files = 0usize;
     for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let file = name(
+            entry
+                .splitn(2, |b| *b == b'\t')
+                .nth(1)
+                .context("Invalid Git tree")?,
+        )?;
         ensure!(
             entry.starts_with(b"100644 ") || entry.starts_with(b"100755 "),
-            "Submodules and symbolic links are not supported by handoff yet"
+            "{UNSUPPORTED_LINK}: {file}"
         );
-        let name = entry
-            .splitn(2, |b| *b == b'\t')
-            .nth(1)
-            .context("Invalid Git tree")?;
-        path(std::str::from_utf8(name)?)?;
+        path(file)?;
         let header = std::str::from_utf8(
             entry
                 .split(|b| *b == b'\t')
@@ -65,10 +85,8 @@ fn regular_tree(root: &Path, revision: &str) -> Result<()> {
             .checked_add(size)
             .context("Repository tree is too large")?;
         files += 1;
-        ensure!(
-            total <= MAX_BYTES && files <= MAX_FILES,
-            "Repository tree exceeds handoff limits"
-        );
+        ensure!(total <= MAX_BYTES, "Committed files {TOO_LARGE}");
+        ensure!(files <= MAX_FILES, "Committed files {TOO_MANY}");
     }
     Ok(())
 }
@@ -79,17 +97,14 @@ fn regular_index(root: &Path) -> Result<()> {
     let mut files = 0usize;
     for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         files += 1;
-        ensure!(files <= MAX_FILES, "Index exceeds handoff file limit");
-        let header = std::str::from_utf8(
-            entry
-                .split(|b| *b == b'\t')
-                .next()
-                .context("Invalid index")?,
-        )?;
+        ensure!(files <= MAX_FILES, "Staged files {TOO_MANY}");
+        let mut parts = entry.splitn(2, |b| *b == b'\t');
+        let header = std::str::from_utf8(parts.next().context("Invalid index")?)?;
+        let file = name(parts.next().context("Invalid index")?)?;
         let mut fields = header.split_whitespace();
         ensure!(
             matches!(fields.next(), Some("100644" | "100755")),
-            "Submodules and symbolic links are not supported by handoff yet"
+            "{UNSUPPORTED_LINK}: {file}"
         );
         let object = fields.next().context("Missing index object")?;
         ensure!(
@@ -109,7 +124,7 @@ fn regular_index(root: &Path) -> Result<()> {
         total = total
             .checked_add(size.parse()?)
             .context("Index is too large")?;
-        ensure!(total <= MAX_BYTES, "Index exceeds handoff size limit");
+        ensure!(total <= MAX_BYTES, "Staged files {TOO_LARGE}");
     }
     Ok(())
 }
@@ -127,7 +142,7 @@ fn regular_patch(bytes: &[u8]) -> Result<()> {
         {
             ensure!(
                 !line.ends_with(b"120000") && !line.ends_with(b"160000"),
-                "Submodules and symbolic links are not supported by handoff yet"
+                "{UNSUPPORTED_LINK}"
             );
         }
     }
@@ -193,7 +208,7 @@ fn output(command: &mut Command) -> Result<Vec<u8>> {
     if bytes.len() > MAX_BYTES {
         let _ = child.kill();
         let _ = child.wait();
-        anyhow::bail!("Repository checkpoint exceeds 20 MB");
+        anyhow::bail!("Project changes {TOO_LARGE}");
     }
     ensure!(
         child.wait()?.success(),
@@ -224,7 +239,8 @@ fn regular(root: &Path, relative: &str) -> Result<PathBuf> {
         current.push(component);
         ensure!(
             !fs::symlink_metadata(&current)?.file_type().is_symlink(),
-            "Checkpoints containing symbolic links are not supported yet"
+            "{UNSUPPORTED_LINK}: {}",
+            relative.display()
         );
     }
     ensure!(
@@ -243,14 +259,21 @@ fn text(bytes: Vec<u8>) -> Result<String> {
 /// Captures local commits, index state, worktree changes and non-ignored new files.
 /// The caller must hold its execution barrier for the entire capture.
 pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint> {
-    let root = PathBuf::from(text(git(cwd, &["rev-parse", "--show-toplevel"])?)?);
+    ensure!(cwd.is_dir(), "This chat's folder no longer exists");
+    let root = PathBuf::from(text(
+        git(cwd, &["rev-parse", "--show-toplevel"])
+            .map_err(|_| anyhow::anyhow!("This chat's folder is not a Git repository"))?,
+    )?);
     let cwd = fs::canonicalize(cwd)?;
     let relative = cwd
         .strip_prefix(fs::canonicalize(&root)?)?
         .to_str()
         .context("Non-UTF-8 working directory")?
         .replace('\\', "/");
-    let head = text(git(&root, &["rev-parse", "HEAD"])?)?;
+    let head = text(
+        git(&root, &["rev-parse", "--verify", "HEAD"])
+            .map_err(|_| anyhow::anyhow!("Commit at least once before preparing a handoff"))?,
+    )?;
     // Reject gitlinks and symbolic links before Git can materialize them remotely.
     regular_tree(&root, "HEAD")?;
     regular_index(&root)?;
@@ -274,20 +297,39 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
     regular_patch(&staged)?;
     regular_patch(&working)?;
     let names = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let untracked: Vec<String> = names
-        .split(|b| *b == 0)
-        .filter(|e| !e.is_empty())
-        .map(|n| String::from_utf8(n.to_vec()))
-        .collect::<std::result::Result<_, _>>()?;
-    ensure!(
-        untracked.len() <= MAX_FILES,
-        "Too many untracked files for handoff"
-    );
+    let mut untracked = Vec::new();
+    for entry in names.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let file = name(entry)?;
+        // Git lists an untracked folder holding another repository as `dir/`.
+        ensure!(
+            !file.ends_with('/'),
+            "Nested Git repositories are not supported by handoff yet: {}",
+            file.trim_end_matches('/')
+        );
+        untracked.push(file.to_owned());
+    }
+    ensure!(untracked.len() <= MAX_FILES, "Untracked files {TOO_MANY}");
+    // `git add -N` paths appear as additions only in the worktree diff.
+    let intent_to_add = git(
+        &root,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "-z",
+            "--",
+        ],
+    )?
+    .split(|b| *b == 0)
+    .filter(|e| !e.is_empty())
+    .map(|entry| name(entry).map(str::to_owned))
+    .collect::<Result<Vec<_>>>()?;
     // Check new symlinks in the index/worktree too, including paths added since HEAD.
     let tracked = git(&root, &["ls-files", "-z"])?;
     let mut tracked_bytes = 0u64;
-    for name in tracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-        let name = std::str::from_utf8(name)?;
+    for entry in tracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let name = name(entry)?;
         path(name)?;
         if root.join(name).exists() || fs::symlink_metadata(root.join(name)).is_ok() {
             let file = regular(&root, name)?;
@@ -296,7 +338,7 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
                 .context("Worktree is too large")?;
             ensure!(
                 tracked_bytes <= MAX_BYTES as u64,
-                "Worktree exceeds handoff size limit"
+                "Project files {TOO_LARGE}"
             );
         }
     }
@@ -313,7 +355,7 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
     )?;
     ensure!(
         fs::metadata(&bundle)?.len() <= MAX_BYTES as u64,
-        "Repository history exceeds 20 MB"
+        "Repository history exceeds the 20 MB handoff limit"
     );
     let manifest = Manifest {
         version: FORMAT,
@@ -322,6 +364,7 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
         cwd: relative,
         conversation,
         untracked: untracked.clone(),
+        intent_to_add,
     };
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
@@ -331,7 +374,10 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
         total = total
             .checked_add(bytes.len())
             .context("Checkpoint is too large")?;
-        ensure!(total <= MAX_BYTES, "Repository checkpoint exceeds 20 MB");
+        ensure!(
+            total <= MAX_BYTES,
+            "Chat history and project changes {TOO_LARGE}"
+        );
         archive.start_file(name, options.unix_permissions(mode))?;
         archive.write_all(bytes)?;
         Ok(())
@@ -344,7 +390,7 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
         let file = regular(&root, &name)?;
         ensure!(
             fs::metadata(&file)?.len() <= MAX_BYTES as u64,
-            "Untracked file exceeds handoff limit"
+            "{name} is larger than the 20 MB handoff limit"
         );
         #[cfg(unix)]
         let mode = {
@@ -358,7 +404,7 @@ pub fn capture(cwd: &Path, conversation: serde_json::Value) -> Result<Checkpoint
     let bytes = archive.finish()?.into_inner();
     ensure!(
         bytes.len() <= MAX_BYTES,
-        "Repository checkpoint exceeds 20 MB"
+        "Chat history and project changes {TOO_LARGE}"
     );
     Ok(Checkpoint {
         sha256: format!("{:x}", Sha256::digest(&bytes)),
@@ -382,7 +428,11 @@ pub fn restore(bytes: &[u8], sha256: &str, destination: &Path) -> Result<Manifes
         archive.len() <= MAX_FILES + 4,
         "Too many checkpoint entries"
     );
-    let temporary = tempfile::tempdir()?;
+    let parent = destination.parent().context("Missing handoff parent")?;
+    fs::create_dir_all(parent)?;
+    // Keep expanded bytes beside the destination, so receivers can sweep what
+    // a crash leaves behind instead of leaking it into the system temp folder.
+    let temporary = tempfile::tempdir_in(parent)?;
     let mut seen = HashSet::new();
     let mut total = 0u64;
     for index in 0..archive.len() {
@@ -440,6 +490,9 @@ pub fn restore(bytes: &[u8], sha256: &str, destination: &Path) -> Result<Manifes
     .map(str::to_owned)
     .into_iter()
     .collect();
+    for name in &manifest.intent_to_add {
+        path(name)?;
+    }
     for name in &manifest.untracked {
         path(name)?;
         ensure!(
@@ -451,8 +504,6 @@ pub fn restore(bytes: &[u8], sha256: &str, destination: &Path) -> Result<Manifes
         seen == expected,
         "Checkpoint entries do not match the manifest"
     );
-    let parent = destination.parent().context("Missing handoff parent")?;
-    fs::create_dir_all(parent)?;
     let staging = tempfile::tempdir_in(parent)?;
     let checkout = staging.path().join("checkout");
     git(
@@ -491,6 +542,11 @@ pub fn restore(bytes: &[u8], sha256: &str, destination: &Path) -> Result<Manifes
         } else {
             vec!["apply", "--binary", "--", file]
         };
+        git(&checkout, &args)?;
+    }
+    if !manifest.intent_to_add.is_empty() {
+        let mut args = vec!["add", "--intent-to-add", "--"];
+        args.extend(manifest.intent_to_add.iter().map(String::as_str));
         git(&checkout, &args)?;
     }
     for name in &manifest.untracked {

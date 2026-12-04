@@ -63,6 +63,31 @@ fn sync_tree(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Staging folders older than this belong to a receive that crashed or was
+/// killed; a live receive finishes well within it.
+const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Remove staging folders a crashed receive left behind. Request folders are
+/// never `.tmp*` (see [`identity`]), so published checkouts are never touched.
+fn sweep_abandoned(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry.file_name().to_string_lossy().starts_with(".tmp")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > ABANDONED_AFTER);
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Stage a checkpoint on the receiving host and return its durable receipt.
 /// `root` is private storage selected by that host, never a path from the sender.
 /// Repeating a request returns the same receipt without touching the checkout,
@@ -85,6 +110,7 @@ pub fn receive(root: &Path, request_id: &str, bytes: &[u8], sha256: &str) -> Res
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
     }
+    sweep_abandoned(root);
     let destination = root.join(request_id);
     if fs::symlink_metadata(&destination).is_ok() {
         return received(&destination, request_id, sha256);
