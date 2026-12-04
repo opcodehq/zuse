@@ -3861,6 +3861,103 @@ mod tests {
         }
     }
     #[gpui::test]
+    fn a_cloud_chats_pr_watch_waits_for_its_own_engine_instead_of_using_the_controller(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::pull_request_test_support::ScriptedRpc;
+        use std::sync::{Arc, Mutex};
+        let runtime = crate::pull_request_test_support::runtime();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let service = |owner: &'static str| {
+            let requests = requests.clone();
+            ScriptedRpc::new(move |method, params| {
+                let requests = requests.clone();
+                async move {
+                    if method == zuse_rpc::methods::OBSERVE_PR_WATCH {
+                        requests.lock().unwrap().push((owner, params));
+                        return zuse_rpc::RpcReply::value(&Value::Null);
+                    }
+                    futures::future::pending().await
+                }
+            })
+        };
+        let controller_rpc = service("controller");
+        let execution_rpc = service("execution");
+        let controller = crate::state::EngineHandle::from_test_client(controller_rpc.client());
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let shell = cx.new(|cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    account(&mut state);
+                    state.local_device_id = Some("desktop".into());
+                    state.set_test_engine(controller.clone());
+                    state
+                });
+                let mut shell = Shell::new(state, boot(directory.path()), cx);
+                shell.reduced_motion = true;
+                shell.open_cloud_conversation(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","initialSessionId":"session"}),
+                    Value::Null,
+                    cx,
+                );
+                shell
+            });
+            CloudChromeHost {
+                shell,
+                _directory: directory,
+            }
+        });
+        let shell = host.read_with(cx, |host, _| host.shell.clone());
+        let state = shell.read_with(cx, |shell, cx| shell.conversation_state(cx));
+        state.update(cx, |state, _| {
+            state.local_device_id = Some("cloud-device".into())
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            let target = shell.chat_pull_request_device(Some("cloud-device".into()), cx);
+            assert!(target.is_none(), "The PR uses the displayed chat's own engine without forwarding to the controller's device");
+            shell.open_chat_pull_request("https://github.com/example/project/pull/1".into(), target, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "A sleeping cloud computer must not fall back to the controller"
+        );
+        state.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                execution_rpc.client(),
+            ));
+            cx.notify();
+        });
+        execution_rpc.settle(cx, &runtime, |_| !requests.lock().unwrap().is_empty());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "execution");
+        assert_eq!(requests[0].1["chatId"], "session");
+        assert!(requests[0].1["targetDeviceId"].is_null());
+    }
+
+    #[gpui::test]
     fn a_cloud_chats_file_links_open_on_its_own_computer(cx: &mut TestAppContext) {
         use crate::markdown::render::{LinkAction, LinkActivation, LinkOutcome, LinkTarget};
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -56,7 +56,7 @@ impl Shell {
                 let id = self.chat_pull_request_seq;
                 let page = cx.new(|cx| {
                     let mut page = PullRequestDetailPage::new(
-                        self.state.clone(),
+                        self.conversation_state(cx),
                         url.clone(),
                         device,
                         self.pull_request_cache.clone(),
@@ -91,7 +91,8 @@ impl Shell {
         device: Option<String>,
         cx: &App,
     ) -> Option<String> {
-        let state = self.state.read(cx);
+        let conversation = self.conversation_state(cx);
+        let state = conversation.read(cx);
         device
             .or_else(|| state.selected_chat_row().map(|chat| chat.device_id.clone()))
             .filter(|device| Some(device.as_str()) != state.local_device_id.as_deref())
