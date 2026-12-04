@@ -15,8 +15,11 @@ import {
   command,
   commandState,
   threadTitle,
+  workerLabel,
+  workerMark,
   workerVisible,
 } from "./state";
+import { ThreadMarkIcon } from "./ThreadMark";
 
 export function Threads(props: { zapper: Zapper }) {
   const usage = useReport(() => ({ zapperId: props.zapper.id, targetDeviceId: props.zapper.config.homeDeviceId }), () => props.zapper.activityRevision);
@@ -65,8 +68,9 @@ export function Threads(props: { zapper: Zapper }) {
         {(worker) => (
           <div class="zp-card zp-thread">
             <div class="zp-section-heading">
-              <button class="zp-link" onClick={() => openChat(worker.chatId)}>
-                {threadTitle(worker.chatId, worker.objective)}
+              <button class="zp-link zp-issue-thread" onClick={() => openChat(worker.chatId)}>
+                <ThreadMarkIcon mark={workerMark(props.zapper, worker.chatId)} />
+                {workerLabel(props.zapper, worker.chatId)}
               </button>
               <WorkerUsage summary={usage.result()?.byChat.find(row => row.key === worker.chatId)} />
               <Menu
@@ -74,7 +78,7 @@ export function Threads(props: { zapper: Zapper }) {
                   <Button
                     {...attrs}
                     size="sm"
-                    aria-label={`Thread actions for ${threadTitle(worker.chatId, worker.objective)}`}
+                    aria-label={`Thread actions for ${workerLabel(props.zapper, worker.chatId)}`}
                   >
                     <Icon name="more-horizontal" size={14} />
                   </Button>
@@ -125,7 +129,7 @@ export function Threads(props: { zapper: Zapper }) {
           </div>
         )}
       </For>
-      <Show when={finishedThreads(props.zapper).length}><button type="button" class="zp-finished-toggle" aria-expanded={finishedOpen()?"true":"false"} onClick={()=>setFinishedOpen(value=>!value)}>Finished · {finishedThreads(props.zapper).length}<Icon name={finishedOpen()?"alt-arrow-down":"alt-arrow-right"} size={12} /></button><Show when={finishedOpen()}><For each={finishedThreads(props.zapper)}>{id=><button type="button" class="zp-history-row" onClick={()=>openChat(id)}>{threadTitle(id)}<WorkerUsage summary={usage.result()?.byChat.find(row => row.key === id)} /><span class="zp-muted">{props.zapper.issues.find(issue=>issue.threads.includes(id))?.number ? `ZAP-${props.zapper.issues.find(issue=>issue.threads.includes(id))!.number}` : "Finished"}</span></button>}</For></Show></Show>
+      <Show when={finishedThreads(props.zapper).length}><button type="button" class="zp-finished-toggle" aria-expanded={finishedOpen()?"true":"false"} onClick={()=>setFinishedOpen(value=>!value)}>Finished · {finishedThreads(props.zapper).length}<Icon name={finishedOpen()?"alt-arrow-down":"alt-arrow-right"} size={12} /></button><Show when={finishedOpen()}><For each={finishedThreads(props.zapper)}>{id=><button type="button" class="zp-history-row" onClick={()=>openChat(id)}>{workerLabel(props.zapper,id)}<WorkerUsage summary={usage.result()?.byChat.find(row => row.key === id)} /><span class="zp-muted">{props.zapper.issues.find(issue=>issue.threads.includes(id))?.number ? `ZAP-${props.zapper.issues.find(issue=>issue.threads.includes(id))!.number}` : "Finished"}</span></button>}</For></Show></Show>
       <h3>Coordinator conversations</h3>
       <For
         each={[

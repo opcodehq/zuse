@@ -1,0 +1,366 @@
+{
+  "labels": [
+    {
+      "chatId": "owner",
+      "label": "ZAP-26 · Drop the Needs you card",
+      "title": "ZAP-26 in opcodehq/zuse"
+    },
+    {
+      "chatId": "lister",
+      "label": "ZAP-30 · Older issue",
+      "title": null
+    },
+    {
+      "chatId": "listed",
+      "label": "ZAP-31 · Listed only",
+      "title": "chat"
+    },
+    {
+      "chatId": "blank",
+      "label": "ZAP-7",
+      "title": "chat"
+    },
+    {
+      "chatId": "loose",
+      "label": "Tidy the notes",
+      "title": "Tidy  the notes"
+    },
+    {
+      "chatId": "loose",
+      "label": "Fix the build",
+      "title": " "
+    },
+    {
+      "chatId": "loose",
+      "label": "Fix the build",
+      "title": null
+    },
+    {
+      "chatId": "gone",
+      "label": "Earlier thread",
+      "title": null
+    }
+  ],
+  "looks": {
+    "done": {
+      "glyph": "check",
+      "label": "Done",
+      "tone": "done"
+    },
+    "failed": {
+      "glyph": "dot",
+      "label": "Failed",
+      "tone": "blocked"
+    },
+    "needsYou": {
+      "glyph": "dot",
+      "label": "Needs you",
+      "tone": "needsYou"
+    },
+    "notStarted": {
+      "glyph": "ring",
+      "label": "Not started",
+      "tone": null
+    },
+    "queued": {
+      "glyph": "clock",
+      "label": "Queued",
+      "tone": null
+    },
+    "working": {
+      "glyph": "dot",
+      "label": "Working",
+      "tone": "inProgress"
+    }
+  },
+  "marks": [
+    {
+      "mark": "notStarted",
+      "queued": false,
+      "started": false,
+      "status": "none"
+    },
+    {
+      "mark": "working",
+      "queued": false,
+      "started": false,
+      "status": "working"
+    },
+    {
+      "mark": "needsYou",
+      "queued": false,
+      "started": false,
+      "status": "awaitingInput"
+    },
+    {
+      "mark": "failed",
+      "queued": false,
+      "started": false,
+      "status": "errored"
+    },
+    {
+      "mark": "notStarted",
+      "queued": false,
+      "started": false,
+      "status": "completed"
+    },
+    {
+      "mark": "notStarted",
+      "queued": false,
+      "started": false,
+      "status": "idle"
+    },
+    {
+      "mark": "notStarted",
+      "queued": false,
+      "started": true,
+      "status": "none"
+    },
+    {
+      "mark": "working",
+      "queued": false,
+      "started": true,
+      "status": "working"
+    },
+    {
+      "mark": "needsYou",
+      "queued": false,
+      "started": true,
+      "status": "awaitingInput"
+    },
+    {
+      "mark": "failed",
+      "queued": false,
+      "started": true,
+      "status": "errored"
+    },
+    {
+      "mark": "done",
+      "queued": false,
+      "started": true,
+      "status": "completed"
+    },
+    {
+      "mark": "done",
+      "queued": false,
+      "started": true,
+      "status": "idle"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": false,
+      "status": "none"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": false,
+      "status": "working"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": false,
+      "status": "awaitingInput"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": false,
+      "status": "errored"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": false,
+      "status": "completed"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": false,
+      "status": "idle"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": true,
+      "status": "none"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": true,
+      "status": "working"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": true,
+      "status": "awaitingInput"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": true,
+      "status": "errored"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": true,
+      "status": "completed"
+    },
+    {
+      "mark": "queued",
+      "queued": true,
+      "started": true,
+      "status": "idle"
+    }
+  ],
+  "zapper": {
+    "issues": [
+      {
+        "activity": [],
+        "createdAt": 0,
+        "details": {
+          "assigned": false,
+          "description": "",
+          "doneCriteria": "",
+          "dueDate": null,
+          "labels": [],
+          "outOfScope": "",
+          "owner": {
+            "chatId": "lister",
+            "type": "thread"
+          },
+          "priority": "normal",
+          "relations": [],
+          "status": "backlog",
+          "title": "Older issue"
+        },
+        "id": "issue-30",
+        "number": 30,
+        "pullRequests": [],
+        "threads": [
+          "owner",
+          "lister"
+        ],
+        "updatedAt": 0
+      },
+      {
+        "activity": [],
+        "createdAt": 0,
+        "details": {
+          "assigned": false,
+          "description": "",
+          "doneCriteria": "",
+          "dueDate": null,
+          "labels": [],
+          "outOfScope": "",
+          "owner": {
+            "chatId": "owner",
+            "type": "thread"
+          },
+          "priority": "normal",
+          "relations": [],
+          "status": "backlog",
+          "title": "Drop the Needs you\n card"
+        },
+        "id": "issue-26",
+        "number": 26,
+        "pullRequests": [],
+        "threads": [
+          "owner"
+        ],
+        "updatedAt": 0
+      },
+      {
+        "activity": [],
+        "createdAt": 0,
+        "details": {
+          "assigned": false,
+          "description": "",
+          "doneCriteria": "",
+          "dueDate": null,
+          "labels": [],
+          "outOfScope": "",
+          "priority": "normal",
+          "relations": [],
+          "status": "backlog",
+          "title": "Listed only"
+        },
+        "id": "issue-31",
+        "number": 31,
+        "pullRequests": [],
+        "threads": [
+          "listed"
+        ],
+        "updatedAt": 0
+      },
+      {
+        "activity": [],
+        "createdAt": 0,
+        "details": {
+          "assigned": false,
+          "description": "",
+          "doneCriteria": "",
+          "dueDate": null,
+          "labels": [],
+          "outOfScope": "",
+          "owner": {
+            "chatId": "blank",
+            "type": "thread"
+          },
+          "priority": "normal",
+          "relations": [],
+          "status": "backlog",
+          "title": " "
+        },
+        "id": "issue-7",
+        "number": 7,
+        "pullRequests": [],
+        "threads": [],
+        "updatedAt": 0
+      }
+    ],
+    "workers": [
+      {
+        "chatId": "owner",
+        "deviceId": "local",
+        "followups": 0,
+        "objective": "Drop the card",
+        "spaceId": "repo"
+      },
+      {
+        "chatId": "lister",
+        "deviceId": "local",
+        "followups": 0,
+        "objective": "List it",
+        "spaceId": "repo"
+      },
+      {
+        "chatId": "listed",
+        "deviceId": "local",
+        "followups": 0,
+        "objective": "Only listed",
+        "spaceId": "repo"
+      },
+      {
+        "chatId": "loose",
+        "deviceId": "local",
+        "followups": 0,
+        "objective": "Fix the\n  build",
+        "spaceId": "repo"
+      },
+      {
+        "chatId": "blank",
+        "deviceId": "local",
+        "followups": 0,
+        "objective": "  ",
+        "spaceId": "repo"
+      }
+    ]
+  }
+}

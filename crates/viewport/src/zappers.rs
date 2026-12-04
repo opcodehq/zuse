@@ -1420,7 +1420,8 @@ impl WorkspaceView {
                 } else {
                     match self.zapper_thread_status(&w.chat_id) {
                         "working" => ThreadState::Working,
-                        "awaitingInput" | "errored" => ThreadState::NeedsYou,
+                        "awaitingInput" => ThreadState::NeedsYou,
+                        "errored" => ThreadState::Failed,
                         _ => ThreadState::Idle,
                     }
                 };

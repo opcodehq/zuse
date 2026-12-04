@@ -323,3 +323,21 @@ fn the_zapper_row_has_no_spinner_while_a_thread_under_it_works(cx: &mut TestAppC
     );
     assert!(spinner(cx), "the coordinator alone working still shows");
 }
+
+/// ZAP-15 reopened: a thread waiting on you wore the working colour. Each
+/// row draws the shared mark for its own state.
+#[gpui::test]
+fn sidebar_rows_draw_the_shared_mark_for_each_state(cx: &mut TestAppContext) {
+    let (shell, cx, _runtime) = setup(cx);
+    sessions(
+        &shell,
+        vec![
+            session("linked", SessionStatus::Working),
+            session("plain", SessionStatus::AwaitingInput),
+        ],
+        cx,
+    );
+    assert!(bounds("zapper-thread-mark-linked-working".into(), cx).is_some());
+    assert!(bounds("zapper-thread-mark-plain-needsYou".into(), cx).is_some());
+    assert!(bounds("zapper-thread-mark-plain-working".into(), cx).is_none());
+}

@@ -234,18 +234,9 @@ fn pull_request_label(url: &str) -> String {
     format!("#{}", url.rsplit('/').next().unwrap_or(""))
 }
 
-/// Where one Zapper conversation stands in the sidebar.
-#[derive(Clone, Copy)]
-enum ThreadPhase {
-    Working,
-    NeedsYou(zuse_protocol::ChatIndicator),
-    /// No message has run yet, so it has no worktree or transcript.
-    NotStarted,
-    /// Waiting for a free slot: the Zapper already runs its maximum number
-    /// of threads. Its chat is created when it starts.
-    Queued,
-    Done,
-}
+/// Where one Zapper conversation stands: the shared mark every surface
+/// draws (`zuse_protocol::presentation::zapper_threads`).
+use zuse_protocol::presentation::zapper_threads::{ThreadMark as ThreadPhase, thread_label};
 
 /// A Zapper thread row's phase. A thread waiting in the start queue has no
 /// chat yet, so the queue decides, not the (absent) conversation.
@@ -289,101 +280,26 @@ pub(super) fn thread_placeholder(
 }
 
 fn thread_phase(status: zuse_protocol::ChatIndicator, started: bool) -> ThreadPhase {
-    use zuse_protocol::ChatIndicator as C;
-    match status {
-        C::Working => ThreadPhase::Working,
-        C::AwaitingInput | C::Errored => ThreadPhase::NeedsYou(status),
-        C::Completed | C::Idle if started => ThreadPhase::Done,
-        C::Completed | C::Idle => ThreadPhase::NotStarted,
-    }
+    zuse_protocol::presentation::zapper_threads::thread_mark(false, Some(status), started)
 }
 
 /// Side of the status slot on Zapper and thread rows.
 const MARK: f32 = 12.0;
 
-/// A row's status, in the same vocabulary and size as project rows: the
-/// working loader, a needs-you glyph, a check once done, a faint ring before
-/// the first run.
-fn thread_mark(
-    key: String,
-    phase: ThreadPhase,
-    awaiting: Option<zuse_protocol::AwaitingInputKind>,
-    theme: &Theme,
-) -> AnyElement {
-    let slot = || {
-        div()
-            .size(px(MARK))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-    };
-    let glyph = |path: &'static str, size: f32, tone: gpui::Hsla| {
-        slot()
-            .child(icon(path).size(px(size)).text_color(tone))
-            .into_any_element()
-    };
-    match phase {
-        ThreadPhase::Working => slot()
-            .child(crate::loaders::retro_loader(
-                key,
-                10.0,
-                theme.loader_glyph(),
-            ))
-            .into_any_element(),
-        ThreadPhase::NeedsYou(status) => {
-            match super::spaces::status_glyph(status, false, false, awaiting, theme) {
-                Some((path, tone)) => glyph(path, 12.0, tone),
-                None => slot().into_any_element(),
-            }
-        }
-        ThreadPhase::NotStarted => slot()
-            .child(
-                div()
-                    .size(px(7.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.text_faint.opacity(0.7)),
-            )
-            .into_any_element(),
-        ThreadPhase::Queued => glyph(icons::STATUS_QUEUED, 12.0, theme.text_muted),
-        ThreadPhase::Done => glyph(icons::CHECK, 11.0, theme.text_faint),
-    }
-}
-
-/// The sidebar label of a Zapper thread: `CODE · issue title` for the issue
-/// it works on (the one it owns, else one that lists it), else its
-/// conversation's title, else its objective.
-pub(super) fn sidebar_thread_label(
-    zapper: &Zapper,
-    chat_id: &str,
-    chat_title: Option<&str>,
-    objective: &str,
-) -> String {
-    use crate::transcript::single_line;
-    let owns = |issue: &&ZapperIssue| {
-        matches!(
-            &issue.details.owner,
-            Some(ZapperIssueOwner::Thread { chat_id: owner }) if owner == chat_id
-        )
-    };
-    let issue = zapper.issues.iter().find(owns).or_else(|| {
-        zapper
-            .issues
-            .iter()
-            .find(|issue| issue.threads.iter().any(|thread| thread == chat_id))
-    });
-    if let Some(issue) = issue {
-        let title = single_line(&issue.details.title);
-        return match title.trim() {
-            "" => issue.code(),
-            title => format!("{} \u{b7} {title}", issue.code()),
-        };
-    }
-    chat_title
-        .map(single_line)
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| single_line(objective))
+/// The Zapper row's own busy loader, in the status slot.
+fn working_loader(key: String, theme: &Theme) -> AnyElement {
+    div()
+        .size(px(MARK))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(crate::loaders::retro_loader(
+            key,
+            10.0,
+            theme.loader_glyph(),
+        ))
+        .into_any_element()
 }
 
 /// Whether a Zapper's sidebar row shows its own busy loader. Its working
@@ -400,20 +316,10 @@ const THREAD_ROW_HEIGHT: f32 = SIDEBAR_ROW_SINGLE_HEIGHT;
 const THREAD_ROW_PAD_X: f32 = SIDEBAR_CARD_PAD_X;
 const THREAD_LEAD: f32 = spaces::SIDEBAR_PROJECT_AVATAR_SIZE;
 const THREAD_ROW_GAP: f32 = 8.0;
-/// The status dot every sidebar thread row wears, one size for every state.
-const THREAD_DOT: f32 = 7.0;
 
-/// A sidebar thread row's single status dot and what it means.
-fn thread_dot(chat: &str, phase: ThreadPhase, theme: &Theme) -> AnyElement {
-    use zuse_protocol::ChatIndicator as C;
-    let (label, fill, ring) = match phase {
-        ThreadPhase::Working => ("Working", Some(theme.busy), None),
-        ThreadPhase::NeedsYou(C::Errored) => ("Failed", Some(theme.danger), None),
-        ThreadPhase::NeedsYou(_) => ("Needs you", Some(theme.accent), None),
-        ThreadPhase::Queued => ("Queued", Some(theme.text_faint), None),
-        ThreadPhase::NotStarted => ("Not started", None, Some(theme.text_faint)),
-        ThreadPhase::Done => ("Done", Some(theme.success.opacity(0.9)), None),
-    };
+/// A sidebar thread row's single status mark, the shared one, centred in
+/// the 20px column.
+fn thread_dot(chat: &str, phase: ThreadPhase) -> AnyElement {
     let selector = format!("zapper-thread-dot-{chat}");
     div()
         .id(SharedString::from(format!("zapper-thread-dot-{chat}")))
@@ -424,14 +330,11 @@ fn thread_dot(chat: &str, phase: ThreadPhase, theme: &Theme) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .aria_label(label)
-        .child(
-            div()
-                .size(px(THREAD_DOT))
-                .rounded_full()
-                .when_some(fill, |d, fill| d.bg(fill))
-                .when_some(ring, |d, ring| d.border_1().border_color(ring)),
-        )
+        .aria_label(phase.label())
+        .child(zuse_viewport::zapper_issues::thread_mark_icon(
+            format!("zapper-thread-mark-{chat}"),
+            phase,
+        ))
         .into_any_element()
 }
 
@@ -683,10 +586,8 @@ impl Shell {
                             div()
                                 .debug_selector(move || selector.clone())
                                 .flex_none()
-                                .child(thread_mark(
+                                .child(working_loader(
                                     format!("zapper-working-{}", zapper.id),
-                                    ThreadPhase::Working,
-                                    None,
                                     theme,
                                 )),
                         )
@@ -728,12 +629,7 @@ impl Shell {
             for (worker, phase, _) in threads {
                 let chat = worker.chat_id.clone();
                 let current = selected.as_deref() == Some(chat.as_str());
-                let label = sidebar_thread_label(
-                    &zapper,
-                    &chat,
-                    titles.get(&chat).map(String::as_str),
-                    &worker.objective,
-                );
+                let label = thread_label(&zapper, &chat, titles.get(&chat).map(String::as_str));
                 let menu_target = self.chat_menu_targets(&chat);
                 // Only the row under the pointer (or whose menu is open)
                 // shows its archive button.
@@ -801,7 +697,7 @@ impl Shell {
                         .when(!current, |d| {
                             d.hover(|d| d.bg(theme.element_hover).text_color(theme.text))
                         })
-                        .child(thread_dot(&chat, phase, theme))
+                        .child(thread_dot(&chat, phase))
                         .child(
                             div()
                                 .debug_selector(move || label_selector.clone())
@@ -1162,15 +1058,6 @@ impl Shell {
             .iter()
             .find(|s| s.chat_id == chat && (chrono::Utc::now() - s.updated_at).num_seconds() < 45)
             .map(|s| s.status.clone())
-    }
-    fn zapper_status_color(&self, chat: &str, theme: &Theme, cx: &App) -> gpui::Hsla {
-        use zuse_protocol::SessionStatus as S;
-        match self.zapper_thread_status(chat, cx) {
-            Some(S::Working) => theme.busy,
-            Some(S::AwaitingInput) => theme.warning,
-            Some(S::Errored) => theme.danger,
-            _ => theme.text_faint.opacity(0.5),
-        }
     }
     fn zapper_history_view(&self) -> bool {
         *self.zapper_ui.tabs.active() == ZapperPage::History
@@ -1993,10 +1880,10 @@ impl Shell {
                 } else {
                     match worker_phase(w, self.zapper_thread_phase(&w.chat_id, cx).0) {
                         ThreadPhase::Working => ThreadState::Working,
-                        ThreadPhase::NeedsYou(_) => ThreadState::NeedsYou,
-                        ThreadPhase::NotStarted | ThreadPhase::Queued | ThreadPhase::Done => {
-                            ThreadState::Idle
-                        }
+                        ThreadPhase::NeedsYou => ThreadState::NeedsYou,
+                        ThreadPhase::Failed => ThreadState::Failed,
+                        ThreadPhase::NotStarted => ThreadState::NotStarted,
+                        ThreadPhase::Queued | ThreadPhase::Done => ThreadState::Idle,
                     }
                 };
                 (w.chat_id.clone(), state)
@@ -2419,15 +2306,18 @@ impl Shell {
         }
         for worker in workers {
             let id = worker.chat_id.clone();
-            use zuse_protocol::SessionStatus as S;
-            let status = match self.zapper_thread_status(&id, cx) {
-                Some(S::Working) => "Working",
-                Some(S::AwaitingInput) => "Waiting for input",
-                Some(S::Errored) => "Failed",
-                Some(S::Idle) => "Idle",
-                None => "Not running",
+            // The shared mark and name, as in the sidebar and on issues.
+            let mark = worker_phase(worker, self.zapper_thread_phase(&id, cx).0);
+            let status = mark.label();
+            let name = {
+                let state = self.state.read(cx);
+                let title = state
+                    .chats
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.title.as_deref());
+                thread_label(zapper, &id, title)
             };
-            let dot = self.zapper_status_color(&id, theme, cx);
             let open = id.clone();
             let row_group = SharedString::from(format!("zapper-thread-row-{id}"));
             let mut actions = div()
@@ -2491,7 +2381,7 @@ impl Shell {
                     .id(SharedString::from(format!("zapper-open-{id}")))
                     .group(row_group)
                     .role(gpui::Role::Button)
-                    .aria_label(SharedString::from(worker.objective.clone()))
+                    .aria_label(SharedString::from(name.clone()))
                     .relative()
                     .mx(px(-8.0))
                     .flex()
@@ -2502,7 +2392,10 @@ impl Shell {
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.element_hover))
-                    .child(div().size(px(7.0)).flex_none().rounded_full().bg(dot))
+                    .child(zuse_viewport::zapper_issues::thread_mark_icon(
+                        format!("zapper-threads-mark-{id}"),
+                        mark,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -2514,7 +2407,7 @@ impl Shell {
                                     .truncate()
                                     .text_size(crate::typography::ui_rems(13.0))
                                     .text_color(theme.text)
-                                    .child(worker.objective.clone()),
+                                    .child(name),
                             )
                             .child(
                                 div()
@@ -2624,15 +2517,15 @@ impl Shell {
             return Some(group.into_any_element());
         }
         for id in finished {
-            let title = self
-                .state
-                .read(cx)
-                .chats
-                .iter()
-                .find(|c| c.id == id)
-                .and_then(|c| c.title.clone())
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| id.clone());
+            let title = {
+                let state = self.state.read(cx);
+                let title = state
+                    .chats
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.title.as_deref());
+                thread_label(zapper, &id, title)
+            };
             let code = zapper
                 .issues
                 .iter()
@@ -3198,64 +3091,6 @@ mod tests {
         .unwrap()
     }
 
-    fn issue(number: u32, title: &str, owner: Option<&str>, threads: &[&str]) -> ZapperIssue {
-        ZapperIssue {
-            id: format!("issue-{number}"),
-            number,
-            details: ZapperIssueDetails {
-                title: title.into(),
-                owner: owner.map(|chat| ZapperIssueOwner::Thread {
-                    chat_id: chat.into(),
-                }),
-                ..Default::default()
-            },
-            created_at: 0,
-            updated_at: 0,
-            threads: threads.iter().map(|t| (*t).to_owned()).collect(),
-            pull_requests: vec![],
-            activity: vec![],
-        }
-    }
-
-    /// ZAP-15: a thread row reads `CODE · issue title`, never the raw
-    /// generated chat title, and falls back to the thread title without an
-    /// issue.
-    #[test]
-    fn sidebar_thread_rows_read_code_and_issue_title() {
-        let mut zapper = queued_zapper();
-        zapper.issues = vec![
-            issue(26, "Drop Needs you\n card", Some("running"), &["running"]),
-            // Lists the thread too, but another thread owns it.
-            issue(
-                30,
-                "Older issue",
-                Some("starting"),
-                &["running", "starting"],
-            ),
-            issue(31, "Listed only", None, &["queued"]),
-        ];
-        let label = |chat: &str, title: Option<&str>| {
-            sidebar_thread_label(&zapper, chat, title, &format!("Objective of {chat}"))
-        };
-        assert_eq!(
-            label("running", Some("ZAP-26 in opcodehq/zuse")),
-            "ZAP-26 \u{b7} Drop Needs you card"
-        );
-        assert_eq!(label("starting", None), "ZAP-30 \u{b7} Older issue");
-        // No owned issue: the issue that lists the thread.
-        assert_eq!(label("queued", None), "ZAP-31 \u{b7} Listed only");
-        // No issue at all: the thread's title, else its objective.
-        assert_eq!(label("other", Some("Fix the  build")), "Fix the build");
-        assert_eq!(label("other", Some("  ")), "Objective of other");
-        assert_eq!(label("other", None), "Objective of other");
-        // An issue without a title still names its code.
-        zapper.issues = vec![issue(7, " ", Some("running"), &[])];
-        assert_eq!(
-            sidebar_thread_label(&zapper, "running", Some("chat title"), ""),
-            "ZAP-7"
-        );
-    }
-
     #[test]
     fn the_zapper_row_spins_only_while_no_listed_thread_is_working() {
         use ThreadPhase as P;
@@ -3331,7 +3166,11 @@ mod tests {
         ));
         assert!(matches!(
             thread_phase(C::Errored, true),
-            ThreadPhase::NeedsYou(C::Errored)
+            ThreadPhase::Failed
+        ));
+        assert!(matches!(
+            thread_phase(C::AwaitingInput, true),
+            ThreadPhase::NeedsYou
         ));
     }
 
