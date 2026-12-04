@@ -1,0 +1,86 @@
+---
+title: Resume a coding agent session with a different provider after a usage limit
+icon: Shuffle
+navTitle: "Resume with another provider"
+description: When Claude Code, Codex, or another agent hits its usage limit mid-task, switch the conversation to a different provider in Zuse and keep going on the same checkout with the earlier transcript as context.
+section: how-to
+order: 11
+platforms: [desktop, browser]
+providers: [claude, codex]
+prerequisites: [/concepts/project-chat-session]
+related: [/how-to/local-recover-task, /providers/setup, /how-to/cloud-start-chat]
+next: /how-to/local-recover-task
+lastVerified: "2026-12-04"
+---
+
+## Goal
+
+Keep working on an unfinished task with a different provider after the one you were using hits its usage limit, without explaining the task again.
+
+## Short answer
+
+A Zuse thread owns its checkout, and each conversation in it keeps a saved transcript. Pick another agent in the conversation's model picker and send your next message. Zuse starts a new session with that agent and passes it the earlier transcript as context, on the same files and branch. Claude Code to Codex is one example: any built-in agent can hand a conversation to any other built-in agent.
+
+## Applicability
+
+- Works in local worktree threads in the desktop app and in **Cloud** threads.
+- Works between any two [built-in agents](/providers/). Each one still needs to be installed and signed in ([provider setup](/providers/setup/)).
+- Cloud chats sign in with a Codex, Claude, or Grok account, so connect the account you are switching to first, under **Settings → Cloud computer → Agent accounts** ([start a cloud chat](/how-to/cloud-start-chat/)).
+
+## What happens when Claude Code hits its usage limit
+
+1. The turn ends and a **Usage limit reached** status pill appears above the composer. It means the provider account hit its limit.
+2. Your Zuse thread is untouched. Its conversation, checkout, branch, and **Diff** are still there, and the usage limit is a property of the provider account, not of the thread.
+3. Files or commits may exist even though the final response failed, so look before you continue.
+4. You have three options: wait for the limit to reset, choose **Switch account** if you have another account for the same provider, or continue with a different provider, as described next.
+
+## Continue in Codex or another agent
+
+1. Stay in the same thread. Open **Diff** and the terminal, and note what was finished and what was not.
+2. In the composer, open the model picker and choose another agent and model, for example Codex. You can change a conversation's agent or model from the model picker.
+3. Send a state-aware instruction, for example: "Read the current diff and test output, summarize what already completed, then continue from the first failing check."
+4. Check the first reply against the **Diff** before you accept the work.
+
+To keep the original conversation exactly as it is, branch it instead. Use the fork button on an agent reply and choose:
+
+- **Fork in new tab** to continue in a new tab of the same thread, in the same checkout.
+- **Fork into new thread** to continue in a new thread with its own worktree.
+
+Then choose the other agent in the new conversation's model picker before you send. A fork copies the conversation through its latest completed response.
+
+Do not use the **+** beside the conversation tabs for this. It starts a new conversation with its own history and agent session in the same checkout, so the earlier transcript does not come along.
+
+## What carries over
+
+- **The conversation transcript.** The new agent starts its own session and receives the earlier conversation as context. Zuse labels it as historical data, not new instructions, tells the agent not to replay completed actions, and tells it to inspect unresolved or failed work before continuing.
+- **What is in that context.** Messages, tool calls with their recorded output, errors, and image references (file path, name, and type) are included.
+- **A size limit.** The context has a 64,000-byte budget. Zuse picks the first request, the latest request, and the latest agent reply first, then adds the newest earlier messages that fit. A single message too large for the budget is left out. If anything is left out, the context says how many messages were omitted and tells the agent to use Zuse's `read_chat` tool to read the rest of the saved chat.
+- **The checkout.** A thread owns one checkout and every conversation in it works against the same worktree, so a provider change in the same thread keeps the same files, branch, and uncommitted changes. A fork into a new thread gets its own worktree instead.
+
+## What stays provider-specific
+
+- **The provider session itself.** A provider's session is valid only for that provider. After you switch, Zuse keeps one provider session for the conversation, so switching back later starts a new session for that provider rather than resuming its earlier one. The transcript is passed in each time.
+- **Reasoning and internal state.** The previous agent's reasoning and internal state are not passed on. The new agent sees what was said and done, not what the previous model was thinking.
+- **Sign-in, accounts, and limits.** Each provider uses its own sign-in, and its limits are its own. Switching provider moves you onto the other provider's account and limit.
+- **Models and slash commands.** Models and slash commands belong to each provider. A message that starts with a provider's own slash command is sent as that command, without the transcript context in front.
+
+## Verify
+
+1. Ask the new agent to restate the task and what is already done. It should match the earlier conversation.
+2. Run:
+
+```sh
+git status --short
+git log -3 --oneline
+```
+
+3. Compare the working tree with the last successful step before the limit. Re-run the relevant test before you accept the continuation.
+
+## Troubleshooting and limits
+
+- **The new agent seems to have missed early details:** the context has a size limit. Ask it to read the earlier conversation with the `read_chat` tool, or restate the key constraints in your message.
+- **The new agent repeats finished work:** point it at the current **Diff** and ask it to continue from the first failing check.
+- **The agent is not listed:** install it and sign in first ([provider setup](/providers/setup/)). In a cloud thread, connect its account under **Settings → Cloud computer → Agent accounts**.
+- **You want a clean branch of the old conversation:** fork it before switching, as described above.
+
+For other failures, see [recover or continue a local task](/how-to/local-recover-task/). For how threads, conversations, and forks fit together, see [projects, threads, and conversations](/concepts/project-chat-session/).

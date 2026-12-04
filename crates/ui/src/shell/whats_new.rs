@@ -23,13 +23,15 @@ const ALL_RELEASES_URL: &str = "https://www.zuse.sh/changelog";
 /// Changelog bullets listed for releases without hand-written notes.
 const MAX_FALLBACK_HIGHLIGHTS: usize = 4;
 /// Widest the dialog gets; narrower windows shrink it to fit.
-const DIALOG_WIDTH: f32 = 520.0;
+const DIALOG_WIDTH: f32 = 480.0;
+/// Width the stage scenes were designed for.
+const STAGE_DESIGN_WIDTH: f32 = 520.0;
 /// Dialog width below which the footer drops its "All releases" link.
 const ROOMY_FOOTER_WIDTH: f32 = 460.0;
 /// Space kept between the dialog and the window edges.
 const DIALOG_MARGIN: f32 = 16.0;
 /// Stage height at full scale.
-const STAGE_HEIGHT: f32 = 248.0;
+const STAGE_HEIGHT: f32 = 228.0;
 /// Smallest scale the stage's scene shrinks to in a narrow dialog.
 const MIN_STAGE_SCALE: f32 = 0.62;
 /// Inset shared by the dialog's copy and its footer band.
@@ -175,13 +177,12 @@ fn rows(release: &Release) -> Vec<Row> {
     }
 }
 
-/// The dialog's width and its stage's scale for a window `viewport_width`
-/// wide: full size when there is room, shrinking with the window after that.
+/// Fit the dialog to the window and scale its original scene design to match.
 fn dialog_layout(viewport_width: f32) -> (f32, f32) {
     let width = DIALOG_WIDTH
         .min(viewport_width - DIALOG_MARGIN * 2.0)
         .max(0.0);
-    let scale = (width / DIALOG_WIDTH).clamp(MIN_STAGE_SCALE, 1.0);
+    let scale = (width / STAGE_DESIGN_WIDTH).clamp(MIN_STAGE_SCALE, 1.0);
     (width, scale)
 }
 
@@ -2227,8 +2228,8 @@ impl Shell {
         });
         let has_stage = stage.is_some();
 
-        // Notes lead with their summary and name the release above it; a
-        // bare release is its own headline, with its change counts above.
+        // Notes lead with their summary; bare releases use the version as the
+        // headline and show change counts as metadata.
         let (meta, headline) = match notes {
             Some(notes) => (
                 div()
@@ -2256,6 +2257,7 @@ impl Shell {
             .flex()
             .flex_wrap()
             .items_baseline()
+            .justify_end()
             .gap_x(px(6.0))
             .text_size(crate::typography::text_xs())
             .text_color(theme.text_muted)
@@ -2268,10 +2270,11 @@ impl Shell {
                     .child(release_date(date, cx))
             }));
         let headline = div()
-            .mt(px(4.0))
-            .text_size(crate::typography::text_xl())
-            .line_height(px(24.0))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .flex_1()
+            .min_w_0()
+            .text_size(crate::typography::text_lg())
+            .line_height(px(22.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(theme.text_strong)
             .child(headline);
 
@@ -2279,7 +2282,7 @@ impl Shell {
             .mt(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(10.0))
             .children(rows.iter().map(|row| highlight_row(&theme, row)));
 
         let more = (hidden > 0).then(|| {
@@ -2287,7 +2290,7 @@ impl Shell {
             let label = tr(cx, |l| msg::native::whats_new_more_plural(l, hidden));
             div()
                 .id("whats-new-more")
-                .mt(px(14.0))
+                .mt(px(12.0))
                 .ml(px(HIGHLIGHT_INDENT))
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.text_muted)
@@ -2308,10 +2311,20 @@ impl Shell {
             .child(
                 div()
                     .px(px(INSET))
-                    .pt(px(if has_stage { 18.0 } else { INSET }))
+                    .pt(px(if has_stage { 16.0 } else { INSET }))
                     .pb(px(INSET))
-                    .child(meta)
-                    .child(headline)
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.0))
+                            .when(width < 360.0, |s| s.flex_col().gap(px(4.0)))
+                            .child(headline)
+                            .child(
+                                meta.max_w(px(160.0))
+                                    .when(width < 360.0, |s| s.max_w_full().w_full()),
+                            ),
+                    )
                     .child(list)
                     .children(more),
             );
@@ -2420,7 +2433,9 @@ impl Shell {
         popover::dialog_footer(theme)
             .m_0()
             .px(px(INSET))
+            .py(px(10.0))
             .flex_none()
+            .flex_wrap()
             .justify_between()
             .child(
                 div()
@@ -2481,7 +2496,7 @@ fn page_key(
 }
 
 /// Icon column plus gap, so continuation lines align under the titles.
-const HIGHLIGHT_INDENT: f32 = 27.0;
+const HIGHLIGHT_INDENT: f32 = 25.0;
 /// Highlight glyph size.
 const HIGHLIGHT_ICON: f32 = 15.0;
 
@@ -2490,7 +2505,7 @@ fn highlight_row(theme: &Theme, row: &Row) -> gpui::Div {
     // Body copy sits between primary and muted text: readable at length,
     // still a step below the titles.
     let body_color = if row.headline {
-        mix(theme.text, theme.text_muted, 0.45)
+        mix(theme.text, theme.text_muted, 0.6)
     } else {
         theme.text_muted
     };
@@ -2513,10 +2528,9 @@ fn highlight_row(theme: &Theme, row: &Row) -> gpui::Div {
                 .flex_col()
                 .gap(px(1.0))
                 .text_size(crate::typography::text_sm())
-                .line_height(px(19.0))
+                .line_height(px(18.0))
                 .child(
                     div()
-                        .line_clamp(3)
                         .when(row.headline, |s| {
                             s.font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_strong)
@@ -2526,7 +2540,9 @@ fn highlight_row(theme: &Theme, row: &Row) -> gpui::Div {
                 )
                 .children(row.body.clone().map(|body| {
                     div()
-                        .line_clamp(if row.headline { 4 } else { 3 })
+                        .text_size(crate::typography::text_xs())
+                        .line_height(px(17.0))
+                        .font_weight(gpui::FontWeight::NORMAL)
                         .text_color(body_color)
                         .child(body)
                 })),
@@ -2628,10 +2644,8 @@ mod tests {
 
     #[test]
     fn image_build_scene_keeps_the_card_and_bar_on_short_stages() {
-        assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, IMAGE_BUILD_HEIGHT).0,
-            1.0
-        );
+        let dialog = fit_scale(Scale(1.0), STAGE_HEIGHT, IMAGE_BUILD_HEIGHT).0;
+        assert!((IMAGE_BUILD_HEIGHT + APPROVAL_MARGIN * 2.0) * dialog <= STAGE_HEIGHT);
         let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, IMAGE_BUILD_HEIGHT).0;
         assert!(compact < COMPACT_SCALE);
         assert!(
@@ -2704,10 +2718,13 @@ mod tests {
 
     #[test]
     fn dialog_shrinks_with_narrow_windows() {
-        assert_eq!(dialog_layout(1280.0), (DIALOG_WIDTH, 1.0));
+        assert_eq!(
+            dialog_layout(1280.0),
+            (DIALOG_WIDTH, DIALOG_WIDTH / STAGE_DESIGN_WIDTH)
+        );
         let (width, scale) = dialog_layout(420.0);
         assert_eq!(width, 420.0 - DIALOG_MARGIN * 2.0);
-        assert!((scale - width / DIALOG_WIDTH).abs() < f32::EPSILON);
+        assert!((scale - width / STAGE_DESIGN_WIDTH).abs() < f32::EPSILON);
         assert_eq!(dialog_layout(200.0).1, MIN_STAGE_SCALE);
         assert_eq!(dialog_layout(10.0).0, 0.0);
     }

@@ -769,16 +769,14 @@ fn the_right_pane_toggle_closes_the_zapper_panel(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn zapper_overview_shows_needs_you_issues_as_open_issue_rows_without_a_card(
-    cx: &mut TestAppContext,
-) {
-    let (shell, cx) = setup(cx);
+/// A Zapper with one issue in progress, one waiting on the user, and one
+/// open and one answered decision, shown in the right pane's Overview.
+fn overview_zapper(shell: &Entity<Shell>, workers: serde_json::Value, cx: &mut VisualTestContext) {
     shell.update(cx, |shell, cx| {
-        let issue = |n: u32, status: &str, owner: serde_json::Value, activity: serde_json::Value| {
+        let issue = |n: u32, status: &str, owner: serde_json::Value| {
             serde_json::json!({
                 "id": format!("issue-{n}"), "number": n, "createdAt": 0, "updatedAt": 0,
-                "threads": [], "pullRequests": [], "activity": activity,
+                "threads": [], "pullRequests": [], "activity": [],
                 "details": {
                     "title": format!("Issue {n}"), "description": "", "status": status, "owner": owner
                 },
@@ -787,22 +785,20 @@ fn zapper_overview_shows_needs_you_issues_as_open_issue_rows_without_a_card(
         let zapper = serde_json::from_value(serde_json::json!({
             "id": "zapper", "revision": 1, "status": "active",
             "coordinatorChatId": "parent", "previousCoordinatorChats": [],
-            "workers": [],
+            "workers": workers,
             "decisions": [
                 { "id": "d1", "workerChatId": null, "question": "Ship it?", "answer": null },
                 { "id": "d2", "workerChatId": null, "question": "Done?", "answer": "yes" },
             ],
             "issues": [
-                issue(1, "inProgress", serde_json::json!({ "type": "zapper" }), serde_json::json!([])),
-                issue(2, "needsYou", serde_json::json!({ "type": "user" }), serde_json::json!([
-                    { "id": "a1", "createdAt": 1, "kind": "question", "text": "Which one?" }
-                ])),
+                issue(1, "inProgress", serde_json::json!({ "type": "zapper" })),
+                issue(2, "needsYou", serde_json::json!({ "type": "user" })),
             ],
             "config": {
                 "name": "Captain", "purpose": "", "homeDeviceId": "d",
                 "repositories": [], "workerDeviceId": "d",
                 "coordinatorModel": { "harness": "codex", "model": null },
-                "maxConcurrentWorkers": 4, "maxFollowups": 3
+                "maxConcurrentWorkers": 1, "maxFollowups": 3
             }
         }))
         .unwrap();
@@ -814,20 +810,180 @@ fn zapper_overview_shows_needs_you_issues_as_open_issue_rows_without_a_card(
         }
         assert!(shell.zapper_panel_on_right(cx));
     });
+    settle(cx);
+}
+
+fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.refresh().unwrap();
     cx.run_until_parked();
-    // The waiting issue is an ordinary Open issues row, listed first.
-    let waiting = cx.debug_bounds("issue-row-issue-2").expect("needs-you row");
-    let working = cx
-        .debug_bounds("issue-row-issue-1")
-        .expect("in-progress row");
-    assert!(waiting.origin.y < working.origin.y);
-    // No separate Needs you card row for the issue.
-    assert!(cx.debug_bounds("zapper-asked-issue-2").is_none());
-    // An open decision has no issue to open, so it keeps its answer row.
-    assert!(cx.debug_bounds("zapper-decision-d1").is_some());
-    assert!(cx.debug_bounds("zapper-decision-d2").is_none());
+}
+
+#[gpui::test]
+fn zapper_overview_lists_needs_you_in_its_own_section_above_open_issues(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    overview_zapper(&shell, serde_json::json!([]), cx);
+    let needs = cx
+        .debug_bounds("overview-section-needs-you")
+        .expect("Needs you header");
+    let open = cx
+        .debug_bounds("overview-section-open-issues")
+        .expect("Open issues header");
+    assert!(needs.origin.y < open.origin.y);
+    // The waiting issue and the open decision are Needs you rows only.
+    let waiting = cx
+        .debug_bounds("overview-needs-you-issue-issue-2")
+        .expect("needs-you issue row");
+    assert!(waiting.origin.y < open.origin.y);
+    assert!(cx.debug_bounds("overview-needs-you-decision-d1").is_some());
+    assert!(cx.debug_bounds("overview-needs-you-decision-d2").is_none());
+    assert!(cx.debug_bounds("issue-row-issue-2").is_none());
+    assert!(cx.debug_bounds("issue-row-issue-1").is_some());
+    // No second decision row in the header above.
+    assert!(cx.debug_bounds("zapper-decision-d1").is_none());
+
+    // A decision row opens its answer form.
+    let decision = cx
+        .debug_bounds("overview-needs-you-decision-d1")
+        .unwrap()
+        .center();
+    cx.simulate_click(decision, gpui::Modifiers::default());
+    settle(cx);
+    shell.read_with(cx, |shell, _| assert!(shell.zapper_ui.dialog.is_some()));
+    shell.update(cx, |shell, cx| {
+        shell.zapper_ui.dialog = None;
+        cx.notify();
+    });
+    settle(cx);
+    // An issue row opens the issue.
+    cx.simulate_click(waiting.center(), gpui::Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("issue-detail").is_some());
+}
+
+#[gpui::test]
+fn zapper_overview_hides_needs_you_when_nothing_waits(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    overview_zapper(&shell, serde_json::json!([]), cx);
+    shell.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let zapper = &mut state.zappers[0];
+            zapper.decisions.clear();
+            zapper.issues.retain(|i| i.id == "issue-1");
+        });
+        cx.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("overview-section-needs-you").is_none());
+    assert!(cx.debug_bounds("overview-section-open-issues").is_some());
+}
+
+#[gpui::test]
+fn zapper_overview_sections_fold_from_their_headers(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    overview_zapper(&shell, serde_json::json!([]), cx);
+    let header = cx
+        .debug_bounds("overview-section-needs-you")
+        .unwrap()
+        .center();
+    cx.simulate_click(header, gpui::Modifiers::default());
+    settle(cx);
+    // Folded: the header and its count stay, the rows go.
+    assert!(cx.debug_bounds("overview-section-needs-you").is_some());
+    assert!(
+        cx.debug_bounds("overview-needs-you-issue-issue-2")
+            .is_none()
+    );
+    // Open issues folds on its own.
+    assert!(cx.debug_bounds("issue-row-issue-1").is_some());
+    let header = cx
+        .debug_bounds("overview-section-open-issues")
+        .unwrap()
+        .center();
+    cx.simulate_click(header, gpui::Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("issue-row-issue-1").is_none());
+    // Unfolding brings the rows back.
+    let header = cx
+        .debug_bounds("overview-section-needs-you")
+        .unwrap()
+        .center();
+    cx.simulate_click(header, gpui::Modifiers::default());
+    settle(cx);
+    assert!(
+        cx.debug_bounds("overview-needs-you-issue-issue-2")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn zapper_overview_threads_list_only_live_threads(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    let worker = |chat: &str, queue: Option<u32>| {
+        serde_json::json!({
+            "chatId": chat, "deviceId": "d", "spaceId": "s", "objective": chat,
+            "followups": 0, "queuePosition": queue,
+        })
+    };
+    overview_zapper(
+        &shell,
+        serde_json::json!([
+            worker("waiting", Some(1)),
+            worker("running", None),
+            worker("finished", None),
+            worker("fresh", None),
+        ]),
+        cx,
+    );
+    shell.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, cx| {
+            let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+            for id in ["running", "finished"] {
+                state.chats.push(
+                    serde_json::from_value(serde_json::json!({
+                        "id": id, "title": id, "deviceId": "d",
+                        "archived": false, "createdAt": at, "lastMessageAt": at,
+                        "lastSeenAt": at,
+                    }))
+                    .unwrap(),
+                );
+            }
+            state.apply_sessions(vec![zuse_protocol::Session {
+                last_completed_turn_automatic: false,
+                last_completed_turn_at: None,
+                last_urgent_at: None,
+                last_completed_turn: None,
+                chat_id: "running".into(),
+                device_id: "d".into(),
+                status: zuse_protocol::SessionStatus::Working,
+                started_at: None,
+                updated_at: chrono::Utc::now(),
+                running_subagents: 0,
+                awaiting_input: None,
+                background_tasks: vec![],
+                notice: None,
+            }]);
+            cx.notify();
+        });
+    });
+    settle(cx);
+    // Queued and working threads show with the shared marks.
+    assert!(
+        cx.debug_bounds("overview-thread-mark-waiting-queued")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("overview-thread-mark-running-working")
+            .is_some()
+    );
+    // Finished and never-started threads stay in the Threads tab only.
+    assert!(cx.debug_bounds("overview-thread-finished").is_none());
+    assert!(cx.debug_bounds("overview-thread-fresh").is_none());
+    // The header counts the rows it lists.
+    assert!(
+        cx.debug_bounds("overview-section-threads-count-2")
+            .is_some()
+    );
 }
 
 #[gpui::test]

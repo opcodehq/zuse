@@ -60,6 +60,9 @@ describe("agent-facing content", () => {
 		}
 		expect(LLMS_TEXT).toContain("https://docs.zuse.sh/start");
 		expect(LLMS_TEXT).toContain("https://docs.zuse.sh/how-to/cloud-plans-billing");
+		expect(LLMS_TEXT).toContain(
+			"https://docs.zuse.sh/how-to/resume-with-another-provider",
+		);
 		expect(LLMS_TEXT).toContain("https://github.com/opcodehq/zuse");
 
 		const listItems = LLMS_TEXT.split("\n").filter((line) =>

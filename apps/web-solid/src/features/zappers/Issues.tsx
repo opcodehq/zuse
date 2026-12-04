@@ -110,7 +110,7 @@ export function IssuePage(props: { zapper: Zapper; id: string; onOpen: (id:strin
   return <Show when={issue()} fallback={<p class="zp-muted">This issue is no longer available.</p>}>{issue=><div class="zp-issue-page"><div class="zp-issue-page-title"><span>ZAP-{issue().number}</span><h2>{issue().details.title}</h2></div><Show when={editing()} fallback={<IssueDetail zapper={props.zapper} issue={issue()} edit={()=>setEditing(true)} onOpen={props.onOpen} onOpenPr={props.onOpenPr} />}><IssueEditor zapper={props.zapper} issue={issue()} embedded close={()=>setEditing(false)} /></Show></div>}</Show>;
 }
 function ownerValue(details: IssueDetails) { const owner=details.owner;return owner?.type === "thread" ? `thread:${owner.chatId}` : owner?.type ?? (details.assigned ? "zapper" : "none"); }
-function ownerLabel(zapper: Zapper, issue: ZapperIssue) {
+export function ownerLabel(zapper: Zapper, issue: ZapperIssue) {
   const owner=issue.details.owner;
   return owner?.type === "user" ? "You" : owner?.type === "thread" ? workerLabel(zapper,owner.chatId) : owner?.type === "zapper" || issue.details.assigned ? zapper.config.name : "Unassigned";
 }

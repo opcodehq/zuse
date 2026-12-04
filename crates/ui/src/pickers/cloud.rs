@@ -45,7 +45,8 @@ use connections::ConnectionChoices;
 #[derive(Default)]
 pub(super) struct Cloud {
     pub(super) frozen: bool,
-    sizes_expanded: bool,
+    pub(super) sizes_expanded: bool,
+    pub(super) size_menu_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     /// "Cloud" was picked for a chat without a Cloud repository: the
     /// connected repositories are listed to choose from.
     choose_repository: bool,
@@ -817,13 +818,20 @@ impl Pickers {
         }
         cx.notify();
     }
-    /// The Cloud row's size submenu, open under it, plus why new computers
-    /// can't start when they can't.
+    /// The Cloud row's size submenu, anchored beside and above the row.
     fn cloud_size_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let locked = self.cloud.task_binding.is_some();
         let selected = self.cloud_selected_size(cx);
-        let mut view = div().flex().flex_col();
+        let mut view = div().absolute().inset_0();
         if !locked && self.cloud.sizes_expanded {
+            let theme = Theme::of(cx).for_popup();
+            let mut card = crate::popover::popover_card(&theme)
+                .w(px(240.))
+                .p(px(4.))
+                .gap(px(0.))
+                .relative()
+                .flex()
+                .flex_col();
             for (i, size) in providers::sizes(&self.cloud.context)
                 .into_iter()
                 .enumerate()
@@ -831,37 +839,86 @@ impl Pickers {
                 let chosen = selected.as_ref().is_some_and(|s| s.id == size.id);
                 let debug_id = format!("cloud-computer-size-{}", size.id);
                 let label = providers::size_label(&size);
-                let available = size.available;
-                view = view.child(
-                    zuse_viewport::creation_style::option(
-                        ("cloud-computer-size", i),
-                        label,
-                        "",
-                        chosen,
-                    )
-                    .ml(px(22.))
-                    .debug_selector(move || debug_id.clone())
-                    .when(!available, |row| {
-                        row.opacity(0.6)
-                            .child(zuse_viewport::creation_style::meta("Upgrade"))
-                    })
-                    .child(zuse_viewport::creation_style::selection(chosen))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_cloud_size(size.clone(), window, cx)
-                    })),
-                );
-            }
-        }
-        if !locked {
-            if let Err(reason) = self.cloud_launch_provider(cx) {
-                view = view.child(
+                let name = size
+                    .label
+                    .split(" · ")
+                    .next()
+                    .unwrap_or(&size.label)
+                    .to_owned();
+                let resources = size_resources(&size);
+                let upgrade = size
+                    .requires_plan
+                    .filter(|_| !size.available)
+                    .map(|plan| format!("Upgrade to {}", plan.plan().name));
+                card = card.child(
                     div()
-                        .p_2()
-                        .text_size(px(11.))
-                        .text_color(Theme::of(cx).warning)
-                        .child(reason),
+                        .id(("cloud-computer-size", i))
+                        .debug_selector(move || debug_id.clone())
+                        .role(gpui::Role::RadioButton)
+                        .aria_label(label)
+                        .aria_selected(chosen)
+                        .tab_index(0)
+                        .min_w_0()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .when(chosen, |row| row.bg(theme.element_hover.opacity(0.6)))
+                        .hover(|row| row.bg(theme.element_hover))
+                        .focus_visible(|row| row.bg(theme.element_hover))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_size(px(12.)).line_height(px(16.)).child(name))
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .line_height(px(14.))
+                                        .text_color(theme.text_muted)
+                                        .child(resources),
+                                ),
+                        )
+                        .when_some(upgrade, |row, upgrade| {
+                            row.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.text_muted)
+                                    .child(upgrade),
+                            )
+                        })
+                        .child(zuse_viewport::creation_style::selection(chosen))
+                        .on_key_down(|e: &KeyDownEvent, _, cx| {
+                            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_cloud_size(size.clone(), window, cx)
+                        })),
                 );
             }
+            let entity = cx.entity().downgrade();
+            card = card.child(
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        let _ =
+                            entity.update(cx, |this, _| this.cloud.size_menu_bounds = Some(bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+            view = view.child(crate::popover::nested_menu_right_above(
+                "cloud-size-submenu",
+                card.into_any_element(),
+            ));
         }
         view.into_any_element()
     }
@@ -888,13 +945,7 @@ impl Pickers {
                 .rounded(px(5.))
                 .hover(|v| v.bg(theme.element_hover))
                 .child(zuse_viewport::creation_style::meta(size))
-                .child(zuse_viewport::creation_style::meta(
-                    if self.cloud.sizes_expanded {
-                        "▾"
-                    } else {
-                        "▸"
-                    },
-                ))
+                .child(zuse_viewport::creation_style::meta("▸"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.cloud.sizes_expanded = !this.cloud.sizes_expanded;
@@ -1181,6 +1232,9 @@ impl Pickers {
         let on_repository = matches!(offer, CloudOffer::Repository(_));
         let size_trigger = on_repository.then(|| self.cloud_size_trigger(cx)).flatten();
         let size_rows = on_repository.then(|| self.cloud_size_rows(cx));
+        let size_notice = (on_repository && self.cloud.task_binding.is_none())
+            .then(|| self.cloud_launch_provider(cx).err())
+            .flatten();
         let active = self.active == self.filtered_device_rows(cx).len();
         let choices = (matches!(offer, CloudOffer::ChooseRepository)
             && self.cloud.choose_repository)
@@ -1200,23 +1254,45 @@ impl Pickers {
                     let selected = selected.as_ref() == Some(&row["projectId"]);
                     view.child(zuse_viewport::creation_style::separator())
                         .child(
-                            zuse_viewport::creation_style::option(
-                                "cloud-destination",
-                                "Cloud",
-                                "cloud-dither",
-                                selected,
-                            )
-                            .debug_selector(|| "cloud-destination".into())
-                            .when(active, |v| v.bg(theme.element_hover))
-                            .children(size_trigger)
-                            .child(zuse_viewport::creation_style::selection(selected))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_cloud(row.clone(), cx)
-                                }),
-                            ),
+                            div()
+                                .relative()
+                                .child(
+                                    zuse_viewport::creation_style::option(
+                                        "cloud-destination",
+                                        "Cloud",
+                                        "cloud-dither",
+                                        selected,
+                                    )
+                                    .debug_selector(|| "cloud-destination".into())
+                                    .when(active, |v| v.bg(theme.element_hover))
+                                    .children(size_trigger)
+                                    .child(zuse_viewport::creation_style::selection(selected))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if selected
+                                                && this.cloud.task_binding.is_none()
+                                                && this.cloud_size_meta(cx).is_some()
+                                            {
+                                                this.cloud.sizes_expanded =
+                                                    !this.cloud.sizes_expanded;
+                                                cx.notify();
+                                            } else {
+                                                this.select_cloud(row.clone(), cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                                .children(size_rows),
                         )
-                        .children(size_rows)
+                        .when_some(size_notice, |view, reason| {
+                            view.child(
+                                div()
+                                    .p_2()
+                                    .text_size(px(11.))
+                                    .text_color(theme.warning)
+                                    .child(reason),
+                            )
+                        })
                 },
             )
             // The project's GitHub repository isn't in Cloud yet: Cloud

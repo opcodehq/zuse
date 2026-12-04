@@ -45,6 +45,54 @@ fn port() -> u16 {
 
 const COORDINATOR: &str = "zapper-release-0";
 const WORKER: &str = "zapper-worker-deploy";
+/// `ZAPPER_FIXTURE_SHOTS=1` threads besides `WORKER` (working): queued,
+/// failed and finished, with the chat titles they show.
+const SHOT_THREADS: [(&str, &str); 3] = [
+    ("zapper-worker-queued", "Rebuild the base image"),
+    ("zapper-worker-failed", "Run the staging smoke test"),
+    ("zapper-worker-done", "Tidy the release notes"),
+];
+
+fn shots() -> bool {
+    std::env::var_os("ZAPPER_FIXTURE_SHOTS").is_some()
+}
+
+/// The Overview's seeded work for `ZAPPER_FIXTURE_SHOTS`: two issues and a
+/// decision waiting on the owner, live and finished threads, open and done
+/// issues.
+fn shot_issues() -> Vec<ZapperIssue> {
+    let mut asked = issue(
+        26,
+        "Zapper Overview: Needs you section",
+        ZapperIssueStatus::NeedsYou,
+    );
+    asked.details.priority = ZapperIssuePriority::Urgent;
+    let mut review = issue(
+        28,
+        "Cleaner PR tab and feedback actions",
+        ZapperIssueStatus::NeedsYou,
+    );
+    review.updated_at -= 4 * 86_400_000;
+    review.details.priority = ZapperIssuePriority::Normal;
+    let mut deploy = issue(
+        21,
+        "Deploy the Solid web client",
+        ZapperIssueStatus::InProgress,
+    );
+    deploy.details.owner = Some(ZapperIssueOwner::Thread {
+        chat_id: WORKER.into(),
+    });
+    deploy.threads = vec![WORKER.into()];
+    let mut image = issue(22, "Rebuild the base image", ZapperIssueStatus::Todo);
+    image.details.owner = Some(ZapperIssueOwner::Zapper);
+    image.threads = vec![SHOT_THREADS[0].0.into()];
+    let mut smoke = issue(23, "Staging smoke test", ZapperIssueStatus::Blocked);
+    smoke.details.owner = Some(ZapperIssueOwner::Zapper);
+    smoke.threads = vec![SHOT_THREADS[1].0.into()];
+    let mut notes = issue(19, "Tidy the release notes", ZapperIssueStatus::Done);
+    notes.threads = vec![SHOT_THREADS[2].0.into()];
+    vec![asked, review, deploy, image, smoke, notes]
+}
 
 /// `ZAPPER_FIXTURE_CONVERSATION=1`: an issue shared by the Zapper and one
 /// thread, answered by the person, with replies, quiet events and delivery
@@ -280,6 +328,17 @@ fn sample_zapper(device: &str) -> Zapper {
         coordinator_chat_id: COORDINATOR.into(),
         previous_coordinator_chats: vec![],
         workers: match std::env::var("ZAPPER_FIXTURE_CONVERSATION") {
+            Err(_) if shots() => std::iter::once(WORKER)
+                .chain(SHOT_THREADS.iter().map(|(id, _)| *id))
+                .map(|id| ZapperWorker {
+                    chat_id: id.into(),
+                    device_id: device.into(),
+                    space_id: "web".into(),
+                    objective: id.into(),
+                    followups: 0,
+                    queue_position: (id == SHOT_THREADS[0].0).then_some(1),
+                })
+                .collect(),
             Ok(_) => vec![ZapperWorker {
                 chat_id: WORKER.into(),
                 device_id: device.into(),
@@ -298,6 +357,8 @@ fn sample_zapper(device: &str) -> Zapper {
         }],
         issues: if let Ok(mode) = std::env::var("ZAPPER_FIXTURE_CONVERSATION") {
             vec![conversation(chrono::Utc::now().timestamp_millis(), &mode)]
+        } else if shots() {
+            shot_issues()
         } else {
             vec![
                 {
@@ -383,6 +444,13 @@ fn main() -> anyhow::Result<()> {
         WORKER,
         "Deploy Solid web client (apps/web-solid) on Cloudflare",
     )?;
+    if shots() {
+        for (id, title) in SHOT_THREADS {
+            core.workspace
+                .create_chat(id, None, Some(&core.device_id), None, None)?;
+            core.workspace.rename_chat(id, title)?;
+        }
+    }
     let ipc_port = port();
     let _ipc = runtime.block_on(zuse_engine::serve_ipc(ipc_port, core.rpc_service()))?;
     let data = temp.path().join("ui");
@@ -454,12 +522,25 @@ fn main() -> anyhow::Result<()> {
                 s.chats = chats;
                 s.zappers = vec![zapper];
                 // The worker reports a fresh running turn, as a live session would.
-                if std::env::var("ZAPPER_FIXTURE_CONVERSATION").is_ok() {
-                    s.sessions = vec![serde_json::from_value(serde_json::json!({
-                        "chatId": WORKER, "deviceId": device, "status": "working",
+                if std::env::var("ZAPPER_FIXTURE_CONVERSATION").is_ok() || shots() {
+                    let session = |chat: &str, status: &str| serde_json::from_value(serde_json::json!({
+                        "chatId": chat, "deviceId": device, "status": status,
                         "startedAt": chrono::Utc::now().to_rfc3339(), "updatedAt": chrono::Utc::now().to_rfc3339(),
                         "runningSubagents": 0, "backgroundTasks": []
-                    })).unwrap()];
+                    })).unwrap();
+                    s.sessions = vec![session(WORKER, "working")];
+                    if shots() {
+                        s.sessions.push(session(SHOT_THREADS[1].0, "errored"));
+                    }
+                }
+                // The failed and finished threads ran a turn before they settled.
+                if shots() {
+                    let at = chrono::Utc::now() - chrono::Duration::hours(3);
+                    for chat in &mut s.chats {
+                        if chat.id == SHOT_THREADS[1].0 || chat.id == SHOT_THREADS[2].0 {
+                            chat.last_message_at = Some(at);
+                        }
+                    }
                 }
                 s.selected_chat = Some(COORDINATOR.into());
                 s.auto_selected = true;

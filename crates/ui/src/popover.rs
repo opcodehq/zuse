@@ -677,6 +677,27 @@ pub fn nested_menu_with_gutter(
         .into_any_element()
 }
 
+/// A nested menu beside its trigger, with its bottom aligned to the trigger.
+pub fn nested_menu_right_above(id: impl Into<SharedString>, content: AnyElement) -> AnyElement {
+    let content = crate::frost::floating_glass(CARD_RADIUS, crate::frost::MENU_BLUR, content)
+        .into_any_element();
+    div()
+        .absolute()
+        .bottom_0()
+        .right(px(-NESTED_MENU_GAP))
+        .size_0()
+        .child(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu_motion(id.into(), None, div().occlude().child(content))),
+            )
+            .priority(2),
+        )
+        .into_any_element()
+}
+
 /// A nested menu hanging below its trigger, right edges aligned, painted
 /// above the menu that holds the trigger. Like [`nested_menu`], outside
 /// clicks still reach the parent menu; the parent decides what they close.

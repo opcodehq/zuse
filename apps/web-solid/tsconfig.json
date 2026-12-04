@@ -12,6 +12,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "isolatedModules": true,
+    "noEmit": true,
     "skipLibCheck": true,
     "types": ["vite/client", "node"],
     "paths": { "@/*": ["./src/*"], "@repo/*": ["../../*"] }
