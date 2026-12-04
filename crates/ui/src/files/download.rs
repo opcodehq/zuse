@@ -1,5 +1,9 @@
 //! Save a host-owned file to an explicitly chosen path on the UI computer.
 use super::client::WorkspaceFilesClient;
+use crate::{
+    icons::{self, icon},
+    theme::Theme,
+};
 use gpui::{Context, Render, Task, Window, div, prelude::*, px};
 use std::path::Path;
 
@@ -97,19 +101,30 @@ fn save_download(destination: &Path, bytes: &[u8]) -> Result<(), String> {
 impl Render for FileDownload {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.task.is_some();
-        let label = if busy { "Downloading…" } else { "Download" };
+        let theme = Theme::of(cx).clone();
         div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .text_size(px(11.0))
             .child(
-                super::toolbar_button("files-download", "Download file to this computer")
-                    .w(px(if busy { 98.0 } else { 76.0 }))
-                    .child(label)
-                    .when(!busy, |el| {
-                        el.on_click(cx.listener(|view, _, _, cx| view.start(cx)))
-                    }),
+                super::toolbar_button(
+                    "files-download",
+                    if busy {
+                        "Downloading file…"
+                    } else {
+                        "Download file to this computer"
+                    },
+                )
+                .opacity(if busy { 0.45 } else { 1.0 })
+                .child(
+                    icon(icons::ARROW_DOWN)
+                        .size(px(crate::surface_chrome::ICON_SIZE))
+                        .text_color(theme.text_muted),
+                )
+                .when(!busy, |el| {
+                    el.on_click(cx.listener(|view, _, _, cx| view.start(cx)))
+                }),
             )
             .when_some(self.status.clone(), |el, status| el.child(status))
     }

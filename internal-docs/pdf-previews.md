@@ -26,7 +26,8 @@ currently fail with a visible error rather than prompting for a password.
 
 ## Local downloads
 
-The Files header offers Download for saved files on the execution host. Desktop
+The Files header offers a download-arrow icon for saved files on the execution
+host. Its tooltip and accessible label identify the action. Desktop
 uses a local Save dialog and publishes the complete file atomically from a private
 temporary file in the chosen directory. Cancelling the dialog performs no read.
 Transfer failures preserve any existing destination. Browser downloads use an
@@ -56,6 +57,19 @@ path. Browser target changes invalidate in-flight reads before starting a save.
   native raster pixels, owning-host reads, page reuse, suspension/reopen and
   existing image lifetime regressions, local Save-dialog cancellation, remote
   download routing, exact binary saves and preservation after failure.
+
+- `ZUSE_SERVER=/path/to/zuse-cli ZUSE_ASSETS=/path/to/web-build
+  ZUSE_CHROME=/path/to/chrome node e2e/file-download-live.mjs`: full production
+  application, a separately started real Rust engine and actual filesystem reads.
+  Creates a fresh profile and project/chat metadata, opens Files through the UI,
+  navigates PDF pages and verifies downloaded bytes against the host files. No
+  agents are run and no host responses are mocked. `ZUSE_LIVE_PDF`,
+  `ZUSE_LIVE_NOTE` and `ZUSE_CAPTURE_DIR` select existing workspace files and
+  screenshot output. The default PDF is the committed two-page test document.
+
+The committed screenshots show this real-engine application scenario using the
+workspace's generated roadmap PDF and Markdown. They are captures of the full
+application in a fresh local profile, not a signed-in production cloud session.
 
 Browser fixtures use deterministic host responses, not live cloud accounts.
 Linux compilation does not establish physical macOS/Windows input acceptance.

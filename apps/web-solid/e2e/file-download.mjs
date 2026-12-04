@@ -13,7 +13,7 @@ mkdirSync(images, { recursive: true });
 await build({ root: app, configFile: `${app}/vite.config.ts`, logLevel: "error", build: { outDir: out, rolldownOptions: { input: `${app}/e2e/file-download/fixture.html` } } });
 const server = await preview({ root: app, configFile: `${app}/vite.config.ts`, build: { outDir: out }, preview: { host: "127.0.0.1", port: 0 } });
 const page = await openBrowser(`http://127.0.0.1:${server.httpServer.address().port}/e2e/file-download/fixture.html`, { width: 1400, height: 1000 });
-const downloadButton = ".ws-editor-head button[title='Download saved file to this computer']";
+const downloadButton = ".ws-editor-head button[aria-label='Download file']";
 try {
   await page.call("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, eventsEnabled: true });
   await page.waitFor("document.querySelector('canvas')?.getAttribute('aria-label') === 'PDF page 1 of 2' && !document.querySelector('.ws-pdf-toolbar button:last-child').disabled");
@@ -37,9 +37,9 @@ try {
   await page.waitFor("document.querySelector('.cm-content')?.textContent.includes('Workspace report')");
   await page.eval("window.fileFixture.delay()");
   await page.click(downloadButton);
-  await page.waitFor("document.body.textContent.includes('Downloading 0%')");
+  await page.waitFor(`!!document.querySelector('button[aria-label="Downloading 0%"]')`);
   await page.screenshot(join(images, "cloud-file-download.png"));
-  await page.click(".ws-editor-head button[title='Download saved file to this computer'] + button");
+  await page.click(".ws-editor-head button[aria-label='Cancel download']");
   await page.eval("window.fileFixture.release()");
   await new Promise(r => setTimeout(r, 150));
   assert.equal(existsSync(join(downloads, "notes.md")), false, "cancelled download must not save a file");

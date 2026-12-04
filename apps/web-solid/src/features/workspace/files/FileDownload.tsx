@@ -1,7 +1,7 @@
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { imageUrl, releaseImageUrl } from "@/ui/imageUrl";
-import { Button } from "@/ui/primitives";
+import { IconButton } from "@/ui/primitives";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { readErrorText, type Target } from "../store";
 import type { WorkspaceFileText } from "../types";
@@ -51,10 +51,11 @@ export function FileDownload(props: { target: Target; file: WorkspaceFileText })
     }
   };
   return <>
-    <Button size="sm" variant="ghost" disabled={busy() || props.file.size > FILE_TRANSFER_LIMIT} title={props.file.size > FILE_TRANSFER_LIMIT ? "Downloads are limited to 32 MiB" : "Download saved file to this computer"} onClick={() => void download()}>
-      {busy() ? `Downloading ${progress()}%` : "Download"}
-    </Button>
-    <Show when={busy()}><Button size="sm" variant="ghost" onClick={() => { generation++; setBusy(false); }}>Cancel download</Button></Show>
+    <IconButton icon="arrow-down" size="sm" iconSize={14} busy={busy()}
+      disabled={busy() || props.file.size > FILE_TRANSFER_LIMIT}
+      label={props.file.size > FILE_TRANSFER_LIMIT ? "Downloads are limited to 32 MiB" : busy() ? `Downloading ${progress()}%` : "Download file"}
+      onClick={() => void download()} />
+    <Show when={busy()}><IconButton icon="close" size="sm" iconSize={14} label="Cancel download" onClick={() => { generation++; setBusy(false); }} /></Show>
     <Show when={error()}>{(message) => <span class="ws-download-error" role="alert">{message()}</span>}</Show>
   </>;
 }
