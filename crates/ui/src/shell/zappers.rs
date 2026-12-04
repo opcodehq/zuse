@@ -464,10 +464,18 @@ impl Shell {
         {
             return Empty.into_any_element();
         }
-        let zappers = state.zappers.clone();
+        let zappers: Vec<_> = state
+            .zappers
+            .iter()
+            .filter(|z| self.sidebar_owns_device(state, &z.config.home_device_id))
+            .cloned()
+            .collect();
         // A Zapper page owns the main area, so no conversation reads as current.
         let creating = self.creating_zapper();
-        let selected = state.selected_chat.clone().filter(|_| !creating);
+        let selected = state
+            .selected_chat
+            .clone()
+            .filter(|_| !creating && self.sidebar_is_active);
         let titles: std::collections::HashMap<String, String> = state
             .chats
             .iter()
@@ -483,7 +491,10 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.open_new_zapper(cx))),
             );
         let mut list = div().flex().flex_col().px(px(8.0)).pb(px(8.0)).gap(px(1.0));
-        for zapper in zappers {
+        for zapper in zappers
+            .into_iter()
+            .filter(|z| z.status != ZapperStatus::Archived)
+        {
             let id = zapper.coordinator_chat_id.clone();
             let active = selected.as_deref() == Some(id.as_str())
                 || zapper
@@ -534,6 +545,10 @@ impl Shell {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("zapper-{}", zapper.id)))
+                    .debug_selector({
+                        let id = zapper.id.clone();
+                        move || format!("sidebar-zapper-{id}")
+                    })
                     .role(gpui::Role::Button)
                     .aria_label(SharedString::from(format!(
                         "{}, {}",
@@ -580,13 +595,17 @@ impl Shell {
                             theme,
                         ))
                     })
-                    .when(!working && needs > 0, |d| {
+                    .when(needs > 0, |d| {
                         d.child(
                             div()
                                 .id(SharedString::from(format!(
                                     "zapper-decisions-{}",
                                     zapper.id
                                 )))
+                                .debug_selector({
+                                    let id = zapper.id.clone();
+                                    move || format!("sidebar-zapper-attention-{id}")
+                                })
                                 .aria_label(SharedString::from(waiting.clone()))
                                 .tip(waiting.clone())
                                 .size(px(MARK))
@@ -600,6 +619,7 @@ impl Shell {
                     .on_mouse_down(MouseButton::Right, {
                         let zapper_id = zapper.id.clone();
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.activate_sidebar_computer(cx);
                             if this.zapper_ui.menu.is_open() {
                                 this.slack_links.menu_closed();
                             }

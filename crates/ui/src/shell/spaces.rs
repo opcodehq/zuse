@@ -3591,7 +3591,8 @@ impl Shell {
             self.cancel_pinned_session_drag(cx);
         }
         self.settings.space_filter = filter.clone();
-        if let Some(space_id) = filter
+        if let Some(space_id) = self.computer_project_filter(filter.as_deref(), cx)
+            && self.state.read(cx).space_row(&space_id).is_some()
             && self.state.read(cx).selected_chat.is_none()
         {
             self.state
@@ -3857,7 +3858,7 @@ impl Shell {
         }
         let state = self.state.read(cx);
         let visible: HashSet<String> = self
-            .computer_sidebar_chats(state, Utc::now(), payload.filter.as_deref())
+            .computer_sidebar_chats(state, Utc::now(), payload.filter.as_deref(), cx)
             .into_iter()
             .map(|(_, chat)| chat.id.clone())
             .collect();
@@ -4424,7 +4425,7 @@ impl Shell {
         let current_pins = self.sidebar_pins_for_profile(&drag.profile_key, cx);
         let state = self.state.read(cx);
         let visible_ids: HashSet<String> = self
-            .computer_sidebar_chats(state, Utc::now(), drag.filter.as_deref())
+            .computer_sidebar_chats(state, Utc::now(), drag.filter.as_deref(), cx)
             .into_iter()
             .map(|(_, chat)| chat.id.clone())
             .collect();
@@ -4456,16 +4457,13 @@ impl Shell {
             .get()
             .map(|menu| menu.search.read(cx).text().to_string())
             .unwrap_or_default();
-        let state = self.state.read(cx);
-        let projects = state.projects();
+        let mut seen = HashSet::new();
+        let mut projects = self.sidebar_project_spaces(cx);
+        projects.retain(|space| seen.insert(remote_workspaces::shared_project_key(space)));
+        projects.sort_by_key(|space| (space.display_name().to_lowercase(), space.id.clone()));
         let names: Vec<String> = projects
             .iter()
-            .map(|members| {
-                state
-                    .representative_space(members[0])
-                    .display_name()
-                    .to_string()
-            })
+            .map(|space| space.display_name().to_owned())
             .collect();
         let mut rows: Vec<SpacesMenuRow> = Vec::new();
         if query.trim().is_empty() {
@@ -4474,7 +4472,9 @@ impl Shell {
         rows.extend(
             popover::filter_indices(&query, &names)
                 .into_iter()
-                .map(|ix| SpacesMenuRow::Space(projects[ix][0].id.clone())),
+                .map(|ix| {
+                    SpacesMenuRow::Space(remote_workspaces::project_filter_id(&projects[ix]))
+                }),
         );
         rows
     }
@@ -4482,21 +4482,19 @@ impl Shell {
     /// The repository the sidebar filter names, if any — any checkout's row
     /// selects (and reads as) the whole project.
     fn space_filter_key(&self, cx: &App) -> Option<String> {
-        let state = self.state.read(cx);
         let id = self.settings.space_filter.as_deref()?;
         Some(
-            state
-                .space_row(id)
-                .map_or_else(|| id.to_owned(), zuse_protocol::view::project_key),
+            self.sidebar_filter_space(id, cx)
+                .as_ref()
+                .map_or_else(|| id.to_owned(), remote_workspaces::shared_project_key),
         )
     }
 
     /// The project key of a menu row's space id.
     fn space_row_key(&self, id: &str, cx: &App) -> String {
-        self.state
-            .read(cx)
-            .space_row(id)
-            .map_or_else(|| id.to_owned(), zuse_protocol::view::project_key)
+        self.sidebar_filter_space(id, cx)
+            .as_ref()
+            .map_or_else(|| id.to_owned(), remote_workspaces::shared_project_key)
     }
 
     pub(super) fn open_spaces_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5288,13 +5286,15 @@ impl Shell {
         // draws them, plus the offline glyph when no host is reachable.
         let (label, space, offline): (SharedString, Option<zuse_protocol::Space>, bool) = {
             let state = self.state.read(cx);
-            match filter.as_deref().and_then(|id| state.space_row(id)) {
+            match filter
+                .as_deref()
+                .and_then(|id| self.sidebar_filter_space(id, cx))
+            {
                 Some(space) => {
-                    let members = state.project_members(space);
-                    let (_, offline) = state.project_device_tag(&members, Utc::now());
+                    let offline = !self.sidebar_project_online(&space, cx);
                     (
                         state
-                            .representative_space(space)
+                            .representative_space(&space)
                             .display_name()
                             .to_string()
                             .into(),
@@ -5302,7 +5302,7 @@ impl Shell {
                         offline,
                     )
                 }
-                None => (SharedString::from("All projects"), None, false),
+                None => (SharedString::from("Project unavailable"), None, false),
             }
         };
         let art = match &space {
@@ -5650,16 +5650,15 @@ impl Shell {
                         false,
                         filter.is_none(),
                     ),
-                    SpacesMenuRow::Space(id) => match state.space_row(&id) {
+                    SpacesMenuRow::Space(id) => match self.sidebar_filter_space(&id, cx) {
                         Some(space) => {
-                            let key = zuse_protocol::view::project_key(space);
+                            let key = remote_workspaces::shared_project_key(&space);
                             let selected = filter_key.as_deref() == Some(key.as_str());
-                            let members = state.project_members(space);
-                            let (_, offline) = state.project_device_tag(&members, Utc::now());
+                            let offline = !self.sidebar_project_online(&space, cx);
                             (
                                 SpacesMenuRow::Space(id),
                                 state
-                                    .representative_space(space)
+                                    .representative_space(&space)
                                     .display_name()
                                     .to_string()
                                     .into(),
@@ -5719,7 +5718,9 @@ impl Shell {
                     .children(details.into_iter().zip(icons).enumerate().map(
                         |(ix, ((row, label, _, offline, selected), art))| {
                             let menu_space = match &row {
-                                SpacesMenuRow::Space(id) => Some(id.clone()),
+                                SpacesMenuRow::Space(id) => self
+                                    .computer_project_filter(Some(id), cx)
+                                    .filter(|id| self.state.read(cx).space_row(id).is_some()),
                                 _ => None,
                             };
                             let activate = row;
@@ -6039,7 +6040,7 @@ impl Shell {
             .map_or(saved_pins.as_slice(), |ids| ids.as_slice());
         let state = self.state.read(cx);
         let mut chats: Vec<&zuse_protocol::Chat> = self
-            .computer_sidebar_chats(state, Utc::now(), filter.as_deref())
+            .computer_sidebar_chats(state, Utc::now(), filter.as_deref(), cx)
             .into_iter()
             .map(|(_, chat)| chat)
             .collect();
@@ -6187,7 +6188,7 @@ impl Shell {
             let state = self.state.read(cx);
             let now = Utc::now();
             let active = self
-                .computer_sidebar_chats(state, now, self.settings.space_filter.as_deref())
+                .computer_sidebar_chats(state, now, self.settings.space_filter.as_deref(), cx)
                 .into_iter()
                 .find(|(_, chat)| chat.id == chat_id)
                 .map(|(_, chat)| chat.clone());
@@ -6375,7 +6376,7 @@ impl Shell {
             .map(|drag| drag.visible_ids.clone());
         let mut rows = {
             let state = self.state.read(cx);
-            let mut chats = self.computer_sidebar_chats(state, now, filter.as_deref());
+            let mut chats = self.computer_sidebar_chats(state, now, filter.as_deref(), cx);
             chats.sort_by(|left, right| {
                 compare_sidebar_chats(self.settings.sidebar_sort, &left.1, &right.1)
             });

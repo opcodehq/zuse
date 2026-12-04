@@ -2296,6 +2296,7 @@ pub struct Shell {
     computer_jump_hints: bool,
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
+    sidebar_project_catalog: Vec<zuse_protocol::Space>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -3369,6 +3370,7 @@ impl Shell {
             computer_jump_hints: false,
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
+            sidebar_project_catalog: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -3926,7 +3928,9 @@ impl Shell {
                 // own last pick stands (`last_space_id` also follows opened
                 // chats, so it is only the fallback), unless opted out.
                 let exists = |id: &String| state.read(cx).space_row(id).is_some();
-                let filter = self.settings.space_filter.clone().filter(&exists);
+                let filter = self
+                    .computer_project_filter(self.settings.space_filter.as_deref(), cx)
+                    .filter(&exists);
                 let target = match filter {
                     Some(filter) => Some(filter),
                     None if !state.read(cx).no_project => {
@@ -3958,8 +3962,12 @@ impl Shell {
         // owner can validate the saved filter against its own spaces.
         if self.sidebar_owner.is_none()
             && state.read(cx).spaces_synced
+            && self
+                .computer_sources(cx)
+                .iter()
+                .all(|source| source.state.read(cx).spaces_synced)
             && let Some(filter) = self.settings.space_filter.clone()
-            && state.read(cx).space_row(&filter).is_none()
+            && self.sidebar_filter_space(&filter, cx).is_none()
         {
             self.settings.space_filter = None;
             self.schedule_save(cx);
@@ -11772,30 +11780,21 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (nav, zappers) = if let Some(index) = self.active_remote_workspace {
-            self.remote_workspaces[index]
-                .shell
-                .clone()
-                .update(cx, |shell, cx| {
-                    (
-                        shell.render_sidebar_nav(theme, cx),
-                        shell.render_zapper_sidebar(theme, cx),
-                    )
-                })
-        } else {
-            (
-                self.render_sidebar_nav(theme, cx),
-                self.render_zapper_sidebar(theme, cx),
-            )
-        };
+        let nav = self.render_sidebar_nav(theme, cx);
         div()
             .flex_none()
             .flex()
             .flex_col()
             .child(nav)
-            .child(zappers)
-            .child(self.render_sidebar_modes(theme, cx))
             .children(self.render_cloud_sidebar_status(theme, cx))
+            .into_any_element()
+    }
+
+    fn render_sidebar_list_heading(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(self.render_sidebar_modes(theme, cx))
             .child(self.render_spaces_filter(theme, cx))
             .into_any_element()
     }
@@ -11891,6 +11890,8 @@ impl Shell {
                         // No "Sessions" header (user request) — the list
                         // is the whole column; a little air stands in.
                         .pt(px(SIDEBAR_LIST_PAD_TOP))
+                        .child(self.render_computer_zappers(theme, cx))
+                        .child(self.render_sidebar_list_heading(theme, cx))
                         .child(active_list)
                         .children(fit_probe)
                         .children(moving_row),

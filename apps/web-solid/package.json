@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "bun test src",
+    "test:sidebar-state": "node e2e/sidebar-state.mjs",
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
     "e2e:thread-state": "node e2e/thread-state.mjs",

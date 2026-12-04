@@ -455,7 +455,8 @@ impl Shell {
                     .settings
                     .space_filter
                     .as_deref()
-                    .and_then(|id| state.space_row(id));
+                    .and_then(|id| self.computer_project_filter(Some(id), cx))
+                    .and_then(|id| state.space_row(&id));
                 let explicit_local =
                     filter
                         .or_else(|| state.selected_space_row())
@@ -589,7 +590,7 @@ impl Shell {
         let target = {
             let state = self.state.read(cx);
             project
-                .or_else(|| self.settings.space_filter.clone())
+                .or_else(|| self.computer_project_filter(self.settings.space_filter.as_deref(), cx))
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
