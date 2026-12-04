@@ -2,8 +2,8 @@
 use super::zapper_forms::{Form, Kind, ZapperAfter};
 use super::*;
 use zuse_protocol::presentation::zapper_panel::{
-    NeedsYouItem, NeedsYouTarget, ThreadRank, ZAPPER_SECTIONS, ZapperPage, ZapperPanelTabs,
-    ZapperTab, finished_zapper_threads, needs_you_items, ordered_zapper_threads,
+    ThreadRank, ZAPPER_SECTIONS, ZapperPage, ZapperPanelTabs, ZapperTab, finished_zapper_threads,
+    ordered_zapper_threads,
 };
 use zuse_protocol::zappers::*;
 
@@ -114,8 +114,10 @@ fn list_row(
     callback: impl Fn(&mut Shell, &gpui::ClickEvent, &mut Window, &mut Context<Shell>) + 'static,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let id: SharedString = id.into();
     div()
-        .id(id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(gpui::Role::Button)
         .aria_label(SharedString::from(title.clone()))
         .mx(px(-8.0))
@@ -1995,7 +1997,6 @@ impl Shell {
                     )
                 },
             );
-        let asks = needs_you_items(&zapper.issues, &zapper.decisions);
         let mut view = div().flex().flex_col().gap(px(14.0)).child(hero).when(
             !zapper.config.purpose.trim().is_empty(),
             |d| {
@@ -2009,62 +2010,33 @@ impl Shell {
                 )
             },
         );
-        if !asks.is_empty() {
-            let mut needs = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .p(px(6.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.warning.opacity(0.25))
-                .bg(theme.warning.opacity(0.05))
-                .child(
-                    div()
-                        .px(px(4.0))
-                        .pb(px(2.0))
-                        .text_size(crate::typography::ui_rems(11.5))
-                        .text_color(theme.warning)
-                        .child("Needs you"),
-                );
-            for item in asks {
-                let (glyph, id) = match &item {
-                    NeedsYouItem::Decision { id, .. } => {
-                        (icons::INFO_CIRCLE, format!("zapper-decision-{id}"))
-                    }
-                    NeedsYouItem::Issue { id, .. } => {
-                        (icons::STATUS_QUESTION, format!("zapper-asked-{id}"))
-                    }
-                };
+        // Issues waiting on the user are ordinary rows in Open issues, with
+        // the Needs you status. Open decisions have no issue to open, so
+        // they keep a plain row here that opens the answer form.
+        let open: Vec<_> = zapper
+            .decisions
+            .iter()
+            .filter(|d| d.answer.is_none())
+            .collect();
+        if !open.is_empty() {
+            let mut questions = div().flex().flex_col();
+            for decision in open {
                 let z = zapper.clone();
-                let decisions = zapper.decisions.clone();
-                let title = item.title();
-                let target = item.target();
-                needs = needs.child(list_row(
-                    id,
-                    glyph,
-                    theme.warning,
-                    title,
+                let answer = decision.clone();
+                questions = questions.child(list_row(
+                    format!("zapper-decision-{}", decision.id),
+                    icons::INFO_CIRCLE,
+                    theme.text_muted,
+                    decision.question.clone(),
                     Some("Answer".into()),
                     theme,
-                    move |this, _, _, cx| match &target {
-                        NeedsYouTarget::IssueTab(id) => {
-                            this.show_zapper_page(ZapperPage::Issue(id.clone()), cx)
-                        }
-                        NeedsYouTarget::DecisionForm(id) => {
-                            if let Some(decision) = decisions.iter().find(|d| &d.id == id) {
-                                this.open_zapper_dialog(
-                                    z.clone(),
-                                    Kind::Decision(decision.clone()),
-                                    cx,
-                                );
-                            }
-                        }
+                    move |this, _, _, cx| {
+                        this.open_zapper_dialog(z.clone(), Kind::Decision(answer.clone()), cx)
                     },
                     cx,
                 ));
             }
-            view = view.child(needs);
+            view = view.child(questions);
         }
         view.into_any_element()
     }
@@ -3243,8 +3215,8 @@ impl Shell {
                     self.show_zapper_page(page, cx);
                 }
             }
-            // `issue-threads`, `issue-events`, `issue-error`: the first issue
-            // with its threads menu, folded events or a failed write shown.
+            // `issue-events`, `issue-error`: the first issue with its folded
+            // events or a failed write shown.
             step if step.starts_with("issue-") => {
                 self.show_zapper_page(ZapperPage::Section(ZapperTab::Issues), cx);
                 let first = zapper.issues.first().map(|i| i.id.clone());

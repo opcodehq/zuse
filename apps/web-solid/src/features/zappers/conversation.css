@@ -45,12 +45,3 @@
 .zp-composer { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); padding: 10px 12px 8px; }
 .zp-composer textarea { border: 0; background: none; color: var(--text); font: inherit; resize: vertical; min-height: 40px; outline: none; }
 .zp-composer-actions { display: flex; justify-content: flex-end; gap: 6px; }
-.zp-threads-control { position: relative; display: flex; justify-content: flex-end; }
-.zp-threads-button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--hairline); border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
-.zp-threads-button:hover, .zp-threads-button:focus-visible { background: var(--hover); }
-.zp-threads-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; width: min(300px, 90vw); padding: 4px; border: 1px solid var(--popup-border); border-radius: 8px; background: var(--popup-bg); backdrop-filter: blur(16px); box-shadow: var(--shadow); display: flex; flex-direction: column; }
-.zp-threads-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.zp-threads-menu button:hover, .zp-threads-menu button:focus-visible { background: var(--hover); }
-.zp-threads-menu span { display: flex; flex-direction: column; min-width: 0; }
-.zp-threads-menu strong { font-weight: 500; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.zp-threads-menu small { font-size: 11px; color: var(--text-muted); }
