@@ -1,8 +1,6 @@
-//! Agent-update notification: one top-right surface for the compact
-//! summary and the expanded list. Geometry uses the shell's reversible RESIZE
-//! tweens; content keeps its final width while the outer surface clips it.
-
+//! Agent-update notification in the workspace sidebar.
 use super::*;
+use crate::tooltip::TooltipExt;
 use zuse_protocol::{
     HarnessId, HarnessUpdateFailure, HarnessUpdatePhase as Phase, HarnessUpdateStatus,
     HarnessUpdateStep,
@@ -29,17 +27,11 @@ fn dismissal_key(device: &str, status: &HarnessUpdateStatus) -> String {
     }
 }
 
-const CHIP_HEIGHT: f32 = 38.0;
-/// The summary row inside the card's 1px border, top and bottom. A row as
-/// tall as the whole card overflows the border box and sits a point low.
-const SUMMARY_HEIGHT: f32 = CHIP_HEIGHT - 2.0;
-const ROW_HEIGHT: f32 = 64.0;
-const MAX_VISIBLE_ROWS: f32 = 3.5;
-const LIST_FADE_BAND: f32 = 32.0;
-const LIST_WIDTH: f32 = 420.0;
-const MARK_SIZE: f32 = 22.0;
-const MARK_STEP: f32 = 14.0;
-const MAX_MARKS: usize = 3;
+const MARK_SIZE: f32 = 16.0;
+const MARK_STEP: f32 = 8.0;
+const MAX_MARKS: usize = 2;
+const MAX_LIST_HEIGHT: f32 = 156.0;
+const UPDATE_TOOLTIP_WIDTH: f32 = 224.0;
 
 #[derive(Default)]
 pub(super) struct DeviceUpdates {
@@ -123,7 +115,7 @@ fn action(status: &HarnessUpdateStatus) -> Option<(&'static str, Option<&'static
         Phase::WaitingForIdle | Phase::Preparing | Phase::Downloading => {
             Some(("Cancel", Some(methods::CANCEL_HARNESS_UPDATE)))
         }
-        Phase::Failed => Some(("Check again", Some(methods::CHECK_HARNESS_UPDATES))),
+        Phase::Failed => Some(("Retry", Some(methods::CHECK_HARNESS_UPDATES))),
         _ => None,
     }
 }
@@ -138,10 +130,6 @@ fn bulk_targets(rows: &[UpdateRow]) -> Vec<(String, HarnessId)> {
         })
         .map(|row| (row.device_id.clone(), row.status.harness))
         .collect()
-}
-
-fn right_inset(has_button: bool) -> f32 {
-    if has_button { 5.0 } else { 12.0 }
 }
 
 fn detail(status: &HarnessUpdateStatus) -> String {
@@ -184,41 +172,46 @@ fn failure_toast_key(device: &str, harness: HarnessId) -> String {
     format!("agent-update:{device}:{harness:?}")
 }
 
-/// What the failure toast says and what "Copy details" copies. Raw engine
-/// text never reaches the toast itself.
+struct FailureToast {
+    title: SharedString,
+    description: Option<SharedString>,
+    details: String,
+}
+
+/// Build the visible heading and guidance alongside the clipboard diagnostics.
 fn failure_toast(
     device: &str,
     device_name: &str,
     harness: HarnessId,
     step: HarnessUpdateStep,
     error: &str,
-) -> (String, String) {
+) -> FailureToast {
     let name = crate::pickers::harness_display_name(harness);
     let failure = HarnessUpdateFailure::from_raw(step, error, true);
     let (headline, action) = match step {
-        HarnessUpdateStep::Install => (format!("{name} update didn’t finish."), "update"),
-        HarnessUpdateStep::Check => (format!("{name} update check failed."), "update check"),
+        HarnessUpdateStep::Install => (format!("{name} update didn’t finish"), "update"),
+        HarnessUpdateStep::Check => (format!("{name} update check failed"), "update check"),
     };
     // A generic failure line would only repeat the headline.
-    let message = if failure.is_generic() {
-        headline
-    } else {
-        format!("{headline} {}", failure.message)
-    };
+    let description = (!failure.is_generic()).then(|| failure.message.into());
     let details = format!(
         "{name} {action} on {device_name} ({device})\nReason: {:?}\n\n{}",
         failure.code,
         failure.details.as_deref().unwrap_or(error)
     );
-    (message, details)
+    FailureToast {
+        title: headline.into(),
+        description,
+        details,
+    }
 }
 
 /// Older engines don't say which step failed; their failures keep the "check
 /// failed" title older apps gave every failure.
-fn failed_title(name: &str, status: &HarnessUpdateStatus) -> String {
+fn failure_label(status: &HarnessUpdateStatus) -> &'static str {
     match status.error.as_ref().map(|error| error.step) {
-        Some(HarnessUpdateStep::Install) => format!("{name} update failed"),
-        _ => format!("{name} update check failed"),
+        Some(HarnessUpdateStep::Install) => "Update failed",
+        _ => "Check failed",
     }
 }
 
@@ -227,7 +220,6 @@ fn mark_stack(statuses: &[UpdateRow], theme: &Theme) -> gpui::Div {
     // reshuffle the overlapping brand marks.
     let count = statuses.len().min(MAX_MARKS);
     let width = MARK_SIZE + MARK_STEP * count.saturating_sub(1) as f32;
-    let background = crate::theme::flatten(theme.input_glass_bg(), theme.bg);
     div()
         .relative()
         .flex_none()
@@ -250,16 +242,16 @@ fn mark_stack(statuses: &[UpdateRow], theme: &Theme) -> gpui::Div {
                             .size(px(MARK_SIZE))
                             .rounded_full()
                             .when(count > 1, |el| {
-                                el.bg(background)
+                                el.bg(popover::surface_bg(theme))
                                     .border_1()
-                                    .border_color(crate::theme::composer_surface_border(theme))
+                                    .border_color(theme.border)
                             })
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(icons::brand_icon(
                                 mark,
-                                16.0,
+                                if count > 1 { 12.0 } else { MARK_SIZE },
                                 tint.unwrap_or(theme.text_muted),
                             )),
                     )
@@ -267,52 +259,140 @@ fn mark_stack(statuses: &[UpdateRow], theme: &Theme) -> gpui::Div {
         )
 }
 
-fn text_width(text: &str, size: f32, window: &Window, theme: &Theme) -> f32 {
-    let mut font = gpui::font(theme.font_sans.clone());
-    font.weight = gpui::FontWeight::MEDIUM;
-    let line = window.text_system().shape_line(
-        SharedString::from(text.to_owned()),
-        crate::typography::ui_rems(size).to_pixels(window.rem_size()),
-        &[gpui::TextRun {
-            len: text.len(),
-            font,
-            color: theme.text,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        }],
-        None,
-    );
-    f32::from(line.width()).ceil()
+fn update_status_text(row: &UpdateRow) -> String {
+    if row.connected {
+        detail(&row.status)
+    } else {
+        "Disconnected · reconnect to update".into()
+    }
+}
+
+fn update_detail(row: &UpdateRow, theme: &Theme) -> gpui::Div {
+    let failed = row.connected && row.status.phase == Phase::Failed;
+    let text = if failed {
+        failure_label(&row.status).into()
+    } else {
+        update_status_text(row)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(crate::typography::text_xs())
+        .line_height(crate::typography::ui_rems(15.0))
+        .text_color(theme.text_muted)
+        .when(failed, |el| {
+            el.child(
+                icon(icons::DANGER_TRIANGLE)
+                    .size(px(11.0))
+                    .flex_none()
+                    .text_color(theme.danger),
+            )
+        })
+        .child(div().min_w_0().truncate().child(text))
+}
+
+#[derive(Clone)]
+struct UpdateTooltip {
+    agent: &'static str,
+    detail: SharedString,
+    device: SharedString,
+}
+
+impl UpdateTooltip {
+    fn attach<E: TooltipExt + Styled>(element: E, row: &UpdateRow) -> E {
+        let detail = row
+            .status
+            .error
+            .as_ref()
+            .map(|error| error.message.clone())
+            .or_else(|| row.status.manual_command.clone())
+            .unwrap_or_else(|| update_status_text(row));
+        let tooltip = Self {
+            agent: crate::pickers::harness_display_name(row.status.harness),
+            detail: detail.into(),
+            device: row.device_name.clone().into(),
+        };
+        element
+            .relative()
+            .anchored_tooltip(
+                crate::tooltip::Placement::Right {
+                    width: UPDATE_TOOLTIP_WIDTH,
+                },
+                move |_, cx| cx.new(|_| tooltip.clone()).into(),
+            )
+            .tooltip_show_delay(crate::tooltip::CARD_DELAY)
+    }
+}
+
+impl Render for UpdateTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        crate::tooltip::frost(
+            crate::tooltip::card(theme)
+                .debug_selector(|| "harness-update-tooltip".into())
+                .w(px(UPDATE_TOOLTIP_WIDTH))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(self.agent),
+                )
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child(self.detail.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_faint)
+                        .truncate()
+                        .child(self.device.clone()),
+                ),
+        )
+    }
+}
+
+fn notification_action(
+    id: impl Into<gpui::ElementId>,
+    theme: &Theme,
+    primary: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .min_h(crate::typography::ui_rems(22.0))
+        .px(px(7.0))
+        .flex_none()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .text_size(crate::typography::text_xs())
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .bg(if primary {
+            theme.text
+        } else {
+            theme.element_hover
+        })
+        .text_color(if primary { theme.on_solid } else { theme.text })
+        .role(gpui::Role::Button)
 }
 
 impl Shell {
     pub(super) fn set_harness_updates_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        let expanded = expanded
-            && self
-                .harness_update_devices
-                .values()
-                .flat_map(|device| &device.statuses)
-                .filter(|row| row.show_update_notice())
-                .count()
-                > 1;
-        if self.harness_update_expanded == expanded {
+        if self.harness_update_menu.is_open() == expanded {
             return;
         }
         if expanded {
             self.harness_update_scroll.reset();
+            self.harness_update_menu.open(());
+        } else if self.harness_update_menu.begin_close() {
+            popover::reap_popup(cx, |shell| &mut shell.harness_update_menu);
         }
-        let from = self.eval_tween(
-            self.harness_update_transition,
-            if self.harness_update_expanded {
-                1.0
-            } else {
-                0.0
-            },
-        );
-        self.harness_update_expanded = expanded;
-        self.harness_update_transition =
-            Some(WidthTween::new(from, if expanded { 1.0 } else { 0.0 }));
         cx.notify();
     }
 
@@ -337,54 +417,38 @@ impl Shell {
     }
 
     fn render_harness_update_action(
-        &mut self,
+        &self,
         row: &UpdateRow,
-        interactive: bool,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let status = &row.status;
         let device = row.device_id.clone();
         let key_device = device.clone();
         let (label, method) = action(status)?;
-        let theme = Theme::of(cx).for_settings_surface();
+        let accessible_label = if status.phase == Phase::Failed {
+            "Check again"
+        } else {
+            label
+        };
         let harness = status.harness;
+        let id = format!("harness-update-action-{device}-{harness:?}");
         // The settings/details link is local UI and remains usable offline.
         let available = method.is_none() || row.connected;
-        let enabled = interactive
-            && available
-            && !(row.applying && method == Some(methods::APPLY_HARNESS_UPDATE));
         let primary = method == Some(methods::APPLY_HARNESS_UPDATE);
+        let enabled = available && !(row.applying && primary);
+        let accent = theme.accent;
         Some(
-            div()
-                .id(SharedString::from(format!(
-                    "harness-update-action-{device}-{harness:?}"
-                )))
-                .h(px(26.0))
-                .px(px(9.0))
-                .flex_none()
-                .rounded_full()
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(crate::typography::text_xs())
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .bg(if primary {
-                    theme.text
-                } else {
-                    theme.element_hover
-                })
-                .text_color(if primary { theme.on_solid } else { theme.text })
-                .opacity(if available { 1.0 } else { 0.45 })
-                .role(gpui::Role::Button)
+            notification_action(SharedString::from(id.clone()), theme, primary)
+                .debug_selector(|| id)
+                .opacity(if enabled { 1.0 } else { 0.45 })
                 .aria_label(format!(
-                    "{label} · {} · {}",
+                    "{accessible_label} · {} · {}",
                     crate::pickers::harness_display_name(harness),
                     row.device_name
                 ))
                 .tab_index(if enabled { 0 } else { -1 })
-                .focus_visible(move |el| el.border_color(theme.accent))
+                .focus_visible(move |el| el.border_color(accent))
                 .when(enabled, |button| {
                     button
                         .cursor_pointer()
@@ -422,16 +486,15 @@ impl Shell {
         )
     }
 
-    /// One surface, pinned below the titlebar at the top right. The top edge
-    /// never moves; width, height and row reveal share the shell resize clock.
+    /// Shared by the sidebar footer and the fallback when the sidebar is closed.
     pub(super) fn render_harness_update_card(
         &mut self,
-        window: &mut Window,
-        main_width: f32,
+        theme: &Theme,
+        width: f32,
+        floating: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.refresh_harness_update_watch(cx);
-        let marks: Vec<_> = visible_rows(&self.harness_update_devices, |id| {
+        let rows: Vec<_> = visible_rows(&self.harness_update_devices, |id| {
             self.state.read(cx).device_name(id).unwrap_or(id).to_owned()
         })
         .into_iter()
@@ -441,69 +504,23 @@ impl Shell {
                 .contains(&dismissal_key(&row.device_id, &row.status))
         })
         .collect();
-        if marks.is_empty() {
-            self.harness_update_expanded = false;
-            self.harness_update_transition = None;
-            self.harness_update_geometry = [None; 2];
-            return None;
-        }
-        // Updates change in place; promoting active/completed rows makes
-        // harnesses jump beneath the pointer when an action is clicked.
-        let statuses = &marks;
-        let row = &statuses[0];
-        let status = &row.status;
-        let multiple = statuses.len() > 1;
+        let multiple = rows.len() > 1;
         if !multiple {
-            self.set_harness_updates_expanded(false, cx);
+            self.harness_update_menu = popover::Popup::default();
         }
-        let expanded = self.harness_update_expanded;
-        let reveal = self.eval_tween(
-            self.harness_update_transition,
-            if expanded { 1.0 } else { 0.0 },
-        );
-        let theme = Theme::of(cx).for_settings_surface();
-        let name = crate::pickers::harness_display_name(status.harness);
-        let all_updated = statuses
-            .iter()
-            .all(|row| row.status.phase == Phase::Updated);
-        let mut title = if multiple {
+        let row = rows.first()?;
+        let expanded = self.harness_update_menu.is_open();
+        let all_updated = rows.iter().all(|row| row.status.phase == Phase::Updated);
+        let title = if multiple {
             if all_updated {
-                format!("{} agents updated", statuses.len())
+                format!("{} agents updated", rows.len())
             } else {
-                format!("{} agent updates", statuses.len())
+                format!("{} agent updates", rows.len())
             }
         } else {
-            match status.phase {
-                Phase::Available => status
-                    .latest_version
-                    .as_ref()
-                    .map(|v| format!("{name} {v} available"))
-                    .unwrap_or_else(|| format!("{name} update available")),
-                Phase::WaitingForIdle => format!("{name} · waiting for idle"),
-                Phase::Preparing => format!("Preparing {name}…"),
-                Phase::Downloading => format!("Downloading {name}…"),
-                Phase::Installing => format!("Updating {name}…"),
-                Phase::Verifying => format!("Verifying {name}…"),
-                Phase::Updated => format!("{name} updated"),
-                Phase::Failed => failed_title(&name, status),
-                _ => return None,
-            }
+            crate::pickers::harness_display_name(row.status.harness).to_owned()
         };
-        let device_count = statuses
-            .iter()
-            .map(|row| &row.device_id)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        if device_count > 1 {
-            title = format!("{title} · {device_count} devices");
-        }
-        if statuses.iter().any(|row| !row.connected) {
-            title = format!("{title} · disconnected");
-        }
-        let activity = if statuses
-            .iter()
-            .any(|row| row.connected && active(&row.status))
-        {
+        let activity = if rows.iter().any(|row| row.connected && active(&row.status)) {
             Some(
                 loaders::mini_glyph_spinner(
                     "home-agent-update-activity",
@@ -517,470 +534,347 @@ impl Shell {
         } else if all_updated {
             Some(
                 icon(icons::CHECK)
-                    .size(px(14.0))
+                    .size(px(12.0))
                     .text_color(theme.success)
-                    .into_any_element(),
-            )
-        } else if !multiple && status.phase == Phase::Failed {
-            Some(
-                icon(icons::DANGER_TRIANGLE)
-                    .size(px(14.0))
-                    .text_color(theme.danger)
                     .into_any_element(),
             )
         } else {
             None
         };
-        let has_activity = activity.is_some();
-        let action_label = (!multiple)
-            .then(|| action(status))
-            .flatten()
-            .map(|(label, _)| label);
-        let targets = bulk_targets(statuses);
-        let has_bulk = multiple && !targets.is_empty();
-        let compact_action = if multiple {
-            has_bulk.then(|| {
-                let click_targets = targets.clone();
-                let keyboard_targets = targets.clone();
-                div()
-                    .id("harness-update-all")
-                    .h(px(24.0))
-                    .px(px(9.0))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(theme.glass_hover())
-                    .text_color(theme.text)
-                    .text_size(crate::typography::text_xs())
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .role(gpui::Role::Button)
-                    .aria_label("Update all available agents")
-                    .tab_index(0)
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .focus_visible(move |el| el.border_color(theme.accent))
-                    .hover(move |el| el.bg(theme.accent_wash).text_color(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        for (device, harness) in &click_targets {
-                            this.run_harness_update_action(
-                                device.clone(),
-                                methods::APPLY_HARNESS_UPDATE,
-                                *harness,
-                                cx,
-                            );
-                        }
-                    }))
-                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            for (device, harness) in &keyboard_targets {
-                                this.run_harness_update_action(
-                                    device.clone(),
-                                    methods::APPLY_HARNESS_UPDATE,
-                                    *harness,
-                                    cx,
-                                );
-                            }
-                        }
-                    }))
-                    .child("Update all")
-                    .into_any_element()
-            })
-        } else {
-            self.render_harness_update_action(row, true, cx)
-        };
-        let trailing = if multiple {
-            8.0
-        } else {
-            right_inset(action_label.is_some())
-        };
-        let marks_width =
-            MARK_SIZE + MARK_STEP * marks.len().min(MAX_MARKS).saturating_sub(1) as f32;
-        let controls_width = if multiple {
-            24.0 + 8.0
-                + if has_bulk {
-                    text_width("Update all", crate::typography::TEXT_XS, window, &theme) + 28.0
-                } else {
-                    0.0
-                }
-        } else {
-            action_label
-                .map(|label| {
-                    text_width(label, crate::typography::TEXT_XS, window, &theme) + 20.0 + 8.0
-                })
-                .unwrap_or(0.0)
-        };
-        let max_width = (main_width - 32.0).max(0.0);
-        let compact_width = (12.0
-            + marks_width
-            + 8.0
-            + text_width(&title, crate::typography::TEXT_XS, window, &theme)
-            + if has_activity { 22.0 } else { 0.0 }
-            + controls_width
-            + trailing
-            + 32.0
-            + 2.0)
-            .min(max_width);
-        let list_width = LIST_WIDTH.min(max_width);
-        let list_height = (CHIP_HEIGHT
-            + ROW_HEIGHT * (statuses.len() as f32).min(MAX_VISIBLE_ROWS))
-        .min((self.viewport_height - Theme::TITLEBAR_HEIGHT - 64.0).max(CHIP_HEIGHT));
-        let targets = if expanded {
-            [list_width, list_height]
-        } else {
-            [compact_width, CHIP_HEIGHT]
-        };
-        let mut size = targets;
-        for (axis, target) in targets.into_iter().enumerate() {
-            let old = self.harness_update_geometry[axis];
-            self.harness_update_geometry[axis] = Some(match old {
-                None => WidthTween::new(target, target),
-                Some(tween) if (tween.to - target).abs() > 0.5 => {
-                    WidthTween::new(self.eval_tween(old, tween.to), target)
-                }
-                Some(tween) => tween,
-            });
-            size[axis] = self.eval_tween(self.harness_update_geometry[axis], target);
-        }
-        let radius: f32 = 14.0;
-        let list_bottom_radius = (radius - 1.0).max(0.0);
-        let dismissed_keys: Vec<_> = marks
-            .iter()
-            .map(|row| dismissal_key(&row.device_id, &row.status))
-            .collect();
-        let keyboard_dismissed_keys = dismissed_keys.clone();
-        let dismiss_hover = theme.glass_hover();
+
+        let hover = theme.glass_hover();
+        let focus = theme.accent.opacity(0.12);
         let summary = div()
             .id("home-harness-update-summary")
-            .h(px(SUMMARY_HEIGHT))
-            .w_full()
-            .flex_none()
-            .pl(px(12.0))
-            .pr(px(trailing))
+            .debug_selector(|| "home-harness-update-summary".into())
+            .min_h(crate::typography::ui_rems(26.0))
+            .flex_1()
+            .min_w_0()
+            .px(px(6.0))
             .flex()
             .items_center()
-            .gap(px(0.0))
+            .gap(px(6.0))
+            .rounded(px(popover::MENU_ITEM_RADIUS))
             .when(multiple, |el| {
                 el.cursor_pointer()
                     .role(gpui::Role::Button)
-                    .aria_label(if expanded {
-                        "Collapse agent updates"
-                    } else {
-                        "Show agent updates"
-                    })
+                    .aria_label(title.clone())
+                    .aria_expanded(expanded)
                     .tab_index(0)
-                    .rounded(px(radius))
-                    .focus_visible(move |el| el.bg(theme.accent.opacity(0.12)))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .hover(move |el| el.bg(hover))
+                    .focus_visible(move |el| el.bg(focus))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.harness_update_menu.note_trigger_press()),
+                    )
+                    .on_click(cx.listener(|this, event, _, cx| {
                         cx.stop_propagation();
-                        this.set_harness_updates_expanded(!this.harness_update_expanded, cx);
-                    }))
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            this.set_harness_updates_expanded(!this.harness_update_expanded, cx);
-                        }
+                        let was_open = if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            this.harness_update_menu.is_open()
+                        } else {
+                            this.harness_update_menu.take_press_was_open()
+                        };
+                        this.set_harness_updates_expanded(!was_open, cx);
                     }))
             })
             .child(
                 div()
                     .flex_none()
-                    .w(px(marks_width * (1.0 - reveal)))
-                    .mr(px(8.0 * (1.0 - reveal)))
-                    .overflow_hidden()
-                    .opacity(1.0 - crate::composer_dock::stage(reveal, 0.0, 0.55))
-                    .child(mark_stack(&marks, &theme)),
+                    .w(px(if multiple {
+                        MARK_SIZE + MARK_STEP
+                    } else {
+                        MARK_SIZE
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(activity.unwrap_or_else(|| mark_stack(&rows, theme).into_any_element())),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(crate::typography::text_xs())
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .when_some(activity, |el, activity| {
-                el.child(div().flex_none().ml(px(8.0)).child(activity))
-            })
-            .when_some(compact_action, |el, action| {
-                el.child(div().flex_none().ml(px(8.0)).child(action))
-            })
             .when(multiple, |el| {
                 el.child(
-                    div()
-                        .relative()
-                        .size(px(24.0))
-                        .flex_none()
-                        .ml(px(8.0))
-                        .child(
-                            icon(icons::ALT_ARROW_DOWN)
-                                .absolute()
-                                .left(px(5.0))
-                                .top(px(5.0))
-                                .size(px(14.0))
-                                .text_color(theme.text_muted)
-                                .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                    std::f32::consts::PI * (1.0 - reveal),
-                                ))),
-                        ),
+                    icon(if floating {
+                        icons::ALT_ARROW_DOWN
+                    } else {
+                        icons::ALT_ARROW_UP
+                    })
+                    .size(px(12.0))
+                    .flex_none()
+                    .text_color(theme.text_muted),
                 )
-            })
+            });
+        let dismissed_keys: Vec<_> = rows
+            .iter()
+            .map(|row| dismissal_key(&row.device_id, &row.status))
+            .collect();
+        let keyboard_dismissed_keys = dismissed_keys.clone();
+        let dismiss = div()
+            .id("harness-update-dismiss")
+            .debug_selector(|| "harness-update-dismiss".into())
+            .size(px(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .role(gpui::Role::Button)
+            .aria_label("Dismiss update notification")
+            .tab_index(0)
+            .hover(move |el| el.bg(hover))
+            .focus_visible(move |el| el.bg(focus))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.harness_update_dismissed
+                    .extend(dismissed_keys.iter().cloned());
+                this.set_harness_updates_expanded(false, cx);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.harness_update_dismissed
+                        .extend(keyboard_dismissed_keys.iter().cloned());
+                    this.set_harness_updates_expanded(false, cx);
+                    cx.notify();
+                }
+            }))
+            .child(
+                icon(icons::CLOSE)
+                    .size(px(12.0))
+                    .text_color(theme.text_muted),
+            );
+
+        let card = popover::popover_card(theme)
+            .id("home-harness-update-card")
+            .debug_selector(|| "home-harness-update-card".into())
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(floating, |el| el.occlude())
             .child(
                 div()
-                    .id("harness-update-dismiss")
-                    .size(px(24.0))
-                    .ml(px(4.0))
-                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .rounded_full()
+                    .gap(px(2.0))
+                    .child(summary)
+                    .child(dismiss),
+            )
+            .when(!multiple, |el| {
+                UpdateTooltip::attach(
+                    el.child(
+                        div()
+                            .pl(px(6.0 + MARK_SIZE + 6.0))
+                            .pr(px(6.0))
+                            .pb(px(2.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().flex_1().min_w_0().child(update_detail(row, theme)))
+                            .children(self.render_harness_update_action(row, theme, cx)),
+                    ),
+                    row,
+                )
+            });
+        let menu = self.harness_update_menu.get().is_some().then(|| {
+            let bulk = self.render_harness_update_bulk_action(bulk_targets(&rows), theme, cx);
+            let menu = popover::popover_card(theme)
+                .id("harness-update-menu")
+                .debug_selector(|| "harness-update-menu".into())
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .on_mouse_down_out(
+                    cx.listener(|this, _, _, cx| this.set_harness_updates_expanded(false, cx)),
+                )
+                .child(self.render_harness_update_list(&rows, theme, cx))
+                .when_some(bulk, |el, bulk| {
+                    el.child(popover::menu_separator()).child(bulk)
+                })
+                .into_any_element();
+            let closing = self.harness_update_menu.closing_since();
+            if floating {
+                popover::anchored_menu_below("harness-update-details", menu, closing)
+            } else {
+                popover::anchored_menu_above("harness-update-details", menu, closing)
+            }
+        });
+        Some(
+            div()
+                .relative()
+                .w(px(width))
+                .flex_none()
+                .child(crate::frost::floating_glass(
+                    popover::CARD_RADIUS,
+                    crate::frost::MENU_BLUR,
+                    card,
+                ))
+                .children(menu)
+                .into_any_element(),
+        )
+    }
+
+    fn render_harness_update_list(
+        &mut self,
+        rows: &[UpdateRow],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let show_device = rows.iter().any(|row| row.device_id != rows[0].device_id);
+        let rail = settings::widgets::rail(
+            &mut self.harness_update_scroll,
+            "home-harness-update-scrollbar",
+            theme,
+            cx,
+            |shell| &mut shell.harness_update_scroll,
+        );
+        let scroll = &self.harness_update_scroll.scroll;
+        // The project list and the update list are siblings with separate scroll
+        // handles. Keep enough of the sidebar available to navigate projects.
+        let max_height = (self.viewport_height * 0.25).clamp(48.0, MAX_LIST_HEIGHT);
+        popover::menu_scroll_host("home-harness-update-list-host")
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.harness_update_scroll.set_list_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .child(popover::faded_menu_list(
+                scroll,
+                popover::menu_scroll_list("home-harness-update-list", scroll)
+                    .debug_selector(|| "home-harness-update-list".into())
+                    .min_w_0()
+                    .max_h(px(max_height))
+                    .flex()
+                    .flex_col()
+                    .gap(px(popover::MENU_GAP))
+                    .children(
+                        rows.iter()
+                            .map(|row| self.render_harness_update_row(row, show_device, theme, cx)),
+                    ),
+            ))
+            .children(rail)
+    }
+
+    fn render_harness_update_row(
+        &self,
+        row: &UpdateRow,
+        show_device: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let status = &row.status;
+        let (mark, tint) = crate::pickers::harness_brand_icon(status.harness);
+        let element = div()
+            .id(SharedString::from(format!(
+                "harness-update-row-{}-{:?}",
+                row.device_id, status.harness
+            )))
+            .flex_none()
+            .px(px(6.0))
+            .py(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(popover::picker_icon_slot(
+                icons::brand_icon(mark, MARK_SIZE, tint.unwrap_or(theme.text_muted))
+                    .into_any_element(),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .line_height(crate::typography::ui_rems(17.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .truncate()
+                            .child(crate::pickers::harness_display_name(status.harness)),
+                    )
+                    .when(show_device, |el| {
+                        el.child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .line_height(crate::typography::ui_rems(15.0))
+                                .text_color(theme.text_muted)
+                                .truncate()
+                                .child(row.device_name.clone()),
+                        )
+                    })
+                    .child(update_detail(row, theme)),
+            )
+            .when(status.phase == Phase::Updated, |el| {
+                el.child(
+                    icon(icons::CHECK)
+                        .size(px(12.0))
+                        .flex_none()
+                        .text_color(theme.success),
+                )
+            })
+            .children(self.render_harness_update_action(row, theme, cx));
+        UpdateTooltip::attach(element, row)
+    }
+
+    fn render_harness_update_bulk_action(
+        &self,
+        targets: Vec<(String, HarnessId)>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        if targets.is_empty() {
+            return None;
+        }
+        let keyboard_targets = targets.clone();
+        let accent = theme.accent;
+        Some(
+            div().flex().justify_end().px(px(6.0)).pt(px(2.0)).child(
+                notification_action("harness-update-all", theme, false)
+                    .debug_selector(|| "harness-update-all".into())
                     .cursor_pointer()
-                    .role(gpui::Role::Button)
-                    .aria_label("Dismiss update notification")
+                    .aria_label("Update all available agents")
                     .tab_index(0)
-                    .hover(move |el| el.bg(dismiss_hover))
+                    .focus_visible(move |el| el.border_color(accent))
+                    .hover(move |el| el.bg(accent.opacity(0.12)).text_color(accent))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.harness_update_dismissed
-                            .extend(dismissed_keys.iter().cloned());
-                        this.set_harness_updates_expanded(false, cx);
-                        cx.notify();
+                        this.apply_harness_updates(&targets, cx);
                     }))
                     .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                             cx.stop_propagation();
-                            this.harness_update_dismissed
-                                .extend(keyboard_dismissed_keys.iter().cloned());
-                            this.set_harness_updates_expanded(false, cx);
-                            cx.notify();
+                            this.apply_harness_updates(&keyboard_targets, cx);
                         }
                     }))
-                    .child(
-                        icon(icons::CLOSE)
-                            .size(px(12.0))
-                            .text_color(theme.text_muted),
-                    ),
-            );
-        let rows = (reveal > 0.0).then(|| {
-            let rows: Vec<_> = statuses
-                .iter()
-                .enumerate()
-                .map(|(index, row)| {
-                    let status = &row.status;
-                    // Reveal after the surface has made room. Use the same
-                    // reversible progress on exit; never replay a mount animation.
-                    let row_reveal = crate::composer_dock::stage(reveal, 0.42, 0.9);
-                    let (mark, tint) = crate::pickers::harness_brand_icon(status.harness);
-                    let label = if row.connected {
-                        detail(status)
-                    } else {
-                        "Disconnected · reconnect to update".into()
-                    };
-                    let extra = status
-                        .error
-                        .as_ref()
-                        .map(|e| e.message.clone())
-                        .or_else(|| status.manual_command.clone())
-                        .unwrap_or_else(|| label.clone());
-                    let tooltip = Some(format!(
-                        "{} · {}\n{extra}",
-                        crate::pickers::harness_display_name(status.harness),
-                        row.device_name
-                    ));
-                    let row_action =
-                        self.render_harness_update_action(row, expanded && row_reveal >= 0.95, cx);
-                    div()
-                        .id(SharedString::from(format!(
-                            "harness-update-row-{}-{:?}",
-                            row.device_id, status.harness
-                        )))
-                        .relative()
-                        .top(px(3.0 * (1.0 - row_reveal)))
-                        .opacity(row_reveal)
-                        .h(px(ROW_HEIGHT))
-                        .flex_none()
-                        .px(px(12.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .when(index > 0, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(px(42.0))
-                                    .right(px(12.0))
-                                    .h(px(1.0))
-                                    .bg(settings::widgets::row_divider(&theme)),
-                            )
-                        })
-                        .child(icons::brand_icon(
-                            mark,
-                            20.0,
-                            tint.unwrap_or(theme.text_muted),
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::text_xs())
-                                        .line_height(crate::typography::ui_rems(16.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .truncate()
-                                        .child(crate::pickers::harness_display_name(
-                                            status.harness,
-                                        )),
-                                )
-                                .when(device_count > 1, |el| {
-                                    el.child(
-                                        div()
-                                            .text_size(crate::typography::text_xs())
-                                            .line_height(crate::typography::ui_rems(14.0))
-                                            .text_color(theme.text_muted)
-                                            .truncate()
-                                            .child(row.device_name.clone()),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::text_xs())
-                                        .line_height(crate::typography::ui_rems(14.0))
-                                        .text_color(if status.phase == Phase::Failed {
-                                            theme.danger
-                                        } else {
-                                            theme.text_muted
-                                        })
-                                        .truncate()
-                                        .child(label),
-                                ),
-                        )
-                        .when(status.phase == Phase::Updated, |el| {
-                            el.child(icon(icons::CHECK).size(px(14.0)).text_color(theme.success))
-                        })
-                        .children(row_action)
-                        .when_some(tooltip, |el, text| {
-                            el.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
-                                cx.new(|_| SurfaceTabTooltip {
-                                    text: text.clone().into(),
-                                })
-                                .into()
-                            })
-                        })
-                        .into_any_element()
-                })
-                .collect();
-            let rail = settings::widgets::rail(
-                &mut self.harness_update_scroll,
-                "home-harness-update-scrollbar",
-                &theme,
-                cx,
-                |shell| &mut shell.harness_update_scroll,
-            );
-            let list = div()
-                .id("home-harness-update-list")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.harness_update_scroll.scroll)
-                .flex()
-                .flex_col()
-                .children(rows)
-                // The fading list is inert while collapsing or before its
-                // reveal. It must not intercept a click through clipped rows.
-                .when(!expanded || reveal < 0.85, |el| {
-                    el.child(div().absolute().inset_0().occlude())
-                });
-            let list = crate::edge_fade::edge_faded(LIST_FADE_BAND, true, true, list)
-                .fade_overflow_y(&self.harness_update_scroll.scroll);
-            div()
-                .id("home-harness-update-list-host")
-                .absolute()
-                .top(px(SUMMARY_HEIGHT))
-                // Keep the final layout centered as the shell widens, so
-                // neither edge appears attached to a moving clipping boundary.
-                // Absolute offsets start inside the card's border already.
-                .left(px((size[0] - list_width) * 0.5))
-                .w(px((list_width - 2.0).max(0.0)))
-                .h(px((list_height - SUMMARY_HEIGHT - 1.0).max(0.0)))
-                .rounded_bl(px(list_bottom_radius))
-                .rounded_br(px(list_bottom_radius))
-                .overflow_hidden()
-                .bg(settings::widgets::block_fill(&theme))
-                .opacity(crate::composer_dock::stage(reveal, 0.3, 0.72))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    if this.harness_update_scroll.set_list_hovered(*hovered) {
-                        cx.notify();
-                    }
-                }))
-                .child(list)
-                .children(rail)
-        });
-        let single_tooltip = (!multiple)
-            .then(|| {
-                status
-                    .error
-                    .as_ref()
-                    .map(|e| e.message.clone())
-                    .or_else(|| status.manual_command.clone())
-            })
-            .flatten();
-        let card = div()
-            .id("home-harness-update-card")
-            .relative()
-            .w(px(size[0]))
-            .h(px(size[1]))
-            .rounded(px(radius))
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.border.opacity(0.7))
-            .text_color(theme.text)
-            .bg(popover::surface_bg(&theme))
-            .when(!theme.is_frost(), |el| el.shadow_lg())
-            .when(expanded, |el| {
-                el.on_mouse_down_out(
-                    cx.listener(|this, _, _, cx| this.set_harness_updates_expanded(false, cx)),
-                )
-            })
-            .when_some(single_tooltip, |el, text| {
-                el.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
-                    cx.new(|_| SurfaceTabTooltip {
-                        text: text.clone().into(),
-                    })
-                    .into()
-                })
-            })
-            .child(summary)
-            .when(reveal > 0.0, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(SUMMARY_HEIGHT))
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .h(px(1.0))
-                        .bg(settings::widgets::row_divider(&theme))
-                        .opacity(crate::composer_dock::stage(reveal, 0.2, 0.65)),
-                )
-            })
-            .children(rows);
-        Some(crate::frost::frosted(radius, 16.0, card).into_any_element())
+                    .child("Update all"),
+            ),
+        )
     }
+
+    fn apply_harness_updates(&mut self, targets: &[(String, HarnessId)], cx: &mut Context<Self>) {
+        for (device, harness) in targets {
+            self.run_harness_update_action(
+                device.clone(),
+                methods::APPLY_HARNESS_UPDATE,
+                *harness,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn refresh_harness_update_watch(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         if !matches!(state.connection, ConnectionStatus::Ready) {
             self.harness_update_devices.clear();
-            self.harness_update_expanded = false;
-            self.harness_update_transition = None;
-            self.harness_update_geometry = [None; 2];
+            self.harness_update_menu = popover::Popup::default();
             return;
         }
         let Some(engine) = state.engine().cloned() else {
@@ -1125,14 +1019,21 @@ impl Shell {
                     } else {
                         HarnessUpdateStep::Check
                     };
-                    let (message, details) =
-                        failure_toast(&device, &device_name, harness, step, &error.to_string());
-                    shell.sidebar_notice = Some(message.clone().into());
-                    crate::toast::error_with_action(
+                    let FailureToast {
+                        title,
+                        description,
+                        details,
+                    } = failure_toast(&device, &device_name, harness, step, &error.to_string());
+                    shell.sidebar_notice =
+                        Some(description.as_ref().map_or_else(
+                            || title.clone(),
+                            |text| format!("{title}. {text}").into(),
+                        ));
+                    crate::toast::error_with_diagnostics(
                         cx,
-                        message,
+                        title,
+                        description,
                         failure_toast_key(&device, harness),
-                        "Copy details",
                         move |_, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(details.clone()));
                             crate::toast::success(cx, "Update error copied");
@@ -1179,21 +1080,149 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn updates_fit_the_narrow_sidebar_and_scroll_in_the_popover(cx: &mut gpui::TestAppContext) {
+        fn redraw(cx: &mut gpui::VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            let mut settings = UiSettings::default();
+            settings.sidebar_width = SIDEBAR_MIN;
+            settings::init(settings, directory.path(), cx);
+        });
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.connection = ConnectionStatus::Ready;
+                state
+            });
+            let mut shell = Shell::new(
+                state,
+                EngineBootConfig {
+                    target: None,
+                    data_dir: directory.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: HarnessId::Mock,
+                },
+                cx,
+            );
+            shell.debug_gate = Some(GatePhase::Ready);
+            shell.splash = SplashPhase::Gone;
+            shell.reduced_motion = true;
+            shell.harness_update_devices = (0..8)
+                .map(|index| {
+                    let phase = if index == 0 {
+                        Phase::Failed
+                    } else {
+                        Phase::Available
+                    };
+                    (format!("device-{index}"), device(phase))
+                })
+                .collect();
+            shell
+        });
+        cx.simulate_resize(gpui::size(px(1100.0), px(550.0)));
+        cx.update(|_, cx| motion::set_reduced_motion(cx, true));
+        redraw(cx);
+        let sidebar = cx.debug_bounds("sidebar-column").unwrap();
+        let footer = cx.debug_bounds("sidebar-footer-row").unwrap();
+        let compact = cx.debug_bounds("home-harness-update-card").unwrap();
+        assert_eq!(sidebar.size.width, px(SIDEBAR_MIN));
+        assert!(compact.left() > sidebar.left() && compact.right() < sidebar.right());
+        assert!(compact.bottom() <= footer.top());
+        assert!(cx.debug_bounds("home-harness-update-list").is_none());
+
+        let summary = cx.debug_bounds("home-harness-update-summary").unwrap();
+        cx.simulate_click(summary.center(), gpui::Modifiers::default());
+        redraw(cx);
+        let list = cx.debug_bounds("home-harness-update-list").unwrap();
+        let bulk = cx.debug_bounds("harness-update-all").unwrap();
+        let action = cx
+            .debug_bounds("harness-update-action-device-0-Codex")
+            .unwrap();
+        let menu = cx.debug_bounds("harness-update-menu").unwrap();
+        assert_eq!(menu.left(), compact.left());
+        assert_eq!(menu.size.width, compact.size.width);
+        assert!(menu.bottom() <= compact.top() && list.bottom() <= bulk.top());
+        assert!(action.right() <= list.right() - px(popover::MENU_SCROLLBAR_HIT_WIDTH));
+        assert_eq!(cx.debug_bounds("sidebar-footer-row").unwrap(), footer);
+
+        cx.simulate_mouse_move(
+            gpui::point(action.left() - px(5.0), action.center().y),
+            None,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(crate::tooltip::CARD_DELAY);
+        cx.run_until_parked();
+        redraw(cx);
+        let tooltip = cx.debug_bounds("harness-update-tooltip").unwrap();
+        assert_eq!(tooltip.size.width, px(UPDATE_TOOLTIP_WIDTH));
+        assert!(tooltip.left() >= menu.right());
+
+        let (scroll, projects) = shell.read_with(cx, |shell, _| {
+            (
+                shell.harness_update_scroll.scroll.clone(),
+                shell.sidebar_scroll.clone(),
+            )
+        });
+        assert!(scroll.max_offset().y > px(0.0));
+        let project_offset = projects.offset();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-80.0))),
+            ..Default::default()
+        });
+        redraw(cx);
+        assert!(scroll.offset().y < px(0.0));
+        assert_eq!(projects.offset(), project_offset);
+        assert_eq!(
+            cx.debug_bounds("home-harness-update-summary").unwrap(),
+            summary
+        );
+        assert_eq!(cx.debug_bounds("harness-update-all").unwrap(), bulk);
+        cx.simulate_click(summary.center(), gpui::Modifiers::default());
+        assert!(!shell.read_with(cx, |shell, _| shell.harness_update_menu.is_open()));
+    }
+
     #[test]
     fn failure_toasts_say_what_happened_and_keep_raw_output_for_copying() {
         let raw = "/Users/me/.local/bin/hermes exited with exit status: 1: fatal: Unable to create '/Users/me/.hermes/hermes-agent/.git/index.lock': File exists.";
-        let (message, details) = failure_toast(
+        let FailureToast {
+            title,
+            description,
+            details,
+        } = failure_toast(
             "8d1d8261",
             "MacBook",
             HarnessId::Hermes,
             HarnessUpdateStep::Install,
             raw,
         );
+        assert_eq!(title.as_ref(), "Hermes update didn’t finish");
         assert_eq!(
-            message,
-            "Hermes update didn’t finish. Another process was using its files. Try again in a moment."
+            description.as_deref(),
+            Some("Another process was using its files. Try again in a moment.")
         );
-        assert!(!message.contains('/') && !message.contains("8d1d8261"));
         assert!(details.starts_with("Hermes update on MacBook (8d1d8261)"));
         assert!(details.contains("Reason: Busy"));
         assert!(details.contains("index.lock"));
@@ -1206,16 +1235,14 @@ mod tests {
     #[test]
     fn failure_toasts_name_the_step_and_never_repeat_the_generic_line() {
         let raw = "/opt/bin/hermes exited with exit status: 2";
-        let toast = |step| failure_toast("d", "MacBook", HarnessId::Hermes, step, raw).0;
-        assert_eq!(
-            toast(HarnessUpdateStep::Install),
-            "Hermes update didn’t finish."
-        );
-        assert_eq!(
-            toast(HarnessUpdateStep::Check),
-            "Hermes update check failed."
-        );
-        let (offline, details) = failure_toast(
+        let toast = |step| failure_toast("d", "MacBook", HarnessId::Hermes, step, raw);
+        let install = toast(HarnessUpdateStep::Install);
+        assert_eq!(install.title.as_ref(), "Hermes update didn’t finish");
+        assert!(install.description.is_none());
+        let check = toast(HarnessUpdateStep::Check);
+        assert_eq!(check.title.as_ref(), "Hermes update check failed");
+        assert!(check.description.is_none());
+        let offline = failure_toast(
             "d",
             "MacBook",
             HarnessId::Hermes,
@@ -1223,22 +1250,26 @@ mod tests {
             "error sending request for url (https://registry.npmjs.org/x)",
         );
         assert_eq!(
-            offline,
-            "Hermes update check failed. Couldn’t reach the update server. Check your connection and try again."
+            offline.description.as_deref(),
+            Some("Couldn’t reach the update server. Check your connection and try again.")
         );
-        assert!(details.starts_with("Hermes update check on MacBook (d)"));
+        assert!(
+            offline
+                .details
+                .starts_with("Hermes update check on MacBook (d)")
+        );
     }
 
     #[test]
     fn failed_rows_say_whether_the_check_or_the_install_failed() {
         let mut failed = status(Phase::Failed);
-        assert_eq!(failed_title("Codex", &failed), "Codex update check failed");
+        assert_eq!(failure_label(&failed), "Check failed");
         failed.error = Some(HarnessUpdateFailure::from_raw(
             HarnessUpdateStep::Install,
             "index.lock: File exists",
             true,
         ));
-        assert_eq!(failed_title("Codex", &failed), "Codex update failed");
+        assert_eq!(failure_label(&failed), "Update failed");
         assert_eq!(
             detail(&failed),
             "Another process was using its files. Try again in a moment."
@@ -1248,7 +1279,7 @@ mod tests {
             "/opt/bin/codex exited with exit status: 2",
             true,
         ));
-        assert_eq!(failed_title("Codex", &failed), "Codex update check failed");
+        assert_eq!(failure_label(&failed), "Check failed");
         assert_eq!(detail(&failed), "Couldn’t check for updates.");
     }
 
