@@ -92,6 +92,10 @@ function install() {
   }
   // Public cloud builds open their account controller; explicit computer links still choose their transport.
   if (import.meta.env.VITE_ZUSE_HOSTED === "1" && !["#pair=", "#token=", "#computer=", "#cloud="].some(prefix => location.hash.startsWith(prefix))) {
+    // A computer opened from this controller (#computer=, whose hash is consumed) stays selected across reloads
+    // until the user returns to the controller. Other saved recipes predate the hosted build and are ignored.
+    const saved = savedPrimaryRecipe();
+    if (saved?.kind === "account") { installRecipe(saved); notePrimaryRecipe(saved); return; }
     notePrimaryRecipe({ kind: "owner" });
     return;
   }

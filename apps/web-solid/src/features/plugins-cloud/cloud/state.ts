@@ -730,7 +730,9 @@ export async function githubAction(action: "status" | "select" | "confirm" | "ca
   setCloud(draft => { Object.assign(draft["githubConnect"], { busy: action, error: null }); });
   const result = await call<unknown>(M.CLOUD_GITHUB_INSTALL, { action, operationId: operation.operationId, installationId: extra.installationId ?? null, ...(extra.confirmationCode ? { confirmationCode: extra.confirmationCode.trim() } : {}) }, who);
   if (!result) return;
-  setCloud(draft => { draft["githubConnect"]["busy"] = null; });
+  // A status reply that lands after a cancel (or a newer connection) describes an operation that is gone.
+  if (action === "status" && cloud.githubConnect.operation?.operationId !== operation.operationId) return;
+  setCloud(draft => { if (draft["githubConnect"]["busy"] === action) draft["githubConnect"]["busy"] = null; });
   if ("error" in result) {
     setCloud(draft => { draft["githubConnect"]["error"] = result.error; });
     if (action === "status") pollGithub();

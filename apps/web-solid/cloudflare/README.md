@@ -38,10 +38,11 @@ session affinity. These remain deployment limitations, not durable-login claims.
 Validation:
 
 ```sh
+cd apps/web-solid
 bun run typecheck
 bun run lint
 bun run test
-node --test cloudflare/worker.test.mjs
+bun run test:edge
 bun run e2e:connection
 bun run e2e:web-workspace
 ```

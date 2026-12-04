@@ -19,8 +19,10 @@ export const steps: Step[] = [
   { id: "task", title: "Start your first task", done: () => cloud.workspaces.rows.length > 0 || cloud.launches.some(item => item.state === "accepted") },
 ];
 
-export const completed = () => steps.filter(step => step.done()).length;
-export const remaining = () => steps.filter(step => !step.done());
+// Cloud tasks start from a personal account, so organization owners have no task step.
+export const activeSteps = () => steps.filter(step => step.id !== "task" || !owner()?.organizationId);
+export const completed = () => activeSteps().filter(step => step.done()).length;
+export const remaining = () => activeSteps().filter(step => !step.done());
 
 const storageKey = (key: string) => `zuse.web.setup.dismissed.v1:${key}`;
 // Storage can be unavailable; this tab still remembers.

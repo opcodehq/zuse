@@ -6,7 +6,7 @@ import { GlyphSpinner } from "@/ui/loaders";
 import { createEffect, For, Show } from "solid-js";
 import { openCloud } from "../index";
 import { owner, ownerKey } from "../account";
-import { checklistVisible, completed, dismissChecklist, remaining, steps, type Step } from "./checklist";
+import { activeSteps, checklistVisible, completed, dismissChecklist, remaining, type Step } from "./checklist";
 import { cloud, loadBilling, loadRepositories } from "./state";
 
 /** Environment progress shows on its step, so a build in flight never reads as "not started". */
@@ -37,7 +37,7 @@ export function WorkspaceSetup() {
       <section class="sb-setup" aria-labelledby="sb-setup-title">
         <div class="sb-heading">
           <span class="sb-heading-label" id="sb-setup-title">Get started</span>
-          <span class="sb-setup-count">{completed()} of {steps.length}</span>
+          <span class="sb-setup-count">{completed()} of {activeSteps().length}</span>
           <button type="button" class="sb-hbtn" aria-label="Dismiss setup" title="Dismiss" onClick={dismissChecklist}>
             <Icon name="close" size={12} />
           </button>

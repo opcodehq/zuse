@@ -3,6 +3,7 @@ import { navigate, view } from "@/core/view";
 import { openCloudWorkspace } from "@/features/connection/cloud";
 import { StatusMark } from "@/features/sidebar/Row";
 import { Icon } from "@/ui/Icon";
+import { toast } from "@/ui/primitives";
 import { createEffect, createMemo, For, Show } from "solid-js";
 import { openCloud } from "../index";
 import { owner, ownerKey, signedIn } from "../account";
@@ -43,7 +44,9 @@ export function CloudTasks() {
     const account = owner();
     if (!account) return;
     if (["failed", "blocked", "deleting"].includes(row.state)) return void openHistory(row.workspaceId, row.initialSessionId || null);
-    openCloudWorkspace({ workspaceId: row.workspaceId, accountId: account.accountId, organizationId: account.organizationId });
+    // Browsers can block the new tab; say so instead of doing nothing.
+    try { openCloudWorkspace({ workspaceId: row.workspaceId, accountId: account.accountId, organizationId: account.organizationId }); }
+    catch (error) { toast(error instanceof Error ? error.message : "Could not open this cloud workspace.", "danger"); }
   };
   return (
     <div class="sb-cloud">

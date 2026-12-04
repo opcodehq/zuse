@@ -11,6 +11,7 @@ import "@/features/composer/composer.css";
 import { openCloudWorkspace } from "@/features/connection/cloud";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
+import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { openCloud } from "../index";
@@ -32,6 +33,17 @@ export function CloudLanding() {
     if (!key) return;
     if (!context) void loadContext();
     if (!workspaces) void loadWorkspaces();
+  });
+  // Which repositories are prepared comes from the context; reload it when repositories change or a build
+  // finishes, so the composer unlocks without a page reload. The draft and picks are local and survive.
+  // Only settled snapshots are compared, so the first load never triggers a second request.
+  const setup = () => (cloud.repos.listing || !cloud.image.value ? null : `${cloud.repos.projects.map(p => p.projectId).join()}|${cloud.image.value.state}`);
+  let settled: string | null = null;
+  createEffect(setup, next => {
+    if (next === null) return;
+    const changed = settled !== null && next !== settled;
+    settled = next;
+    if (changed && cloud.context.loaded && !cloud.context.loading) void loadContext();
   });
   const [projectId, setProjectId] = createSignal("");
   const [modelKey, setModelKey] = createSignal("");
@@ -219,7 +231,10 @@ function LaunchPill(props: { launch: Launch }) {
   const open = () => {
     const account = owner();
     const id = props.launch.workspaceId;
-    if (account && id) openCloudWorkspace({ workspaceId: id, accountId: account.accountId, organizationId: account.organizationId });
+    if (!account || !id) return;
+    // Browsers can block the new tab; say so instead of doing nothing.
+    try { openCloudWorkspace({ workspaceId: id, accountId: account.accountId, organizationId: account.organizationId }); }
+    catch (error) { toast(error instanceof Error ? error.message : "Could not open this cloud workspace.", "danger"); }
   };
   return (
     <TrayPill

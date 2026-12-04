@@ -149,6 +149,11 @@ try {
   await page.waitFor(pill("Preparing the environment"));
   await page.waitFor('document.querySelector(\'.sb-setup-steps [data-step="environment"][data-state="busy"]\')');
   await shot("04-environment-preparing");
+  // The build finishes while the page stays open: the composer unlocks without a reload.
+  Object.assign(fixture, { image: "ready", phase: null });
+  await page.waitFor(`!${pill("Preparing the environment")} && !${pill("Prepare the environment")}`, 20000);
+  await page.eval('(() => { const input = document.querySelector(".cmp-input"); input.value = "Check"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
+  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
 
   Object.assign(fixture, { image: "failed", phase: null });
   await reload();

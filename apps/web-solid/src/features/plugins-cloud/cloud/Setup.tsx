@@ -307,7 +307,7 @@ function GithubOperation() {
             </Match>
             <Match when={op().state === "choosing"}>
               <Row title="Choose where Zuse can access repositories" description={op().user?.login ? `Signed in as ${op().user!.login}.` : undefined} action={cancel()} />
-              <For each={op().installations ?? []} fallback={<Row title="No installations yet" description="Install the app on your account or an organization, then refresh." />}>
+              <For each={op().installations ?? []} fallback={<Row title="No installations yet" description="Install the app on your account or an organization, then refresh." action={<Action icon="refresh" busy={busy() === "status"} disabled={!!busy() && busy() !== "status"} onClick={() => void githubAction("status")}>Refresh</Action>} />}>
                 {install => (
                   <Row
                     title={install.accountLogin}
