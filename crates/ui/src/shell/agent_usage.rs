@@ -14,6 +14,9 @@ pub(super) struct AgentUsage {
     machine: Option<(Value, Value, crate::state::EngineHandle)>,
 }
 
+/// The usage chart's blue, so meters, chart and figures read as one family.
+const TONE: u32 = 0x358ff3;
+
 fn amount(cost: Option<f64>) -> String {
     match cost {
         Some(value) if value > 0. && value < 0.01 => "<$0.01".into(),
@@ -328,12 +331,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let popup = theme.for_popup();
-        // A single compact surface keeps the total and breakdown easy to scan.
+        // Frame + inset card: the usage dashboard's surface language at popover scale.
         let frame = popover::popover_card_flush(&popup)
             .id("agent-usage-card")
-            .w(px(280.))
-            .px(px(12.))
-            .py(px(8.))
+            .w(px(320.))
+            .p(px(4.))
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_agent_usage(cx)))
@@ -349,7 +351,19 @@ impl Shell {
                 .text_color(theme.text_muted)
                 .child(text)
         };
-        let inner = || div().flex().flex_col().gap(px(6.)).pb(px(4.));
+        let inner = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .px(px(14.))
+                .pt(px(14.))
+                .pb(px(8.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface_card)
+        };
         let machine = self
             .agent_usage
             .machine
@@ -365,21 +379,27 @@ impl Shell {
         let by_model = switchable && self.agent_usage.by_model;
 
         // Head: an eyebrow and, where there is a choice, a quiet word switch.
-        let mut head =
-            div()
-                .h(px(26.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().flex().items_center().gap(px(7.)).child(
-                    div().text_size(px(10.)).text_color(theme.text_muted).child(
+        let mut head = div()
+            .h(px(30.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(div().size(px(6.)).rounded(px(2.)).bg(gpui::rgb(TONE)))
+                    .child(div().text_size(px(10.)).text_color(theme.text_muted).child(
                         if scope == "zapper" {
                             "ZAPPER COST"
                         } else {
                             "CHAT COST"
                         },
-                    ),
-                ));
+                    )),
+            );
         if switchable {
             let word = |id: &'static str, text: &'static str, selected: bool, model: bool| {
                 div()
@@ -455,8 +475,8 @@ impl Shell {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(21.))
-                        .line_height(px(26.))
+                        .text_size(px(24.))
+                        .line_height(px(28.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .font_features(tabular())
                         .text_color(theme.text_strong)
@@ -479,7 +499,7 @@ impl Shell {
                         .collect::<Vec<_>>()
                         .join(" · ")
                 })
-                .mt(px(-2.)),
+                .mt(px(-6.)),
             );
         }
         let lines: Vec<Line> = if by_model {
@@ -519,20 +539,44 @@ impl Shell {
                 .map(|group| Line::from(group, None))
                 .collect()
         };
+        let top = lines
+            .iter()
+            .map(|line| line.cost.unwrap_or(0.))
+            .fold(0., f64::max)
+            .max(1e-6);
+        let sum: f64 = lines.iter().map(|line| line.cost.unwrap_or(0.)).sum();
+        body = body.child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(8.))
+                .child(zuse_viewport::dither::stack(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(index, line)| {
+                            let share = if sum > 0. {
+                                line.cost.unwrap_or(0.) / sum
+                            } else {
+                                0.
+                            };
+                            (share as f32, series(index, &popup))
+                        })
+                        .collect(),
+                    popup.text_muted.opacity(0.3),
+                )),
+        );
         let mut list = div()
             .id("agent-usage-rows")
             .flex()
             .flex_col()
-            .max_h(px(196.))
+            .max_h(px(248.))
             .overflow_y_scroll()
-            .mt(px(4.))
-            .pt(px(4.))
-            .border_t_1()
-            .border_color(theme.border);
+            .mx(px(-8.));
         if lines.is_empty() {
             let waiting = machine.as_ref().is_some_and(|(m, _)| m.is_none()) && !by_model;
             list = list.child(
-                div().py(px(4.)).child(muted(
+                div().px(px(8.)).pb(px(6.)).child(muted(
                     if waiting {
                         "Loading…"
                     } else {
@@ -548,8 +592,11 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .h(px(24.))
+                    .gap(px(12.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .hover(|div| div.bg(theme.ink(0.04)))
                     .child(div().size(px(6.)).flex_none().rounded(px(2.)).bg(tone))
                     .child(
                         div()
@@ -565,10 +612,19 @@ impl Shell {
                             .child(line.label),
                     )
                     .child(
+                        crate::dither_bar::dither_bar(
+                            (line.cost.unwrap_or(0.) / top) as f32,
+                            tone,
+                            &popup,
+                        )
+                        .w(px(56.)),
+                    )
+                    .child(
                         div()
                             .flex_none()
+                            .w(px(56.))
                             .text_right()
-                            .text_size(px(12.))
+                            .text_size(px(12.5))
                             .font_features(tabular())
                             .text_color(theme.text)
                             .child(amount(line.cost)),
@@ -589,8 +645,8 @@ impl Shell {
         };
         let estimated = compute.as_ref().is_some_and(|c| c.estimated_minutes > 0);
         let mut foot = div()
-            .min_h(px(24.))
-            .pt(px(4.))
+            .h(px(30.))
+            .px(px(10.))
             .flex()
             .items_center()
             .gap(px(10.))
