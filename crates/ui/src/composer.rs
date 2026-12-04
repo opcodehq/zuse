@@ -10529,7 +10529,11 @@ impl Composer {
                 self.staged().len() + self.staged_appshots().len(),
                 self.staged_note_count(cx),
             );
-        send_button_mode(self.run_live(cx), has_text)
+        if !has_text && self.computers_running() {
+            SendButtonMode::Stop
+        } else {
+            send_button_mode(self.run_live(cx), has_text)
+        }
     }
 
     fn execute_workspace_command(
@@ -12677,12 +12681,17 @@ impl Composer {
             .selected_chat
             .as_deref()
             .is_some_and(|chat_id| self.is_interrupting(chat_id));
-        self.run_live(cx) && !interrupting && self.escape_unclaimed(cx)
+        (self.run_live(cx) || self.computers_running())
+            && !interrupting
+            && self.escape_unclaimed(cx)
     }
 
     /// With nothing running, Escape twice clears a non-empty draft.
     fn clear_available(&self, cx: &App) -> bool {
-        !self.run_live(cx) && !self.input.read(cx).content.is_empty() && self.escape_unclaimed(cx)
+        !self.run_live(cx)
+            && !self.computers_running()
+            && !self.input.read(cx).content.is_empty()
+            && self.escape_unclaimed(cx)
     }
 
     /// No popup, list, question, queue edit, dictation or IME composition
@@ -12838,6 +12847,11 @@ impl Composer {
     }
 
     pub(crate) fn interrupt_selected(&mut self, cx: &mut Context<Self>) {
+        let computer_only = !self.run_live(cx) && self.computers_running();
+        self.stop_computer_requests(cx);
+        if computer_only {
+            return;
+        }
         if self.interrupt_cloud_task(cx) {
             return;
         }

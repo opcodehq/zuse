@@ -2,7 +2,7 @@
 //! owner types on is used automatically, and their other enrolled online
 //! computers are available without attaching anything. Every command asks
 //! first: its approval replaces the composer the way a local permission
-//! prompt does, and running commands sit in the tray with Stop.
+//! prompt does. Running commands appear in the transcript.
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use crate::{icons, popover};
@@ -17,7 +17,6 @@ const FAST_POLL: Duration = Duration::from_millis(2500);
 const IDLE_EVERY: u32 = 4;
 /// The account's computers and the chat's primary, about every 15 s.
 const SLOW_EVERY: u32 = 6;
-const OUTPUT_LINES: usize = 4;
 /// Background reads that keep failing back off up to this long between tries.
 const BACKOFF_CAP: Duration = Duration::from_secs(30);
 /// A read failure is only worth a notice once it has lasted this long and
@@ -60,21 +59,10 @@ pub(crate) struct Pending {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub(crate) struct RunResult {
-    pub status: String,
-    pub output: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Run {
     pub id: String,
-    pub device_id: String,
-    pub computer: String,
-    pub command: String,
     pub state: String,
-    pub result: RunResult,
 }
 
 /// The account's computers by enrollment ID, and the computer the chat in
@@ -87,11 +75,22 @@ pub(crate) struct ComputerDirectory {
 }
 impl gpui::Global for ComputerDirectory {}
 impl ComputerDirectory {
-    /// The name and icon for a command's computer; no ID means the
-    /// chat's own (the one the owner types on).
+    /// Resolve either tool selector: an enrollment ID or a computer name.
+    /// No selector means the computer the owner types on.
     pub(crate) fn label(&self, device: Option<&str>) -> Option<(String, &'static str)> {
-        let id = device.or(self.primary.as_deref())?;
-        let computer = self.computers.iter().find(|c| c.device_id == id)?;
+        let id = device.or(self.primary.as_deref())?.trim();
+        let computer = self
+            .computers
+            .iter()
+            .find(|c| c.device_id == id)
+            .or_else(|| {
+                let mut named = self
+                    .computers
+                    .iter()
+                    .filter(|c| c.name.trim().eq_ignore_ascii_case(id));
+                let computer = named.next()?;
+                named.next().is_none().then_some(computer)
+            })?;
         Some((computer.name.clone(), platform_icon(&computer.platform)))
     }
 }
@@ -139,7 +138,6 @@ pub(in crate::composer) struct State {
     pub(crate) runs: Vec<Run>,
     /// Decided here and waiting for the server to agree.
     decided: HashSet<String>,
-    /// Stop requested here.
     stopping: HashSet<String>,
     /// Unknown outcomes the owner has dismissed on this computer.
     dismissed: HashSet<String>,
@@ -477,8 +475,9 @@ impl Composer {
         let state = &mut self.computers;
         if let Some(runs) = fetched.runs {
             state.stopping.retain(|id| {
-                runs.iter()
-                    .any(|run| &run.id == id && run.state == "running")
+                runs.iter().any(|run| {
+                    &run.id == id && matches!(run.state.as_str(), "approved" | "running")
+                })
             });
             state.runs = runs;
         }
@@ -570,21 +569,41 @@ impl Composer {
         self.focus_pending = self.computers.waiting().is_empty();
     }
 
-    pub(crate) fn stop_computer_request(&mut self, request: &str, cx: &mut Context<Self>) {
+    pub(super) fn computers_running(&self) -> bool {
+        self.computers
+            .runs
+            .iter()
+            .any(|run| matches!(run.state.as_str(), "approved" | "running"))
+    }
+
+    /// The composer's existing Stop control also cancels approved commands
+    /// on attached computers, including commands left after the agent ended.
+    pub(super) fn stop_computer_requests(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self.computers.scope.clone() else {
             return;
         };
-        self.computers.stopping.insert(request.to_owned());
-        let mut params = scope.params("cancel");
-        params["requestId"] = json!(request);
-        let id = request.to_owned();
-        self.computer_action(
-            params,
-            move |state| {
-                state.stopping.remove(&id);
-            },
-            cx,
-        );
+        let requests: Vec<_> = self
+            .computers
+            .runs
+            .iter()
+            .filter(|run| {
+                matches!(run.state.as_str(), "approved" | "running")
+                    && !self.computers.stopping.contains(&run.id)
+            })
+            .map(|run| run.id.clone())
+            .collect();
+        for id in requests {
+            self.computers.stopping.insert(id.clone());
+            let mut params = scope.params("cancel");
+            params["requestId"] = json!(id);
+            self.computer_action(
+                params,
+                move |state| {
+                    state.stopping.remove(&id);
+                },
+                cx,
+            );
+        }
     }
 
     /// The first request still waiting, which the approval shows.
@@ -843,7 +862,7 @@ impl Composer {
         )
     }
 
-    /// Tray rows: running commands with Stop, unknown outcomes, and errors.
+    /// Only actionable errors and unknown outcomes belong above the input.
     pub(super) fn computer_tray_rows(
         &self,
         theme: &Theme,
@@ -868,69 +887,6 @@ impl Composer {
             );
         } else if let Some(notice) = self.computers.read_notice(Instant::now()) {
             rows.push(self.read_notice_row(notice, theme, cx));
-        }
-        for (index, run) in self
-            .computers
-            .runs
-            .iter()
-            .filter(|run| run.state == "running")
-            .take(3)
-            .enumerate()
-        {
-            let stopping = self.computers.stopping.contains(&run.id);
-            let id = run.id.clone();
-            let lines: Vec<&str> = run
-                .result
-                .output
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            let tail = lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n");
-            let output = (!tail.is_empty()).then(|| {
-                div()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .font_family(theme.font_mono.clone())
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .text_color(theme.text_muted)
-                    .child(tail)
-                    .into_any_element()
-            });
-            let pill = TrayPill::new(
-                SharedString::from(format!("computer-run-{index}")),
-                format!("Running on {}", run.computer),
-            )
-            .subtitle(run.command.clone())
-            .icon_element(crate::loaders::mini_mono_spinner(
-                SharedString::from(format!("computer-run-spinner-{index}")),
-                2.,
-                theme.text_muted,
-                cx.entity_id(),
-                cx,
-            ))
-            .expanded(output);
-            rows.push(if stopping {
-                pill.action(
-                    div()
-                        .px(px(8.))
-                        .text_color(theme.text_muted)
-                        .child("Stopping…"),
-                )
-            } else {
-                pill.action(
-                    tray_text_action(
-                        SharedString::from(format!("computer-stop-{index}")),
-                        "Stop",
-                        None,
-                        theme,
-                    )
-                    .debug_selector(move || format!("computer-stop-{index}"))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.stop_computer_request(&id, cx)),
-                    ),
-                )
-            });
         }
         for (index, run) in self
             .computers
