@@ -11,7 +11,7 @@ import { isZapperChat } from "@/core/zappers";
 import { captainTarget, coordinatorShaped, isZapperWorker, matchesFilter, takeSearchFilter } from "@/core/attention-model";
 import { attentionView, chatAttentionState, chatSidebarRow } from "./attention";
 import { threadRoot } from "@/core/attention-model";
-import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
+import { SHELF_EMPTY, SHELF_LABEL, activitySignals, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
 import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
 import { view as uiView } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
@@ -375,14 +375,12 @@ export function layout(input: LayoutInput): Layout {
  * regular thread root. Zappers keep their own section. The open thread stays reachable when
  * its shelf is collapsed.
  */
-export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
-  const at = input.at;
-  const filter = option("spaceFilter");
+export function activityBuckets(at: number, filter: string | null = option("spaceFilter")) {
   const candidates = state.workspaceSynced ? activityCandidates() : [];
   const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.
-  const signals = activitySignalsSnapshot();
+  const signals = sidebarLayout() === "activity" ? activitySignalsSnapshot() : activitySignals(state.chats, state.sessions, at, id => deviceOnline(id, at));
   const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.zappersReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
@@ -410,6 +408,12 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   }
   for (const list of Object.values(buckets)) list.sort((a, b) => b.rank - a.rank || (a.chat.id < b.chat.id ? -1 : 1));
 
+  return { buckets, status, total: listed.length };
+}
+
+export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
+  const at = input.at;
+  const { buckets, status, total } = activityBuckets(at);
   const items: Item[] = [];
   const selected = uiView.selectedChatId;
   const selectedRoot = selected ? state.chats[selected]?.threadId ?? selected : null;
@@ -443,7 +447,7 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     }
     members.forEach(({ chat }, index) => row(chat, index ? LIST_GAP : BODY_INSET, twoLine, zone, shelf === "snoozed"));
   }
-  return { items, mode: "activity", total: listed.length };
+  return { items, mode: "activity", total };
 }
 
 export const shelfLabel = (shelf: Shelf) => SHELF_LABEL[shelf];

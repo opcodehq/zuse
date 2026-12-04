@@ -1,8 +1,14 @@
 // Public computer recipes and cached sidebar metadata. Pairing capabilities stay in the existing vault.
+import type { Shelf } from "@/core/activity-model";
+import { SHELVES } from "@/core/activity-model";
 import { createSignal } from "solid-js";
 import type { Chat, Space, Session } from "@/core/protocol";
 export type Recipe = { kind: "owner" } | { kind: "paired"; pairId: string } | { kind: "account"; target: { environmentId: string; expectedSubject: string; label: string }; controller: Recipe };
+export interface ActivityRow { id: string; shelf: Shelf; rank: number; status: string }
 export interface Snapshot {
+  activity?: ActivityRow[];
+  activityWakeAt?: number | null;
+  undoExpires?: number;
   deviceId: string | null;
   label: string;
   connected: boolean;
@@ -41,7 +47,7 @@ function load(): Computer[] {
     return values.filter((value): value is Computer => {
       if (!value || typeof value !== "object" || typeof value.id !== "string" || value.id.length > 1024 || typeof value.label !== "string" || !validRecipe(value.recipe) || seen.has(value.id)) return false;
       seen.add(value.id); return true;
-    }).map(value => ({ ...value, snapshot: value.snapshot && Array.isArray(value.snapshot.spaces) && Array.isArray(value.snapshot.chats) ? { ...value.snapshot, connected: false, dirty: false } : undefined }));
+    }).map(value => ({ ...value, snapshot: value.snapshot && Array.isArray(value.snapshot.spaces) && Array.isArray(value.snapshot.chats) ? { ...value.snapshot, connected: false, dirty: false, undoExpires: 0 } : undefined }));
   } catch { return []; }
 }
 const initialComputers = load();
@@ -59,7 +65,7 @@ function persist(values: Computer[], immediate = false) {
   clearTimeout(persistTimer);
   const write = () => {
   try { sessionStorage.setItem(KEY + ".pending", JSON.stringify(values)); } catch { /* memory only */ }
-  try { localStorage.setItem(KEY, JSON.stringify(values.filter(value => value.id === "primary" || value.snapshot?.synced).map(value => ({ ...value, snapshot: value.snapshot ? { ...value.snapshot, dirty: false, sessions: {} } : undefined })))); } catch { /* memory only */ }
+  try { localStorage.setItem(KEY, JSON.stringify(values.filter(value => value.id === "primary" || value.snapshot?.synced).map(value => ({ ...value, snapshot: value.snapshot ? { ...value.snapshot, dirty: false, sessions: {}, undoExpires: 0 } : undefined })))); } catch { /* memory only */ }
   };
   if (immediate) write(); else persistTimer = setTimeout(write, 200);
 }
@@ -133,4 +139,18 @@ export function nextThread(order: ThreadTarget[], current: ThreadTarget | null, 
   if (!order.length) return;
   const index = current ? order.findIndex(value => value.computer === current.computer && value.chat === current.chat) : -1;
   return order[index < 0 ? forward ? 0 : order.length - 1 : (index + (forward ? 1 : -1) + order.length) % order.length];
+}
+
+/** One ordered Activity projection; equal chat ids stay scoped to their owning computer. */
+export function activityThreads(values: Computer[], query = "") {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return values.flatMap(computer => (Array.isArray(computer.snapshot?.activity) ? computer.snapshot.activity : []).flatMap(row => {
+    if (!row || !SHELVES.includes(row.shelf) || !Number.isFinite(row.rank)) return [];
+    const chat = computer.snapshot?.chats.find(chat => chat.id === row.id);
+    if (!chat || chat.archived || (computer.snapshot?.deviceId && chat.deviceId !== computer.snapshot.deviceId)) return [];
+    const space = computer.snapshot?.spaces.find(space => space.id === chat.spaceId);
+    const project = space?.name || space?.path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || "No project";
+    if (!terms.every(term => `${chat.title ?? "New session"} ${project} ${chat.branch ?? ""} ${computer.label}`.toLowerCase().includes(term))) return [];
+    return [{ ...row, shelf: !computer.snapshot?.connected && row.shelf === "working" ? "active" as const : row.shelf, status: !computer.snapshot?.connected && row.status === "working" ? "idle" : row.status, chat, computer: computer.id, project, connected: computer.snapshot?.connected ?? false }];
+  })).sort((a, b) => SHELVES.indexOf(a.shelf) - SHELVES.indexOf(b.shelf) || b.rank - a.rank || a.id.localeCompare(b.id) || a.computer.localeCompare(b.computer));
 }

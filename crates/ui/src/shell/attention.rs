@@ -130,6 +130,53 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
         }
+        let before = self.state.read(cx).attention_policy(&target).cloned();
+        self.remember_sidebar_change(
+            sidebar_undo::Change::Attention {
+                target: target.clone(),
+                before,
+                after: policy.change_id().to_owned(),
+            },
+            match &policy {
+                zuse_protocol::AttentionPolicy::Settled { .. } => "Thread settled",
+                zuse_protocol::AttentionPolicy::Snoozed { .. } => "Thread snoozed",
+                _ => "Thread reopened",
+            },
+            cx,
+        );
+        let change = self.state.update(cx, |state, cx| {
+            let change = state.begin_attention_change(&target, policy);
+            cx.notify();
+            change
+        });
+        self.send_attention_change(change, generation, cx);
+    }
+
+    pub(super) fn restore_attention_policy(
+        &mut self,
+        target: AttentionTarget,
+        previous: Option<zuse_protocol::AttentionPolicy>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(generation) = self.attention_writable(cx) else {
+            return;
+        };
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let policy = match previous {
+            Some(zuse_protocol::AttentionPolicy::Settled { .. }) => {
+                zuse_protocol::AttentionPolicy::Settled { change_id: id }
+            }
+            Some(zuse_protocol::AttentionPolicy::Snoozed { until, since, .. })
+                if until > Utc::now() =>
+            {
+                zuse_protocol::AttentionPolicy::Snoozed {
+                    change_id: id,
+                    until,
+                    since,
+                }
+            }
+            _ => zuse_protocol::AttentionPolicy::Active { change_id: id },
+        };
         let change = self.state.update(cx, |state, cx| {
             let change = state.begin_attention_change(&target, policy);
             cx.notify();

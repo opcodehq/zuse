@@ -17,12 +17,32 @@ use zuse_protocol::{AttentionRequest, AttentionState, ChatIndicator};
 /// One classified Activity entry.
 pub(super) struct ActivityEntry {
     pub status: ChatIndicator,
-    pub chat: zuse_protocol::Chat,
+    pub id: String,
+    pub source: ActivitySource,
+    pub project_key: Option<String>,
     pub shelf: ActivityShelf,
     /// The attention state `shelf` was chosen from; the row's label reads
     /// this same snapshot, so a deadline passing mid-render can't split them.
     pub attention: AttentionState,
-    rank: i64,
+    pub rank: i64,
+}
+
+pub(super) enum ActivitySource {
+    Chat(zuse_protocol::Chat),
+    Cloud(serde_json::Value),
+}
+
+impl ActivityEntry {
+    pub(super) fn selected(&self, shell: &Shell, cx: &App) -> bool {
+        match &self.source {
+            ActivitySource::Chat(_) => shell
+                .state
+                .read(cx)
+                .selected_chat_row()
+                .is_some_and(|chat| chat.thread_id() == self.id),
+            ActivitySource::Cloud(row) => shell.cloud_row_selected(row, cx),
+        }
+    }
 }
 
 impl Shell {
@@ -30,7 +50,7 @@ impl Shell {
         self.settings.sidebar_layout == SidebarLayout::Activity
     }
 
-    fn shelf_collapsed(&self, shelf: ActivityShelf) -> bool {
+    pub(super) fn shelf_collapsed(&self, shelf: ActivityShelf) -> bool {
         match shelf {
             ActivityShelf::Pinned => !self.pinned_open,
             ActivityShelf::Active => false,
@@ -43,6 +63,12 @@ impl Shell {
     }
 
     pub(super) fn toggle_activity_shelf(&mut self, shelf: ActivityShelf, cx: &mut Context<Self>) {
+        if let Some(owner) = self.sidebar_owner.clone() {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |owner, cx| owner.toggle_activity_shelf(shelf, cx));
+            });
+            return;
+        }
         if shelf == ActivityShelf::Pinned {
             self.pinned_open = !self.pinned_open;
         } else if shelf.quiet() {
@@ -81,12 +107,21 @@ impl Shell {
     /// Classify every entry into its shelf, in display order. Observing
     /// advances the local tracker (reset with the account scope).
     pub(super) fn activity_entries(&mut self, cx: &mut Context<Self>) -> Vec<ActivityEntry> {
+        let filter = self.settings.space_filter.clone();
+        self.activity_entries_for_filter(filter.as_deref(), cx)
+    }
+
+    pub(super) fn activity_entries_for_filter(
+        &mut self,
+        filter: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Vec<ActivityEntry> {
         let mut tracker = std::mem::take(&mut self.activity_tracker);
         if self.activity_generation != self.state.read(cx).runtime_generation {
             tracker.reset();
             self.activity_generation = self.state.read(cx).runtime_generation;
         }
-        let entries = self.project_activity_entries(&mut tracker, cx);
+        let entries = self.project_activity_entries(&mut tracker, filter, cx);
         self.activity_tracker = tracker;
         entries
     }
@@ -94,11 +129,13 @@ impl Shell {
     fn project_activity_entries(
         &self,
         tracker: &mut zuse_protocol::activity::ActivityTracker,
+        filter: Option<&str>,
         cx: &Context<Self>,
     ) -> Vec<ActivityEntry> {
         let now = Utc::now();
         let pins = self.active_sidebar_pins(cx);
-        let filter = self.computer_project_filter(self.settings.space_filter.as_deref(), cx);
+        let selected_filter = filter.and_then(|id| self.sidebar_filter_space(id, cx));
+        let local_filter = self.computer_project_filter(filter, cx);
         let state = self.state.read(cx);
         if self.activity_generation != state.runtime_generation {
             tracker.reset();
@@ -112,15 +149,22 @@ impl Shell {
             .into_iter()
             .filter(|(_, chat)| self.sidebar_owns_device(state, &chat.device_id))
             .collect();
-        let keep: HashSet<&str> = candidates
+        let cloud_rows = self.cloud_activity_rows(cx);
+        let mut keep: HashSet<&str> = candidates
             .iter()
             .map(|(_, chat)| chat.id.as_str())
             .collect();
+        let cloud_ids: Vec<String> = cloud_rows
+            .iter()
+            .filter_map(|row| row["workspaceId"].as_str())
+            .map(|id| format!("{CLOUD_ROW_PREFIX}{id}"))
+            .collect();
+        keep.extend(cloud_ids.iter().map(String::as_str));
         tracker.retain(|id| keep.contains(id));
         let signals = activity_signals_on_hosts(&state.chats, &state.sessions, now, |id| {
             state.device_online(id, now)
         });
-        let in_filter = state.project_filter(filter.as_deref());
+        let in_filter = state.project_filter(local_filter.as_deref());
         let mut rows: Vec<(ChatIndicator, zuse_protocol::Chat)> = Vec::new();
         for (status, chat) in candidates {
             if in_filter(chat) {
@@ -165,43 +209,97 @@ impl Shell {
                 };
                 ActivityEntry {
                     status,
-                    chat,
+                    id: chat.id.clone(),
+                    project_key: chat
+                        .space_id
+                        .as_deref()
+                        .and_then(|id| state.space_row(id))
+                        .map(super::remote_workspaces::shared_project_key),
+                    source: ActivitySource::Chat(chat),
                     shelf,
                     attention: own,
                     rank,
                 }
             })
             .collect();
+        let filter_key = selected_filter
+            .as_ref()
+            .map(super::remote_workspaces::shared_project_key);
+        for (row, id) in cloud_rows.into_iter().zip(cloud_ids) {
+            let status = self.cloud_row_status(&row, cx);
+            let seen = tracker.observe(
+                &id,
+                zuse_protocol::activity::Signal {
+                    running: status == ChatIndicator::Working,
+                    urgent: matches!(
+                        status,
+                        ChatIndicator::AwaitingInput | ChatIndicator::Errored
+                    ),
+                },
+                now,
+            );
+            let workspace = row["workspaceId"].as_str().unwrap_or_default();
+            let target = zuse_protocol::AttentionTarget::CloudWorkspace {
+                workspace_id: workspace.to_owned(),
+            };
+            let own = state
+                .attention_policy(&target)
+                .map_or(AttentionState::Active, |policy| policy.state(now));
+            let pin = pins.iter().position(|pin| pin == &id);
+            let shelf = shelf_for(own, pin.is_some(), seen.working);
+            let at = row["updatedAt"]
+                .as_i64()
+                .or_else(|| row["createdAt"].as_i64())
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .unwrap_or(now);
+            let project_key = self.cloud_activity_project_key(&row, cx);
+            if filter.is_some() && (filter_key.is_none() || project_key != filter_key) {
+                continue;
+            }
+            let rank = match (shelf, own) {
+                (ActivityShelf::Pinned, _) => -(pin.unwrap_or_default() as i64),
+                (ActivityShelf::Active, _) => active_rank(Some(at), seen.returned_at),
+                (ActivityShelf::Snoozed, AttentionState::Snoozed { until }) => {
+                    -until.timestamp_millis()
+                }
+                _ => at.timestamp_millis(),
+            };
+            entries.push(ActivityEntry {
+                id,
+                source: ActivitySource::Cloud(row),
+                project_key,
+                status,
+                shelf,
+                attention: own,
+                rank,
+            });
+        }
         entries.sort_by(|a, b| {
             a.shelf
                 .cmp(&b.shelf)
                 .then(b.rank.cmp(&a.rank))
-                .then_with(|| a.chat.id.cmp(&b.chat.id))
+                .then_with(|| a.id.cmp(&b.id))
         });
         entries
     }
 
     pub(super) fn activity_visible_order(&self, cx: &Context<Self>) -> Vec<String> {
-        let selected = self
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned());
-        self.project_activity_entries(&mut self.activity_tracker.clone(), cx)
-            .into_iter()
-            .filter(|entry| {
-                !self.shelf_collapsed(entry.shelf)
-                    || selected.as_deref() == Some(entry.chat.id.as_str())
-            })
-            .map(|entry| entry.chat.id)
-            .collect()
+        self.project_activity_entries(
+            &mut self.activity_tracker.clone(),
+            self.settings.space_filter.as_deref(),
+            cx,
+        )
+        .into_iter()
+        .filter(|entry| !self.shelf_collapsed(entry.shelf) || entry.selected(self, cx))
+        .map(|entry| entry.id)
+        .collect()
     }
 
     pub(super) fn reveal_activity_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) -> bool {
         let Some(entry) = self
             .activity_entries(cx)
             .into_iter()
-            .find(|entry| entry.chat.id == chat_id)
+            .find(|entry| entry.id == chat_id)
         else {
             self.show_notice(
                 crate::toast::ToastKind::Error,
@@ -221,7 +319,7 @@ impl Shell {
     }
 
     /// Redraw once at the nearest Working exit deadline; nothing else ticks.
-    fn schedule_activity_wake(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn schedule_activity_wake(&mut self, cx: &mut Context<Self>) {
         let Some(at) = self.activity_tracker.next_wake(Utc::now()) else {
             self.activity_wake = None;
             return;
@@ -255,6 +353,35 @@ impl Shell {
         shelf: ActivityShelf,
         cx: &mut Context<Self>,
     ) {
+        let remote_chat = self
+            .computer_navigation
+            .iter()
+            .find(|target| target.chat == payload.chat_id)
+            .map(|target| target.computer.as_str())
+            .filter(|computer| *computer != "local");
+        if remote_chat.is_some()
+            || self.active_sidebar_pin_profile_key(cx).as_deref() != Some(&payload.profile_key)
+        {
+            let owner = self
+                .remote_workspaces
+                .iter()
+                .find(|workspace| {
+                    remote_chat.is_none_or(|key| workspace.key == key)
+                        && workspace
+                            .shell
+                            .read(cx)
+                            .active_sidebar_pin_profile_key(cx)
+                            .as_deref()
+                            == Some(&payload.profile_key)
+                })
+                .map(|workspace| workspace.shell.clone());
+            if let Some(owner) = owner {
+                owner.update(cx, |shell, cx| {
+                    shell.drop_payload_on_activity_shelf(payload, shelf, cx)
+                });
+                return;
+            }
+        }
         let takes_drops = matches!(
             shelf,
             ActivityShelf::Pinned | ActivityShelf::Active | ActivityShelf::Settled
@@ -299,6 +426,155 @@ impl Shell {
         }
     }
 
+    pub(super) fn render_activity_entry(
+        &mut self,
+        entry: &ActivityEntry,
+        visible_order: &[String],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = Utc::now();
+        let selected = self
+            .state
+            .read(cx)
+            .selected_chat_row()
+            .map(|chat| chat.thread_id().to_owned());
+        let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
+        let profile_key = self.active_sidebar_pin_profile_key(cx);
+        let filter = self.settings.space_filter.clone();
+        let visible_pins = std::sync::Arc::new(self.active_sidebar_pins(cx));
+        let compact = matches!(entry.shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
+        let chat = match &entry.source {
+            ActivitySource::Chat(chat) => chat,
+            ActivitySource::Cloud(row) => {
+                let jump_label = jump_hints
+                    .then(|| {
+                        self.computer_jump_slots
+                            .as_ref()
+                            .and_then(|slots| slots.get(&entry.id).copied())
+                            .or_else(|| visible_order.iter().position(|id| id == &entry.id))
+                    })
+                    .flatten()
+                    .filter(|slot| *slot < JUMP_SLOTS)
+                    .and_then(|slot| {
+                        let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
+                        (!combo.is_empty()).then(|| badge_combo(combo).into())
+                    });
+                let element = self
+                    .render_cloud_sidebar_row_with_layout(
+                        row,
+                        jump_label,
+                        Some(compact),
+                        Some(entry.status),
+                        theme,
+                        cx,
+                    )
+                    .map(|(_, _, row)| row);
+                let id = entry.id.clone();
+                let key = entry.shelf.key();
+                return div()
+                    .id(SharedString::from(format!("activity-entry-{id}")))
+                    .aria_label(SharedString::from(format!(
+                        "{} {}",
+                        row["title"].as_str().unwrap_or("New session"),
+                        crate::state::attention_label(entry.attention, now)
+                    )))
+                    .debug_selector(move || format!("activity-row-{key}-{id}"))
+                    .children(element)
+                    .into_any_element();
+            }
+        };
+        let data = {
+            let state = self.state.read(cx);
+            self.sidebar_chat_data(entry.status, chat.clone(), state)
+        };
+        let drag = profile_key.clone().map(|profile_key| SidebarSessionDrag {
+            chat_id: chat.id.clone(),
+            visible_ids: visible_pins.clone(),
+            filter: filter.clone(),
+            profile_key,
+        });
+        let harness = self
+            .settings
+            .sidebar_show_harness
+            .then(|| chat.config.as_ref().map(|c| c.harness))
+            .flatten();
+        let background = self.state.read(cx).background_work_for(&chat.id, now);
+        let attention = entry.attention;
+        let full_label = match attention {
+            AttentionState::Snoozed { until } => format!(
+                "Snoozed until {}",
+                until.with_timezone(&chrono::Local).to_rfc3339()
+            ),
+            _ => crate::state::attention_label(attention, now),
+        };
+        let time_label = if let AttentionState::Snoozed { until } = attention {
+            until
+                .with_timezone(&chrono::Local)
+                .format("%b %-d, %-I:%M %p")
+                .to_string()
+        } else {
+            format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now)
+        };
+        // Only the first JUMP_SLOTS rows can wear a hint, and none
+        // while hints are hidden.
+        let jump_label = jump_hints
+            .then(|| {
+                self.computer_jump_slots
+                    .as_ref()
+                    .map(|slots| slots.get(&chat.id).copied())
+                    .unwrap_or_else(|| {
+                        visible_order
+                            .iter()
+                            .take(JUMP_SLOTS)
+                            .position(|id| id == &chat.id)
+                    })
+            })
+            .flatten()
+            .and_then(|slot| {
+                let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
+                (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
+                    .then(|| badge_combo(combo).into())
+            });
+        let row = self.render_chat_row(
+            chat.id.clone(),
+            transcript::single_line(&chat.title.clone().unwrap_or_else(|| "New session".into()))
+                .into(),
+            time_label.into(),
+            data.folder.into(),
+            data.branch.map(SharedString::from),
+            data.change_request,
+            harness,
+            entry.status,
+            background,
+            selected.as_deref() == Some(chat.id.as_str()),
+            false,
+            false,
+            drag,
+            jump_label,
+            self.settings.sidebar_show_project_icon,
+            false,
+            None,
+            Some(compact),
+            theme,
+            cx,
+        );
+        div()
+            .id(SharedString::from(format!("activity-entry-{}", chat.id)))
+            .aria_label(SharedString::from(format!(
+                "{} {}",
+                chat.title.as_deref().unwrap_or("New session"),
+                full_label
+            )))
+            .debug_selector({
+                let id = chat.id.clone();
+                let key = entry.shelf.key();
+                move || format!("activity-row-{key}-{id}")
+            })
+            .child(row)
+            .into_any_element()
+    }
+
     /// The Activity list as keyed sidebar rows: one element per shelf
     /// (heading plus body), with a spacer that rests the lower shelves at the
     /// bottom when the list is short.
@@ -309,146 +585,58 @@ impl Shell {
     ) -> SidebarSessionRows {
         let entries = self.activity_entries(cx);
         self.schedule_activity_wake(cx);
-        let now = Utc::now();
-        let selected = self
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned());
         let visible_order: Vec<String> = entries
             .iter()
-            .filter(|entry| {
-                !self.shelf_collapsed(entry.shelf)
-                    || selected.as_deref() == Some(entry.chat.id.as_str())
-            })
-            .map(|entry| entry.chat.id.clone())
+            .filter(|entry| !self.shelf_collapsed(entry.shelf) || entry.selected(self, cx))
+            .map(|entry| entry.id.clone())
             .collect();
-        let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
-        let profile_key = self.active_sidebar_pin_profile_key(cx);
-        let filter = self.settings.space_filter.clone();
-        let visible_pins = std::sync::Arc::new(self.active_sidebar_pins(cx));
+        let rows = entries
+            .into_iter()
+            .map(|entry| {
+                let visible = visible_order.contains(&entry.id);
+                let row = self.render_activity_entry(&entry, &visible_order, theme, cx);
+                (entry, visible, row)
+            })
+            .collect();
+        self.render_activity_shelves(rows, theme, cx)
+    }
+
+    pub(super) fn render_activity_shelves(
+        &mut self,
+        mut entries: Vec<(ActivityEntry, bool, AnyElement)>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> SidebarSessionRows {
         let mut rendered: Vec<SidebarKeyedRow> = Vec::new();
         let mut lower: Vec<SidebarKeyedRow> = Vec::new();
         for shelf in ActivityShelf::ALL {
-            let members: Vec<&ActivityEntry> =
-                entries.iter().filter(|e| e.shelf == shelf).collect();
+            let member_count = entries
+                .iter()
+                .filter(|(entry, _, _)| entry.shelf == shelf)
+                .count();
             if shelf == ActivityShelf::Pinned
-                && members.is_empty()
+                && member_count == 0
                 && self.sidebar_session_transfer.is_none()
             {
                 continue;
             }
             let collapsed = self.shelf_collapsed(shelf);
-            // Pinned, Active and Working are cards; parked rows are compact.
             let compact = matches!(shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
             let row_height = sidebar_row_height(compact, true, false);
-            let shown: Vec<&ActivityEntry> = if collapsed {
-                // The open thread stays reachable under a collapsed shelf.
-                members
-                    .iter()
-                    .copied()
-                    .filter(|e| selected.as_deref() == Some(e.chat.id.as_str()))
-                    .collect()
-            } else {
-                members.clone()
-            };
-            let mut body: Vec<AnyElement> = Vec::new();
-            for entry in &shown {
-                let chat = &entry.chat;
-                let data = {
-                    let state = self.state.read(cx);
-                    self.sidebar_chat_data(entry.status, chat.clone(), state)
-                };
-                let drag = profile_key.clone().map(|profile_key| SidebarSessionDrag {
-                    chat_id: chat.id.clone(),
-                    visible_ids: visible_pins.clone(),
-                    filter: filter.clone(),
-                    profile_key,
-                });
-                let harness = self
-                    .settings
-                    .sidebar_show_harness
-                    .then(|| chat.config.as_ref().map(|c| c.harness))
-                    .flatten();
-                let background = self.state.read(cx).background_work_for(&chat.id, now);
-                let attention = entry.attention;
-                let full_label = match attention {
-                    AttentionState::Snoozed { until } => format!(
-                        "Snoozed until {}",
-                        until.with_timezone(&chrono::Local).to_rfc3339()
-                    ),
-                    _ => crate::state::attention_label(attention, now),
-                };
-                let time_label = if let AttentionState::Snoozed { until } = attention {
-                    until
-                        .with_timezone(&chrono::Local)
-                        .format("%b %-d, %-I:%M %p")
-                        .to_string()
+            let mut shown = Vec::new();
+            let mut remaining = Vec::new();
+            for (entry, visible, row) in entries {
+                if entry.shelf == shelf {
+                    if visible {
+                        shown.push(row);
+                    }
                 } else {
-                    format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now)
-                };
-                // Only the first JUMP_SLOTS rows can wear a hint, and none
-                // while hints are hidden.
-                let jump_label = jump_hints
-                    .then(|| {
-                        self.computer_jump_slots
-                            .as_ref()
-                            .map(|slots| slots.get(&chat.id).copied())
-                            .unwrap_or_else(|| {
-                                visible_order
-                                    .iter()
-                                    .take(JUMP_SLOTS)
-                                    .position(|id| id == &chat.id)
-                            })
-                    })
-                    .flatten()
-                    .and_then(|slot| {
-                        let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
-                        (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
-                            .then(|| badge_combo(combo).into())
-                    });
-                let row = self.render_chat_row(
-                    chat.id.clone(),
-                    transcript::single_line(
-                        &chat.title.clone().unwrap_or_else(|| "New session".into()),
-                    )
-                    .into(),
-                    time_label.into(),
-                    data.folder.into(),
-                    data.branch.map(SharedString::from),
-                    data.change_request,
-                    harness,
-                    entry.status,
-                    background,
-                    selected.as_deref() == Some(chat.id.as_str()),
-                    false,
-                    false,
-                    drag,
-                    jump_label,
-                    self.settings.sidebar_show_project_icon,
-                    false,
-                    None,
-                    Some(compact),
-                    theme,
-                    cx,
-                );
-                body.push(
-                    div()
-                        .id(SharedString::from(format!("activity-entry-{}", chat.id)))
-                        .aria_label(SharedString::from(format!(
-                            "{} {}",
-                            chat.title.as_deref().unwrap_or("New session"),
-                            full_label
-                        )))
-                        .debug_selector({
-                            let id = chat.id.clone();
-                            let key = shelf.key();
-                            move || format!("activity-row-{key}-{id}")
-                        })
-                        .child(row)
-                        .into_any_element(),
-                );
+                    remaining.push((entry, visible, row));
+                }
             }
+            entries = remaining;
+            let mut body = shown;
+
             if body.is_empty() && !collapsed {
                 body.push(
                     div()
@@ -465,7 +653,7 @@ impl Shell {
             let body_rows = body.len();
             let body_height = if body_rows == 0 {
                 0.0
-            } else if members.is_empty() {
+            } else if member_count == 0 {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET + 28.0
             } else {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET
@@ -491,7 +679,7 @@ impl Shell {
                 theme,
                 None,
                 shelf.label().into(),
-                Some(members.len()),
+                Some(member_count),
                 None,
                 chevron,
             )
@@ -508,8 +696,8 @@ impl Shell {
             .aria_label(SharedString::from(format!(
                 "{}, {} {}",
                 shelf.label(),
-                members.len(),
-                if members.len() == 1 {
+                member_count,
+                if member_count == 1 {
                     "thread"
                 } else {
                     "threads"

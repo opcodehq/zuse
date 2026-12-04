@@ -1,13 +1,14 @@
+import { SHELVES, SHELF_LABEL } from "@/core/activity-model";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { M } from "@/core/methods";
 import { RpcClient } from "@/core/rpc";
 import { Icon } from "@/ui/Icon";
-import { toast, ToastRegion } from "@/ui/primitives";
+import { toast, dismissToast, ToastRegion } from "@/ui/primitives";
 import { describeLink, forget } from "../computers";
 import { registerComputerAdder, type AddRequest } from "./navigation";
 import { dispatchComputerAction, registerGlobalKeys, type ComputerAction, type GlobalKey } from "./bridge";
-import { active, activateComputer, addRecipe, applyComputerSnapshot, computers, FRAME_PARAM, inComputerFrame, multiMode, nextThread, primaryRecipe, projectGroups, recipeKey, removeRecipe, stagePairing, type Computer, type Recipe, type ThreadTarget } from "./model";
+import { active, activateComputer, addRecipe, applyComputerSnapshot, computers, FRAME_PARAM, inComputerFrame, multiMode, nextThread, primaryRecipe, activityThreads, recipeKey, removeRecipe, stagePairing, type Computer, type Recipe, type ThreadTarget } from "./model";
 import { computerTransport } from "./transports";
 import "./multi.css";
 
@@ -19,12 +20,14 @@ function ComputerHost(props: { children: JSX.Element }) {
   const ready = new Set<string>();
   const pending = new Map<string, ComputerAction[]>();
   const [query, setQuery] = createSignal("");
-  const [collapsed, setCollapsed] = createSignal(new Set<string>());
+  const [collapsed, setCollapsed] = createSignal(new Set<string>(["working", "snoozed", "settled"]));
   const [drawer, setDrawer] = createSignal(false);
   const [removing, setRemoving] = createSignal<string | null>(null);
   let search: HTMLInputElement | undefined;
-  const groups = createMemo(() => projectGroups(computers(), query()));
-  const order = createMemo(() => groups().filter(group => !collapsed().has(group.key)).flatMap(group => group.parts.flatMap(part => part.chats.map(chat => ({ computer: part.computer.id, chat: chat.id })))));
+  const selected = (computer: string, chat: string) => active() === computer && computers().find(value => value.id === computer)?.snapshot?.selected === chat;
+  const rows = createMemo(() => activityThreads(computers(), query()));
+  const visible = (row: ReturnType<typeof activityThreads>[number]) => !collapsed().has(row.shelf) || selected(row.computer, row.id);
+  const order = createMemo(() => rows().filter(visible).map(row => ({ computer: row.computer, chat: row.id })));
   const send = (computer: string, action: ComputerAction) => {
     activateComputer(computer); setDrawer(false);
     if (computer === "primary") { dispatchComputerAction(action); return; }
@@ -32,8 +35,32 @@ function ComputerHost(props: { children: JSX.Element }) {
     if (frame?.contentWindow && ready.has(computer)) frame.contentWindow.postMessage({ type: "zuse.computer.action", frame: computer, action }, location.origin);
     else pending.set(computer, [...(pending.get(computer) ?? []), action]);
   };
+  createEffect(() => computers().map(computer => ({ id: computer.id, expires: computer.snapshot?.undoExpires ?? 0 })), values => {
+    const expires = Math.max(0, ...values.map(value => value.expires));
+    for (const value of values) frames.get(value.id)?.contentWindow?.postMessage({ type: "zuse.computer.undo-window", frame: value.id, expires }, location.origin);
+  });
+  let remoteUndoToast: number | undefined;
+  let remoteUndoTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(() => {
+    const latest = [...computers()].sort((a, b) => (b.snapshot?.undoExpires ?? 0) - (a.snapshot?.undoExpires ?? 0))[0];
+    return latest ? `${latest.id}\n${latest.snapshot?.undoExpires ?? 0}` : "";
+  }, value => {
+    clearTimeout(remoteUndoTimer);
+    if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast);
+    const [id, expires] = value.split("\n");
+    if (!id || id === "primary" || Number(expires) <= Date.now()) return;
+    const remaining = Number(expires) - Date.now();
+    remoteUndoToast = toast("Thread updated", "default", { label: "Undo", run: () => send(id, { kind: "undo", expires: Number(expires) }) }, remaining);
+    remoteUndoTimer = setTimeout(() => { if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast); }, remaining);
+  });
+  onCleanup(() => { clearTimeout(remoteUndoTimer); if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast); });
   const pick = (target: ThreadTarget) => send(target.computer, { kind: "chat", chat: target.chat });
   const globalKey = (key: GlobalKey) => {
+    if (key.kind === "undo") {
+      const latest = [...computers()].sort((a, b) => (b.snapshot?.undoExpires ?? 0) - (a.snapshot?.undoExpires ?? 0))[0];
+      if (latest && (latest.snapshot?.undoExpires ?? 0) > Date.now()) send(latest.id, { kind: "undo", expires: latest.snapshot!.undoExpires! });
+      return;
+    }
     if (key.kind === "search") { setDrawer(true); queueMicrotask(() => search?.focus()); return; }
     if (key.kind === "sidebar") { setDrawer(!drawer()); return; }
     if (key.kind === "jump") { const target = order()[key.slot]; if (target) pick(target); return; }
@@ -102,7 +129,6 @@ function ComputerHost(props: { children: JSX.Element }) {
     finally { setRemoving(null); }
   };
   const frameUrl = (id: string) => { const url = new URL(location.href); url.hash = ""; url.searchParams.set(FRAME_PARAM, id); return url.href; };
-  const selected = (computer: string, chat: string) => active() === computer && computers().find(value => value.id === computer)?.snapshot?.selected === chat;
   return <div class="mc-shell" data-multi={multiMode() ? "true" : undefined} data-drawer={drawer() ? "true" : undefined}>
     <Show when={multiMode()}>
       <button class="mc-mobile-open" aria-label="Show all computers" onClick={() => setDrawer(!drawer())}><Icon name="monitor" size={18} /></button>
@@ -116,20 +142,30 @@ function ComputerHost(props: { children: JSX.Element }) {
           <button onClick={() => send("primary", { kind: "settings", section: "devices" })}><Icon name="plus" size={14} />Connect computer</button>
         </div>
         <input ref={search} class="mc-search" aria-label="Search across computers" placeholder="Search all computers…" value={query()} onInput={event => setQuery(event.currentTarget.value)} />
-        <div class="mc-projects"><For each={groups()}>{group => <section class="mc-project" data-project={group.key}>
-          <button class="mc-project-heading" aria-expanded={collapsed().has(group.key) ? "false" : "true"} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (!next.delete(group.key)) next.add(group.key); return next; })}>
-            <Icon name={collapsed().has(group.key) ? "alt-arrow-right" : "alt-arrow-down"} size={12} /><span>{group.label}</span>
-          </button>
-          <Show when={!collapsed().has(group.key)}><For each={group.parts}>{part => <div class="mc-checkout">
-            <div class="mc-computer-heading"><Icon name="monitor" size={12} /><span>{part.computer.label}</span><Show when={!part.computer.snapshot?.connected}><span class="mc-offline">Offline</span></Show>
-              <button aria-label={`New thread on ${part.computer.label}`} onClick={() => send(part.computer.id, { kind: "new", project: part.space?.id })}><Icon name="plus" size={12} /></button>
-            </div>
-            <For each={part.chats}>{chat => <button class="mc-thread" aria-current={selected(part.computer.id, chat.id) ? "page" : undefined} data-computer={part.computer.id} data-chat={chat.id} onClick={() => pick({ computer: part.computer.id, chat: chat.id })}>
-              <span class="mc-indicator" data-status={part.computer.snapshot?.sessions[chat.id]?.status ?? "idle"} /><span class="mc-thread-title">{chat.title || "New session"}</span>
-            </button>}</For>
-            <Show when={!part.chats.length}><div class="mc-empty">No threads yet</div></Show>
-          </div>}</For></Show>
-        </section>}</For><Show when={!groups().length}><div class="mc-empty">{query() ? "No matching threads" : "Connected computers will appear here."}</div></Show></div>
+        <div class="mc-activity-heading"><span>Activity</span><button aria-label="New thread" onClick={() => send(active(), { kind: "new" })}><Icon name="plus" size={14} /></button></div>
+        <div class="mc-projects mc-activity"><For each={SHELVES}>{shelf => {
+          const members = () => rows().filter(row => row.shelf === shelf);
+          return <Show when={shelf === "active" || shelf === "settled" || members().length > 0}>
+            <section class="mc-shelf" data-shelf={shelf}>
+              <Show when={shelf !== "active"} fallback={<div class="mc-shelf-heading">{SHELF_LABEL[shelf]} <span>{members().length}</span></div>}>
+                <button class="mc-shelf-heading" aria-expanded={collapsed().has(shelf) ? "false" : "true"} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (!next.delete(shelf)) next.add(shelf); return next; })}>{SHELF_LABEL[shelf]} <span>{members().length}</span><Icon name={collapsed().has(shelf) ? "alt-arrow-right" : "alt-arrow-down"} size={12} /></button>
+              </Show>
+              <For each={members().filter(visible)}>{row => <div class="mc-activity-row" data-compact={shelf === "snoozed" || shelf === "settled" ? "true" : undefined}>
+                <button class="mc-thread" aria-current={selected(row.computer, row.id) ? "page" : undefined} data-computer={row.computer} data-chat={row.id} title={computers().find(computer => computer.id === row.computer)?.label} onClick={() => pick({ computer: row.computer, chat: row.id })}>
+                  <span class="mc-thread-title">{row.chat.title || "New session"}</span>
+                  <span class="mc-thread-meta"><span>{row.project}</span><Show when={row.chat.branch}><span>{row.chat.branch}</span></Show><Show when={!row.connected}><span>Offline</span></Show><span class="mc-indicator" data-status={row.status} /></span>
+                </button>
+                <div class="mc-row-actions">
+                  <button title={shelf === "pinned" ? "Unpin" : "Pin"} aria-label={shelf === "pinned" ? "Unpin thread" : "Pin thread"} onClick={() => send(row.computer, { kind: "pin", chat: row.id, pinned: shelf !== "pinned" })}><Icon name="pin" size={12} /></button>
+                  <button title="Snooze 1 hour" aria-label="Snooze thread for 1 hour" onClick={() => send(row.computer, { kind: "attention", chat: row.id, request: { mode: "snoozed", until: new Date(Date.now() + 3600000).toISOString() } })}><Icon name="clock-circle" size={12} /></button>
+                  <button title={shelf === "settled" || shelf === "snoozed" ? "Reopen" : "Settle"} aria-label={shelf === "settled" || shelf === "snoozed" ? "Reopen thread" : "Settle thread"} onClick={() => send(row.computer, { kind: "attention", chat: row.id, request: { mode: shelf === "settled" || shelf === "snoozed" ? "active" : "settled" } })}><Icon name="check-circle" size={12} /></button>
+                  <button title="Archive" aria-label="Archive thread" onClick={() => send(row.computer, { kind: "archive", chat: row.id, archived: true })}><Icon name="archive-minimalistic" size={12} /></button>
+                </div>
+              </div>}</For>
+              <Show when={shelf === "active" && !members().length}><div class="mc-empty">{query() ? "No matching threads" : "Nothing needs you right now"}</div></Show>
+            </section>
+          </Show>;
+        }}</For></div>
         <div class="mc-computers" aria-label="Connected computers"><For each={computers()}>{computer => <div class="mc-computer-row"><button class="mc-computer-select" title={computer.label} aria-pressed={active() === computer.id ? "true" : "false"} onClick={() => { activateComputer(computer.id); setDrawer(false); }}>{computer.label}</button><Show when={computer.id !== "primary"}><button aria-label={`Remove ${computer.label}`} disabled={removing() !== null} onClick={() => void remove(computer)}><Icon name="close" size={12} /></button></Show></div>}</For></div>
         <button class="mc-settings" onClick={() => send("primary", { kind: "settings" })}><Icon name="settings" size={14} />Settings</button>
       </aside>

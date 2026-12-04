@@ -45,3 +45,19 @@ test("saved recipes fence controller depth and carry public metadata instead of 
   for (let index = 0; index < 4; index++) chain = { kind: "account", target, controller: chain };
   assert.equal(validRecipe(chain), false);
 });
+
+test("Activity merges shelves and recency across computers without losing colliding chat ids", async () => {
+  const { activityThreads } = await import("./model");
+  const a = computer("laptop", "Earlier thread");
+  const b = computer("server", "Recent thread");
+  a.snapshot!.activity = [{ id: "same-chat-id", shelf: "active", rank: 1, status: "idle" }];
+  b.snapshot!.activity = [{ id: "same-chat-id", shelf: "active", rank: 2, status: "working" }];
+  assert.deepEqual(activityThreads([a, b]).map(row => row.computer), ["server", "laptop"]);
+  assert.deepEqual(activityThreads([a, b], "server recent").map(row => row.computer), ["server"]);
+  a.snapshot!.activity[0]!.shelf = "pinned";
+  assert.deepEqual(activityThreads([a, b]).map(row => row.computer), ["laptop", "server"]);
+  b.snapshot!.connected = false;
+  assert.equal(activityThreads([a, b])[1]!.connected, false);
+  b.snapshot!.chats[0]!.archived = true;
+  assert.equal(activityThreads([a, b]).length, 1);
+});

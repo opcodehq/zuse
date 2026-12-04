@@ -99,6 +99,7 @@ mod pr_watch;
 mod project_setup;
 mod pull_request_links;
 mod remote_workspaces;
+mod sidebar_undo;
 mod ssh_open;
 mod update_notes;
 mod update_restart;
@@ -2292,6 +2293,8 @@ fn dismiss_update_prompt(cx: &mut App) {
 }
 
 pub struct Shell {
+    sidebar_undo: Option<sidebar_undo::Undo>,
+    sidebar_undoing: bool,
     computer_registry: remote_workspaces::Registry,
     computer_navigation: Vec<remote_workspaces::ComputerChat>,
     computer_jump_slots: Option<std::collections::HashMap<String, usize>>,
@@ -3370,6 +3373,8 @@ impl Shell {
             computer_navigation: Vec::new(),
             computer_jump_slots: None,
             computer_jump_hints: false,
+            sidebar_undo: None,
+            sidebar_undoing: false,
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
@@ -7759,11 +7764,33 @@ impl Shell {
                 session_id: chat_id.clone(),
             }
         };
-        if self.apply_sidebar_pin_change(profile_key, change, cx)
-            && pinned
-            && self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local)
-        {
-            self.assign_sidebar_section(&chat_id, None, cx);
+        if self.apply_sidebar_pin_change(profile_key, change, cx) {
+            self.remember_sidebar_change(
+                sidebar_undo::Change::Pin {
+                    chat: chat_id.clone(),
+                    before: !pinned,
+                    after: pinned,
+                    position: pins
+                        .iter()
+                        .position(|id| id == &chat_id)
+                        .map(|index| {
+                            (
+                                index.checked_sub(1).and_then(|i| pins.get(i).cloned()),
+                                pins.get(index + 1).cloned(),
+                            )
+                        })
+                        .unwrap_or_default(),
+                },
+                if pinned {
+                    "Thread pinned"
+                } else {
+                    "Thread unpinned"
+                },
+                cx,
+            );
+            if pinned && self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+                self.assign_sidebar_section(&chat_id, None, cx);
+            }
         }
         cx.notify();
     }
@@ -7809,6 +7836,22 @@ impl Shell {
             cx.notify();
             return;
         };
+        let before = self.state.read(cx).chat_is_archived(&chat_id);
+        if before != archived {
+            self.remember_sidebar_change(
+                sidebar_undo::Change::Archive {
+                    chat: chat_id.clone(),
+                    before,
+                    after: archived,
+                },
+                if archived {
+                    "Thread archived"
+                } else {
+                    "Thread restored"
+                },
+                cx,
+            );
+        }
         let start = self.state.update(cx, |state, cx| {
             let start = state.begin_chat_archive(&chat_id, archived);
             cx.notify();
@@ -13493,6 +13536,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key == "z"
+            && (modifiers.control || modifiers.platform)
+            && !modifiers.shift
+            && !modifiers.alt
+            && self.undo_sidebar_change(cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         // The cloud computer menu and the app menu over it take their keys
         // before the composer sees them.
         if let Some(conversation) = self.cloud_conversation.clone()
