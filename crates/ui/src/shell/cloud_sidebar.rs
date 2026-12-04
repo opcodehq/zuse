@@ -389,7 +389,7 @@ impl Shell {
                     .as_ref()
                     .map(|view| view.read(cx))
                     .filter(|view| view.target.workspace == workspace)
-                    .and_then(|view| view.harness(Some(row)))
+                    .and_then(|view| view.tab_brand(Some(row), cx))
                     .or_else(|| super::cloud_conversation::cloud_harness(row))
                     .or_else(|| settings::remembered_cloud_agent(&workspace, cx))
             })
