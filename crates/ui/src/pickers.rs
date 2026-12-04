@@ -4424,6 +4424,15 @@ impl Pickers {
                     {
                         return;
                     }
+                    if this.mounted_kind() == Some(PickerKind::Device)
+                        && this.cloud.sizes_expanded
+                        && this
+                            .cloud
+                            .size_menu_bounds
+                            .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        return;
+                    }
                     let workspace = this.mounted_kind() == Some(PickerKind::Checkout);
                     let previous = window.focused(cx);
                     this.dismiss(cx);
