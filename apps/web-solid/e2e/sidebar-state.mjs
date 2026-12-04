@@ -26,6 +26,10 @@ try {
   flush();
   assert.deepEqual(rows(), ["a", "b"], "A pending Zapper watch must not hide regular chats");
   setOption("layout", "activity");
+  setState(draft => { draft.workspaceSynced = false; });
+  flush();
+  assert.deepEqual(rows(), [], "A partially applied first snapshot must not observe unready Activity candidates");
+  setState(draft => { draft.workspaceSynced = true; });
   flush();
   assert.deepEqual(rows(), ["a", "b"], "Activity must also remain usable while Zappers load");
   setOption("layout", "standard");

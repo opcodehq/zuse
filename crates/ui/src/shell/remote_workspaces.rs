@@ -152,6 +152,14 @@ impl Shell {
 
     /// A shared filter is an explicit destination even without a checkout on this engine.
     pub(super) fn route_filtered_new_session(&mut self, cx: &mut Context<Self>) -> bool {
+        self.route_filtered_project(false, cx)
+    }
+
+    pub(super) fn route_filtered_canvas(&mut self, cx: &mut Context<Self>) -> bool {
+        self.route_filtered_project(true, cx)
+    }
+
+    fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
         // Standalone engines already route their own synced checkouts and Cloud destinations.
         if self.sidebar_owner.is_none() && self.remote_workspaces.is_empty() {
             return false;
@@ -172,17 +180,25 @@ impl Shell {
         }) {
             return false;
         }
+        let from = carry_draft.then(|| self.composer.clone());
         if let Some(owner) = self.sidebar_owner.clone() {
             cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.open_shared_project_session(space, cx));
+                let _ = owner.update(cx, |owner, cx| {
+                    owner.open_shared_project_session(space, from, cx)
+                });
             });
         } else {
-            self.open_shared_project_session(space, cx);
+            self.open_shared_project_session(space, from, cx);
         }
         true
     }
 
-    fn open_shared_project_session(&mut self, space: zuse_protocol::Space, cx: &mut Context<Self>) {
+    fn open_shared_project_session(
+        &mut self,
+        space: zuse_protocol::Space,
+        from: Option<Entity<crate::composer::Composer>>,
+        cx: &mut Context<Self>,
+    ) {
         let project = shared_project_key(&space);
         let mut sources = self.computer_sources(cx);
         sources.sort_by_key(|source| {
@@ -200,7 +216,9 @@ impl Shell {
                 .map(|own| (source.key.clone(), own.id.clone()))
         });
         if let Some((key, space)) = destination {
-            if key == "local" {
+            if let Some(from) = from {
+                self.open_computer_canvas(key, Some(project), from, cx);
+            } else if key == "local" {
                 self.open_new_session(Some(space), cx);
             } else if let Some(workspace) = self
                 .remote_workspaces
@@ -2704,6 +2722,12 @@ mod tests {
             let filter = project_filter_id(&root.state.read(cx).spaces[0]);
             root.set_space_filter(Some(filter), cx);
             root.sync_computer_sidebar_layout(cx);
+            root.sidebar_project_catalog.clear();
+            assert!(
+                !root.sidebar_filter_is_missing(root.settings.space_filter.as_deref().unwrap(), cx),
+                "The owner's live spaces must win over an unrefreshed catalog"
+            );
+            root.sync_computer_sidebar_layout(cx);
             assert_eq!(
                 root.sidebar_working_count(cx),
                 1,
@@ -2798,6 +2822,15 @@ mod tests {
                 ("server", "empty"),
                 "The project picker must include projects that exist only on another computer"
             );
+            assert_eq!(
+                root.active_remote_workspace,
+                Some(1),
+                "Selecting a filter on a canvas must change the destination before Send"
+            );
+            assert_eq!(
+                server.read(cx).state.read(cx).selected_space.as_deref(),
+                Some("empty")
+            );
         });
         root.update(cx, |root, cx| root.open_new_session(None, cx));
         menu_redraw(cx);
@@ -2808,8 +2841,48 @@ mod tests {
                 Some("empty")
             );
             assert!(
-                root.composer.read(cx).has_draft(cx),
-                "Starting a thread on another computer preserves the existing draft"
+                server.read(cx).composer.read(cx).has_draft(cx),
+                "The selected computer preserves the canvas draft"
+            );
+        });
+        // Changing a filter while a chat is open must keep that chat in front.
+        server.update(cx, |server, cx| {
+            server.state.update(cx, |state, _| {
+                state.selected_chat = Some("server-chat".into())
+            })
+        });
+        let local_filter = root.read_with(cx, |root, cx| {
+            project_filter_id(&root.state.read(cx).spaces[1])
+        });
+        root.update(cx, |root, cx| {
+            root.set_space_filter(Some(local_filter.clone()), cx)
+        });
+        menu_redraw(cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        // On a canvas the same selection must change the destination before Send.
+        server.update(cx, |server, cx| {
+            server
+                .state
+                .update(cx, |state, _| state.selected_chat = None)
+        });
+        root.update(cx, |root, cx| root.set_space_filter(Some(local_filter), cx));
+        menu_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.active_remote_workspace, None);
+            assert_eq!(root.state.read(cx).selected_space.as_deref(), Some("empty"));
+            assert!(root.composer.read(cx).has_draft(cx));
+        });
+        server.update(cx, |server, cx| server.land_in_space("empty".into(), cx));
+        menu_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            let chosen = root
+                .sidebar_filter_space(root.settings.space_filter.as_deref().unwrap(), cx)
+                .unwrap();
+            assert_eq!(
+                chosen.device_id, "server",
+                "Raw space producers must preserve their originating computer"
             );
         });
     }

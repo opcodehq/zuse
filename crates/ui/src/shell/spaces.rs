@@ -3591,28 +3591,46 @@ impl Shell {
             self.cancel_pinned_session_drag(cx);
         }
         self.settings.space_filter = filter.clone();
-        if filter.is_some()
-            && self.state.read(cx).selected_chat.is_none()
-            && filter
-                .as_deref()
-                .and_then(|id| self.sidebar_filter_space(id, cx))
-                .is_some()
-        {
-            self.state.update(cx, |state, _| state.no_project = false);
-        }
-        if let Some(space_id) = self.computer_project_filter(filter.as_deref(), cx)
-            && self.state.read(cx).space_row(&space_id).is_some()
-            && self.state.read(cx).selected_chat.is_none()
-        {
-            self.state
-                .update(cx, |s, cx| s.select_space(Some(space_id), cx));
-        }
         self.close_spaces_menu(cx);
         self.schedule_save(cx);
+        let catalog = self.sidebar_project_spaces(cx);
+        if let Some(index) = self.active_remote_workspace {
+            self.remote_workspaces[index]
+                .shell
+                .clone()
+                .update(cx, |shell, cx| {
+                    shell.sidebar_project_catalog = catalog;
+                    shell.settings.space_filter = filter;
+                    shell.apply_canvas_project_filter(cx);
+                });
+        } else {
+            self.apply_canvas_project_filter(cx);
+        }
         if let Some(page) = self.pull_requests_page.as_ref() {
             page.update(cx, |page, cx| page.on_project_scope_changed(cx));
         }
         cx.notify();
+    }
+
+    fn apply_canvas_project_filter(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_conversation.is_some() || self.state.read(cx).selected_chat.is_some() {
+            return;
+        }
+        let Some(filter) = self.settings.space_filter.clone() else {
+            return;
+        };
+        if self.sidebar_filter_space(&filter, cx).is_none() {
+            return;
+        }
+        self.state.update(cx, |state, _| state.no_project = false);
+        if let Some(id) = self.computer_project_filter(Some(&filter), cx)
+            && self.state.read(cx).space_row(&id).is_some()
+        {
+            self.state
+                .update(cx, |state, cx| state.select_space(Some(id), cx));
+        } else {
+            self.route_filtered_canvas(cx);
+        }
     }
 
     /// Close the space-filter dropdown through the exit animation (no-op when
@@ -3650,7 +3668,11 @@ impl Shell {
         // "All" stays as-is; an explicit project filter follows the new
         // project so the first send lands in a visible session.
         if self.settings.space_filter.is_some() {
-            self.settings.space_filter = Some(space_id.clone());
+            self.settings.space_filter = self
+                .state
+                .read(cx)
+                .space_row(&space_id)
+                .map(remote_workspaces::project_filter_id);
         }
         self.nav.push(NavEntry::Chat(String::new()));
         self.settings.last_space_id = Some(space_id.clone());

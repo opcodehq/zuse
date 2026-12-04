@@ -378,7 +378,7 @@ export function layout(input: LayoutInput): Layout {
 export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   const at = input.at;
   const filter = option("spaceFilter");
-  const candidates = activityCandidates();
+  const candidates = state.workspaceSynced ? activityCandidates() : [];
   const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.

@@ -910,6 +910,7 @@ impl PullRequestDetailPage {
         };
         page.connection_subscription = Some(cx.observe(&page.state, |page, _, cx| {
             page.ensure_watch(cx);
+            page.ensure_diff(cx);
             cx.notify();
         }));
         cx.on_release(|page: &mut Self, cx| {
@@ -1086,12 +1087,14 @@ impl PullRequestDetailPage {
         self.watch_engine = None;
         self.connection_subscription = Some(cx.observe(&self.state, |page, _, cx| {
             page.ensure_watch(cx);
+            page.ensure_diff(cx);
             cx.notify();
         }));
         if let Some(chat) = self.watch_chat.clone() {
             self.watch_in_chat(chat, cx);
         }
         self.ensure_watch(cx);
+        self.ensure_diff(cx);
         cx.notify();
     }
 
@@ -1735,6 +1738,18 @@ impl PullRequestDetailPage {
             self.watch_engine = None;
         } else {
             self.ensure_watch(cx);
+            self.ensure_diff(cx);
+        }
+    }
+
+    fn ensure_diff(&mut self, cx: &mut Context<Self>) {
+        if self.active
+            && self.tab == Tab::Code
+            && self.diff.is_none()
+            && self.diff_task.is_none()
+            && self.state.read(cx).engine().is_some()
+        {
+            self.load_diff(false, cx);
         }
     }
 
@@ -3686,6 +3701,74 @@ mod tests {
             diff: None,
             diff_refresh_owed: false,
         }
+    }
+
+    #[gpui::test]
+    fn reopened_code_tab_restarts_its_diff_when_the_new_computer_connects(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let started = Arc::new(AtomicBool::new(false));
+        let old = ScriptedRpc::new({
+            let started = started.clone();
+            move |method, _| {
+                let started = started.clone();
+                async move {
+                    if method == methods::GET_CHANGE_REQUEST_DIFF {
+                        started.store(true, Ordering::SeqCst);
+                        futures::future::pending().await
+                    } else {
+                        Err(zuse_rpc::RpcError::UnknownMethod(method))
+                    }
+                }
+            }
+        });
+        let new = ScriptedRpc::new(|method, _| async move {
+            if method == methods::GET_CHANGE_REQUEST_DIFF {
+                zuse_rpc::RpcReply::value(&"new patch")
+            } else {
+                Err(zuse_rpc::RpcError::UnknownMethod(method))
+            }
+        });
+        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
+        let url = "https://github.com/example/project/pull/1";
+        cache
+            .borrow_mut()
+            .put(None, url.into(), snapshot("Reopened PR"));
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            PullRequestDetailPage::new(
+                fixture::state(cx, Some(old.client())),
+                url.into(),
+                None,
+                cache.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        page.update(cx, |page, cx| {
+            page.set_active(true, cx);
+            page.comment_input
+                .update(cx, |input, cx| input.set_text("Keep this draft", cx));
+            page.select_tab(Tab::Code, cx);
+        });
+        old.settle(cx, &runtime, |_| started.load(Ordering::SeqCst));
+        let state = cx.update(|_, cx| fixture::state(cx, None));
+        page.update(cx, |page, cx| page.rebind_state(state.clone(), cx));
+        state.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(new.client()));
+            cx.notify();
+        });
+        new.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| page.diff.is_some())
+        });
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
+            assert_eq!(page.comment_input.read(cx).text(), "Keep this draft");
+        });
     }
 
     #[gpui::test]
