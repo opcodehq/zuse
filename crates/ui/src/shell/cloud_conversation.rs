@@ -4442,6 +4442,144 @@ mod tests {
             )
         });
     }
+    #[gpui::test]
+    fn a_sleeping_cloud_chats_panel_choice_wakes_then_opens(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(PendingController),
+        ));
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let shell = cx.new(|cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    account(&mut state);
+                    state
+                });
+                let mut shell = Shell::new(state, boot(directory.path()), cx);
+                shell.reduced_motion = true;
+                shell.open_cloud_conversation(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","initialSessionId":"session"}),
+                    Value::Null,
+                    cx,
+                );
+                shell
+            });
+            CloudChromeHost {
+                shell,
+                _directory: directory,
+            }
+        });
+        let shell = host.read_with(cx, |host, _| host.shell.clone());
+        let (view, state, _transcript) = shell.update(cx, |shell, cx| {
+            let view = shell.cloud_conversation.clone().unwrap();
+            let state = view.read(cx).state.clone();
+            let transcript = view.read(cx).transcript_for_test().clone();
+            (view, state, transcript)
+        });
+        // The saved history names the chat; its computer is asleep, so no
+        // engine is attached.
+        let chat: zuse_protocol::Chat = serde_json::from_value(json!({
+            "id": "session", "deviceId": "cloud-computer", "archived": false,
+            "cwd": "/home/zuse/workspace", "spaceId": "space", "checkoutId": "checkout",
+            "createdAt": "2026-11-23T11:00:00Z",
+        }))
+        .unwrap();
+        state.update(cx, |state, cx| {
+            state.local_device_id = Some("cloud-computer".into());
+            state.apply_chats(vec![chat]);
+            cx.notify();
+        });
+        assert!(state.read_with(cx, |state, _| state.cloud_computer_asleep()));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
+            assert!(shell.pending_panel_choice.is_some());
+            assert!(
+                shell.files.is_empty(),
+                "wait for the cloud engine before building the tree"
+            );
+            // Repeated clicks share one wake and one eventual surface.
+            shell.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| state.cloud_wake_requests), 1);
+        view.read_with(cx, |view, _| assert!(view.wake_after_authorize));
+        state.update(cx, |state, cx| {
+            state.cloud_wake_failure = Some("Couldn't reach the computer.".into());
+            cx.notify();
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.finish_pending_panel_choice(window, cx);
+            assert!(
+                shell.pending_panel_choice.is_none(),
+                "a failed wake ends the wait"
+            );
+            shell.add_panel_choice(panel_menu::PanelChoice::Files, window, cx);
+            assert!(
+                shell.pending_panel_choice.is_some(),
+                "another click retries"
+            );
+        });
+        assert_eq!(state.read_with(cx, |state, _| state.cloud_wake_requests), 2);
+        view.update(cx, |view, cx| {
+            view.authorized = true;
+            view.apply_computer_metadata(
+                &json!({"workspaceId":"task","state":"ready","desiredState":"ready"}),
+                cx,
+            );
+            view.status = json!({"state":"ready"});
+            view.state.update(cx, |state, cx| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(std::sync::Arc::new(PendingController)),
+                ));
+                state.connection = ConnectionStatus::Ready;
+                cx.notify();
+            });
+            cx.notify();
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.finish_pending_panel_choice(window, cx);
+            assert!(shell.pending_panel_choice.is_none());
+            assert!(shell.files_tab_shown(cx));
+            assert_eq!(shell.files.len(), 1);
+        });
+        // Selecting a different conversation cancels the queued action.
+        state.update(cx, |state, cx| {
+            state.detach_cloud_conversation_execution(cx);
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
+            assert!(shell.pending_panel_choice.is_some());
+            shell.cloud_conversation = None;
+            shell.finish_pending_panel_choice(window, cx);
+            assert!(shell.pending_panel_choice.is_none());
+        });
+    }
     /// A sleeping computer that a file tab asks to wake. `fail` refuses the
     /// interactive wake the way an unreachable computer does.
     struct FileWakeController {

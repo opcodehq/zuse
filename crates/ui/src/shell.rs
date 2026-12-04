@@ -2556,6 +2556,8 @@ pub struct Shell {
     /// Per chat, the files opened in editor tabs, most recent first.
     recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
     pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
+    /// A panel selection waiting for its cloud computer's tools.
+    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
     /// A composer file chip's path, opened by the next render.
     pending_chip_file: Option<String>,
     /// The sidebar's space-filter dropdown.
@@ -3314,6 +3316,7 @@ impl Shell {
             search_warm: None,
             recent_files: std::collections::HashMap::new(),
             pending_workspace_command: None,
+            pending_panel_choice: None,
             pending_chip_file: None,
             spaces_menu: popover::Popup::default(),
             spaces_menu_bar: popover::MenuScrollbarState::default(),
@@ -4642,6 +4645,7 @@ impl Shell {
     }
 
     fn set_right_active(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
+        self.pending_panel_choice = None;
         if let RightSurface::Subagent(id) = surface
             && let Some(tab) = self.subagent_tabs.get(&id)
         {
@@ -6164,6 +6168,7 @@ impl Shell {
         // controller's bottom terminal. Reuse its existing terminal tab.
         if let Some(conversation) = &self.cloud_conversation {
             if !conversation.read(cx).ready(cx) {
+                self.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
                 return;
             }
             let terminal =
@@ -16632,6 +16637,7 @@ impl Render for Shell {
         self.sync_voice_stage(window, cx);
         self.navigation_focus
             .remember(&self.shortcut_focus, window, cx);
+        self.finish_pending_panel_choice(window, cx);
         if let Some(path) = self.pending_chip_file.take()
             && !self.active_chat.is_empty()
         {

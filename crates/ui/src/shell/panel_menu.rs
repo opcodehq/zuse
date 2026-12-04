@@ -94,7 +94,97 @@ pub(super) fn panel_choices(
     choices
 }
 
+/// A foreground panel request stays with the conversation that received it.
+/// Dropping it cancels its watches and deadline when the user navigates away.
+pub(super) struct PendingPanelChoice {
+    view: Entity<cloud_conversation::CloudConversation>,
+    choice: PanelChoice,
+    expired: bool,
+    _watches: [Subscription; 2],
+    _timeout: Task<()>,
+}
+
 impl Shell {
+    fn wait_for_panel_computer(&mut self, choice: PanelChoice, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self
+            .cloud_conversation
+            .clone()
+            .filter(|v| !v.read(cx).ready(cx))
+        else {
+            return false;
+        };
+        if self
+            .pending_panel_choice
+            .as_ref()
+            .is_some_and(|pending| pending.view == view)
+        {
+            self.pending_panel_choice.as_mut().unwrap().choice = choice;
+            cx.notify();
+            return true;
+        }
+        let state = self.conversation_state(cx);
+        let watches = [
+            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.observe(&state, |_, _, cx| cx.notify()),
+        ];
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(180))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(pending) = &mut this.pending_panel_choice {
+                    pending.expired = true;
+                    cx.notify();
+                }
+            });
+        });
+        self.pending_panel_choice = Some(PendingPanelChoice {
+            view,
+            choice,
+            expired: false,
+            _watches: watches,
+            _timeout: timeout,
+        });
+        self.set_surfaces_open(true, cx);
+        state.update(cx, |state, cx| state.request_cloud_wake(cx));
+        cx.notify();
+        true
+    }
+
+    pub(super) fn finish_pending_panel_choice(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = &self.pending_panel_choice else {
+            return;
+        };
+        if self.cloud_conversation.as_ref() != Some(&pending.view)
+            || !matches!(self.route, Route::Chat)
+            || !self.right_pane_open(cx)
+        {
+            self.pending_panel_choice = None;
+            return;
+        }
+        if pending.view.read(cx).ready(cx) {
+            let choice = self.pending_panel_choice.take().unwrap().choice;
+            self.add_panel_choice(choice, window, cx);
+        } else if let Some(error) = self
+            .conversation_state(cx)
+            .read(cx)
+            .cloud_wake_failure
+            .clone()
+        {
+            self.pending_panel_choice = None;
+            crate::toast::error(cx, error);
+        } else if pending.expired {
+            self.pending_panel_choice = None;
+            crate::toast::error(
+                cx,
+                "Couldn't reach the computer. Try opening the panel again.",
+            );
+        }
+    }
     /// The selected chat's pull request URL, when its branch has one.
     fn chat_pull_request_url(&self, cx: &App) -> Option<String> {
         let state = self.state.read(cx);
@@ -154,6 +244,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if choice != PanelChoice::Desktop && self.wait_for_panel_computer(choice, cx) {
+            return;
+        }
+        self.pending_panel_choice = None;
         match choice {
             PanelChoice::Files => self.add_files_surface(window, cx),
             PanelChoice::PullRequest => {
@@ -180,7 +274,15 @@ impl Shell {
             .map(|choice| {
                 let fade = format!("surface-card-{}", choice.id());
                 let shortcut = self.panel_choice_shortcut(choice);
-                let label = choice.label_for_conversation(self.cloud_conversation.is_some());
+                let label = if self
+                    .pending_panel_choice
+                    .as_ref()
+                    .is_some_and(|pending| pending.choice == choice)
+                {
+                    "Opening computer…"
+                } else {
+                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                };
                 div()
                     .id(SharedString::from(fade.clone()))
                     .debug_selector(move || fade.clone())
@@ -254,7 +356,15 @@ impl Shell {
             .map(|choice| {
                 let fade = format!("right-plus-{}", choice.id());
                 let shortcut = self.panel_choice_shortcut(choice);
-                let label = choice.label_for_conversation(self.cloud_conversation.is_some());
+                let label = if self
+                    .pending_panel_choice
+                    .as_ref()
+                    .is_some_and(|pending| pending.choice == choice)
+                {
+                    "Opening computer…"
+                } else {
+                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                };
                 popover::menu_row(&theme, false, fade.clone())
                     .id(SharedString::from(format!("{fade}-row")))
                     .debug_selector(move || format!("{fade}-row"))
