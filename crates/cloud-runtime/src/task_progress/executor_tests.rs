@@ -102,6 +102,8 @@ struct Server {
     acks: Mutex<Vec<Value>>,
     reports: Mutex<Vec<Value>>,
     asset_reads: AtomicUsize,
+    /// This server's origin, which also plays object storage.
+    origin: String,
 }
 async fn lease(State(state): State<Arc<Server>>, Json(body): Json<Value>) -> Json<LeasePage> {
     assert!(body["maxItems"].as_u64().is_some_and(|n| n <= 4));
@@ -130,14 +132,38 @@ async fn lease(State(state): State<Arc<Server>>, Json(body): Json<Value>) -> Jso
         fence_required: false,
     })
 }
-async fn download_asset(State(state): State<Arc<Server>>) -> Json<Download> {
+const PART_KEY: [u8; 32] = [3; 32];
+/// The computer asks for links; the file itself comes from object storage.
+async fn download_asset(
+    State(state): State<Arc<Server>>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Json<Download> {
+    assert_eq!(query.as_deref(), Some("links=1"));
     state.asset_reads.fetch_add(1, Ordering::SeqCst);
     state.asset_entered.add_permits(1);
     state.release.acquire().await.unwrap().forget();
     Json(Download {
         asset: state.asset.clone(),
-        bytes: B64.encode(b"verified attachment"),
+        bytes: String::new(),
+        links: Some(zuse_protocol::cloud_assets::Links {
+            key: zuse_protocol::cloud_assets::cipher::encode_key(&PART_KEY),
+            parts: vec![zuse_protocol::cloud_assets::PartLink {
+                seq: 0,
+                url: format!("{}/objects/0", state.origin),
+            }],
+            expires_at: crate::now_ms() + 600_000,
+        }),
     })
+}
+/// Object storage's sealed part.
+async fn asset_part(State(state): State<Arc<Server>>) -> Vec<u8> {
+    zuse_protocol::cloud_assets::cipher::seal(
+        &PART_KEY,
+        &state.asset.asset_id,
+        0,
+        state.asset.size_bytes,
+        b"verified attachment",
+    )
 }
 async fn ack(State(state): State<Arc<Server>>, Json(body): Json<Value>) -> Json<Value> {
     state.acks.lock().unwrap().push(body);
@@ -210,6 +236,7 @@ async fn exercise_asset_turn(stop_inputs: bool) {
     };
     let key = CommandKey::parse(&B64.encode([49; 32])).unwrap();
     let initial = sealed(&key, &command, 1);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Arc::new(Server {
         leases: Mutex::new(VecDeque::from([initial.clone(), sealed(&key, &stop, 2)])),
         asset,
@@ -218,6 +245,7 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         acks: Mutex::new(Vec::new()),
         reports: Mutex::new(Vec::new()),
         asset_reads: AtomicUsize::new(0),
+        origin: format!("http://{}", listener.local_addr().unwrap()),
     });
     let app = Router::new()
         .route(
@@ -233,8 +261,8 @@ async fn exercise_asset_turn(stop_inputs: bool) {
             "/v1/cloud/workspaces/task/runtime/attachments/asset",
             get(download_asset),
         )
+        .route("/objects/0", get(asset_part))
         .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();

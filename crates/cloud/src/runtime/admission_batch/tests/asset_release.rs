@@ -45,6 +45,40 @@ impl crate::objects::Objects for Memory {
         self.0.lock().unwrap().remove(key);
         Ok(())
     }
+    fn presign(
+        &self,
+        request: crate::objects::Presign,
+        key: &str,
+        _now_ms: i64,
+    ) -> Result<String, crate::error::ApiError> {
+        Ok(match request {
+            crate::objects::Presign::Get => format!("https://objects.test/{key}?get"),
+            crate::objects::Presign::Put { length } => {
+                format!("https://objects.test/{key}?put={length}")
+            }
+        })
+    }
+}
+impl Memory {
+    /// What an app does with a signed PUT link: store the sealed part.
+    fn put_link(&self, url: &str, bytes: &[u8]) {
+        let (key, query) = url
+            .strip_prefix("https://objects.test/")
+            .unwrap()
+            .split_once('?')
+            .unwrap();
+        assert_eq!(query, format!("put={}", bytes.len()), "signed length");
+        self.0.lock().unwrap().insert(key.into(), bytes.to_vec());
+    }
+    /// What a computer does with a signed GET link.
+    fn get_link(&self, url: &str) -> Vec<u8> {
+        let key = url
+            .strip_prefix("https://objects.test/")
+            .unwrap()
+            .strip_suffix("?get")
+            .unwrap();
+        self.0.lock().unwrap().get(key).cloned().unwrap()
+    }
 }
 
 const WS: &str = "release-task";
@@ -280,6 +314,7 @@ async fn fixture(pending: &[&str]) -> Fixture {
         include_str!("../../../../migrations/0026_task_command_admission.sql"),
         include_str!("../../../../migrations/0034_runtime_releases.sql"),
         crate::runtime::assets::RELEASE_MIGRATION,
+        include_str!("../../../../migrations/0063_direct_attachment_uploads.sql"),
         // Re-running is harmless (the bootstrap applies every file each time).
         crate::runtime::assets::RELEASE_MIGRATION,
     ] {
@@ -423,6 +458,15 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     let shared = upload(&control, "shared", now).await;
     let shared_id = shared["assetId"].as_str().unwrap();
     assert_eq!(objects.keys(shared_id), 2, "one chunk plus its manifest");
+    // Chunks from older apps go straight to object storage: none of their
+    // bytes are staged in PostgreSQL.
+    let staged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_rust_task_asset_chunks WHERE ciphertext IS NOT NULL",
+    )
+    .fetch_one(&application)
+    .await
+    .unwrap();
+    assert_eq!(staged, 0);
     for cid in ["run:a", "run:b"] {
         let request = run(cid, &[&shared]);
         let accepted = control
@@ -708,5 +752,219 @@ async fn a_first_turn_stops_waiting_for_a_file_that_never_arrives() {
         leased(&control, now + wait).await,
         vec![format!("launch:{WS}")]
     );
+    fixture.close().await;
+}
+
+/// Upload `bytes` the way an app does when the server hands out links: start,
+/// seal each part under the file's key, PUT it to object storage, commit.
+/// `skip` leaves that part out.
+async fn upload_direct(
+    control: &RuntimeControl,
+    objects: &Memory,
+    name: &str,
+    bytes: &[u8],
+    skip: Option<usize>,
+    now: i64,
+) -> Result<Value, crate::error::ApiError> {
+    use zuse_protocol::cloud_assets as wire;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let start = control
+        .workspace_asset_direct_start(
+            WS,
+            &access(),
+            wire::DirectStart {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: name.into(),
+                size_bytes: bytes.len(),
+            },
+            now,
+        )
+        .await?;
+    assert_eq!(start.parts.len(), wire::part_count(bytes.len()));
+    let key = wire::cipher::key(&start.key).unwrap();
+    for (link, plain) in start.parts.iter().zip(bytes.chunks(wire::PART_BYTES)) {
+        if Some(link.seq) != skip {
+            let sealed = wire::cipher::seal(&key, &start.asset_id, link.seq, bytes.len(), plain);
+            objects.put_link(&link.url, &sealed);
+        }
+    }
+    control
+        .workspace_asset_direct_commit(
+            WS,
+            &access(),
+            wire::Commit {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: name.into(),
+                mime_type: "text/plain".into(),
+                original_name: format!("{name}.txt"),
+                size_bytes: bytes.len(),
+                sha256: b64.encode(sha2::Sha256::digest(bytes)),
+            },
+            now,
+        )
+        .await
+}
+
+/// What a computer does: ask for links, fetch and open every part.
+async fn fetch_direct(
+    control: &RuntimeControl,
+    objects: &Memory,
+    asset: &str,
+    now: i64,
+) -> Vec<u8> {
+    use zuse_protocol::cloud_assets as wire;
+    let download = control
+        .runtime_asset_with(WS, "runtime-fixture", asset, now, true)
+        .await
+        .unwrap();
+    assert!(download.bytes.is_empty(), "no bytes through the server");
+    let links = download.links.unwrap();
+    let key = wire::cipher::key(&links.key).unwrap();
+    let mut bytes = Vec::new();
+    for link in &links.parts {
+        let sealed = objects.get_link(&link.url);
+        bytes.extend(
+            wire::cipher::open(&key, asset, link.seq, download.asset.size_bytes, &sealed).unwrap(),
+        );
+    }
+    bytes
+}
+
+/// Direct uploads: the app puts sealed parts straight into object storage,
+/// the computer fetches them straight from there, and neither the bytes nor
+/// anything readable of them ever reaches PostgreSQL.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn direct_uploads_never_pass_file_bytes_through_the_server() {
+    use w::ExecutionState::{Running, Starting};
+    let fixture = fixture(&["shot"]).await;
+    let (control, application, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    let launch = format!("launch:{WS}");
+    let shot = b"private bytes of shot".to_vec();
+
+    // A part that never arrived: the commit refuses, the first turn waits.
+    let error = upload_direct(&control, &objects, "shot", &shot, Some(0), now)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "launch_asset_incomplete");
+    assert!(leased(&control, now + 1).await.is_empty());
+    // Sent again under the same id: same key, and the commit records exactly
+    // what the first turn declared.
+    let committed = upload_direct(&control, &objects, "shot", &shot, None, now + 2)
+        .await
+        .unwrap();
+    assert_eq!(committed["asset"], json!(fixture.pending[0]));
+    // A retried commit is the same file.
+    assert_eq!(
+        upload_direct(&control, &objects, "shot", &shot, None, now + 3)
+            .await
+            .unwrap(),
+        committed
+    );
+    let shot_id = fixture.pending[0].asset_id.clone();
+
+    // A computer on an older runtime can't take it inline: this server
+    // never relays the bytes.
+    let error = control
+        .runtime_asset_with(WS, "runtime-fixture", &shot_id, now, false)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "cloud_runtime_update_required");
+    assert_eq!(fetch_direct(&control, &objects, &shot_id, now).await, shot);
+
+    // A multi-part file of an existing chat.
+    let big: Vec<u8> = (0..zuse_protocol::cloud_assets::PART_BYTES * 2 + 77)
+        .map(|i| (i * 31 % 251) as u8)
+        .collect();
+    let stored = upload_direct(&control, &objects, "big", &big, None, now)
+        .await
+        .unwrap();
+    let big_id = stored["asset"]["assetId"].as_str().unwrap().to_owned();
+    assert_eq!(objects.keys(&big_id), 3, "three sealed parts, nothing else");
+    assert_eq!(fetch_direct(&control, &objects, &big_id, now).await, big);
+    // An app reading it back gets links too.
+    let read = control
+        .workspace_asset_read(WS, &access(), &big_id, 0)
+        .await
+        .unwrap();
+    assert!(
+        read["links"]["parts"]
+            .as_array()
+            .is_some_and(|p| p.len() == 3)
+    );
+    assert!(read.get("data").is_none());
+    // A part stored at the wrong size never commits.
+    let start = control
+        .workspace_asset_direct_start(
+            WS,
+            &access(),
+            zuse_protocol::cloud_assets::DirectStart {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: "short".into(),
+                size_bytes: 40,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    objects.0.lock().unwrap().insert(
+        format!("workspaces/{WS}/api-assets/{}/0.part", start.asset_id),
+        vec![0; 10],
+    );
+    let error = control
+        .workspace_asset_direct_commit(
+            WS,
+            &access(),
+            zuse_protocol::cloud_assets::Commit {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: "short".into(),
+                mime_type: "text/plain".into(),
+                original_name: "short.txt".into(),
+                size_bytes: 40,
+                sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(sha2::Sha256::digest([0u8; 40])),
+            },
+            now,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "launch_asset_incomplete");
+
+    // Nothing of the files is in PostgreSQL: no chunk rows, and every stored
+    // value is sealed.
+    let chunks: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_task_asset_chunks")
+        .fetch_one(&application)
+        .await
+        .unwrap();
+    assert_eq!(chunks, 0);
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(a)::text FROM zuse_rust_launch_assets a WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .fetch_all(&application)
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        assert!(
+            !row.contains("private bytes"),
+            "readable bytes in PostgreSQL"
+        );
+        assert!(!row.contains("shot.txt"), "readable metadata in PostgreSQL");
+    }
+
+    // Delivered: its parts leave object storage.
+    execute(&control, &launch, &[Starting, Running], now + 4).await;
+    assert_eq!(
+        state(&application, &committed["asset"]).await,
+        ("released".into(), Some("delivered".into()))
+    );
+    assert_eq!(objects.keys(&shot_id), 0);
     fixture.close().await;
 }

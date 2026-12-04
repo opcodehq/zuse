@@ -24,12 +24,16 @@ use zuse_protocol::cloud_assets::{CHUNK_BYTES, committed_name, mime_for_name};
 
 /// One chunk's request; a slow link still moves 512 KB well within this.
 pub(super) const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
-/// The commit reads every chunk back on the server.
+/// The commit checks every chunk on the server.
 pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_secs(150);
 /// Tries per request before the upload shows Retry and Remove.
 pub(super) const ATTEMPTS: u32 = 5;
-/// Chunks in flight at once; chunks are idempotent by sequence.
-const CONCURRENCY: usize = 2;
+/// Chunks in flight at once per file; chunks are idempotent by sequence.
+/// Each goes straight to object storage, so several overlap the per-request
+/// latency instead of queueing behind it.
+const CONCURRENCY: usize = 6;
+/// Files uploading at once.
+const FILES_AT_ONCE: usize = 2;
 /// The whole upload's deadline, inside the server's first-turn hold.
 pub(super) const UPLOAD_BUDGET: Duration = Duration::from_secs(12 * 60);
 /// How often the progress label repaints while bytes move.
@@ -171,13 +175,16 @@ pub(super) async fn upload_files(
     files: &[StagedAttachment],
     progress: &Progress,
 ) -> Result<(), Failure> {
-    let current = std::cell::RefCell::new(None::<&StagedAttachment>);
-    let upload = async {
-        for file in files {
-            if progress.committed.lock().unwrap().contains_key(&file.id) {
-                continue;
-            }
-            *current.borrow_mut() = Some(file);
+    use futures::{StreamExt as _, TryStreamExt as _};
+    let pending: Vec<&StagedAttachment> = {
+        let committed = progress.committed.lock().unwrap();
+        files
+            .iter()
+            .filter(|file| !committed.contains_key(&file.id))
+            .collect()
+    };
+    let upload = futures::stream::iter(pending.iter().copied())
+        .map(|file| async move {
             let asset = upload_file(call, executor, file, progress)
                 .await
                 .map_err(|error| Failure {
@@ -190,14 +197,21 @@ pub(super) async fn upload_files(
                 .lock()
                 .unwrap()
                 .insert(file.id.clone(), asset);
-        }
-        Ok(())
-    };
+            Ok::<_, Failure>(())
+        })
+        .buffer_unordered(FILES_AT_ONCE)
+        .try_collect::<Vec<()>>();
     futures::pin_mut!(upload);
     match futures::future::select(upload, executor.timer(UPLOAD_BUDGET)).await {
-        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Left((result, _)) => result.map(|_| ()),
         futures::future::Either::Right(_) => {
-            let file = current.borrow().or(files.first());
+            // The first file still not stored is the one to name.
+            let committed = progress.committed.lock().unwrap();
+            let file = pending
+                .iter()
+                .find(|file| !committed.contains_key(&file.id))
+                .copied()
+                .or(files.first());
             Err(Failure {
                 file: file.map(|file| file.id.clone()).unwrap_or_default(),
                 name: file.map(|file| file.name.clone()).unwrap_or_default(),
@@ -237,6 +251,8 @@ async fn upload_file(
             let params = json!({
                 "uploadId": file.id,
                 "seq": seq,
+                // Lets the file go straight to object storage.
+                "size": bytes.len(),
                 "data": base64::engine::general_purpose::STANDARD.encode(chunk),
             });
             send(
@@ -370,7 +386,7 @@ mod tests {
     /// A slow upload moves the label's percentage chunk by chunk.
     #[gpui::test]
     async fn a_slow_upload_shows_its_progress(cx: &mut gpui::TestAppContext) {
-        let files = vec![file("shot.png", CHUNK_BYTES * 2 + 10)];
+        let files = vec![file("shot.png", CHUNK_BYTES * 7 + 10)];
         let progress = Progress::new(&files);
         assert_eq!(progress.label(), "Uploading shot.png · 0%");
         let executor = cx.background_executor.clone();
@@ -391,10 +407,10 @@ mod tests {
         cx.background_executor
             .advance_clock(Duration::from_secs(10));
         assert!(futures::poll!(upload.as_mut()).is_pending());
-        // Two chunks in flight finished together; the third is still moving.
-        assert_eq!(progress.sent(), (CHUNK_BYTES * 2) as u64);
-        assert_eq!(progress.label(), "Uploading shot.png · 99%");
-        assert_eq!(progress.detail(), "1.0 MB of 1.0 MB");
+        // Six chunks in flight finished together; the last two are moving.
+        assert_eq!(progress.sent(), (CHUNK_BYTES * 6) as u64);
+        assert_eq!(progress.label(), "Uploading shot.png · 85%");
+        assert_eq!(progress.detail(), "3.1 MB of 3.7 MB");
         cx.background_executor
             .advance_clock(Duration::from_secs(10));
         assert!(futures::poll!(upload.as_mut()).is_pending(), "committing");
@@ -405,6 +421,46 @@ mod tests {
             std::task::Poll::Ready(Ok(()))
         ));
         assert_eq!(progress.percent(), 100);
+    }
+
+    /// Throughput guard: with every chunk taking object storage's write
+    /// latency (~750 ms measured in production), a 4 MB screenshot's eight
+    /// chunks take two overlapping rounds and its commit one more, not eight
+    /// rounds one after another.
+    #[gpui::test]
+    async fn a_4mb_screenshot_uploads_in_three_round_trips(cx: &mut gpui::TestAppContext) {
+        let latency = Duration::from_millis(750);
+        let files = vec![file("shot.png", 4 * 1024 * 1024)];
+        let progress = Progress::new(&files);
+        let executor = cx.background_executor.clone();
+        let seen = files.clone();
+        let call = move |method: &'static str, params: Value, _: Duration| {
+            assert!(
+                method != methods::UPLOAD_CHUNK || params["size"] == 4 * 1024 * 1024,
+                "each chunk names the file's size"
+            );
+            let executor = executor.clone();
+            let value = reply(method, &params, &seen);
+            async move {
+                executor.timer(latency).await;
+                Ok(value)
+            }
+            .boxed_local()
+        };
+        let executor = cx.background_executor.clone();
+        let upload = upload_files(&call, &executor, &files, &progress);
+        futures::pin_mut!(upload);
+        let mut elapsed = Duration::ZERO;
+        loop {
+            if let std::task::Poll::Ready(result) = futures::poll!(upload.as_mut()) {
+                result.unwrap();
+                break;
+            }
+            cx.background_executor
+                .advance_clock(Duration::from_millis(250));
+            elapsed += Duration::from_millis(250);
+        }
+        assert_eq!(elapsed, latency * 3);
     }
 
     /// A request that never answers times out, says so, and is sent again.
@@ -531,7 +587,11 @@ mod tests {
     /// hold, so Retry and Remove show before the turn could start without it.
     #[gpui::test]
     async fn a_crawling_upload_stops_within_its_budget(cx: &mut gpui::TestAppContext) {
-        let files = vec![file("big.png", CHUNK_BYTES * 30)];
+        // Three files of 39 crawling chunks: two at a time, they need longer
+        // than the budget even with their chunks overlapping.
+        let files: Vec<_> = (0..3)
+            .map(|n| file(&format!("big-{n}.png"), CHUNK_BYTES * 39))
+            .collect();
         let progress = Progress::new(&files);
         let executor = cx.background_executor.clone();
         let seen = files.clone();
@@ -559,7 +619,7 @@ mod tests {
         assert!(
             UPLOAD_BUDGET.as_millis() < zuse_protocol::cloud_assets::PENDING_ASSET_WAIT_MS as u128
         );
-        assert_eq!(failure.name, "big.png");
+        assert_eq!(failure.name, "big-2.png", "the first file not stored");
         assert!(progress.percent() < 100);
     }
 

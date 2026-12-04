@@ -15243,6 +15243,7 @@ dependencies = [
 name = "zuse-protocol"
 version = "0.27.15"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "chrono",
  "pulldown-cmark",
