@@ -169,6 +169,68 @@ fn running_commands_stay_in_the_transcript_without_a_composer_tray(cx: &mut gpui
 }
 
 #[gpui::test]
+fn composer_stop_cancels_running_and_approved_computer_commands_without_a_tray(
+    cx: &mut gpui::TestAppContext,
+) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
+    serve(cx, &runtime, &mut requests, &replies, |label, params| {
+        if label == "pending" {
+            Ok(json!([]))
+        } else {
+            account(label, params)
+        }
+    });
+    composer.update(cx, |c, cx| {
+        c.computers.runs.extend([
+            Run {
+                id: "accepted".into(),
+                state: "approved".into(),
+            },
+            Run {
+                id: "finished".into(),
+                state: "finished".into(),
+            },
+            Run {
+                id: "unknown".into(),
+                state: "unknown".into(),
+            },
+        ]);
+        assert!(!c.run_live(cx), "the commands can outlive the agent");
+        assert_eq!(c.button_mode(cx), SendButtonMode::Stop);
+        c.input
+            .update(cx, |input, cx| input.set_text("Follow-up", cx));
+        assert_eq!(
+            c.button_mode(cx),
+            SendButtonMode::Send,
+            "an idle agent still accepts a new prompt"
+        );
+        c.input.update(cx, |input, cx| input.set_text("", cx));
+        c.interrupt_selected(cx);
+        c.interrupt_selected(cx);
+    });
+    let asked = serve(cx, &runtime, &mut requests, &replies, account);
+    let cancels: Vec<_> = asked
+        .iter()
+        .filter(|r| r["params"]["action"] == "cancel")
+        .collect();
+    assert_eq!(cancels.len(), 2, "each active request is cancelled once");
+    for request in cancels {
+        assert_eq!(request["params"]["chatId"], "session");
+        assert_eq!(request["params"]["workspaceId"], "task");
+        assert!(matches!(
+            request["params"]["requestId"].as_str(),
+            Some("run" | "accepted")
+        ));
+    }
+    composer.update(cx, |c, cx| {
+        c.computers.runs.clear();
+        assert_eq!(c.button_mode(cx), SendButtonMode::Send);
+    });
+}
+
+#[gpui::test]
 fn replies_for_a_previous_chat_are_ignored(cx: &mut gpui::TestAppContext) {
     let runtime = runtime();
     let _entered = runtime.enter();

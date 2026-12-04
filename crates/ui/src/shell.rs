@@ -2961,10 +2961,12 @@ impl Shell {
                 } => {
                     // The tab's pending row goes with the launch: the sidebar
                     // lists the created chat from here on, without a gap.
-                    this.state.update(cx, |state, cx| {
-                        state.note_created_cloud_workspace(workspace, launch, cx);
-                        cx.notify();
-                    });
+                    let current_account = this.state.read(cx).cloud_user_id()
+                        == Some(account.as_str())
+                        && this.state.read(cx).cloud_organization_id() == organization.as_deref();
+                    if current_account {
+                        this.note_admitted_cloud_workspace(workspace, launch, cx);
+                    }
                     let controller = this
                         .state
                         .read(cx)

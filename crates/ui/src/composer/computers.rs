@@ -138,6 +138,7 @@ pub(in crate::composer) struct State {
     pub(crate) runs: Vec<Run>,
     /// Decided here and waiting for the server to agree.
     decided: HashSet<String>,
+    stopping: HashSet<String>,
     /// Unknown outcomes the owner has dismissed on this computer.
     dismissed: HashSet<String>,
     /// An action the owner took here failed; shown right away.
@@ -473,6 +474,11 @@ impl Composer {
         }
         let state = &mut self.computers;
         if let Some(runs) = fetched.runs {
+            state.stopping.retain(|id| {
+                runs.iter().any(|run| {
+                    &run.id == id && matches!(run.state.as_str(), "approved" | "running")
+                })
+            });
             state.runs = runs;
         }
         if let Some(bridge_on) = fetched.bridge_on {
@@ -561,6 +567,43 @@ impl Composer {
         );
         // The composer comes back once nothing else is waiting.
         self.focus_pending = self.computers.waiting().is_empty();
+    }
+
+    pub(super) fn computers_running(&self) -> bool {
+        self.computers
+            .runs
+            .iter()
+            .any(|run| matches!(run.state.as_str(), "approved" | "running"))
+    }
+
+    /// The composer's existing Stop control also cancels approved commands
+    /// on attached computers, including commands left after the agent ended.
+    pub(super) fn stop_computer_requests(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = self.computers.scope.clone() else {
+            return;
+        };
+        let requests: Vec<_> = self
+            .computers
+            .runs
+            .iter()
+            .filter(|run| {
+                matches!(run.state.as_str(), "approved" | "running")
+                    && !self.computers.stopping.contains(&run.id)
+            })
+            .map(|run| run.id.clone())
+            .collect();
+        for id in requests {
+            self.computers.stopping.insert(id.clone());
+            let mut params = scope.params("cancel");
+            params["requestId"] = json!(id);
+            self.computer_action(
+                params,
+                move |state| {
+                    state.stopping.remove(&id);
+                },
+                cx,
+            );
+        }
     }
 
     /// The first request still waiting, which the approval shows.

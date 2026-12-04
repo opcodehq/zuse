@@ -60,6 +60,9 @@ pub(super) struct Catalog {
     workspaces: Vec<Value>,
     projects_fresh: bool,
     workspaces_fresh: bool,
+    /// A valid workspace list has loaded, even if it was empty or later
+    /// refreshes failed. A provisional cache miss is not a loaded catalog.
+    workspaces_loaded: bool,
     denied: bool,
     loading: bool,
     error: Option<String>,
@@ -167,6 +170,13 @@ pub(crate) struct ProjectLabels {
 }
 impl AppState {
     pub(crate) fn cloud_sidebar_catalog_scope(&self) -> Option<CloudSidebarScope> {
+        self.cloud_sidebar
+            .workspaces_loaded
+            .then(|| self.cloud_sidebar_identity())
+            .flatten()
+    }
+
+    pub(crate) fn cloud_sidebar_identity(&self) -> Option<CloudSidebarScope> {
         let account = self
             .cloud_sidebar
             .scope
@@ -630,6 +640,7 @@ impl AppState {
                 self.cloud_sidebar.projects_fresh = !provisional;
             }
             Part::Workspaces => {
+                self.cloud_sidebar.workspaces_loaded = true;
                 // A fresh list confirms an acknowledged archive once it no
                 // longer lists the task as active; one still unconfirmed past
                 // its window yields to the server's list.
@@ -957,6 +968,38 @@ mod cache_tests {
     fn workspaces(provisional: bool) -> Value {
         json!({"accountId":"owner","organizationId":null,"apiOrigin":"https://cloud.test","provisional":provisional,"workspaces":[{"workspaceId":"saved","state":"paused","initialSessionId":"session"}]})
     }
+    #[test]
+    fn cache_misses_do_not_own_a_catalog_but_loaded_empty_lists_do() {
+        let mut state = AppState::new();
+        state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+        assert!(state.apply_sidebar_part(Part::Workspaces, &json!({"accountId":"owner","organizationId":null,"apiOrigin":"https://cloud.test","provisional":true,"cacheMiss":true})));
+        assert!(state.cloud_sidebar_identity().is_some());
+        assert!(state.cloud_sidebar_catalog_scope().is_none());
+        assert!(state.apply_sidebar_part(Part::Projects, &projects(false, "project")));
+        assert!(state.cloud_sidebar_catalog_scope().is_none());
+        let mut empty = workspaces(false);
+        empty["workspaces"] = json!([]);
+        assert!(state.apply_sidebar_part(Part::Workspaces, &empty));
+        assert!(state.cloud_sidebar_catalog_scope().is_some());
+        let scope = Scope::from_value(state.cloud_account.as_ref().unwrap()).unwrap();
+        state.sidebar_error(
+            &scope,
+            Part::Workspaces,
+            &RpcError::Transport("offline".into()),
+        );
+        assert!(
+            state.cloud_sidebar_catalog_scope().is_some(),
+            "a failed refresh must not let stale archived rows return"
+        );
+        state.clear_cloud_sidebar();
+        assert!(state.cloud_sidebar_catalog_scope().is_none());
+        assert!(state.apply_sidebar_part(Part::Workspaces, &workspaces(true)));
+        assert!(
+            state.cloud_sidebar_catalog_scope().is_some(),
+            "a valid saved list can supply offline chats"
+        );
+    }
+
     #[test]
     fn independent_projects_survive_workspace_failure_and_late_cache_cannot_replace_fresh() {
         let mut state = AppState::new();
