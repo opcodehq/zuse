@@ -31,6 +31,8 @@ export function threadMark(queued: boolean, status: ThreadStatus, started: boole
 
 const singleLine = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
 const OBJECTIVE_CHARS = 80;
+/** A worker's first prompt is this handoff envelope; a chat named from it says nothing, so its name falls through to the objective. */
+const ZAPPER_MESSAGE_PREFIX = "[Message from Zapper ";
 
 /** A thread's name: `CODE · issue title` for the issue it works on (the one it owns, else one that lists it), else its conversation's title, else its objective. */
 export function threadLabel(zapper: Pick<Zapper, "workers" | "issues">, chatId: string, title?: string | null): string {
@@ -41,7 +43,7 @@ export function threadLabel(zapper: Pick<Zapper, "workers" | "issues">, chatId: 
     return name ? `ZAP-${issue.number} · ${name}` : `ZAP-${issue.number}`;
   }
   const chatTitle = singleLine(title ?? "");
-  if (chatTitle) return chatTitle;
+  if (chatTitle && !chatTitle.startsWith(ZAPPER_MESSAGE_PREFIX)) return chatTitle;
   const objective = singleLine(zapper.workers.find(w => w.chatId === chatId)?.objective ?? "");
   return objective ? Array.from(objective).slice(0, OBJECTIVE_CHARS).join("") : "Earlier thread";
 }

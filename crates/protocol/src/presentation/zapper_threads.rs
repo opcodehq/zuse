@@ -133,10 +133,12 @@ pub fn thread_label(zapper: &Zapper, chat_id: &str, chat_title: Option<&str>) ->
             title => format!("{} \u{b7} {title}", issue.code()),
         };
     }
-    if let Some(title) = chat_title
-        .map(single_line)
-        .filter(|title| !title.trim().is_empty())
-    {
+    if let Some(title) = chat_title.map(single_line).filter(|title| {
+        // A worker's first prompt is the handoff envelope; a chat named
+        // from it says nothing, so fall through to the objective.
+        let title = title.trim();
+        !title.is_empty() && !title.starts_with(super::zapper_message::PREFIX)
+    }) {
         return title;
     }
     zapper
@@ -222,6 +224,10 @@ mod tests {
         assert_eq!(label("blank", Some("chat")), "ZAP-7");
         assert_eq!(label("loose", Some("Tidy  the notes")), "Tidy the notes");
         assert_eq!(label("loose", Some(" ")), "Fix the build");
+        assert_eq!(
+            label("loose", Some("[Message from Zapper Ops] Fix the build")),
+            "Fix the build"
+        );
         assert_eq!(label("loose", None), "Fix the build");
         assert_eq!(label("gone", None), "Earlier thread");
     }
@@ -331,6 +337,7 @@ mod tests {
             ("blank", Some("chat")),
             ("loose", Some("Tidy  the notes")),
             ("loose", Some(" ")),
+            ("loose", Some("[Message from Zapper Ops] Fix the build")),
             ("loose", None),
             ("gone", None),
         ]

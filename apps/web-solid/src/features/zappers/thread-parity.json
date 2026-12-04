@@ -33,6 +33,11 @@
     {
       "chatId": "loose",
       "label": "Fix the build",
+      "title": "[Message from Zapper Ops] Fix the build"
+    },
+    {
+      "chatId": "loose",
+      "label": "Fix the build",
       "title": null
     },
     {
