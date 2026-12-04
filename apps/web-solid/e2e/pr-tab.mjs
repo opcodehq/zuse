@@ -66,7 +66,7 @@ try {
   await page.eval(`document.querySelector("${S} .ws-fb[data-expanded] [aria-label='Add to chat']").click()`);
   assert.equal(await page.eval("__pr.draft()"), prompt, "add puts the bot's prompt in the composer without sending");
   assert.equal(await page.eval("document.querySelector('.cmp-input').value"), prompt);
-  assert.equal(await page.eval("__pr.calls.filter((c) => c.method !== 'GetChangeRequest').length"), 0, "nothing is sent");
+  assert.equal(await page.eval("__pr.calls.filter((c) => !['GetChangeRequest', 'GetCodeReviewSetup', 'ListCodeReviews', 'ListAgentAccounts', 'GetCodeReview'].includes(c.method)).length"), 0, "opening the PR only reads data; adding context sends no messages");
 
   await page.eval(`document.querySelectorAll("${S} .ws-fb-toggle")[2].click()`);
   assert.equal(await page.eval(text(`${S} .ws-fb[data-expanded]:last-child .ws-fb-prompt-text`)), "Address this review comment from maya on apps/web-solid/src/features/workspace/files/Files.tsx:188:\n\nKeep the pending line until the editor shows that file's text. `revealWantedLine` checks the store snapshot, not the editor content.");
@@ -117,6 +117,6 @@ try {
   assert.deepEqual(page.errors.filter((e) => !/github\.com|ERR_|Failed to load resource/.test(e)), []);
   console.log("pr-tab: ok");
 } finally {
-  page?.close?.();
+  await page?.close?.();
   await server.close();
 }

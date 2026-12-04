@@ -2,7 +2,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
-import { navigate, view } from "@/core/view";
+
 import { Icon } from "@/ui/Icon";
 import { Button, Tabs, Spinner } from "@/ui/primitives";
 import {
@@ -16,22 +16,18 @@ import {
 import {
   active,
   stageLabel,
-  prLabel,
   findingPrompt,
   type Run,
   type Report,
   type Request,
   type Disposition,
 } from "./model";
-import { draftFor, setDraft, focusComposer } from "@/features/composer/drafts";
-import { DiffView } from "@/features/workspace/DiffView";
-import { parsePatch } from "@/features/workspace/diff";
+
 import "./reviews.css";
 import "@/features/workspace/workspace.css";
 
 const REVIEW_TABS = [
   { value: "findings", label: "Findings" },
-  { value: "changes", label: "Changes" },
   { value: "verification", label: "Verification" },
 ];
 type Account = {
@@ -43,17 +39,28 @@ type Account = {
   switchable: boolean;
   active: boolean;
 };
-export function ReviewsPage() {
-  const route = () => (view.route.kind === "reviews" ? view.route : undefined);
-  const [device, setDevice] = createSignal(
-    untrack(() => route()?.deviceId ?? state.localDeviceId ?? ""),
+export function PullRequestReview(props: {
+  url: string;
+  deviceId?: string;
+  head?: string;
+  onAdd: (text: string, what: string) => void;
+  onReport?: (report: Report | null, run: Run | null) => void;
+  focusFinding?: string;
+  initialRunId?: string;
+  onOpenFiles: () => void;
+}) {
+  const device = () => props.deviceId ?? state.localDeviceId ?? "";
+  const url = () => props.url;
+  const [expanded, setExpanded] = createSignal(
+    !!untrack(() => props.focusFinding),
   );
-  const [url, setUrl] = createSignal(untrack(() => route()?.url ?? ""));
   const [backend, setBackend] = createSignal<"codex" | "claude">("codex");
   const [account, setAccount] = createSignal("");
   const [accounts, setAccounts] = createSignal<Account[]>([]);
   const [runs, setRuns] = createSignal<Run[]>([]);
-  const [selected, setSelected] = createSignal<string | null>(null);
+  const [selected, setSelected] = createSignal<string | null>(
+    untrack(() => props.initialRunId ?? null),
+  );
   const [report, setReport] = createSignal<Report | null>(null);
   const [notice, setNotice] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -82,6 +89,7 @@ export function ReviewsPage() {
   const connected = () => state.connection.kind === "connected";
   let loaded = "";
   let polling = false;
+  let settingsSeeded = false;
   let transport = untrack(() => state.transportGeneration);
   createEffect(
     () => state.transportGeneration,
@@ -90,7 +98,7 @@ export function ReviewsPage() {
         transport = value;
         setPending(null);
         setAccount("");
-        setUrl("");
+
         setBusy(false);
       }
     },
@@ -111,6 +119,7 @@ export function ReviewsPage() {
       )
         return;
       setReport(result.report);
+      props.onReport?.(result.report, result.run);
       loaded = `${id}:${result.run.updatedAt}`;
     } catch (e) {
       if (fence === context() && selected() === id) setNotice(String(e));
@@ -123,9 +132,25 @@ export function ReviewsPage() {
     polling = true;
     const fence = context();
     try {
-      const rows = await rpc.call<Run[]>(M.LIST_CODE_REVIEWS, target());
+      const all = await rpc.call<Run[]>(M.LIST_CODE_REVIEWS, target());
+      const rows = all.filter(
+        (r) =>
+          r.request.url.replace(/\/$/, "").toLowerCase() ===
+          url().replace(/\/$/, "").toLowerCase(),
+      );
       if (fence !== context()) return;
       setRuns(rows);
+      if (!rows.length) props.onReport?.(null, null);
+      if (!settingsSeeded && rows.length) {
+        const seed = rows.find((r) => r.id === selected()) ?? rows[0];
+        if (seed) {
+          setBackend(seed.request.backend);
+          setAccount(seed.request.accountId ?? "");
+        }
+        settingsSeeded = true;
+      }
+      if (!rows.some((r) => r.id === selected()))
+        setSelected(rows[0]?.id ?? null);
       const admitted =
         pending() && rows.find((r) => r.id === pending()!.requestId);
       if (admitted) {
@@ -155,9 +180,10 @@ export function ReviewsPage() {
     () =>
       untrack(() => {
         loaded = "";
+        settingsSeeded = false;
         setRuns([]);
         setReport(null);
-        setSelected(null);
+        setSelected(props.initialRunId ?? null);
         setAccounts([]);
         setNotice("");
         setSetup(null);
@@ -204,9 +230,17 @@ export function ReviewsPage() {
       }),
   );
   createEffect(
-    () => route()?.url,
-    (value) => {
-      if (value) setUrl(value);
+    () => [props.focusFinding, report()] as const,
+    ([id, value]) => {
+      if (id && value) {
+        setExpanded(true);
+        setFilter("all");
+        requestAnimationFrame(() =>
+          document
+            .getElementById(`finding-${id}`)
+            ?.scrollIntoView({ block: "center" }),
+        );
+      }
     },
   );
   const select = (run: Run) => {
@@ -214,6 +248,7 @@ export function ReviewsPage() {
     setTab("findings");
   };
   async function start(previous?: Run) {
+    setExpanded(true);
     const request: Request = {
       requestId: crypto.randomUUID(),
       url: previous?.request.url ?? url().trim(),
@@ -280,459 +315,402 @@ export function ReviewsPage() {
   );
 
   return (
-    <section class="reviews-page" aria-label="Zuse Review">
-      <header class="reviews-heading">
-        <div>
-          <p class="reviews-eyebrow">ZUSE REVIEW</p>
-          <h1>Review the change. Follow the evidence.</h1>
-          <p>
-            Review a GitHub pull request with your Codex or Claude subscription.
-          </p>
-        </div>
-        <label>
-          Runner
-          <select
-            aria-label="Review runner"
-            value={device()}
-            onChange={(e) => {
-              setDevice(e.currentTarget.value);
-              setAccount("");
-              setPending(null);
-              setBusy(false);
-            }}
-          >
-            <For each={Object.values(state.devices)}>
-              {(d) => (
-                <option value={d.id}>
-                  {d.name}
-                  {d.id === state.localDeviceId ? " · This device" : ""}
-                </option>
-              )}
-            </For>
-          </select>
-        </label>
-      </header>
-      <form
-        class="review-start"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void start();
-        }}
-      >
-        <label class="review-url">
-          Pull request
-          <input
-            aria-label="Pull request to review"
-            placeholder="https://github.com/owner/repository/pull/123"
-            value={url()}
-            onInput={(e) => setUrl(e.currentTarget.value)}
-            required
-          />
-        </label>
-        <label>
-          Provider
-          <select
-            aria-label="Review provider"
-            value={backend()}
-            onChange={(e) => {
-              setBackend(e.currentTarget.value as "codex" | "claude");
-              setAccount("");
-            }}
-          >
-            <option value="codex">Codex subscription</option>
-            <option value="claude">Claude subscription</option>
-          </select>
-        </label>
-        <label>
-          Account
-          <select
-            aria-label="Review account"
-            value={account()}
-            onChange={(e) => setAccount(e.currentTarget.value)}
-          >
-            <option value="">Device login</option>
-            <For each={choices()}>
-              {(a) => (
-                <option value={a.id}>{a.email ?? a.displayName ?? a.id}</option>
-              )}
-            </For>
-          </select>
-        </label>
-        <Button
-          type="submit"
-          disabled={
-            busy() ||
-            !connected() ||
-            !device() ||
-            !accountAvailable() ||
-            !setup()?.installed
+    <section class="pr-review" aria-label="Zuse Review">
+      <header class="pr-review-heading">
+        <button
+          class="pr-review-toggle"
+          type="button"
+          aria-expanded={expanded() ? "true" : "false"}
+          onClick={() => setExpanded(!expanded())}
+        >
+          <Icon name="eye" size={15} />
+          <strong>Zuse Review</strong>
+          <span class="ws-muted">
+            {current() ? stageLabel(current()!) : "Not reviewed"}
+          </span>
+          <Icon name="alt-arrow-down" size={12} />
+        </button>
+        <Show
+          when={!current() || !active(current()!.stage)}
+          fallback={
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                void action(M.CANCEL_CODE_REVIEW, { runId: current()!.id })
+              }
+            >
+              Cancel review
+            </Button>
           }
         >
-          {busy() ? "Starting…" : pending() ? "Confirm review" : "Run review"}
-        </Button>
-      </form>
-      <p class="reviews-help">
-        Runs on the selected device and continues when you leave this page.
-        GitHub access and the private review runner must be installed there.
-        Automatic reviews on new pushes are not enabled.
-      </p>
-      <Show when={setup() && !setup()!.installed}>
-        <p role="status" class="review-notice">
-          {setup()?.message}
-        </p>
-      </Show>
-      <Show when={!accountAvailable()}>
-        <p role="alert" class="review-notice">
-          The selected account is unavailable on this runner. Choose an account
-          explicitly.
-        </p>
-      </Show>
-      <Show when={notice()}>
-        <p class="review-notice" role="alert">
-          {notice()}
-        </p>
-      </Show>
-      <div class="reviews-layout">
-        <aside class="reviews-history">
-          <h2>
-            Review history <span>{runs().length}</span>
-          </h2>
-          <Show
-            when={runs().length}
-            fallback={
-              <div class="review-empty">
-                <Icon name="pull-request" size={28} />
-                <p>Your reviews will appear here.</p>
-              </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={
+              busy() ||
+              !connected() ||
+              !accountAvailable() ||
+              !setup()?.installed
             }
+            onClick={() => void start()}
           >
-            <For each={runs()} keyed={(r) => r.id}>
-              {(run) => (
-                <button
-                  class="review-history-row"
-                  aria-pressed={selected() === run().id ? "true" : "false"}
-                  onClick={() => select(run())}
-                >
-                  <strong>{prLabel(run().request.url)}</strong>
-                  <span class={active(run().stage) ? "review-running" : ""}>
-                    {stageLabel(run())}
-                  </span>
-                  <small>
-                    {new Date(run().createdAt).toLocaleString()} ·{" "}
-                    {run().request.backend}
-                  </small>
-                </button>
-              )}
-            </For>
-          </Show>
-        </aside>
-        <main class="review-detail">
-          <Show
-            when={current()}
-            fallback={
-              <div class="review-empty">
-                <Icon name="eye" size={34} />
-                <h2>A second set of eyes on your pull request</h2>
-                <p>
-                  Paste a PR above, or select a review to inspect its findings
-                  and verification.
-                </p>
-              </div>
-            }
+            {busy()
+              ? "Starting…"
+              : pending()
+                ? "Confirm review"
+                : current()
+                  ? "Review again"
+                  : "Run review"}
+          </Button>
+        </Show>
+      </header>
+      <Show when={expanded()}>
+        <details class="pr-review-settings">
+          <summary>
+            {backend() === "codex" ? "Codex" : "Claude"} ·{" "}
+            {choices().find((a) => a.id === account())?.email ??
+              choices().find((a) => a.id === account())?.displayName ??
+              "Device login"}
+            <span>Settings</span>
+          </summary>
+          <form
+            class="review-start"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void start();
+            }}
           >
-            {(run) => (
-              <>
-                <header class="review-run-header">
-                  <div>
-                    <a
-                      href={run().request.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {prLabel(run().request.url)} ↗
-                    </a>
-                    <h2 aria-live="polite">{stageLabel(run())}</h2>
-                    <Show when={run().head}>
-                      <code>{run().head?.slice(0, 12)}</code>
-                    </Show>
-                  </div>
-                  <Show
-                    when={active(run().stage)}
-                    fallback={
-                      <Button
-                        disabled={busy() || !connected() || !setup()?.installed}
-                        onClick={() => void start(run())}
-                      >
-                        Run again on latest head
-                      </Button>
-                    }
-                  >
-                    <Button
-                      variant="ghost"
-                      onClick={() =>
-                        void action(M.CANCEL_CODE_REVIEW, { runId: run().id })
-                      }
-                    >
-                      Cancel review
-                    </Button>
-                  </Show>
-                </header>
-                <Show when={active(run().stage)}>
-                  <div class="review-progress" role="status">
-                    <Spinner label="Review in progress" />
-                    <span>
-                      {stageLabel(run())}. Findings appear after verification.
-                    </span>
-                  </div>
-                </Show>
-                <Show when={!active(run().stage)}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          "Remove this review and its source report from this runner?",
-                        )
-                      )
-                        void action(M.DELETE_CODE_REVIEW, { runId: run().id });
-                    }}
-                  >
-                    Remove from history
-                  </Button>
-                </Show>
-                <Show when={run().error}>
-                  <p role="alert" class="review-notice">
-                    {run().error}
-                  </p>
-                </Show>
-                <Show when={report()}>
+            <label>
+              Provider
+              <select
+                aria-label="Review provider"
+                value={backend()}
+                onChange={(e) => {
+                  setBackend(e.currentTarget.value as "codex" | "claude");
+                  setAccount("");
+                }}
+              >
+                <option value="codex">Codex subscription</option>
+                <option value="claude">Claude subscription</option>
+              </select>
+            </label>
+            <label>
+              Account
+              <select
+                aria-label="Review account"
+                value={account()}
+                onChange={(e) => setAccount(e.currentTarget.value)}
+              >
+                <option value="">Device login</option>
+                <For each={choices()}>
+                  {(a) => (
+                    <option value={a.id}>
+                      {a.email ?? a.displayName ?? a.id}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          </form>
+        </details>
+        <Show when={setup() && !setup()!.installed}>
+          <p role="status" class="review-notice">
+            {setup()?.message}
+          </p>
+        </Show>
+        <Show when={!accountAvailable()}>
+          <p role="alert" class="review-notice">
+            The selected account is unavailable on this runner. Choose an
+            account explicitly.
+          </p>
+        </Show>
+        <Show when={notice()}>
+          <p class="review-notice" role="alert">
+            {notice()}
+          </p>
+        </Show>
+        <div class="reviews-layout">
+          <Show when={runs().length > 1}>
+            <label class="pr-review-round">
+              Review round
+              <select
+                aria-label="Review round"
+                value={selected() ?? ""}
+                onChange={(e) => {
+                  const run = runs().find(
+                    (r) => r.id === e.currentTarget.value,
+                  );
+                  if (run) select(run);
+                }}
+              >
+                <For each={runs()}>
                   {(r) => (
-                    <>
-                      <p class="review-summary">{r().summary}</p>
-                      <Show when={run().stage !== "complete"}>
-                        <p class="review-notice">
-                          This review is incomplete. Zero findings does not
-                          establish that the change is safe.
-                        </p>
-                      </Show>
-                      <Show when={r().scorecard}>
-                        {(s) => (
-                          <p class="reviews-help">
-                            {s().substantiated} substantiated · {s().refuted}{" "}
-                            refuted · {s().unresolved} unresolved. Confidence is
-                            uncalibrated; tests were not executed.
+                    <option value={r.id}>
+                      {new Date(r.createdAt).toLocaleString()} · {stageLabel(r)}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          </Show>
+          <main class="review-detail">
+            <Show
+              when={current()}
+              fallback={
+                <p class="reviews-help">
+                  Review this pull request with your Codex or Claude
+                  subscription.
+                </p>
+              }
+            >
+              {(run) => (
+                <>
+                  <Show
+                    when={run().head && props.head && run().head !== props.head}
+                  >
+                    <p class="review-notice">
+                      New commits since this review. Review again to check the
+                      current changes.
+                    </p>
+                  </Show>
+                  <Show when={run().head}>
+                    <p class="reviews-help">
+                      Reviewed <code>{run().head?.slice(0, 8)}</code>
+                    </p>
+                  </Show>
+                  <Show when={active(run().stage)}>
+                    <div class="review-progress" role="status">
+                      <Spinner label="Review in progress" />
+                      <span>
+                        {stageLabel(run())}. Findings appear after verification.
+                      </span>
+                    </div>
+                  </Show>
+                  <Show when={run().error}>
+                    <p role="alert" class="review-notice">
+                      {run().error}
+                    </p>
+                  </Show>
+                  <Show when={report()}>
+                    {(r) => (
+                      <>
+                        <p class="review-summary">{r().summary}</p>
+                        <Show when={run().stage !== "complete"}>
+                          <p class="review-notice">
+                            This review is incomplete. Zero findings does not
+                            establish that the change is safe.
                           </p>
-                        )}
-                      </Show>
-                      <Tabs
-                        label="Review sections"
-                        value={tab()}
-                        onChange={setTab}
-                        items={REVIEW_TABS}
-                      />
-                      <Show when={tab() === "findings"}>
-                        <div class="review-filter">
-                          <label>
-                            Show{" "}
-                            <select
-                              aria-label="Filter review findings"
-                              value={filter()}
-                              onChange={(e) => setFilter(e.currentTarget.value)}
-                            >
-                              <option value="open">Open</option>
-                              <option value="resolved">
-                                Resolved manually
-                              </option>
-                              <option value="irrelevant">Irrelevant</option>
-                              <option value="all">All</option>
-                            </select>
-                          </label>
-                        </div>
-                        <Show
-                          when={findings().length}
-                          fallback={
-                            <p class="review-empty">
-                              {r().status === "complete"
-                                ? "No findings in this view. Review coverage and diagnostics before merging."
-                                : "No verified findings in this view. The review did not finish."}
+                        </Show>
+                        <Show when={r().scorecard}>
+                          {(s) => (
+                            <p class="reviews-help">
+                              {s().substantiated} substantiated · {s().refuted}{" "}
+                              refuted · {s().unresolved} unresolved. Confidence
+                              is uncalibrated; tests were not executed.
                             </p>
-                          }
-                        >
-                          <For each={findings()}>
-                            {(f) => (
-                              <article
-                                class="review-finding"
-                                id={`finding-${f.id}`}
+                          )}
+                        </Show>
+                        <Tabs
+                          label="Review sections"
+                          value={tab()}
+                          onChange={setTab}
+                          items={REVIEW_TABS}
+                        />
+                        <Show when={tab() === "findings"}>
+                          <div class="review-filter">
+                            <label>
+                              Show{" "}
+                              <select
+                                aria-label="Filter review findings"
+                                value={filter()}
+                                onChange={(e) =>
+                                  setFilter(e.currentTarget.value)
+                                }
                               >
-                                <div class="review-finding-heading">
-                                  <span
-                                    class={`review-severity ${f.candidate.severity}`}
-                                  >
-                                    {f.candidate.severity}
-                                  </span>
-                                  <h3>{f.candidate.title}</h3>
-                                </div>
-                                <p class="reviews-help">
-                                  {f.candidate.location.path}:
-                                  {f.candidate.location.start_line} ·{" "}
-                                  {f.candidate.location.revision}
-                                </p>
-                                <p>{f.candidate.failure_scenario}</p>
-                                <p>
-                                  <strong>Impact: </strong>
-                                  {f.candidate.impact}
-                                </p>
-                                <p>
-                                  <strong>Suggested fix: </strong>
-                                  {f.candidate.suggested_fix}
-                                </p>
-                                <For each={f.candidate.evidence}>
-                                  {(e) => (
-                                    <details>
-                                      <summary>
-                                        {e.location.path}:
-                                        {e.location.start_line} · Source
-                                        evidence
-                                      </summary>
-                                      <pre>{e.excerpt}</pre>
-                                    </details>
-                                  )}
-                                </For>
-                                <footer>
-                                  <label>
-                                    Triage{" "}
-                                    <select
-                                      aria-label={`Triage ${f.candidate.title}`}
-                                      value={run().triage[f.id] ?? "open"}
-                                      onChange={(e) =>
-                                        void action(M.TRIAGE_CODE_REVIEW, {
-                                          runId: run().id,
-                                          findingId: f.id,
-                                          disposition: e.currentTarget
-                                            .value as Disposition,
-                                        })
+                                <option value="open">Open</option>
+                                <option value="resolved">
+                                  Resolved manually
+                                </option>
+                                <option value="irrelevant">Irrelevant</option>
+                                <option value="all">All</option>
+                              </select>
+                            </label>
+                          </div>
+                          <Show
+                            when={findings().length}
+                            fallback={
+                              <p class="review-empty">
+                                {r().status === "complete"
+                                  ? "No findings in this view. Review coverage and diagnostics before merging."
+                                  : "No verified findings in this view. The review did not finish."}
+                              </p>
+                            }
+                          >
+                            <For each={findings()}>
+                              {(f) => (
+                                <article
+                                  class="review-finding"
+                                  id={`finding-${f.id}`}
+                                >
+                                  <div class="review-finding-heading">
+                                    <span
+                                      class={`review-severity ${f.candidate.severity}`}
+                                    >
+                                      {f.candidate.severity}
+                                    </span>
+                                    <h3>{f.candidate.title}</h3>
+                                  </div>
+                                  <p class="reviews-help">
+                                    {f.candidate.location.path}:
+                                    {f.candidate.location.start_line} ·{" "}
+                                    {f.candidate.location.revision}
+                                  </p>
+                                  <p>{f.candidate.failure_scenario}</p>
+                                  <p>
+                                    <strong>Impact: </strong>
+                                    {f.candidate.impact}
+                                  </p>
+                                  <p>
+                                    <strong>Suggested fix: </strong>
+                                    {f.candidate.suggested_fix}
+                                  </p>
+                                  <For each={f.candidate.evidence}>
+                                    {(e) => (
+                                      <details>
+                                        <summary>
+                                          {e.location.path}:
+                                          {e.location.start_line} · Source
+                                          evidence
+                                        </summary>
+                                        <pre>{e.excerpt}</pre>
+                                      </details>
+                                    )}
+                                  </For>
+                                  <footer>
+                                    <label>
+                                      Triage{" "}
+                                      <select
+                                        aria-label={`Triage ${f.candidate.title}`}
+                                        value={run().triage[f.id] ?? "open"}
+                                        onChange={(e) =>
+                                          void action(M.TRIAGE_CODE_REVIEW, {
+                                            runId: run().id,
+                                            findingId: f.id,
+                                            disposition: e.currentTarget
+                                              .value as Disposition,
+                                          })
+                                        }
+                                      >
+                                        <option value="open">Open</option>
+                                        <option value="resolved">
+                                          Resolved manually
+                                        </option>
+                                        <option value="irrelevant">
+                                          Irrelevant
+                                        </option>
+                                      </select>
+                                    </label>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() =>
+                                        props.onAdd(
+                                          findingPrompt(run(), f),
+                                          "Review finding",
+                                        )
                                       }
                                     >
-                                      <option value="open">Open</option>
-                                      <option value="resolved">
-                                        Resolved manually
-                                      </option>
-                                      <option value="irrelevant">
-                                        Irrelevant
-                                      </option>
-                                    </select>
-                                  </label>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => {
-                                      const id = view.selectedChatId ?? "";
-                                      setDraft(id, {
-                                        text: [
-                                          draftFor(id).text,
-                                          findingPrompt(run(), f),
-                                        ]
-                                          .filter(Boolean)
-                                          .join("\n\n"),
-                                      });
-                                      navigate({ kind: "chat" });
-                                      queueMicrotask(focusComposer);
-                                    }}
-                                  >
-                                    Add to chat
-                                  </Button>
-                                  <a
-                                    href={`${run().request.url}/files`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                  >
-                                    Open PR diff ↗
-                                  </a>
-                                </footer>
+                                      Add to chat
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={
+                                        !!props.head &&
+                                        run().head !== props.head
+                                      }
+                                      onClick={() => props.onOpenFiles()}
+                                    >
+                                      View in Files
+                                    </Button>
+                                  </footer>
+                                </article>
+                              )}
+                            </For>
+                          </Show>
+                        </Show>
+                        <Show when={tab() === "verification"}>
+                          <For each={r().quality?.hypotheses ?? []}>
+                            {(h) => (
+                              <article class="review-finding">
+                                <h3>{h.candidate.title}</h3>
+                                <strong>
+                                  {h.assessment?.verdict ?? "Unverified"}
+                                </strong>
+                                <p>
+                                  {h.validation_error ??
+                                    h.assessment?.rationale}
+                                </p>
+                                <Show when={h.assessment}>
+                                  <p>
+                                    Reachability: {h.assessment?.reachability}
+                                  </p>
+                                  <p>
+                                    Protections checked:{" "}
+                                    {h.assessment?.protection_checks}
+                                  </p>
+                                </Show>
                               </article>
                             )}
                           </For>
                         </Show>
-                      </Show>
-                      <Show when={tab() === "changes"}>
-                        <div class="review-changes">
-                          <DiffView
-                            label="Reviewed changes"
-                            files={parsePatch(r().snapshot.patch)}
-                            annotations={r().findings.map((f) => ({
-                              id: f.id,
-                              path: f.candidate.location.path,
-                              revision: f.candidate.location.revision,
-                              line: f.candidate.location.start_line,
-                              title: f.candidate.title,
-                            }))}
-                            onFinding={(id) => {
-                              setTab("findings");
-                              setFilter("all");
-                              queueMicrotask(() =>
-                                document
-                                  .getElementById(`finding-${id}`)
-                                  ?.scrollIntoView({
-                                    block: "center",
-                                    behavior: "smooth",
-                                  }),
-                              );
-                            }}
-                          />
-                        </div>
-                      </Show>
-                      <Show when={tab() === "verification"}>
-                        <For each={r().quality?.hypotheses ?? []}>
-                          {(h) => (
-                            <article class="review-finding">
-                              <h3>{h.candidate.title}</h3>
-                              <strong>
-                                {h.assessment?.verdict ?? "Unverified"}
-                              </strong>
+                        <details class="review-diagnostics">
+                          <summary>Coverage and diagnostics</summary>
+                          <For each={r().snapshot.skipped}>
+                            {(s) => (
                               <p>
-                                {h.validation_error ?? h.assessment?.rationale}
+                                {s.path}: {s.reason}
                               </p>
-                              <Show when={h.assessment}>
-                                <p>
-                                  Reachability: {h.assessment?.reachability}
-                                </p>
-                                <p>
-                                  Protections checked:{" "}
-                                  {h.assessment?.protection_checks}
-                                </p>
-                              </Show>
-                            </article>
-                          )}
-                        </For>
-                      </Show>
-                      <details class="review-diagnostics">
-                        <summary>Coverage and diagnostics</summary>
-                        <For each={r().snapshot.skipped}>
-                          {(s) => (
-                            <p>
-                              {s.path}: {s.reason}
-                            </p>
-                          )}
-                        </For>
-                        <For each={r().warnings}>{(w) => <p>{w}</p>}</For>
-                        <p>
-                          Findings and triage stay on this runner. They are not
-                          automatically posted to GitHub or carried to later
-                          review rounds.
-                        </p>
-                      </details>
-                    </>
-                  )}
-                </Show>
-                <Show when={loading() && !report() && !active(run().stage)}>
-                  <Spinner label="Loading review report" />
-                </Show>
-              </>
-            )}
-          </Show>
-        </main>
-      </div>
+                            )}
+                          </For>
+                          <For each={r().warnings}>{(w) => <p>{w}</p>}</For>
+                          <p>
+                            Findings and triage stay on this runner. They are
+                            not automatically posted to GitHub or carried to
+                            later review rounds.
+                          </p>
+                        </details>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={!active(run().stage)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            "Remove this review and its source report from this runner?",
+                          )
+                        )
+                          void action(M.DELETE_CODE_REVIEW, {
+                            runId: run().id,
+                          });
+                      }}
+                    >
+                      Remove from history
+                    </Button>
+                  </Show>
+                  <Show when={loading() && !report() && !active(run().stage)}>
+                    <Spinner label="Loading review report" />
+                  </Show>
+                </>
+              )}
+            </Show>
+          </main>
+        </div>
+      </Show>
     </section>
   );
 }

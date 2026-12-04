@@ -27,7 +27,6 @@ const loadPlugins = () => import("@/features/plugins-cloud");
 const Zappers = lazy(() => import("@/features/zappers/Page").then(m => ({ default: m.ZapperPage })));
 const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({ default: m.ConfigPage })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
-const Reviews = lazy(()=>import("@/features/reviews/Page").then(m=>({default:m.ReviewsPage})));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
 const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
@@ -292,7 +291,6 @@ function Frame() {
               <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
-              <Match when={view.route.kind === "reviews"}><Reviews /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
               <Match when={view.route.kind === "plugins"}><Plugins /></Match>
               <Match when={view.route.kind === "newProject"}><NewProject /></Match>

@@ -1,16 +1,18 @@
 // UI-only fixture: real review page and sidebar navigation, simulated RPC, no GitHub/model writes.
 import { render } from "@solidjs/web";
-import { flush, Show } from "solid-js";
+import { flush, createSignal } from "solid-js";
 import { rpc } from "@/core/connection";
 import { setState } from "@/core/store";
 import { setView, view } from "@/core/view";
-import { Nav } from "@/features/sidebar";
-import { ReviewsPage } from "@/features/reviews/Page";
+import { PullRequest } from "@/features/workspace/PullRequest";
+import { setWorkspace } from "@/features/workspace/store";
+
 import { draftFor } from "@/features/composer/drafts";
 import type { Run, Report } from "@/features/reviews/model";
 import "@/ui/tokens.css";
 import "@/ui/primitives.css";
 import "@/shell/shell.css";
+import "@/features/workspace/workspace.css";
 
 const device = "review-runner";
 const remote = "other-runner";
@@ -37,10 +39,24 @@ setState((d) => {
     },
   } as typeof d.devices;
 });
+const CHAT = "linked-payment-chat";
+setState((d) => {
+  d.chats = {
+    [CHAT]: {
+      id: CHAT,
+      deviceId: device,
+      title: "Payment retry handling",
+      archived: false,
+      cwd: "/repo",
+      createdAt: new Date().toISOString(),
+      config: { harness: "codex" },
+    },
+  } as typeof d.chats;
+});
 setView((d) => {
+  d.selectedChatId = CHAT;
   d.route = {
-    kind: "reviews",
-    url: "https://github.com/acme/payments/pull/42",
+    kind: "chat",
   };
 });
 const candidate = {
@@ -115,12 +131,61 @@ const report: Report = {
     ],
   },
 };
+const initialUrl = "https://github.com/acme/payments/pull/42";
+const [prUrl, setPrUrl] = createSignal(initialUrl);
+const [currentChat, setCurrentChat] = createSignal(CHAT);
+let head = report.snapshot.head;
+setWorkspace((d) => {
+  d.ownedPullRequests = [
+    { url: initialUrl, chatKey: `chat:${CHAT}`, policy: {} },
+  ] as typeof d.ownedPullRequests;
+});
 const runs: Run[] = [];
 const calls: { method: string; params: any }[] = [];
 (rpc as any).call = async (method: string, params: any = {}) => {
   calls.push({ method, params: structuredClone(params) });
+  if (method === "GetChangeRequest")
+    return {
+      url: params.url,
+      number: params.url.endsWith("42") ? 42 : 99,
+      title: params.url.endsWith("42")
+        ? "Preserve payment context across retries"
+        : "Unrelated change",
+      body: "Retry timed-out payment requests without losing the original request context.",
+      author: { login: "swaraj" },
+      headRefName: "fix/payment-retries",
+      baseRefName: "main",
+      headRefOid: head,
+      baseRefOid: "b".repeat(40),
+      state: "OPEN",
+      isDraft: false,
+      reviewDecision: "",
+      mergeable: "MERGEABLE",
+      additions: 1,
+      deletions: 1,
+      comments: [],
+      reviews: [],
+      reviewThreads: [],
+      statusCheckRollup: [],
+      files: [
+        {
+          path: "src/payments/retry.ts",
+          additions: 1,
+          deletions: 1,
+          status: "modified",
+        },
+      ],
+      autoMergeRequest: null,
+      viewerLogin: "swaraj",
+    };
+  if (method === "GetChangeRequestDiff") return report.snapshot.patch;
+
   if (method === "GetCodeReviewSetup")
-    return { installed: !new URLSearchParams(location.search).has("missing"), version: "zuse-review 0.1.0 fixture",message:"Review runner installation required." };
+    return {
+      installed: !new URLSearchParams(location.search).has("missing"),
+      version: "zuse-review 0.2.0 fixture",
+      message: "Review runner installation required.",
+    };
   if (method === "ListCodeReviews")
     return params.targetDeviceId ? [] : structuredClone(runs);
   if (method === "ListAgentAccounts")
@@ -206,9 +271,41 @@ Object.assign(window, {
       });
       flush();
     },
-    draft: () => draftFor("").text,
+    draft: () => draftFor(CHAT).text,
+    focusAnotherChat: () => {
+      setState((d) => {
+        d.chats["unrelated-chat"] = {
+          ...d.chats[CHAT]!,
+          id: "unrelated-chat",
+          title: "Another chat",
+        };
+      });
+      setCurrentChat("unrelated-chat");
+      flush();
+    },
+    openOther: () => {
+      setPrUrl("https://github.com/acme/payments/pull/99");
+      flush();
+    },
+    newHead: () => {
+      head = "c".repeat(40);
+    },
   },
 });
+const target = {
+  get chatId() {
+    return currentChat();
+  },
+  deviceId: device,
+  targetDeviceId: null,
+  cwd: "/repo",
+  archived: false,
+  space: null,
+  git: true,
+  local: true,
+  branch: "fix/payment-retries",
+  repoPath: "/repo",
+};
 render(
   () => (
     <div
@@ -220,25 +317,78 @@ render(
       }}
     >
       <aside
-        class="sb review-fixture-sidebar"
         style={{
-          width: "205px",
-          flex: "none",
-          padding: "18px 10px",
+          width: "190px",
+          padding: "20px 14px",
           "border-right": "1px solid var(--border)",
+          "font-size": "12px",
         }}
       >
-        <div style={{ padding: "12px", "font-weight": 600 }}>zuse</div>
-        <Nav />
+        <strong>zuse</strong>
+        <p style={{ "margin-top": "32px", color: "var(--text-muted)" }}>
+          Chats
+        </p>
+        <p>Payment retry handling</p>
+        <p style={{ "margin-top": "28px", color: "var(--text-muted)" }}>
+          Pull requests
+        </p>
       </aside>
-      <div style={{ flex: 1, "min-width": 0 }}>
-        <Show
-          when={view.route.kind === "reviews"}
-          fallback={<p>Composer draft: {draftFor("").text}</p>}
+      <main style={{ flex: 1, padding: "24px", "min-width": 0 }}>
+        <strong>Payment retry handling</strong>
+        <div
+          style={{
+            "margin-top": "48px",
+            "font-size": "13px",
+            "line-height": "1.8",
+          }}
         >
-          <ReviewsPage />
-        </Show>
-      </div>
+          <p>
+            Keep the original payment context when we retry after a timeout.
+          </p>
+          <p style={{ color: "var(--text-muted)" }}>
+            The pull request is linked to this chat.
+          </p>
+        </div>
+        <div
+          style={{
+            "margin-top": "40px",
+            border: "1px solid var(--border)",
+            "border-radius": "8px",
+            padding: "12px",
+            "font-size": "12px",
+          }}
+        >
+          ↗ #42 Preserve payment context across retries
+        </div>
+        <textarea
+          aria-label="Linked chat draft"
+          readOnly
+          value={draftFor(CHAT).text}
+          placeholder="Follow up…"
+          style={{
+            width: "100%",
+            "margin-top": "40px",
+            height: "150px",
+            background: "transparent",
+            color: "var(--text)",
+            border: "1px solid var(--border)",
+            "border-radius": "8px",
+            padding: "12px",
+            font: "12px/1.5 var(--font-mono)",
+          }}
+        />
+      </main>
+      <section
+        class="ws-surface"
+        style={{
+          width: "560px",
+          "max-width": "100vw",
+          "flex-shrink": 0,
+          "border-left": "1px solid var(--border)",
+        }}
+      >
+        <PullRequest target={target} url={prUrl()} active />
+      </section>
     </div>
   ),
   document.getElementById("root")!,

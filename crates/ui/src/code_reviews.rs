@@ -1,5 +1,5 @@
-//! Native review inbox. Uses the same device-owned run API as the web app.
-use crate::{composer::ComposerInput, state::AppState, theme::Theme};
+//! Review section owned by one pull request pane.
+use crate::{state::AppState, theme::Theme};
 use gpui::{Action, Context, Entity, IntoElement, Render, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 use zuse_protocol::{AgentAccount, code_review::*};
@@ -7,14 +7,14 @@ use zuse_rpc::methods;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace=shell,no_json)]
-pub struct OpenCodeReviews {
-    pub url: Option<String>,
-    pub device: Option<String>,
-}
+pub struct AddReviewFindingToChat {pub url: String, pub prompt: String}
 
-pub struct CodeReviewsPage {
+pub struct PullRequestReview {
     state: Entity<AppState>,
-    input: Entity<ComposerInput>,
+    url: String,
+    expanded: bool,
+    settings_expanded: bool,
+    pub(crate) head: Option<String>,
     device: Option<String>,
     backend: ReviewBackend,
     account: Option<String>,
@@ -31,21 +31,15 @@ pub struct CodeReviewsPage {
     poll: Option<Task<()>>,
     action: Option<Task<()>>,
 }
-impl CodeReviewsPage {
-    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| {
-            ComposerInput::with_context(
-                "https://github.com/owner/repository/pull/123",
-                "PaletteSearch",
-                cx,
-            )
-            .with_single_line()
-            .with_tab_stop()
-        });
+impl PullRequestReview {
+    pub fn new(state: Entity<AppState>, url: String, device: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
             state,
-            input,
-            device: None,
+            url,
+            expanded: false,
+            settings_expanded: false,
+            head: None,
+            device,
             backend: ReviewBackend::Codex,
             account: None,
             accounts: vec![],
@@ -63,24 +57,6 @@ impl CodeReviewsPage {
         };
         page.refresh_loop(cx);
         page
-    }
-    pub fn open(&mut self, url: Option<String>, device: Option<String>, cx: &mut Context<Self>) {
-        if let Some(url) = url {
-            self.input.update(cx, |input, cx| input.set_text(url, cx));
-        }
-        self.action = None;
-        self.installed = false;
-        self.report_version = None;
-        self.device = device;
-        self.runs.clear();
-        self.accounts.clear();
-        self.selected = None;
-        self.report = None;
-        self.account = None;
-        self.pending = None;
-        self.busy = false;
-        self.refresh_loop(cx);
-        cx.notify();
     }
     fn params(&self) -> Value {
         json!({"targetDeviceId":self.device})
@@ -113,7 +89,13 @@ impl CodeReviewsPage {
                 let selected = this.update(cx, |page, cx| {
                     match rows {
                         Ok(value) => {
-                            page.runs = serde_json::from_value(value).unwrap_or_default();
+                            page.runs = serde_json::from_value::<Vec<ReviewRun>>(value).unwrap_or_default().into_iter().filter(|r| r.request.url.trim_end_matches('/').eq_ignore_ascii_case(page.url.trim_end_matches('/'))).collect();
+                            if !page.runs.iter().any(|r| Some(&r.id) == page.selected.as_ref()) {
+                                page.selected = page.runs.first().map(|r|r.id.clone());
+                                if let Some(run)=page.runs.first(){page.backend=run.request.backend;page.account=run.request.account_id.clone();}
+                                page.report = None;
+                                page.report_version = None;
+                            }
                             if let Some(id) = page.pending.as_ref().map(|p| p.request_id.clone())
                                 && page.runs.iter().any(|r| r.id == id)
                             {
@@ -173,7 +155,7 @@ impl CodeReviewsPage {
         };
         let mut request = previous.unwrap_or_else(|| StartReview {
             request_id: uuid::Uuid::new_v4().to_string(),
-            url: self.input.read(cx).text().trim().to_owned(),
+            url: self.url.clone(),
             backend: self.backend,
             account_id: self.account.clone(),
             model: None,
@@ -190,6 +172,7 @@ impl CodeReviewsPage {
         {
             request.request_id = pending.request_id.clone();
         }
+        self.expanded = true;
         self.pending = Some(request.clone());
         self.busy = true;
         self.notice = None;
@@ -258,35 +241,10 @@ fn button(
         .text_size(px(12.))
         .child(label)
 }
-impl Render for CodeReviewsPage {
+impl Render for PullRequestReview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let backend = self.backend;
-        let mut runners = div().flex().flex_wrap().gap(px(6.)).mb(px(12.)).child(
-            div()
-                .py(px(7.))
-                .text_size(px(12.))
-                .text_color(theme.text_muted)
-                .child("Runner"),
-        );
-        let local = self.state.read(cx).local_device_id.clone();
-        for device in self.state.read(cx).devices.clone() {
-            let target = if Some(&device.id) == local.as_ref() {
-                None
-            } else {
-                Some(device.id.clone())
-            };
-            let selected = self.device == target;
-            runners = runners.child(
-                button(
-                    gpui::SharedString::from(format!("review-runner-{}", device.id)),
-                    device.name,
-                    &theme,
-                )
-                .when(selected, |v| v.bg(theme.bg_selected))
-                .on_click(cx.listener(move |page, _, _, cx| page.open(None, target.clone(), cx))),
-            );
-        }
         let mut accounts = div().flex().flex_wrap().gap(px(6.)).child(
             button("review-device-account", "Device login", &theme)
                 .when(self.account.is_none(), |v| v.bg(theme.bg_selected))
@@ -324,14 +282,8 @@ impl Render for CodeReviewsPage {
                 })),
             );
         }
-        let mut history = div()
-            .w(px(250.))
-            .flex_none()
-            .pr(px(16.))
-            .border_r_1()
-            .border_color(theme.border)
-            .child(div().text_size(px(12.)).mb(px(12.)).child("Review history"));
-        for run in &self.runs {
+        let mut history = div().flex().flex_wrap().gap(px(4.));
+        for (index, run) in self.runs.iter().enumerate() {
             let id = run.id.clone();
             history = history.child(
                 div()
@@ -345,10 +297,7 @@ impl Render for CodeReviewsPage {
                     })
                     .child(
                         div().text_size(px(12.)).child(
-                            run.request
-                                .url
-                                .trim_start_matches("https://github.com/")
-                                .to_owned(),
+                            format!("Round {} · {}", self.runs.len()-index, run.request.backend.as_str()),
                         ),
                     )
                     .child(
@@ -371,22 +320,27 @@ impl Render for CodeReviewsPage {
                 div()
                     .text_size(px(12.))
                     .text_color(theme.text_muted)
-                    .child("Your reviews appear here."),
+                    .child("No previous rounds."),
             );
         }
-        let mut detail = div().flex_1().min_w_0().pl(px(24.));
+        let mut detail = div().min_w_0().w_full();
         let selected = self
             .selected
             .as_ref()
             .and_then(|id| self.runs.iter().find(|r| &r.id == id))
             .cloned();
+        let active = selected.as_ref().is_some_and(|r| r.stage.active());
+        let label = selected.as_ref().map(|r| format!("{:?} · {} findings", r.stage,r.findings)).unwrap_or_else(|| "Not reviewed".into());
         if let Some(run) = selected {
+            if run.head.is_some() && self.head.is_some() && run.head != self.head {
+                detail = detail.child(div().my(px(8.)).text_size(px(12.)).child("New commits since this review. Review again to check the current changes."));
+            }
             detail = detail.child(
                 div()
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(18.)).child(format!("{:?}", run.stage)))
+                    .child(div().text_size(px(12.)).text_color(theme.text_muted).child(format!("{:?}", run.stage)))
                     .child(if run.stage.active() {
                         let id = run.id.clone();
                         button("review-cancel", "Cancel review", &theme)
@@ -395,13 +349,7 @@ impl Render for CodeReviewsPage {
                             }))
                             .into_any_element()
                     } else {
-                        let mut request = run.request.clone();
-                        request.request_id = uuid::Uuid::new_v4().to_string();
-                        button("review-rerun", "Review latest head", &theme)
-                            .on_click(
-                                cx.listener(move |p, _, _, cx| p.start(Some(request.clone()), cx)),
-                            )
-                            .into_any_element()
+                        div().into_any_element()
                     }),
             );
             if !run.stage.active() {
@@ -541,6 +489,7 @@ impl Render for CodeReviewsPage {
                             c["failure_scenario"].as_str().unwrap_or(""),
                             c["suggested_fix"].as_str().unwrap_or("")
                         );
+                        let review_url = self.url.clone();
                         actions = actions.child(
                             button(
                                 gpui::SharedString::from(format!("review-fix-{id}")),
@@ -549,9 +498,7 @@ impl Render for CodeReviewsPage {
                             )
                             .on_click(move |_, window, cx| {
                                 window.dispatch_action(
-                                    Box::new(crate::pull_request_detail::AddPullRequestContext(
-                                        prompt.clone(),
-                                    )),
+                                    Box::new(AddReviewFindingToChat {url:review_url.clone(),prompt:prompt.clone()}),
                                     cx,
                                 )
                             }),
@@ -621,12 +568,16 @@ impl Render for CodeReviewsPage {
                     .child("Start a review or select one from history to inspect its evidence."),
             );
         }
-        div().id("code-reviews-page").size_full().overflow_y_scroll().bg(theme.bg).text_color(theme.text).p(px(28.)).child(div().text_size(px(24.)).mb(px(8.)).child("Zuse Review")).child(div().text_size(px(13.)).text_color(theme.text_muted).mb(px(20.)).child("A second set of eyes on your pull request."))
-            .child(div().flex().gap(px(8.)).items_center().child(div().flex_1().min_w_0().p(px(8.)).border_1().border_color(theme.border).rounded(px(6.)).child(self.input.clone())).child(button("review-start",if self.busy {"Starting…"}else{"Run review"},&theme).on_click(cx.listener(|p,_,_,cx|p.start(None,cx)))))
-            .child(div().flex().gap(px(8.)).my(px(12.)).child(button("review-codex","Codex subscription",&theme).when(backend==ReviewBackend::Codex,|v|v.bg(theme.bg_selected)).on_click(cx.listener(|p,_,_,cx|{p.backend=ReviewBackend::Codex;p.account=None;cx.notify();}))).child(button("review-claude","Claude subscription",&theme).when(backend==ReviewBackend::Claude,|v|v.bg(theme.bg_selected)).on_click(cx.listener(|p,_,_,cx|{p.backend=ReviewBackend::Claude;p.account=None;cx.notify();}))))
-            .child(runners)
-            .child(accounts).child(div().mt(px(10.)).text_size(px(11.)).text_color(theme.text_muted).child("Runs on the selected device with your subscription. Automatic reviews and GitHub posting are not enabled here."))
-            .children(self.notice.as_ref().map(|text|div().my(px(12.)).text_size(px(12.)).child(text.clone())))
-            .child(div().mt(px(24.)).flex().child(history).child(detail))
+        let controls = div().flex().flex_wrap().gap(px(6.)).my(px(10.))
+            .child(button("review-codex", "Codex subscription", &theme).when(backend==ReviewBackend::Codex,|v|v.bg(theme.bg_selected)).on_click(cx.listener(|p,_,_,cx|{p.backend=ReviewBackend::Codex;p.account=None;cx.notify();})))
+            .child(button("review-claude", "Claude subscription", &theme).when(backend==ReviewBackend::Claude,|v|v.bg(theme.bg_selected)).on_click(cx.listener(|p,_,_,cx|{p.backend=ReviewBackend::Claude;p.account=None;cx.notify();})));
+        div().id("pr-zuse-review").w_full().my(px(16.)).border_t_1().border_color(theme.border).text_color(theme.text)
+            .child(div().flex().items_center().justify_between().py(px(10.))
+                .child(button("review-expand",format!("Zuse Review  ·  {label}"),&theme).on_click(cx.listener(|p,_,_,cx|{p.expanded=!p.expanded;cx.notify();})))
+                .when(!active, |row| row.child(button("review-start",if self.busy {"Starting…"}else if self.runs.is_empty(){"Run review"}else{"Review again"},&theme).on_click(cx.listener(|p,_,_,cx|p.start(None,cx))))))
+            .when(self.expanded, |section| section.child(button("review-settings", format!("{} subscription · Settings", self.backend.as_str()), &theme).on_click(cx.listener(|p,_,_,cx|{p.settings_expanded=!p.settings_expanded;cx.notify();}))).when(self.settings_expanded, |section|section.child(controls).child(accounts))
+                .children(self.notice.as_ref().map(|text|div().my(px(8.)).text_size(px(12.)).child(text.clone())))
+                .when(self.runs.len()>1, |section|section.child(history))
+                .child(detail))
     }
 }

@@ -2,23 +2,22 @@
 
 ## Product flow
 
-Review lives beside Pull requests in the native desktop and DOM sidebar. The PR
-page's **Run Zuse Review** action opens the review form with its URL and execution
-device selected. A person can also paste a GitHub URL or `owner/repo#number`.
-Choose a connected runner, Codex/Claude subscription and account, then run.
+Review belongs to the existing pull request pane, including PRs opened from a
+linked chat. The PR overview has a compact, collapsible **Zuse Review** section
+with Run review/Review again, subscription account selection and local rounds.
+The PR supplies the URL and execution device; there is no standalone Reviews
+route, sidebar entry, URL form or separate runner picker.
 
-A run moves through queued, fetching, investigating and verification states. It
-continues after the view closes. History is device-owned and survives reconnects
-and engine restarts. An interrupted run becomes incomplete, never a clean result.
-Rerun explicitly reviews the latest PR head; it keeps the original account choice.
-Cancellation kills the runner process group on Unix during normal engine operation.
-No reviewed source is executed by this adapter.
+A run moves through queued, fetching, investigation and verification. It continues
+after closing the pane. History is device-owned and filtered to the current PR;
+interrupted runs become incomplete. Cancel stops the process group on Unix.
 
-Completed reports expose findings, exact source evidence, hypothesis verdicts and
-coverage. The DOM view also shows the pinned unified diff with inline findings.
-Triage is local to that round: open, resolved manually, or irrelevant. It does not
-claim a fix was verified or carry a dismissal across unrelated commits. **Add to
-chat** stages a verification/fix prompt; it does not send a message or modify code.
+Completed reports expose findings, source evidence, verification and coverage.
+The web pane annotates the existing Files view for the exact reviewed head;
+clicking an annotation returns to its finding. New commits show a stale-review
+notice and suppress annotations on the newer diff. Local triage does not claim a
+fix was verified or carry dismissals across commits. **Add to chat** uses the PR
+pane's existing chat handoff and stages a prompt without sending it.
 
 ## Process and account boundary
 
@@ -56,9 +55,9 @@ References inspected: [Reviews](https://docs.capy.ai/review),
 [Pull requests](https://docs.capy.ai/pull-requests), and
 [GitHub integration](https://docs.capy.ai/integrations/github).
 
-Implemented here: sidebar destination, PR entry point, manual trigger, subscription
-account/device selection, run progress/history, cancellation, finding evidence,
-local triage, explicit rerun and chat handoff.
+Implemented here: embedded PR section, manual trigger, subscription account
+selection, inherited PR device, progress and PR-scoped rounds, cancellation,
+finding evidence, local triage, rerun and linked-chat handoff.
 
 Still required for a hosted release: existing-App webhook fan-out, durable hosted
 jobs, App-authenticated comments/checks, permissions/onboarding acceptance, automatic
@@ -74,8 +73,8 @@ claim that the PR is safe to merge or that its findings are proven correct.
   report contract/exit consistency, cancellation and restart recovery.
 - Existing selected-account tests also check the review profile adapter.
 - `bun run typecheck`, `bun test src`, and the Vite production build.
-- `bun e2e/reviews.mjs`: real DOM components with fixture RPC; sidebar, selected
-  account, findings, inline diff, triage, reconnect, rerun, chat draft, cancellation
-  and runner isolation. `ZUSE_SHOTS=/path` saves light/dark screenshots.
+- `bun e2e/reviews.mjs`: the real PR pane with fixture RPC; linked chat, selected
+  account, findings in the existing Files view, triage, reconnect, rerun, chat
+  draft, cancellation, stale-head handling and PR isolation. `ZUSE_SHOTS=/path` saves light/dark screenshots.
 - `cargo check -p zuse-ui --locked` covers native routing and rendering. Native
   interactive acceptance and a live review through a packaged app remain distinct.

@@ -688,6 +688,7 @@ pub struct PullRequestDetailPage {
     /// Shown when the page is opened from a chat: whether this pull request
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
+    zuse_review: Option<Entity<crate::code_reviews::PullRequestReview>>,
     pub url: String,
     target: Option<String>,
     detail: Option<ChangeRequestDetail>,
@@ -800,6 +801,7 @@ impl PullRequestDetailPage {
         let mut page = Self {
             watch_control: None,
             link_control: None,
+            zuse_review: None,
             state,
             url,
             target,
@@ -1146,19 +1148,6 @@ impl PullRequestDetailPage {
             .child(
                 action("pr-open-github", "Open on GitHub", &theme)
                     .on_click(move |_, _, cx| cx.open_url(&external_url)),
-            )
-            .child(
-                action("pr-zuse-review", "Run Zuse Review", &theme).on_click(cx.listener(
-                    |page, _, window, cx| {
-                        window.dispatch_action(
-                            Box::new(crate::code_reviews::OpenCodeReviews {
-                                url: Some(page.url.clone()),
-                                device: page.target.clone(),
-                            }),
-                            cx,
-                        );
-                    },
-                )),
             )
             .child(self.overflow_menu(star_url, copy_url, &theme, cx))
             .into_any_element()
@@ -3141,6 +3130,15 @@ impl Render for PullRequestDetailPage {
                 .detail
                 .as_ref()
                 .is_some_and(|detail| detail.activity_comments().next().is_none());
+        if self.tab == Tab::Summary && self.detail.is_some() {
+            if self.zuse_review.is_none() {
+                self.zuse_review=Some(cx.new(|cx|crate::code_reviews::PullRequestReview::new(self.state.clone(),self.url.clone(),self.target.clone(),cx)));
+            }
+            if let Some(review)=&self.zuse_review {
+                let head=self.detail.as_ref().map(|d|d.head_ref_oid.clone());
+                review.update(cx,|review,cx|{if review.head!=head {review.head=head;cx.notify();}});
+            }
+        }
         let content = {
             let mut column = widgets::page_column()
                 .id("pr-content-column")
