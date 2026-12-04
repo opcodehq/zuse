@@ -98,6 +98,11 @@ pub(super) fn apply(
                 ));
             }
             if issue.details.status != details.status {
+                // Reopening is how follow-ups on shipped work start: the
+                // activity says so, and `new_request` reads it from there.
+                if issue.details.status.terminal() && !details.status.terminal() {
+                    summary.push("Reopened".to_owned());
+                }
                 summary.push(format!("Status changed to {}", details.status.label()));
                 changes.push(change(
                     "status",
@@ -550,6 +555,78 @@ pub(super) fn coordinator_view(zapper: &Zapper) -> Result<serde_json::Value> {
         .collect::<Result<Vec<_>>>()?
         .into();
     Ok(view)
+}
+/// The open issue linked to `chat` that holds a request the thread hasn't
+/// seen yet, if any. That is a reopen (a status move out of done or canceled)
+/// or a person's comment that didn't reach that thread itself, made after the
+/// thread's last report on the issue and after the last request the Zapper
+/// sent it there. A coordinator message for such a request starts a fresh
+/// follow-up budget; chasing the same request again does not. Order in the
+/// activity log decides "after", never clocks.
+pub(super) fn new_request(zapper: &Zapper, chat: &str) -> Option<String> {
+    zapper
+        .issues
+        .iter()
+        .filter(|i| !i.details.status.terminal() && i.threads.iter().any(|t| t == chat))
+        .find(|issue| {
+            let seen = issue
+                .activity
+                .iter()
+                .rposition(|a| {
+                    (a.kind == "workerReport" && a.actor.as_deref() == Some(chat))
+                        || is_request(a, chat)
+                })
+                .map_or(0, |at| at + 1);
+            issue.activity[seen..]
+                .iter()
+                .any(|a| match a.kind.as_str() {
+                    "updated" => a.changes.iter().any(|c| {
+                        c.field == "status"
+                            && matches!(c.before.as_deref(), Some("done" | "canceled"))
+                            && !matches!(c.after.as_deref(), Some("done" | "canceled"))
+                    }),
+                    // Only the owner's comments arrive without an actor. One
+                    // already handed to this thread is not news to it.
+                    "comment" if a.actor.is_none() => !a.delivery.as_ref().is_some_and(|d| {
+                        d.chat_id == chat
+                            && !matches!(
+                                d.state,
+                                ZapperIssueDeliveryState::Held
+                                    | ZapperIssueDeliveryState::Cancelled
+                            )
+                    }),
+                    _ => false,
+                })
+        })
+        .map(|issue| issue.id.clone())
+}
+/// The entry `record_request` leaves.
+fn is_request(activity: &ZapperIssueActivity, chat: &str) -> bool {
+    activity.kind == "thread" && activity.thread.as_deref() == Some(chat)
+}
+/// Notes on the issue that the Zapper sent its thread the new request, which
+/// also marks the request as seen for [`new_request`].
+pub(super) fn record_request(
+    zapper: &mut Zapper,
+    issue_id: &str,
+    chat: &str,
+    command_id: &str,
+    actor: Option<&str>,
+) {
+    let Some(issue) = zapper.issues.iter_mut().find(|i| i.id == issue_id) else {
+        return;
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    issue.activity.push(ZapperIssueActivity {
+        actor: actor.map(str::to_owned),
+        id: format!("request-{command_id}"),
+        created_at: now,
+        kind: "thread".into(),
+        text: format!("Sent the new request to thread {chat}"),
+        thread: Some(chat.to_owned()),
+        ..Default::default()
+    });
+    issue.updated_at = now;
 }
 /// Status moves the coordinator may make itself. Each one needs the evidence
 /// that makes it true, so the board can't drift ahead of the work.
@@ -1554,6 +1631,178 @@ mod tests {
                 .text
                 .starts_with("Dropped · Superseded")
         );
+    }
+    #[test]
+    fn reopening_a_done_issue_starts_a_new_request_for_its_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let mut todo = details();
+        todo.status = ZapperIssueStatus::Todo;
+        todo.done_criteria = "Login works".into();
+        as_zapper(
+            &store,
+            "issue",
+            ZapperAction::CreateIssue {
+                issue_id: "fix".into(),
+                details: todo,
+            },
+        )
+        .unwrap();
+        as_zapper(
+            &store,
+            "delegate",
+            ZapperAction::Delegate {
+                issue_id: Some("fix".into()),
+                worker: worker(),
+                model: config().coordinator_model,
+                base: "main".into(),
+            },
+        )
+        .unwrap();
+        as_zapper(
+            &store,
+            "pr",
+            ZapperAction::LinkIssuePullRequest {
+                issue_id: "fix".into(),
+                url: "https://github.com/o/r/pull/1".into(),
+                title: "Fix".into(),
+            },
+        )
+        .unwrap();
+        let report = |id: &str| {
+            store
+                .record_event(&ZapperEvent {
+                    id: id.into(),
+                    zapper_id: "release".into(),
+                    worker_chat_id: "worker".into(),
+                    kind: "settled".into(),
+                    summary: "Status: done".into(),
+                    acknowledged: false,
+                })
+                .unwrap();
+        };
+        report("shipped");
+        as_zapper(
+            &store,
+            "close",
+            ZapperAction::CloseIssue {
+                issue_id: "fix".into(),
+                outcome: ZapperIssueOutcome::Merged,
+                note: "Merged".into(),
+            },
+        )
+        .unwrap();
+        let message = |id: &str| {
+            as_zapper(
+                &store,
+                id,
+                ZapperAction::MessageWorker {
+                    chat_id: "worker".into(),
+                    text: "Please look again".into(),
+                    automatic: true,
+                },
+            )
+        };
+        let followups = || store.get("release").unwrap().workers[0].followups;
+        // Chasing a closed issue's thread is bounded.
+        for n in 0..3 {
+            message(&format!("chase-{n}")).unwrap();
+        }
+        let err = message("chase-over").unwrap_err();
+        assert!(err.to_string().contains("follow-up limit"), "{err}");
+        // Reopening is an editIssue move, recorded as activity.
+        let reopen = |id: &str, status: ZapperIssueStatus| {
+            let mut next = issue(&store).details;
+            next.status = status;
+            next.owner = Some(ZapperIssueOwner::Thread {
+                chat_id: "worker".into(),
+            });
+            as_zapper(
+                &store,
+                id,
+                ZapperAction::EditIssue {
+                    issue_id: "fix".into(),
+                    details: next,
+                },
+            )
+        };
+        reopen("reopen", ZapperIssueStatus::Todo).unwrap();
+        let reopened = issue(&store);
+        assert_eq!(reopened.details.status, ZapperIssueStatus::Todo);
+        let entry = reopened.activity.last().unwrap();
+        assert!(entry.text.starts_with("Reopened · "), "{}", entry.text);
+        assert!(entry.changes.iter().any(|c| c.field == "status"
+            && c.before.as_deref() == Some("done")
+            && c.after.as_deref() == Some("todo")));
+        // The new request reaches the thread despite the spent budget, and
+        // starts a fresh one; chasing that request is bounded again.
+        message("bug-report").unwrap();
+        assert_eq!(followups(), 0);
+        assert!(issue(&store).activity.last().unwrap().thread.as_deref() == Some("worker"));
+        for n in 0..3 {
+            message(&format!("bug-chase-{n}")).unwrap();
+        }
+        assert!(message("bug-chase-over").is_err());
+        // The owner's comment on the issue is a new request too.
+        store
+            .command(command(
+                "release",
+                "owner",
+                ZapperAction::CommentIssue {
+                    issue_id: "fix".into(),
+                    text: "Also handle the logout page".into(),
+                    reply_to: None,
+                },
+            ))
+            .unwrap();
+        message("relay").unwrap();
+        assert_eq!(followups(), 0);
+        message("relay-again").unwrap();
+        assert_eq!(followups(), 1);
+        // Once the thread reports, an older request is no longer news, and a
+        // reply that went to the thread itself never was.
+        for n in 0..2 {
+            message(&format!("relay-chase-{n}")).unwrap();
+        }
+        report("handled");
+        store
+            .command(command(
+                "release",
+                "reply",
+                ZapperAction::CommentIssue {
+                    issue_id: "fix".into(),
+                    text: "Thanks, one more tweak".into(),
+                    reply_to: Some("handled".into()),
+                },
+            ))
+            .unwrap();
+        assert_eq!(
+            issue(&store)
+                .activity
+                .last()
+                .unwrap()
+                .delivery
+                .as_ref()
+                .map(|d| d.chat_id.as_str()),
+            Some("worker")
+        );
+        assert!(message("after-report").is_err());
+        // Reopening straight to inProgress works while a thread takes it.
+        as_zapper(
+            &store,
+            "drop",
+            ZapperAction::CloseIssue {
+                issue_id: "fix".into(),
+                outcome: ZapperIssueOutcome::Dropped,
+                note: "Not needed".into(),
+            },
+        )
+        .unwrap();
+        reopen("reopen-again", ZapperIssueStatus::InProgress).unwrap();
+        assert_eq!(issue(&store).details.status, ZapperIssueStatus::InProgress);
+        message("second-bug").unwrap();
+        assert_eq!(followups(), 0);
     }
     #[test]
     fn a_parent_shows_in_progress_while_a_child_is() {

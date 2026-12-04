@@ -106,7 +106,7 @@ Actions (? = optional): {catalog}.
 - editIssue: details replaces the whole record, so send every field. If the board marks the issue descriptionClipped, read it with zapper_issue first. Owners: {{"type": "zapper"}} or {{"type": "thread", "chatId": ...}}; hand an issue to the user only with askUser.
 - delegate {{issueId, worker: {{chatId: "zapper-worker-<commandId>", deviceId, spaceId, objective, followups: 0}}, model: {{harness, model}}, base: a ref such as "origin/main"}}. Pick deviceId, spaceId and model with list_projects, list_harnesses and list_models. Use a cheaper model for mechanical work. Run issues in parallel only when they touch separate parts of the code; otherwise base the next one on the previous branch. Beyond maxConcurrentWorkers running threads, a delegated thread is queued: its worker shows queuePosition (1 starts next) and its issue queued, and it starts by itself when a running thread finishes. Don't re-delegate it.
 - linkIssuePullRequest url: "https://github.com/owner/repo/pull/N".
-- messageWorker {{chatId, text, automatic: true}}.
+- messageWorker {{chatId, text, automatic: true}}. Each thread gets maxFollowups automatic messages per request. A message for a new request on one of its issues doesn't count and starts a fresh budget: the issue was reopened, or the owner commented on it in a comment that didn't go to that thread, after the thread's last report there. Chasing the thread about the same request counts. At the limit, askUser, or delegate a new thread on the same issue.
 - writeFile expectedVersion: the file's current version from zapper_files. Seeded files start at version 1; a new file is 0. Writing INSTRUCTIONS.md also sets the purpose the app shows, from its first paragraph. Paths under guide/ are read-only.
 - restoreFile {{path, version, expectedVersion}}: brings an earlier version back as the newest one.
 - decide {{decision: {{id, workerChatId: chat id or null, question, answer: null}}}}: only for a question that belongs to no issue; prefer askUser.
@@ -114,9 +114,9 @@ Actions (? = optional): {catalog}.
 
 ## Results and reads
 zapper_command returns a compact result (new revision, the changed issue, worker, decision or file, and a summary); add "fullState": true to a command only if you need the whole state back.
-zapper_issue {{zapperId}} reads the whole board; zapper_issue {{zapperId, issueId}} reads one issue in full (issueId or its code, such as ZAP-3).
+zapper_issue {{zapperId}} lists the open issues compactly (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add "closed": true to list closed issues too, or "full": true for every issue with its recent activity. zapper_issue {{zapperId, issueId}} reads one issue in full (issueId or its code, such as ZAP-3). Read one issue, not the whole board, when you know which one you need.
 zapper_files {{zapperId, history?}} reads your files with versions; zapper_files {{zapperId, path}} reads one, including these guides.
-zapper_events {{zapperId}} lists thread reports and blockers; zapper_acknowledge {{zapperId, eventIds}} once handled. Several updates can arrive in one message, each with its event id.
+zapper_events {{zapperId}} lists thread reports and blockers not yet acknowledged ("history": true adds handled ones); zapper_acknowledge {{zapperId, eventIds}} once handled. Several updates can arrive in one message, each with its event id.
 For issueChanged events, inspect the issue, do what it needs, then acknowledge. Don't comment just to acknowledge.
 "#,
         catalog = zuse_protocol::zappers::action_catalog()
@@ -130,6 +130,7 @@ const LIFECYCLE: &str = r#"# Issue lifecycle
 - When only the user can unblock an issue, askUser on it: one question, with your recommendation. That makes them the owner and the issue Needs you. Their reply hands it back automatically; record their exact decision with a comment and continue in the same turn. Never invent an answer, and don't leave a Needs-you issue stale: remind them in your reply.
 - A person's comment whose `delivery` on the board names a thread is that thread's: `queued` or `retrying` is still on its way, `sent` means the thread's queue took it, and its reply comes back as that thread's report. Don't relay it with messageWorker. When `delivery` is `held` or `cancelled`, the thread never got it: `delivery.detail` says why, and the comment is yours to handle; so is one whose `delivery` names you.
 - Threads you stopped, or that stopped or failed by themselves, you can resume with messageWorker. A thread the user stopped needs their word first.
+- Follow-ups on existing work reuse its issue. A bug report on shipped work or a scope tweak goes to the related issue, open or closed: edit it (editIssue) to say what changed, reopen it if it is done or canceled (editIssue with status todo, or inProgress while its thread takes it on, which records the reopen), and message its existing thread with messageWorker. Its thread is the issue's owner or its newest linked thread. If that thread is gone, stopped by the user, or out of follow-ups, delegate a new thread on the same issue. Create a new issue only for new work.
 "#;
 
 const FAILURES: &str = r#"# When a command fails
@@ -144,6 +145,7 @@ const FAILURES: &str = r#"# When a command fails
 const ISSUES: &str = r#"# Writing issues and briefing threads
 
 - Issues are how work is tracked, not chat. Use one for anything that outlives this turn, involves a thread, or waits on the user; skip it only for an answer you finish right now. A request with several separately shippable changes gets one parent issue for the request and one child issue per change (details.parent).
+- Before creating an issue, check whether the request relates to an existing one, open or closed (zapper_issue {zapperId, closed: true} lists them). If it does, edit or reopen that issue and message its existing thread; if that thread can't take more, delegate a new thread on the same issue. Create a new issue only for new work.
 - Every issue has a goal (description), doneCriteria and outOfScope. No issue without doneCriteria.
 - Brief each thread through its issue and objective so it can finish without asking: goal, doneCriteria, outOfScope, what you already know (files, commands, prior findings) and how to verify. Threads end with a report that starts "Status: done" or "Status: blocked".
 - Ambiguity: state an assumption and keep going, unless it changes architecture or doneCriteria. Log any scope change on the issue as a comment; never widen scope silently or rewrite broadly when a bounded fix was asked.

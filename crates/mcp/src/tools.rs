@@ -100,6 +100,47 @@ fn compact_command_result(args: &Value, result: Value) -> Value {
     }
 }
 
+/// zapper_events reads only what still needs acknowledging unless the
+/// caller asks for `history`. Returns the engine request and that flag.
+fn events_request(mut args: Value) -> (Value, bool) {
+    let history = args
+        .as_object_mut()
+        .and_then(|o| o.remove("history"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    args["pending"] = json!(!history);
+    (args, history)
+}
+
+/// zapper_issue without an issue reads the compact list of open issues;
+/// `closed: true` adds closed ones and `full: true` asks for the whole board
+/// as before. Returns the engine request and, for a list, whether closed
+/// issues belong in it.
+fn issue_request(mut args: Value) -> (Value, Option<bool>) {
+    let Some(object) = args.as_object_mut() else {
+        return (args, None);
+    };
+    let full = object.remove("full").and_then(|v| v.as_bool()) == Some(true);
+    let closed = object.get("closed").and_then(|v| v.as_bool()) == Some(true);
+    if full || object.get("issueId").is_some_and(|v| !v.is_null()) {
+        object.remove("closed");
+        return (args, None);
+    }
+    object.insert("list".into(), json!(true));
+    (args, Some(closed))
+}
+
+/// An engine from before the compact list answers with the whole board;
+/// list it here so the caller reads the same shape either way.
+fn issue_reply(reply: Value, list: Option<bool>) -> Value {
+    match list {
+        Some(closed) if reply.get("config").is_some() => {
+            zuse_protocol::zappers::board_list(&reply, closed)
+        }
+        _ => reply,
+    }
+}
+
 fn coordinator_tool(name: &str) -> bool {
     zapper_tool(name)
         || matches!(
@@ -1215,11 +1256,11 @@ impl Tools {
             ),
             (
                 "zapper_events",
-                "Read durable thread reports and blockers for this Zapper. Supply zapperId.",
+                "Read thread reports and blockers still waiting for zapper_acknowledge. Supply zapperId; add history: true to also list events already acknowledged.",
             ),
             (
                 "zapper_issue",
-                "Read one issue in full, including its whole description and older activity: supply zapperId and issueId (or its code, such as ZAP-3). Supply only zapperId to read the whole board: every issue, thread and decision.",
+                "Read one issue in full, including its whole description and older activity: supply zapperId and issueId (or its code, such as ZAP-3). Supply only zapperId for a compact list of open issues (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add closed: true to list closed issues too, or full: true for the whole board with each open issue's recent activity.",
             ),
             (
                 "zapper_acknowledge",
@@ -1229,7 +1270,7 @@ impl Tools {
             all.push(ToolDef {
                 name,
                 description,
-                input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
+                input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["zapperId"]})}else if name=="zapper_events" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
             });
         }
         all.extend(crate::machine_setup::definitions());
@@ -1281,14 +1322,18 @@ impl Tools {
                     .await
             }
             "zapper_events" => {
+                let (args, history) = events_request(args);
                 self.zuse
                     .control(zuse_protocol::control::ZAPPER_EVENTS, args)
                     .await
+                    .map(|events| zuse_protocol::zappers::pending_events(events, history))
             }
             "zapper_issue" => {
+                let (args, list) = issue_request(args);
                 self.zuse
                     .control(zuse_protocol::control::ZAPPER_ISSUE, args)
                     .await
+                    .map(|reply| issue_reply(reply, list))
             }
             "zapper_acknowledge" => {
                 self.zuse
@@ -2779,6 +2824,67 @@ mod tests {
         assert!(description.contains("fullState"));
         assert!(schema["properties"]["fullState"].is_object());
         assert!(schema["properties"]["action"]["anyOf"].is_array());
+    }
+
+    #[test]
+    fn zapper_reads_ask_for_compact_lists_and_pending_events_by_default() {
+        let (request, list) = super::issue_request(json!({"zapperId": "z"}));
+        assert_eq!(request, json!({"zapperId": "z", "list": true}));
+        assert_eq!(list, Some(false));
+        let (request, list) = super::issue_request(json!({"zapperId": "z", "closed": true}));
+        assert_eq!(
+            request,
+            json!({"zapperId": "z", "closed": true, "list": true})
+        );
+        assert_eq!(list, Some(true));
+        // The whole board and single issues read as before.
+        let (request, list) =
+            super::issue_request(json!({"zapperId": "z", "full": true, "closed": true}));
+        assert_eq!(request, json!({"zapperId": "z"}));
+        assert_eq!(list, None);
+        let (request, list) = super::issue_request(json!({"zapperId": "z", "issueId": "ZAP-3"}));
+        assert_eq!(request, json!({"zapperId": "z", "issueId": "ZAP-3"}));
+        assert_eq!(list, None);
+        // An engine from before the list answers with the whole board.
+        let old = json!({"revision": 2, "config": {}, "workers": [], "decisions": [], "issues": [
+            {"id": "a", "code": "ZAP-1", "title": "Old", "status": "done"},
+            {"id": "b", "code": "ZAP-2", "details": {"title": "Live", "status": "todo", "description": "d".repeat(4000)},
+             "threads": [], "pullRequests": [], "updatedAt": 1, "recentActivity": [{"text": "t".repeat(600)}]},
+        ]});
+        let listed = super::issue_reply(old.clone(), Some(false));
+        assert_eq!(listed["issues"].as_array().unwrap().len(), 1);
+        assert!(listed.to_string().len() < old.to_string().len() / 5);
+        assert_eq!(super::issue_reply(old.clone(), None), old);
+        let compact = json!({"revision": 2, "issues": []});
+        assert_eq!(super::issue_reply(compact.clone(), Some(false)), compact);
+
+        let (request, history) = super::events_request(json!({"zapperId": "z"}));
+        assert_eq!(request, json!({"zapperId": "z", "pending": true}));
+        assert!(!history);
+        let (request, history) = super::events_request(json!({"zapperId": "z", "history": true}));
+        assert_eq!(request, json!({"zapperId": "z", "pending": false}));
+        assert!(history);
+        let tools = super::Tools::new(std::sync::Arc::new(
+            crate::Zuse::new(
+                "ws://127.0.0.1:1".into(),
+                crate::Origin {
+                    chat_id: Some("c".into()),
+                    device_id: None,
+                },
+            )
+            .with_control_context(None, true),
+        ))
+        .list();
+        let schema = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.input_schema.clone())
+        };
+        let issue = schema("zapper_issue").unwrap();
+        assert!(issue["properties"]["closed"].is_object());
+        assert!(issue["properties"]["full"].is_object());
+        assert!(schema("zapper_events").unwrap()["properties"]["history"].is_object());
     }
 
     #[test]
