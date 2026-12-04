@@ -57,6 +57,13 @@ export interface GetSEOOptions {
 	 * hreflang to every shipped version of that path. Defaults to `path`.
 	 */
 	alternatesOf?: string;
+	/**
+	 * Absolute URL of the canonical version when it lives somewhere other than
+	 * `path`, such as a docs page this post mirrors. Sets the canonical link and
+	 * og:url to it and drops the language alternates, since hreflang belongs on
+	 * the canonical page.
+	 */
+	canonical?: string;
 }
 
 /**
@@ -73,11 +80,12 @@ export function getSEO({
 	keywords,
 	noIndex = false,
 	alternatesOf = path,
+	canonical,
 }: GetSEOOptions = {}): Metadata {
 	const resolvedTitle =
 		absoluteTitle ??
 		(title ? `${title} | ${siteConfig.name}` : siteConfig.name);
-	const url = new URL(path, siteConfig.url).toString();
+	const url = new URL(canonical ?? path, siteConfig.url).toString();
 
 	return {
 		metadataBase: new URL(siteConfig.url),
@@ -97,7 +105,9 @@ export function getSEO({
 		publisher: siteConfig.name,
 		alternates: {
 			canonical: url,
-			languages: languageAlternates(alternatesOf, siteConfig.url),
+			...(canonical
+				? {}
+				: { languages: languageAlternates(alternatesOf, siteConfig.url) }),
 		},
 		openGraph: {
 			type: "website",

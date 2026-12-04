@@ -5,6 +5,10 @@ vi.mock("@/lib/source", () => ({
 		getPages: () => [
 			{ url: "/blog/first-article", data: {} },
 			{ url: "/blog/new-article", data: { updated: new Date("2026-09-24") } },
+			{
+				url: "/blog/mirrored-guide",
+				data: { canonicalUrl: "https://docs.zuse.sh/how-to/mirrored-guide" },
+			},
 		],
 	},
 }));
@@ -38,6 +42,12 @@ describe("public sitemap", () => {
 			]),
 		);
 		expect(new Set(paths).size).toBe(paths.length);
+	});
+
+	it("leaves out posts whose canonical page lives elsewhere", () => {
+		const paths = sitemap().map((entry) => new URL(entry.url).pathname);
+		expect(paths).not.toContain("/blog/mirrored-guide");
+		expect(paths).toContain("/blog/new-article");
 	});
 
 	it("does not manufacture modification dates for published content", () => {

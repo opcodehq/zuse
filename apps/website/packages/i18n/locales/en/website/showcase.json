@@ -19,6 +19,7 @@
 	"start_another_provider_session_for_implementation_and_attach_the_plan": "Start another provider session for implementation and attach the plan, transcript, or files it needs.",
 	"fork_when_a_provider_hits_its_limit": "Fork when a provider hits its limit",
 	"fork_the_session_to_another_provider_and_carry_forward_a_copied_transc": "Fork the session to another provider and carry forward a copied transcript or explicit handoff context.",
+	"resume_after_a_usage_limit_with_another_provider": "Resume after a usage limit with another provider",
 	"pick_a_model_per_step": "Pick a model per step",
 	"choose_which_agent_handles_planning_coding_and_review_per_task_not_per": "Choose which agent handles planning, coding, and review, per task, not per project.",
 	"attach_the_right_context": "Attach the right context",
