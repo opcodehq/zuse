@@ -15,7 +15,7 @@ import { Icon } from "@/ui/Icon";
 import { Avatar, avatarOf, moodOf } from "./Avatar";
 import { now } from "@/features/sidebar/util";
 import { Issues, IssuePage } from "./Issues";
-import { overviewIssues } from "./issues-model";
+import { OverviewSections } from "./OverviewSections";
 import { Threads } from "./Threads";
 import { Drive, FileDialogs } from "./Drive";
 import {
@@ -315,12 +315,10 @@ function Inspector(props: { zapper: Zapper }) {
 function Overview(props: { zapper: Zapper; onOpenIssue: (id:string)=>void }) {
   const [decision,setDecision]=createSignal<string|null>(null);
   const working=()=>props.zapper.workers.filter(worker=>worker.queuePosition === undefined && state.sessions[worker.chatId]?.status === "working").length;
-  const decisions=()=>props.zapper.decisions.filter(decision=>decision.answer===null);
   return <>
     <div class="zp-overview-hero"><Avatar avatar={avatarOf(props.zapper)} image={props.zapper.config.avatarImage} size={40} mood={moodOf(props.zapper, now())} /><div><h2>{props.zapper.config.name}</h2><span class="zp-overview-status" data-status={props.zapper.status}><i />{props.zapper.status === "active" && working() ? `${working()} ${working()===1?"thread":"threads"} working` : statusLabel(props.zapper.status)}</span></div><Show when={["active","paused"].includes(props.zapper.status)}><Button size="sm" onClick={()=>act(props.zapper.id,{type:"setStatus",status:props.zapper.status === "active" ? "paused":"active"})}>{props.zapper.status === "active" ? "Pause":"Resume"}</Button></Show></div>
     <Show when={props.zapper.config.purpose.trim()}><p class="zp-purpose">{props.zapper.config.purpose}</p></Show>
-    <Show when={decisions().length}><div class="zp-decisions"><For each={decisions()}>{item=><button type="button" onClick={()=>setDecision(item.id)}><Icon name="info-circle" size={14} /><div><strong>{item.question}</strong></div><span>Answer</span></button>}</For></div></Show>
-    <div class="zp-section-heading zp-overview-issues"><h3>Open issues <span class="zp-count">{overviewIssues(props.zapper.issues).length}</span></h3><Button size="sm" onClick={()=>setTab("issues")}>All issues</Button></div><Issues zapper={props.zapper} compact onOpen={props.onOpenIssue} />
+    <OverviewSections zapper={props.zapper} onOpenIssue={props.onOpenIssue} onOpenDecision={setDecision} />
     <h3>Repositories</h3><div class="zp-repository-chips"><For each={props.zapper.config.repositories}>{repo=><span><Icon name="folder" size={13} />{state.spaces[repo.spaceId]?.name ?? state.spaces[repo.spaceId]?.path ?? repo.spaceId}</span>}</For></div>
     <Show when={props.zapper.decisions.find(item=>item.id===decision() && item.answer===null)}>{item=><Dialog open onOpenChange={open=>{if(!open)setDecision(null);}} title="Your decision"><Decision zapper={props.zapper} decision={item()} onDone={()=>setDecision(null)} /></Dialog>}</Show>
   </>;
