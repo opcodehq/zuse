@@ -482,6 +482,13 @@ impl Composer {
         // the queue until the next message or Resume, and says so.
         let waiting = self.state.read(cx).chat_delivery_degraded(&chat_id);
         let paused = self.state.read(cx).selected_queue_paused();
+        // The server holds a cloud queue for a reason the rows can't show
+        // (an earlier message needs Retry or Discard, the computer sleeps).
+        let held = self
+            .state
+            .read(cx)
+            .selected_cloud_queue_error()
+            .and_then(zuse_engine::cloud::task_commands::queue_hold_message);
         let header = div()
             .px(px(12.0))
             .py(px(6.0))
@@ -499,6 +506,8 @@ impl Composer {
                 crate::localization::text("chat-queue_tray_waiting_for_connection", cx)
             } else if paused {
                 crate::localization::text("chat-queue_tray_queue_paused", cx)
+            } else if let Some(held) = held {
+                held.into()
             } else {
                 crate::localization::text("chat-queue_tray_queued", cx)
             })

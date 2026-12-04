@@ -1,5 +1,6 @@
 // Sidebar view options, persisted with the rest of view.preferences.
 import { setView, view } from "@/core/view";
+import type { Shelf, SidebarLayout } from "@/core/activity-model";
 
 export interface SidebarOptions {
   sort: "updated" | "created";
@@ -12,6 +13,10 @@ export interface SidebarOptions {
   byDevice: boolean;
   pinnedOpen: boolean;
   spaceFilter: string | null;
+  /** Standard (projects, devices or a flat list) or the unified Activity list. Device-local. */
+  layout: SidebarLayout;
+  /** Activity shelves the user collapsed. */
+  collapsedShelves: Shelf[];
 }
 
 // Desktop's defaults (crates/ui settings), minus the pull request line this client does not watch.
@@ -26,6 +31,9 @@ const defaults: SidebarOptions = {
   byDevice: false,
   pinnedOpen: true,
   spaceFilter: null,
+  layout: "standard",
+  // Every lower shelf starts collapsed; its count still shows.
+  collapsedShelves: ["working", "snoozed", "settled"],
 };
 
 const keyFor = (key: keyof SidebarOptions) => `sidebar.${key}`;
@@ -59,4 +67,18 @@ export function isCollapsed(key: string) {
 export function toggleCollapsed(key: string) {
   const list = view.preferences.collapsedProjects;
   setView(draft => { draft["preferences"]!["collapsedProjects"] = list.includes(key) ? list.filter((k) => k !== key) : [...list, key]; });
+}
+
+/** Which sidebar the user chose; anything unknown reads as Standard. */
+export const sidebarLayout = (): SidebarLayout => (option("layout") === "activity" ? "activity" : "standard");
+/** Switching layouts touches nothing else: organization, pins, sections and selection stay. */
+export const setSidebarLayout = (layout: SidebarLayout) => setOption("layout", layout);
+
+export const shelfCollapsed = (shelf: Shelf) => {
+  const list = option("collapsedShelves");
+  return Array.isArray(list) && list.includes(shelf);
+};
+export function toggleShelf(shelf: Shelf) {
+  const list = Array.isArray(option("collapsedShelves")) ? option("collapsedShelves") : [];
+  setOption("collapsedShelves", list.includes(shelf) ? list.filter((s) => s !== shelf) : [...list, shelf]);
 }

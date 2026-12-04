@@ -11,6 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const app = join(here, "../../../..");
 const { startEngine, openBrowser } = await import(join(app, "e2e/harness.mjs"));
 const { createServer } = await import("vite");
+const { nativeIconsPlugin } = await import(join(app, "scripts/native-assets.mjs"));
 const { default: solid } = await import("@solidjs/vite-plugin");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -73,7 +74,7 @@ const vite = await createServer({
   root: here,
   configFile: false,
   logLevel: "error",
-  plugins: [solid()],
+  plugins: [nativeIconsPlugin(), solid()],
   resolve: {
     alias: [
       { find: "@repo", replacement: repoRoot },
@@ -378,7 +379,7 @@ try {
     await page.waitFor(`[...document.querySelectorAll("#actions-host .pj-action-name")].some((n) => n.textContent === "Build it (setup)")`, 10000);
     // Run.
     await page.eval(`document.querySelector('[aria-label="Run Hello"]').click()`);
-    await page.waitFor(`window.__zuse.actions.actionTerminals().length === 1 && window.__zuse.view.rightPanel === "terminal"`, 10000);
+    await page.waitFor(`window.__zuse.actions.actionTerminals().length === 1 && window.__zuse.workspace.bottomTerminalOpen`, 10000);
     const terminalId = await page.eval(`window.__zuse.actions.actionTerminals()[0].terminalId`);
     const first = await engine.rpc("SubscribeTerminal", { terminalId });
     if (!first) throw new Error("action terminal has no output stream");

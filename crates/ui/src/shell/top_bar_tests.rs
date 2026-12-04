@@ -113,19 +113,29 @@ fn review_stays_out_of_conversation_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn sibling_chats_keep_their_own_review_surfaces(cx: &mut TestAppContext) {
+fn sibling_tabs_share_review_surfaces_but_other_threads_keep_their_own(cx: &mut TestAppContext) {
     let (shell, cx) = setup(cx);
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             let mut sibling = shell.state.read(cx).chats[0].clone();
             sibling.id = "second-chat".into();
             sibling.thread_id = Some("chat".into());
-            shell.state.update(cx, |state, _| state.chats.push(sibling));
+            let mut other = sibling.clone();
+            other.id = "other-thread".into();
+            other.thread_id = None;
+            shell
+                .state
+                .update(cx, |state, _| state.chats.extend([sibling, other]));
             shell.active_chat = "chat".into();
             shell.open_review_tab(window, cx);
             let review = shell.review_surface(cx).unwrap();
             shell.open_chat("second-chat".into(), cx);
             shell.active_chat = "second-chat".into();
+            assert_eq!(shell.review_surface(cx), Some(review));
+            shell.open_review_tab(window, cx);
+            assert_eq!(shell.review_surface(cx), Some(review));
+            shell.open_chat("other-thread".into(), cx);
+            shell.active_chat = "other-thread".into();
             assert!(shell.review_surface(cx).is_none());
             shell.open_review_tab(window, cx);
             assert_ne!(shell.review_surface(cx), Some(review));
@@ -426,4 +436,45 @@ fn attachment_menu_stays_above_its_button_when_the_prompt_grows(cx: &mut TestApp
         cx.simulate_click(button.center(), gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
     }
+}
+
+#[gpui::test]
+fn conversation_tabs_share_panels_but_other_threads_restore_their_own(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    shell.update(cx, |shell, cx| {
+        let root = shell.state.read(cx).chats[0].clone();
+        let mut sibling = root.clone();
+        sibling.id = "sibling".into();
+        sibling.thread_id = Some(root.id.clone());
+        let mut other = root.clone();
+        other.id = "other-thread".into();
+        shell.state.update(cx, |state, _| {
+            state.chats.extend([sibling.clone(), other.clone()])
+        });
+        shell.active_chat = root.id.clone();
+        shell.set_surfaces_open(true, cx);
+        let key = shell.panel_key(cx);
+        shell.panels.update(&key, |panels| {
+            panels.files_open = true;
+            panels.terminal_open = true;
+            panels.right_expanded = true;
+        });
+        shell.open_chat(sibling.id, cx);
+        shell.on_state_changed(&shell.state.clone(), cx);
+        assert_eq!(shell.panel_key(cx), key);
+        assert!(shell.right_pane_open(cx));
+        assert!(shell.panels.get(&key).files_open);
+        assert!(shell.terminal_open(cx));
+        assert!(shell.right_pane_expanded);
+        shell.open_chat(other.id, cx);
+        shell.on_state_changed(&shell.state.clone(), cx);
+        assert!(!shell.right_pane_open(cx));
+        assert!(!shell.terminal_open(cx));
+        assert!(!shell.right_pane_expanded);
+        shell.open_chat(root.id, cx);
+        shell.on_state_changed(&shell.state.clone(), cx);
+        assert!(shell.right_pane_open(cx));
+        assert!(shell.panels.get(&shell.panel_key(cx)).files_open);
+        assert!(shell.right_pane_expanded);
+    });
 }

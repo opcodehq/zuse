@@ -353,10 +353,10 @@ pub fn icon(path: &'static str) -> Svg {
 fn codex_brand_image() -> &'static Arc<gpui::Image> {
     static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
     IMAGE.get_or_init(|| {
-            let svg = include_str!("../assets/icons/codex-mark.svg")
-                .replace("fill=\"currentColor\"", "fill=\"url(#codex-gradient)\"")
-                .replace("<path", "<defs><linearGradient id=\"codex-gradient\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop stop-color=\"#b9adff\"/><stop offset=\"0.5\" stop-color=\"#8094ff\"/><stop offset=\"1\" stop-color=\"#453cf5\"/></linearGradient></defs><path");
-            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.into_bytes()))
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            include_bytes!("../assets/icons/codex-brand.svg").to_vec(),
+        ))
     })
 }
 

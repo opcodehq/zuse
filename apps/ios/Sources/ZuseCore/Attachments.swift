@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
+
 public enum Attachments {
   public static let maximumBytes = 100 * 1024 * 1024
   public static let chunkBytes = 2 * 1024 * 1024
@@ -145,5 +151,77 @@ public struct ToolOutputPage: Equatable, Sendable {
     self.next = next
     self.total = total
     self.done = done
+  }
+}
+
+/// Host-file previews never consult the phone's filesystem or reinterpret an absolute host path.
+public enum FilePreviews {
+  public static let maximumBytes = 32 * 1024 * 1024
+  public static let chunkBytes = 45 * 1024
+
+  public static func read(_ path: String, chatID: String, rpc: RPCClient) async throws -> Data {
+    return try await read(path, chatID: chatID) { params in
+      do { return try await rpc.call("ReadWorkspaceFileChunk", params) } catch {
+        let description = error.localizedDescription.lowercased()
+        if description.contains("unknown method") || description.contains("method not found")
+          || description.contains("unknownmethod") || description.contains("methodnotfound")
+        {
+          throw ClientError(
+            "Update Zuse on your computer and reconnect to preview files from this chat.",
+            code: "previewUpgradeRequired")
+        }
+        throw error
+      }
+    }
+  }
+
+  /// The same reassembly/validation runs in production and in transport-independent tests.
+  static func read(
+    _ path: String, chatID: String,
+    chunk: @Sendable ([String: JSONValue]) async throws -> JSONValue
+  ) async throws -> Data {
+    var data = Data()
+    var hash: String?
+    var checkout: String?
+    var size: Int?
+    while true {
+      try Task.checkCancellation()
+      var params: [String: JSONValue] = [
+        "chatId": .string(chatID), "path": .string(path), "offset": .number(Double(data.count)),
+      ]
+      if let hash { params["expectedContentHash"] = .string(hash) }
+      if let checkout { params["expectedCheckoutId"] = .string(checkout) }
+      let response = try await chunk(params)
+      try Task.checkCancellation()
+      guard let encoded = response["data"].string,
+        encoded.utf8.count <= (chunkBytes + 2) / 3 * 4,
+        let bytes = Data(base64Encoded: encoded), bytes.count <= chunkBytes,
+        let next = response["nextOffset"].int, response["nextOffset"] == .number(Double(next)),
+        next == data.count + bytes.count,
+        let total = response["size"].int, response["size"] == .number(Double(total)), total >= 0,
+        total <= maximumBytes, next <= total,
+        bytes.count == min(chunkBytes, total - data.count),
+        let contentHash = response["contentHash"].string, contentHash.count == 64,
+        contentHash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+        let checkoutID = response["checkoutId"].string,
+        response["done"] == .bool(next == total),
+        next > data.count || next == total,
+        hash == nil || hash == contentHash, checkout == nil || checkout == checkoutID,
+        size == nil || size == total
+      else {
+        throw ClientError("The computer sent an invalid or changed file. Reopen the preview.")
+      }
+      hash = contentHash
+      checkout = checkoutID
+      size = total
+      data.append(bytes)
+      if next == total {
+        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard actual == contentHash else {
+          throw ClientError("The file changed while downloading. Reopen the preview.")
+        }
+        return data
+      }
+    }
   }
 }

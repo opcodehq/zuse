@@ -786,6 +786,12 @@ impl Harness for CodexHarness {
         // the catalog entry doesn't change after the first resolve.
         "Codex"
     }
+    fn validate_prompt(&self, prompt: &str) -> Result<(), HarnessError> {
+        if command_request(prompt, "")?.is_none() {
+            validate_delivered_input(&json!({"input": prompt_input(prompt)}))?;
+        }
+        Ok(())
+    }
     fn supports_steering(&self) -> bool {
         true
     }
@@ -1309,6 +1315,26 @@ fn command_request(
     }
 }
 
+const MAX_DELIVERED_INPUT_BYTES: usize = 1_048_576;
+
+/// Called after invocation links and native skills have become wire input.
+fn validate_delivered_input(params: &Value) -> Result<(), HarnessError> {
+    let bytes = serde_json::to_vec(&params["input"])
+        .map_err(|e| HarnessError::Protocol(e.to_string()))?
+        .len();
+    if bytes > MAX_DELIVERED_INPUT_BYTES {
+        return Err(HarnessError::Protocol(format!(
+            "Codex input is too large: serialized input is {bytes} UTF-8 bytes; the local limit is {MAX_DELIVERED_INPUT_BYTES} bytes. Shorten the message or send large content in smaller messages/files. The message was not sent."
+        )));
+    }
+    Ok(())
+}
+
+async fn steer_turn(client: &RpcClient, params: Value) -> Result<Value, HarnessError> {
+    validate_delivered_input(&params)?;
+    client.request("turn/steer", params).await
+}
+
 async fn start_turn(client: &RpcClient, params: Value) -> Result<String, HarnessError> {
     let text = params
         .pointer("/input/0/text")
@@ -1325,6 +1351,9 @@ async fn start_turn(client: &RpcClient, params: Value) -> Result<String, Harness
         return Err(HarnessError::Protocol(
             "Codex commands cannot include skill selections; send them in a separate prompt".into(),
         ));
+    }
+    if native.is_none() {
+        validate_delivered_input(&params)?;
     }
     let (method, params) = native.unwrap_or(("turn/start", params));
     let clock = std::time::Instant::now();
@@ -1700,6 +1729,7 @@ async fn run_session(session: Session) {
         .ok()
         .flatten()
         .is_some();
+    let mut capacity_retry = CapacityRetry::default();
     let mut done_after_interrupt = false;
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
     // The runtime's process tree when its teardown began (see
@@ -1966,6 +1996,13 @@ async fn run_session(session: Session) {
                                 == Some("failed"))
                             .then(|| "Codex turn failed".to_owned())
                         });
+                        if !interrupted && !stopping && !current_native
+                            && capacity_retry.schedule(error.as_deref())
+                        {
+                            if !send(&event_tx, capacity_retry.notice()).await { break 'main; }
+                            continue 'main;
+                        }
+                        capacity_retry = CapacityRetry::default();
                         if error.as_deref().is_some_and(|message| {
                             let text = message.to_lowercase();
                             ["usage limit", "rate limit", "limit reached", "hit your limit", "quota"].iter().any(|s| text.contains(s))
@@ -2047,6 +2084,13 @@ async fn run_session(session: Session) {
                         {
                             break 'main;
                         }
+                        if !interrupted && !stopping && !current_native
+                            && capacity_retry.schedule(turn_error_message(&params).as_deref())
+                        {
+                            if !send(&event_tx, capacity_retry.notice()).await { break 'main; }
+                            continue 'main;
+                        }
+                        capacity_retry = CapacityRetry::default();
                         done_current = true;
                         if std::mem::take(&mut stopping) && !interrupted {
                             // The stopped turn's end: the thread lives on.
@@ -2129,6 +2173,12 @@ async fn run_session(session: Session) {
                         // 2/5") is a transient notice, not an error; when
                         // retries run out, `turn/completed` carries the
                         // final failure and ends the turn.
+                        if !interrupted && !stopping && !current_native
+                            && capacity_retry.can_retry(normalize::error_notification_message(&params))
+                        {
+                            // The terminal lifecycle frame schedules exactly one retry.
+                            continue 'main;
+                        }
                         let event = normalize::error_notification_event(&params, "Codex error");
                         if !send(&event_tx, event).await {
                             break 'main;
@@ -2180,6 +2230,10 @@ async fn run_session(session: Session) {
             steer = crate::receive_steer(&mut steering, &turn), if steering_open && !interrupted => match steer {
                 Some(msg) => {
                     let text = msg.prompt;
+                    if capacity_retry.at.is_some() {
+                        queued_steers.push_back((text, msg.config));
+                        continue 'main;
+                    }
                     // Native operations run at a turn boundary, never as text
                     // injected into an already running model turn. So does a
                     // changed configuration: `turn/steer` carries no model,
@@ -2207,7 +2261,11 @@ async fn run_session(session: Session) {
                             "clientUserMessageId": client_id,
                             "input": prompt_input(&text),
                         });
-                        match client.request("turn/steer", steer_params).await {
+                        if let Err(error) = validate_delivered_input(&steer_params) {
+                            let _ = event_tx.send(Err(error)).await;
+                            break 'main;
+                        }
+                        match steer_turn(&client, steer_params).await {
                             Ok(_) => accepted_steers.push_back(client_id),
                             // A failed `turn/steer` does NOT mean the text is
                             // bad: most commonly the active turn finished
@@ -2257,6 +2315,7 @@ async fn run_session(session: Session) {
             // turn's end go with it — a stopped turn never continues.
             _ = turn.stop_requested(), if !interrupted => {
                 queued_steers.clear();
+                capacity_retry = CapacityRetry::default();
                 match router.active.clone() {
                     Some(active) if !done_current => {
                         stopping = true;
@@ -2333,6 +2392,28 @@ async fn run_session(session: Session) {
                 turn.set_background_tasks(background_commands(&open_commands, router.active.as_deref()));
             },
 
+            _ = tokio::time::sleep_until(
+                capacity_retry.at.unwrap_or_else(tokio::time::Instant::now)
+            ), if capacity_retry.at.is_some() && !interrupted => {
+                capacity_retry.at = None;
+                // The failed turn's user input is already in the thread history.
+                // Ask to continue it without replaying completed work.
+                let params = turn_params(&live, "Continue the previous request from where it stopped.");
+                match start_turn(&client, params).await {
+                    Ok(id) => router.adopt_started(id),
+                    Err(error) => {
+                        done_current = true;
+                        let _ = send(&event_tx, AgentEvent::Done {
+                            status: DoneStatus::Errored,
+                            result: None,
+                            error: Some(error.to_string()),
+                            session_id: Some(thread_id.clone()),
+                        }).await;
+                        break 'main;
+                    }
+                }
+            },
+
             _ = event_tx.closed() => break 'main,
         }
     }
@@ -2372,6 +2453,42 @@ async fn run_session(session: Session) {
     crate::shutdown_agent(&mut child, torn_down, kill_grace).await;
     if let Some(handle) = escalation {
         handle.abort();
+    }
+}
+
+/// Three total attempts per logical turn, with a minute between attempts.
+#[derive(Default)]
+struct CapacityRetry {
+    retries: u8,
+    at: Option<tokio::time::Instant>,
+}
+
+impl CapacityRetry {
+    fn can_retry(&self, error: Option<&str>) -> bool {
+        self.retries < 2
+            && error.is_some_and(|message| {
+                message
+                    .to_ascii_lowercase()
+                    .contains("selected model is at capacity")
+            })
+    }
+
+    fn schedule(&mut self, error: Option<&str>) -> bool {
+        if !self.can_retry(error) {
+            return false;
+        }
+        self.retries += 1;
+        self.at = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+        true
+    }
+
+    fn notice(&self) -> AgentEvent {
+        AgentEvent::Notice {
+            message: Some(format!(
+                "Selected model is at capacity. Retrying in 1 minute (attempt {}/3).",
+                self.retries + 1,
+            )),
+        }
     }
 }
 
@@ -2775,6 +2892,127 @@ fn background_commands(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_retry_only_retries_capacity_and_enforces_attempt_limit() {
+        let mut retry = super::CapacityRetry::default();
+        for error in [
+            None,
+            Some("rate limit exceeded"),
+            Some("invalid model"),
+            Some("boom"),
+        ] {
+            assert!(!retry.schedule(error));
+            assert!(retry.at.is_none());
+        }
+        let error = Some("Selected model is at capacity. Please try a different model.");
+        for _ in 0..2 {
+            let now = tokio::time::Instant::now();
+            assert!(retry.schedule(error));
+            assert_eq!(retry.at.unwrap() - now, std::time::Duration::from_secs(60));
+        }
+        assert!(!retry.schedule(error));
+        assert!(!retry.can_retry(error));
+        assert!(super::CapacityRetry::default().can_retry(Some("SELECTED MODEL IS AT CAPACITY")));
+    }
+    #[test]
+    fn delivered_input_budget_counts_wire_escaping_and_skills() {
+        let raw = "🦀\"\n".repeat(180_000);
+        let params = json!({"input":prompt_input(&raw)});
+        let error = validate_delivered_input(&params).unwrap_err().to_string();
+        assert!(error.contains("1048576"));
+        assert!(error.contains("not sent"));
+        assert_eq!(params["input"][0]["text"], raw);
+        let skill = zuse_protocol::invocation::Invocation::Skill {
+            name: "large".into(),
+            path: format!("/{}", "p".repeat(MAX_DELIVERED_INPUT_BYTES)),
+            command: None,
+        }
+        .link();
+        assert!(validate_delivered_input(&json!({"input":prompt_input(&skill)})).is_err());
+        assert!(validate_delivered_input(&json!({"input":prompt_input("ordinary")})).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_start_and_steer_never_reach_rpc_and_native_commands_stay_native() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("requests");
+        let mut child = Command::new("python3");
+        child
+            .args([
+                "-u",
+                "-c",
+                r#"
+import json,sys
+for line in sys.stdin:
+    r=json.loads(line)
+    with open(sys.argv[1], 'a') as f: f.write(r['method']+'\n')
+    print(json.dumps({'id':r['id'],'result':{'turn':{'id':'t'}}}), flush=True)
+"#,
+            ])
+            .arg(&log)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        let (client, _incoming) =
+            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let large = "x".repeat(MAX_DELIVERED_INPUT_BYTES);
+        let params = json!({"threadId":"thread","input":prompt_input(&large)});
+        assert!(
+            start_turn(&client, params.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not sent")
+        );
+        assert!(
+            steer_turn(&client, params)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not sent")
+        );
+        let (events, mut received) = mpsc::channel(4);
+        let mut router = TurnRouter::default();
+        let mut assistant_id = "assistant".to_owned();
+        let mut done = true;
+        assert!(
+            !steer_as_new_turn(
+                &client,
+                json!({"threadId":"thread","input":prompt_input(&large)}),
+                None,
+                &mut router,
+                &events,
+                &mut assistant_id,
+                &mut done
+            )
+            .await
+        );
+        assert!(
+            matches!(received.recv().await, Some(Ok(AgentEvent::Error { message })) if message.contains("not sent"))
+        );
+        assert!(!log.exists());
+        start_turn(
+            &client,
+            json!({"threadId":"thread","input":prompt_input("/compact")}),
+        )
+        .await
+        .unwrap();
+        steer_turn(
+            &client,
+            json!({"threadId":"thread","expectedTurnId":"t","input":prompt_input("small")}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            "thread/compact/start\nturn/steer\n"
+        );
+        child.kill().await.unwrap();
+        let _ = child.wait().await;
+    }
+
     #[test]
     fn only_commands_outliving_their_turn_are_background_work() {
         let open: HashMap<String, OpenCommand> =

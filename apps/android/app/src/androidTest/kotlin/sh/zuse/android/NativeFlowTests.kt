@@ -32,6 +32,7 @@ class NativeFlowTests {
 
     @Test
     fun backFromSshReturnsToAddComputer() {
+        compose.onNodeWithContentDescription("More tab").performClick()
         compose.onNodeWithContentDescription("Settings").performClick()
         val saved = compose.onAllNodesWithText("Manage computers").fetchSemanticsNodes().isNotEmpty()
         // The sheet's row is the last match; the empty list behind it has its own button.

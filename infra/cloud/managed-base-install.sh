@@ -18,6 +18,13 @@ if [[ -n "${ZUSE_CLEAN_DERIVATION_SHA256:-}" ]]; then
 elif [[ -e "$bundle_root/derivation.json" ]]; then
   printf '%s\n' derivation_digest_required >&2; exit 1
 fi
+# Provider DNS can answer a share of lookups with SERVFAIL. Keep it first and
+# add public fallbacks before any download (best effort: the runtime may not
+# run yet); the strict apply and certification follow below.
+dns_runtime="$(mktemp /var/tmp/zuse-dns-runtime.XXXXXX)"
+install -m 700 "$bundle_root/runtime" "$dns_runtime"
+"$dns_runtime" cloud-dns apply >/dev/null 2>&1 || true
+rm -f -- "$dns_runtime"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # openssl (>= 3.0) verifies Ed25519 runtime release signatures in runtime-update.py.
@@ -94,7 +101,7 @@ if [[ -f "$bundle_root/monitor.tar" ]]; then
   [[ ! -L "$bundle_root/monitor.tar" && -f "$bundle_root/monitor-bundle.py" && ! -L "$bundle_root/monitor-bundle.py" ]]
   apt-get install -y -qq --no-install-recommends \
     python3-aiohttp python3-xlib openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 \
-    thunar mousepad xterm libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 fonts-dejavu-core
+    thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter papirus-icon-theme libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 fonts-dejavu-core
   os_id="$(. /etc/os-release && printf '%s' "$ID")"
   case "$os_id" in
     debian) apt-get install -y -qq --no-install-recommends chromium chromium-sandbox ;;
@@ -387,6 +394,11 @@ for _ in {1..100}; do
   sleep 0.1
 done
 [[ "$supervisor_ready" == true ]] || { printf '%s\n' base_supervisor_not_ready >&2; exit 1; }
+# Name resolution must be reliable before capture: provider DNS first with
+# public fallbacks, then every one of 50 lookups must succeed in time.
+/usr/local/bin/zuse-cloud-runtime cloud-dns apply >/dev/null || { printf '%s\n' base_dns_fallback_failed >&2; exit 1; }
+/usr/local/bin/zuse-cloud-runtime cloud-dns certify --host github.com --count 50 >&2 \
+  || { printf '%s\n' base_dns_certification_failed >&2; exit 1; }
 sudo -n -u zuse env HOME=/home/zuse /usr/local/bin/zuse-cloud-runtime prepare-image --plan /opt/zuse/preparation/plan.json
 # A copied vendor executable must run with an empty account profile and exact pins.
 sudo -n -u zuse env HOME=/home/zuse python3 /usr/local/lib/zuse/harness-release.py --root /opt/zuse/harnesses exec --channel staging --runtime-version "$(/usr/local/bin/zuse-cloud-runtime --version | awk '{print $NF}')" -- /usr/bin/true

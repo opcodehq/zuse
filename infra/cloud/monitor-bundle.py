@@ -33,6 +33,16 @@ MEMBERS = {
     'bin/zuse-apps': ('/usr/local/bin/zuse-apps', 0o755, 'guest/zuse-apps'),
     'lib/control.py': ('/usr/local/lib/poof/control.py', 0o644, 'demo/control.py'),
     'lib/control.js': ('/usr/local/lib/poof/control.js', 0o644, 'demo/control.js'),
+    'lib/desktop_style.py': ('/usr/local/lib/poof/desktop_style.py', 0o644, 'guest/desktop_style.py'),
+    'lib/desktop/Xresources': ('/usr/local/lib/poof/desktop/Xresources', 0o644, 'guest/desktop/Xresources'),
+    'lib/desktop/close.xbm': ('/usr/local/lib/poof/desktop/close.xbm', 0o644, 'guest/desktop/close.xbm'),
+    'lib/desktop/editor.xml': ('/usr/local/lib/poof/desktop/editor.xml', 0o644, 'guest/desktop/editor.xml'),
+    'lib/desktop/gtk.css': ('/usr/local/lib/poof/desktop/gtk.css', 0o644, 'guest/desktop/gtk.css'),
+    'lib/desktop/iconify.xbm': ('/usr/local/lib/poof/desktop/iconify.xbm', 0o644, 'guest/desktop/iconify.xbm'),
+    'lib/desktop/max.xbm': ('/usr/local/lib/poof/desktop/max.xbm', 0o644, 'guest/desktop/max.xbm'),
+    'lib/desktop/max_toggled.xbm': ('/usr/local/lib/poof/desktop/max_toggled.xbm', 0o644, 'guest/desktop/max_toggled.xbm'),
+    'lib/desktop/openbox.xml': ('/usr/local/lib/poof/desktop/openbox.xml', 0o644, 'guest/desktop/openbox.xml'),
+    'lib/desktop/themerc': ('/usr/local/lib/poof/desktop/themerc', 0o644, 'guest/desktop/themerc'),
     'share/wallpaper.jpg': ('/usr/local/share/zuse-monitor/wallpaper.jpg', 0o644, 'guest/assets/wallpaper.jpg'),
 }
 MANIFEST = 'manifest.json'

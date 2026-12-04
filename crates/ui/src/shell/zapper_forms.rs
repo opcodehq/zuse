@@ -583,6 +583,7 @@ impl Shell {
         let chosen = crate::settings::default_model(cx).map(|preferred| ZapperModel {
             harness: String::from(preferred.provider.clone()),
             model: Some(preferred.model.clone()),
+            model_options: Some(preferred.model_options.clone()),
         });
         chosen
             .or_else(|| {
@@ -590,11 +591,15 @@ impl Shell {
                 Some(ZapperModel {
                     harness: String::from(config.harness),
                     model: config.model,
+                    model_options: Some(zuse_providers::claude::connection_options(
+                        &config.model_options,
+                    )),
                 })
             })
             .unwrap_or_else(|| ZapperModel {
                 harness: "claude-code".into(),
                 model: None,
+                model_options: Default::default(),
             })
     }
 
@@ -608,6 +613,9 @@ impl Shell {
             .map(|config| ZapperModel {
                 harness: String::from(config.harness),
                 model: config.model,
+                model_options: Some(zuse_providers::claude::connection_options(
+                    &config.model_options,
+                )),
             })
             .unwrap_or_else(|| zapper.config.coordinator_model.clone())
     }
@@ -1562,7 +1570,10 @@ impl Shell {
             None => self.zapper_default_model(cx),
         };
         let harness = zuse_protocol::HarnessId::try_from(model.harness.clone())
-            .map(|h| crate::pickers::harness_display_name(h).to_owned())
+            .map(|h| {
+                let options = model.model_options.clone().unwrap_or_default();
+                crate::pickers::harness_display_name(crate::pickers::entry(h, &options)).to_owned()
+            })
             .unwrap_or(model.harness);
         match model.model {
             Some(id) => {
@@ -2148,6 +2159,120 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<serde_json::Value>>);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Recorder {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if method == zuse_protocol::control::ZAPPER_COMMAND {
+                self.0.lock().unwrap().push(params);
+            }
+            Err(zuse_rpc::RpcError::UnknownMethod(method.into()))
+        }
+    }
+
+    #[gpui::test]
+    fn a_new_zapper_starts_on_the_default_model_and_its_connection(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "proxy" });
+        cx.update(|cx| {
+            let mut settings = settings::UiSettings::default();
+            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
+                provider: HarnessId::ClaudeCode,
+                model: "claude-haiku-4-5".into(),
+                label: "Haiku 4.5".into(),
+                model_options: proxy.as_object().unwrap().clone(),
+            });
+            settings::init(settings, dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: HarnessId::Mock,
+        };
+        let recorder = std::sync::Arc::new(Recorder::default());
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                state.local_device_id = Some("local".into());
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(recorder.clone()),
+                ));
+            });
+            let mut shell = Shell::new(state, boot, cx);
+            shell.zapper_ui.dialog = Some(shell.build_zapper_form(None, Kind::Config, true, cx));
+            shell
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let name = window
+            .read_with(cx, |shell, _| {
+                shell.zapper_ui.dialog.as_ref().unwrap().inputs[0].clone()
+            })
+            .unwrap();
+        let focus = name.read_with(cx, |input, cx| input.focus_handle(cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&focus, cx);
+        });
+        cx.simulate_input("Release");
+        name.update(cx, |_, cx| cx.emit(ComposerInputEvent::Submitted));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while recorder.0.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            cx.run_until_parked();
+            runtime.block_on(tokio::task::yield_now());
+        }
+        let sent = recorder.0.lock().unwrap().clone();
+        assert_eq!(
+            sent[0]["action"]["config"]["coordinatorModel"],
+            serde_json::json!({"harness":"claude-code","model":"claude-haiku-4-5","modelOptions":proxy})
+        );
+        let zapper: Zapper = serde_json::from_value(serde_json::json!({
+            "id": "z", "revision": 1,
+            "config": {"name": "Release", "purpose": "", "homeDeviceId": "local", "repositories": [],
+                "coordinatorModel": sent[0]["action"]["config"]["coordinatorModel"],
+                "workerDeviceId": "local", "maxConcurrentWorkers": 1, "maxFollowups": 1},
+            "status": "active", "coordinatorChatId": "zapper-z-0", "previousCoordinatorChats": [],
+            "workers": [], "decisions": []
+        }))
+        .unwrap();
+        window
+            .read_with(cx, |shell, cx| {
+                for label in [
+                    shell.zapper_model_label(None, cx),
+                    shell.zapper_model_label(Some(&zapper), cx),
+                ] {
+                    assert!(label.starts_with("CLIProxyAPI · "), "{label}");
+                }
+            })
+            .unwrap();
+    }
 
     #[test]
     fn new_documents_are_named_but_existing_ones_edit_content() {

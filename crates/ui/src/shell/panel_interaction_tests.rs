@@ -304,6 +304,12 @@ fn panels_share_space_and_keep_rendered_geometry_through_their_lifecycle(cx: &mu
         Some(MouseButton::Left),
         Default::default(),
     );
+    // Hitting the maximum starts edge feedback. Its epoch must follow the
+    // same synthetic clock as draw(), even when rendering is slow in CI.
+    shell.read_with(cx, |shell, _| {
+        let bounce = shell.sidebar_edge_bounce.expect("maximum edge feedback");
+        assert_eq!(bounce.started, shell.test_time.unwrap());
+    });
     cx.simulate_mouse_up(sidebar_seam(300.0), MouseButton::Left, Default::default());
     // A squeezed sidebar lays its rows and menus out within its column.
     cx.simulate_resize(gpui::size(px(910.0), px(900.0)));

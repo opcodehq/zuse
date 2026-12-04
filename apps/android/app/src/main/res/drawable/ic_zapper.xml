@@ -1,0 +1,5 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Same outline as the native iOS zuse.zapper asset. -->
+    <path android:pathData="M9,2.5h6v1.5h3v1.5h1.5v3H21v7h-1.5v3H18V20h-3v1.5H9V20H6v-1.5H4.5v-3H3v-7h1.5v-3H6V4h3z" android:strokeColor="#000000" android:strokeWidth="1.6" android:strokeLineJoin="round" android:fillColor="@android:color/transparent" />
+    <path android:pathData="M8.3,9.6h1.6q0.6,0 0.6,0.6v2.6q0,0.6 -0.6,0.6H8.3q-0.6,0 -0.6,-0.6v-2.6q0,-0.6 0.6,-0.6z M14.1,9.6h1.6q0.6,0 0.6,0.6v2.6q0,0.6 -0.6,0.6h-1.6q-0.6,0 -0.6,-0.6v-2.6q0,-0.6 0.6,-0.6z" android:fillColor="#000000" />
+</vector>

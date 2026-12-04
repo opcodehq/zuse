@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 /// builds may share a semver with upstream while exposing a different RPC and
 /// document surface.
 pub mod capabilities {
+    /// Attention preferences (Snooze/Settle) and the worker sidebar mode.
+    pub const THREAD_ATTENTION_V1: &str = crate::attention::CAPABILITY;
     /// The host decodes durable composer references at the harness boundary.
     pub const COMPOSER_REFERENCES_V1: &str = "composer-references-v1";
     pub const MESSAGE_QUEUE_V1: &str = "message-queue-v1";
@@ -28,6 +30,7 @@ pub mod capabilities {
     pub const CURRENT: &[&str] = &[
         crate::zappers::CAPABILITY,
         crate::zappers::legacy::CAPABILITY,
+        THREAD_ATTENTION_V1,
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,
         MESSAGE_QUEUE_ACTIONS_V1,
@@ -102,6 +105,7 @@ mod tests {
                 "capabilities": [
                     "zappers.v1",
                     "zots.v1",
+                    "thread-attention.v1",
                     "composer-references-v1",
                     "message-queue-v1",
                     "message-queue-actions-v1",

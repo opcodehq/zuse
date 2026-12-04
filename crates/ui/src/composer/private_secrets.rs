@@ -80,11 +80,17 @@ impl Composer {
             input.set_placeholder("Do anything…", cx);
             input.set_key_context(MESSAGE_COMPOSER_CONTEXT, cx);
         });
-        self.action_task = Some(cx.spawn(async move |this, cx| {
+        self.answers_in_flight
+            .insert(wizard.request_id.clone(), chat_id.clone());
+        cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call_scoped(methods::SUBMIT_PRIVATE_SECRET, params)
                 .await;
+            this.update(cx, |this, _| {
+                this.answers_in_flight.remove(&wizard.request_id);
+            })
+            .ok();
             if result.is_err() {
                 this.update(cx, |this, cx| {
                     this.failure = Some(
@@ -100,7 +106,8 @@ impl Composer {
                 })
                 .ok();
             }
-        }));
+        })
+        .detach();
         cx.notify();
     }
 }

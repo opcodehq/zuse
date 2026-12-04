@@ -414,7 +414,7 @@ function AskAuthor({
 					<p>{question}</p>
 					<span className="grd-asked-note">
 						In Zuse, this goes to the chat that wrote “{chapter}”, with the
-						chapter attached. <Link href="/download">Try it in Zuse</Link>
+						chapter attached. <a href="/download">Try it in Zuse</a>
 					</span>
 				</div>
 			))}
@@ -703,9 +703,9 @@ export function GuidedReviewDemo() {
 						</span>
 					) : null}
 				</div>
-				<Link href="/download" className="grd-download">
+				<a href="/download" className="grd-download">
 					Download Zuse
-				</Link>
+				</a>
 			</header>
 
 			<div ref={scrollRef} className="grd-scroll">
@@ -718,7 +718,7 @@ export function GuidedReviewDemo() {
 						</div>
 					) : mode === "overview" ? (
 						<>
-							<h1>{data.guide.title}</h1>
+							<p className="grd-title">{data.guide.title}</p>
 							<div className="grd-byline">
 								<span className="grd-author-logo" aria-hidden>
 									{data.guide.author.charAt(0)}

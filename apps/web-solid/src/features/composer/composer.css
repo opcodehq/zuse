@@ -4,12 +4,12 @@
   --cmp-card: var(--composer);
   --cmp-tray: hsl(0 0% 10% / 0.96);
   --cmp-muted: hsl(0 0% 16%);
-  --cmp-popup: var(--float-chrome);
+  --cmp-popup: var(--popup-bg);
 }
 [data-theme="light"] {
   --cmp-tray: color-mix(in srgb, var(--text) 7%, var(--composer));
   --cmp-muted: var(--selected);
-  --cmp-popup: var(--overlay);
+  --cmp-popup: var(--popup-bg);
 }
 :root {
   --cmp-hairline: color-mix(in srgb, var(--border-strong) 35%, transparent);
@@ -165,7 +165,8 @@ button.cmp-pill-body { cursor: pointer; }
 /* The card: editor on top, toolbar pinned to the bottom. */
 .cmp-surface { position: relative; z-index: 1; min-width: 0; }
 .cmp-card {
-  position: relative; border-radius: var(--cmp-radius); border: 0; background: var(--cmp-card);
+  position: relative; border-radius: var(--cmp-radius); border: 1px solid var(--composer-border); background: var(--cmp-card);
+  backdrop-filter: blur(16px);
   display: flex; flex-direction: column; min-width: 0; cursor: text;
 }
 .cmp-card[data-drop="true"]::after {
@@ -503,7 +504,13 @@ button.cmp-pill-body { cursor: pointer; }
 
 /* Saved accounts have their own provider tabs. */
 .cmp-account-mark { position: relative; display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; }
-.cmp-account-badge { position: absolute; right: 0; bottom: 0; display: inline-flex; align-items: center; justify-content: center; min-width: 12px; height: 12px; padding: 0 2px; border: 1px solid var(--card-border); border-radius: 5px; background: var(--float); color: var(--text); font-size: 8px; font-weight: 600; line-height: 1; }
-.cmp-rail-tab .cmp-account-badge { right: 1px; bottom: 2px; }
+.cmp-account-badge, .cmp-proxy-badge { position: absolute; right: 0; bottom: 0; display: inline-flex; align-items: center; justify-content: center; min-width: 12px; height: 12px; padding: 0 2px; border: 1px solid var(--card-border); border-radius: 5px; background: var(--float); color: var(--text); font-size: 8px; font-weight: 600; line-height: 1; }
+.cmp-rail-tab .cmp-account-badge, .cmp-rail-tab .cmp-proxy-badge { right: 1px; bottom: 2px; }
 .cmp-account-mark .cmp-account-badge { right: -4px; bottom: -2px; min-width: 10px; height: 10px; font-size: 7px; }
+.cmp-proxy-badge { padding: 0 1px; }
+.cmp-add-proxy > :first-child { opacity: 0.55; }
 .cmp-row-account { display: inline-flex; align-items: center; justify-content: center; min-width: 15px; padding: 1px 3px; border: 1px solid var(--card-border); border-radius: 4px; color: var(--text-muted); font-size: 9px; }
+
+.cmp-key[data-tone="warning"] { color: var(--warning); }
+.cmp-key[data-tone="accent"] { color: var(--accent); }
+.cmp-popover, .cmp-model-list-card, .cmp-model-detail { background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); }

@@ -93,6 +93,8 @@ impl WorkspaceView {
         self.reset_visuals();
         self.disconnect_browser_voice(cx);
         self.notification_baselines.clear();
+        self.sidebar_preferences = None;
+        self.attention_supported = false;
         self.workspace_synced = false;
         self.status = if frame["connection"] == "pairingRequired" {
             self.error = frame["message"].as_str().map(str::to_owned);
@@ -230,6 +232,14 @@ impl WorkspaceView {
             return;
         }
         self.cloud_controller = cloud_controller;
+        let attention = value["capabilities"].as_array().is_some_and(|caps| {
+            caps.iter()
+                .any(|v| v == zuse_protocol::capabilities::THREAD_ATTENTION_V1)
+        });
+        // Sent below, once connected: `call` stamps the live link epoch only
+        // then, and the browser link refuses any other epoch.
+        let watch_preferences = attention && !self.attention_supported;
+        self.attention_supported = attention;
         if cloud_controller {
             self.cloud.mode = true;
         }
@@ -253,6 +263,9 @@ impl WorkspaceView {
             "Local engine connected"
         }
         .into();
+        if watch_preferences {
+            self.call(methods::WATCH_SIDEBAR_PREFERENCES, json!({}));
+        }
         self.zappers.watches.clear();
         self.watch_zapper_home(device.to_owned());
         self.call(methods::ENGINE_INFO, json!({}));

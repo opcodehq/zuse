@@ -540,11 +540,13 @@ fn apply_preferences(state: &Entity<AppState>, prefs: &Value, cx: &mut App) -> R
     }
     if let Some(harness) = prefs["defaultProviderId"].as_str().and_then(legacy_harness) {
         defaults.harness = Some(harness);
+        defaults.connection = None;
         if let Some(model) = defaults.model_by_harness.get(&harness) {
             current.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
                 provider: harness,
                 model: model.id.clone(),
                 label: model.label.clone(),
+                model_options: Default::default(),
             });
         }
     }

@@ -48,7 +48,7 @@
 .zp-threads-control { position: relative; display: flex; justify-content: flex-end; }
 .zp-threads-button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--hairline); border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
 .zp-threads-button:hover, .zp-threads-button:focus-visible { background: var(--hover); }
-.zp-threads-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; width: min(300px, 90vw); padding: 4px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--card); box-shadow: 0 10px 30px rgb(0 0 0 / 30%); display: flex; flex-direction: column; }
+.zp-threads-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; width: min(300px, 90vw); padding: 4px; border: 1px solid var(--popup-border); border-radius: 8px; background: var(--popup-bg); backdrop-filter: blur(16px); box-shadow: var(--shadow); display: flex; flex-direction: column; }
 .zp-threads-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .zp-threads-menu button:hover, .zp-threads-menu button:focus-visible { background: var(--hover); }
 .zp-threads-menu span { display: flex; flex-direction: column; min-width: 0; }

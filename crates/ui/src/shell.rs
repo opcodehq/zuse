@@ -71,6 +71,8 @@ use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
 mod automations;
+mod activity;
+mod attention;
 mod chat_dropzone;
 #[cfg(test)]
 mod chat_dropzone_tests;
@@ -107,6 +109,7 @@ mod panel_interaction_tests;
 pub(crate) mod project_icon;
 mod pull_request_pane;
 mod search_warm;
+mod session_handoff;
 mod session_info;
 mod settings_cloud;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
@@ -376,6 +379,10 @@ pub struct JumpSession(pub usize);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
 pub struct DesktopCommand(pub settings::keybindings::Command);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct OpenProxySettings(pub String);
 
 /// Show the command palette's tab at this (zero-based) position. Bound to
 /// mod-1…4 inside the palette's key context only, where it outranks the
@@ -927,13 +934,12 @@ fn workspace_file_title(path: &str) -> SharedString {
     path.rsplit('/').next().unwrap_or(path).to_string().into()
 }
 
-/// Per-chat panel open flags (zuse parity: `sessionPanels` — the terminal and
-/// changes panels open *per session*, in memory only; heights and every other
-/// persisted setting stay global).
+/// Thread panel state, shared by conversation tabs and kept in memory.
+/// Panel sizes and persisted preferences stay global.
 ///
 /// Everything defaults CLOSED — the right pane included (user request,
 /// revising the earlier default-open: it popped open on every session you
-/// visited). Opening is an explicit act, remembered per chat for the rest of
+/// visited). Opening is an explicit act, remembered per thread for the rest of
 /// the app run; a fresh open with no surface tabs lands on the picker.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ChatPanels {
@@ -944,8 +950,7 @@ pub struct ChatPanels {
     /// The surface host portion of the right pane is visible (historically
     /// the Changes pane). The pane itself shows when either portion does.
     pub changes_open: bool,
-    /// Takeover is remembered with its owning chat, not inherited by the
-    /// next conversation (or by the new-thread canvas).
+    /// Takeover is shared within a thread, independent of other threads.
     right_expanded: bool,
     /// Opening order, which the window fit ranks columns by. Zero predates
     /// an explicit open.
@@ -955,8 +960,8 @@ pub struct ChatPanels {
     pub right_active: RightSurface,
 }
 
-/// The session-scoped panel map. Keys are chat ids; the new-chat canvas uses
-/// the empty key. Not persisted — a fresh app starts with everything closed.
+/// The thread-scoped panel map. Canvas keys are scoped by space.
+/// Not persisted — a fresh app starts with everything closed.
 #[derive(Debug, Default)]
 pub struct SessionPanels {
     map: std::collections::HashMap<String, ChatPanels>,
@@ -1224,6 +1229,8 @@ impl Shell {
 
 /// Sidebar row ids for cloud tasks: `cloud:<workspace id>`.
 pub(crate) const CLOUD_ROW_PREFIX: &str = "cloud:";
+/// The engine's stable code for a rejected attention precondition.
+pub(crate) const ATTENTION_CONFLICT_CODE: &str = "attention.conflict";
 
 /// Cards (Threads, and rows under a Projects heading) take two lines. Rows
 /// take one when Compact (or, under a heading, Density) says so, or when
@@ -2488,6 +2495,17 @@ pub struct Shell {
     /// Session-row context menu, including the Copy submenu.
     sidebar_thread_tabs: Vec<String>,
     cloud_thread_rename: Option<thread_actions::CloudThreadRename>,
+    /// Custom "Snooze until…" date entry.
+    snooze_dialog: Option<attention::SnoozeDialog>,
+    /// The single wake-up for the nearest snooze deadline.
+    attention_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
+    /// Activity layout: local Working/return state for this account scope
+    /// ([`zuse_protocol::activity::ActivityTracker`]) and the runtime
+    /// generation it belongs to; reset whenever the scope is replaced.
+    activity_tracker: zuse_protocol::activity::ActivityTracker,
+    activity_generation: u64,
+    /// The single wake-up for the nearest Working exit deadline.
+    activity_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
@@ -2570,7 +2588,7 @@ pub struct Shell {
     space_boot_applied: bool,
     /// Last seen session status per chat — the chime trigger compares against
     /// it (a row's FIRST appearance never chimes, so boot stays silent).
-    sound_prev: std::collections::HashMap<String, crate::sound::SessionNotificationState>,
+    sound_prev: zuse_protocol::notifications::NotificationBaselines,
     /// Startup-aware durable connectivity notification baseline.
     connectivity_notifications: crate::sound::ConnectivityNotificationState,
     /// Persistent across AppState observer callbacks so simultaneous session
@@ -2622,8 +2640,9 @@ pub struct Shell {
     panels: SessionPanels,
     panel_open_sequence: u64,
     sidebar_opened_at: u64,
-    /// The panel key of the chat currently shown ("" = new-chat canvas).
+    /// The conversation currently shown ("" = new-chat canvas).
     active_chat: String,
+    active_panel_key: String,
     /// Last selected session survives opening the blank Appshot destination.
     last_appshot_chat: Option<String>,
     /// Last rendered sidebar order (key + estimated height) — the FLIP baseline
@@ -2659,6 +2678,7 @@ pub struct Shell {
     cloud_menu: popover::Submenus,
     /// The session card's pull request: details, menu and updates.
     summary_pr: summary_pull_request::SummaryPullRequest,
+    session_handoff: session_handoff::Handoff,
     /// Background tasks with a stop request on its way (by task id); their
     /// row shows a spinner until the task leaves the live set.
     background_stops: std::collections::HashSet<String>,
@@ -2766,6 +2786,7 @@ pub struct Shell {
     clock: ClockRedraw,
     _state_observation: Subscription,
     _composer_events: Subscription,
+    _computer_picker_events: Subscription,
     /// The primary transcript's spawn-chip events (subagent tabs).
     _transcript_events: Subscription,
     _transcript_invalidation: Subscription,
@@ -2905,6 +2926,19 @@ impl Shell {
         transcript.update(cx, |transcript, _| {
             transcript.set_workspace_link_handler(links)
         });
+        let computer_picker = composer.read(cx).pickers().clone();
+        let computer_picker_events = cx.subscribe(
+            &computer_picker,
+            |this: &mut Shell, _, event: &crate::pickers::ComputerPicked, cx| {
+                let project = this
+                    .state
+                    .read(cx)
+                    .selected_space_row()
+                    .map(remote_workspaces::shared_project_key);
+                let from = this.composer.clone();
+                this.open_computer_canvas(event.0.clone(), project, from, cx);
+            },
+        );
         // Every send glides the prompt to the viewport top and reserves the
         // reply's space below it (notes-app parity).
         let composer_events = cx.subscribe(&composer, {
@@ -3243,6 +3277,11 @@ impl Shell {
             chat_menu: popover::Popup::default(),
             sidebar_thread_tabs: Vec::new(),
             cloud_thread_rename: None,
+            snooze_dialog: None,
+            attention_wake: None,
+            activity_tracker: Default::default(),
+            activity_generation: 0,
+            activity_wake: None,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
             chat_rename: None,
@@ -3290,7 +3329,7 @@ impl Shell {
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
             space_boot_applied: false,
-            sound_prev: std::collections::HashMap::new(),
+            sound_prev: Default::default(),
             connectivity_notifications: Default::default(),
             attention_sound_gate: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
@@ -3341,6 +3380,7 @@ impl Shell {
             panel_open_sequence: 0,
             sidebar_opened_at: 0,
             active_chat: String::new(),
+            active_panel_key: String::new(),
             last_appshot_chat: None,
             sidebar_prev_order: Vec::new(),
             sidebar_resort: std::collections::HashMap::new(),
@@ -3360,6 +3400,7 @@ impl Shell {
             cloud_menu: Default::default(),
             background_stops: Default::default(),
             summary_pr: Default::default(),
+            session_handoff: Default::default(),
             session_info_pressed_open: None,
             files_content_tween: None,
             painted_columns: None,
@@ -3404,6 +3445,7 @@ impl Shell {
             clock: ClockRedraw::default(),
             _state_observation: observation,
             _composer_events: composer_events,
+            _computer_picker_events: computer_picker_events,
             _transcript_events: transcript_events,
             _transcript_invalidation: transcript_invalidation,
         }
@@ -3566,6 +3608,8 @@ impl Shell {
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.schedule_attention_wake(cx);
+        self.close_stale_snooze_dialog(cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
@@ -3704,7 +3748,7 @@ impl Shell {
                 crate::sound::SessionNotificationState,
                 bool,
                 Option<String>,
-                bool,
+                zuse_protocol::notifications::AlertGate,
             );
             let (sessions, connectivity, connectivity_observed) = {
                 let state = state.read(cx);
@@ -3716,8 +3760,8 @@ impl Shell {
                         let send_pending = state.send_pending(&s.chat_id, now);
                         let chat = state.chats.iter().find(|c| c.id == s.chat_id);
                         let title = chat.and_then(|c| c.title.clone());
-                        let notify = chat.is_some_and(|c| c.is_top_level());
-                        (s.chat_id.clone(), status, send_pending, title, notify)
+                        let gate = state.attention_alert_gate(&s.chat_id, now);
+                        (s.chat_id.clone(), status, send_pending, title, gate)
                     })
                     .collect();
                 (
@@ -3731,13 +3775,18 @@ impl Shell {
             // focused app still stays a chime — you're already looking at
             // Zuse; the sidebar dot carries the rest.
             let app_focused = cx.active_window().is_some();
-            for (chat_id, status, send_pending, title, notify) in sessions {
-                let prev = self.sound_prev.insert(chat_id.clone(), status.clone());
-                // Keep side-chat baselines current, but never emit their
-                // completion, input-request, or failure sounds/banners.
-                if notify
-                    && let Some(prev) = prev
-                    && let Some(sound) = status.sound_since(&prev, send_pending)
+            // Index live session ids once: pruning otherwise rescans every
+            // session for every retained baseline (O(baselines × sessions)).
+            let live: std::collections::HashSet<&str> =
+                sessions.iter().map(|(id, ..)| id.as_str()).collect();
+            self.sound_prev.retain(|chat| live.contains(chat));
+            for (chat_id, status, send_pending, title, gate) in sessions {
+                // Baselines advance for every row; suppressed rows (quiet,
+                // side chats) and gate changes reseed
+                // silently, so nothing replays when attention returns.
+                if let Some(sound) =
+                    self.sound_prev
+                        .observe(&chat_id, status, gate, send_pending, now)
                 {
                     if self.settings.session_sound_enabled(sound) {
                         let should_play = sound != crate::sound::Sound::Attention
@@ -3905,8 +3954,10 @@ impl Shell {
         // syncs (manual selection wins).
         self.boot_select_chat(cx);
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
-        // fall back to "All" rather than filtering everything out.
-        if state.read(cx).spaces_synced
+        // fall back to "All" rather than filtering everything out. Only the
+        // owner can validate the saved filter against its own spaces.
+        if self.sidebar_owner.is_none()
+            && state.read(cx).spaces_synced
             && let Some(filter) = self.settings.space_filter.clone()
             && state.read(cx).space_row(&filter).is_none()
         {
@@ -3917,8 +3968,8 @@ impl Shell {
         if !self.pinned_session_drag_is_valid(cx) {
             self.cancel_pinned_session_drag(cx);
         }
-        // Chat switch: restore THAT chat's panel state (per-session open flags;
-        // snap, no tween — the panels belong to the destination chat). The
+        // Conversation switches restore the owning thread's panel state.
+        // Snap, no tween; tabs in one thread use the same state. The
         // new-chat canvas is the exception: it always lands with the terminal
         // hidden.
         let selected = self
@@ -3932,11 +3983,6 @@ impl Shell {
         }
         if selected != self.active_chat {
             self.suspend_file_images(cx);
-            if !self.active_chat.is_empty() {
-                let expanded = self.right_pane_expanded;
-                self.panels
-                    .update(&self.active_chat, |panels| panels.right_expanded = expanded);
-            }
             self.active_chat = selected;
             // Route history: a chat switch is a navigation. The very first
             // selection off the untouched boot canvas REPLACES that entry —
@@ -3955,6 +4001,7 @@ impl Shell {
             self.terminal_tween = None;
             self.fit_exits = [None; 3];
             let key = self.panel_key(cx);
+            self.active_panel_key = key.clone();
             // Entering the new-chat canvas always lands with the terminal
             // hidden (user request) — a previously opened canvas drawer must
             // not pop open on a fresh canvas. The source chat's flag stays in
@@ -4018,18 +4065,36 @@ impl Shell {
         self.conversation_state(cx).read(cx).selected_space_git()
     }
 
-    /// The current chat's changes-pane flag (per-session, in-memory), gated on
-    /// the space having git at all: a stale per-chat open flag must not reopen
-    /// the pane after switching into a non-git space.
-    /// The per-session panel key. The new-chat canvas (no selection) keys per
-    /// SPACE — one shared "" key made a canvas toggle read as global state
-    /// (user report).
+    /// Conversation tabs share their thread's panels and surface tabs. The
+    /// new-chat canvas keeps its own per-space layout.
     fn panel_key(&self, cx: &App) -> String {
         if self.active_chat.is_empty() {
             crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
+        } else if let Some(view) = &self.cloud_conversation {
+            let target = &view.read(cx).target;
+            format!(
+                "cloud-panel:{}:{}:{}",
+                target.subject,
+                target.organization.as_deref().unwrap_or_default(),
+                target.workspace
+            )
         } else {
-            self.active_chat.clone()
+            self.state
+                .read(cx)
+                .chats
+                .iter()
+                .find(|chat| chat.id == self.active_chat)
+                .map(|chat| chat.thread_id().to_owned())
+                .unwrap_or_else(|| self.active_chat.clone())
         }
+    }
+
+    fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
+        self.active_panel_key = self.panel_key(cx);
+        let panels = self.panels.get(&self.active_panel_key);
+        self.right_pane_expanded = panels.changes_open && panels.right_expanded;
+        self.clear_panel_transitions();
+        self.fit_exits = [None; 3];
     }
 
     /// Whether the right pane shows. NOT gated on git any more: the pane is
@@ -4160,6 +4225,7 @@ impl Shell {
     /// An open pane the window fit hides is brought forward instead, so the
     /// requested content is reachable.
     fn set_surfaces_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.active_panel_key = self.panel_key(cx);
         if self.active_chat.is_empty() {
             return;
         }
@@ -4189,7 +4255,10 @@ impl Shell {
             // with the conversation gone read as a broken chat.
             self.right_pane_expanded = false;
         }
-        self.panels.update(&key, |p| p.changes_open = open);
+        self.panels.update(&key, |p| {
+            p.changes_open = open;
+            p.right_expanded = self.right_pane_expanded;
+        });
         self.desktop_event(
             zuse_analytics::desktop::Event::PanelChanged {
                 panel: zuse_analytics::desktop::Panel::Surfaces,
@@ -5013,7 +5082,10 @@ impl Shell {
         let stale = self
             .file_surface_keys
             .iter()
-            .filter(|((panel, _, _), _)| panel == chat)
+            // Match the tab's owning chat, not its panel: conversation tabs
+            // share their thread's panel key, so a cloud chat's tabs sit
+            // under its `cloud-panel:` key rather than the session id.
+            .filter(|((_, owner, _), _)| owner == chat)
             .filter_map(|(_, id)| self.file_surfaces.get(id).cloned())
             .filter(|file| {
                 let current = file.read(cx).state();
@@ -5510,13 +5582,21 @@ impl Shell {
         let links = Self::session_links(Some(self.active_chat.clone()), cx);
         view.update(cx, |view, _| view.set_workspace_link_handler(links));
         let events = cx.subscribe(&view, Self::on_transcript_event);
+        // Workflows are a Claude Code feature.
+        let harness = tab_state
+            .read(cx)
+            .selected_chat_row()
+            .and_then(|chat| chat.config.as_ref())
+            .map_or(
+                zuse_protocol::HarnessId::ClaudeCode,
+                crate::pickers::chat_provider,
+            );
         self.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
                 state: tab_state,
-                // Workflows are a Claude Code feature.
-                harness: Some(zuse_protocol::HarnessId::ClaudeCode),
+                harness: Some(harness),
                 title: title.into(),
                 transcript: view,
                 _fetch: None,
@@ -5599,14 +5679,14 @@ impl Shell {
             .chats
             .iter()
             .find(|chat| chat.id == chat_id)
-            .and_then(|chat| chat.config.as_ref().map(|config| config.harness))
+            .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
             .or_else(|| {
                 self.side_chats.values().find_map(|tab| {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
                         .filter(|chat| chat.id == chat_id)
-                        .and_then(|chat| chat.config.as_ref().map(|config| config.harness))
+                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
                 })
             })
             .or_else(|| {
@@ -5872,7 +5952,7 @@ impl Shell {
             || self
                 .side_chats
                 .values()
-                .any(|side| side.composer.read(cx).has_draft(cx))
+                .any(|side| side.composer.read(cx).unsent_input_key(cx).is_some())
     }
 
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -6011,7 +6091,19 @@ impl Shell {
         if let Some((key, RightSurface::File(id))) = dirty.into_iter().next() {
             // Its tab stands in for the conversation of the chat it belongs to.
             self.select_main_file_tab(&key, id, cx);
-            self.apply_nav(NavEntry::Chat(key), cx);
+            if let Some(index) = self.cloud_tabs.conversations().iter().position(|view| {
+                let target = &view.read(cx).target;
+                key == format!(
+                    "cloud-panel:{}:{}:{}",
+                    target.subject,
+                    target.organization.as_deref().unwrap_or_default(),
+                    target.workspace
+                )
+            }) {
+                self.select_cloud_tab(index, cx);
+            } else {
+                self.apply_nav(NavEntry::Chat(key), cx);
+            }
         }
     }
 
@@ -6163,7 +6255,7 @@ impl Shell {
         self.pane_resize_dragging = Some(PaneResizeKind::Sidebar);
         self.sidebar_tween = None; // live drag tracks the pointer directly
         if sample.starts_bounce {
-            self.sidebar_edge_bounce = sample.edge.map(motion::ResizeEdgeBounce::new);
+            self.sidebar_edge_bounce = sample.edge.map(|edge| self.resize_edge_bounce(edge));
         } else if sample.edge.is_none() {
             self.sidebar_edge_bounce = None;
         }
@@ -6242,7 +6334,7 @@ impl Shell {
         self.settings.right_pane_width = sample.width;
         self.pane_resize_dragging = Some(PaneResizeKind::Right);
         if sample.starts_bounce {
-            self.right_edge_bounce = sample.edge.map(motion::ResizeEdgeBounce::new);
+            self.right_edge_bounce = sample.edge.map(|edge| self.resize_edge_bounce(edge));
         } else if sample.edge.is_none() {
             self.right_edge_bounce = None;
         }
@@ -7785,6 +7877,7 @@ impl Shell {
             || self.section_dialog.is_some()
             || self.section_menu.is_some()
             || self.add_space.is_some()
+            || self.snooze_dialog.is_some()
             || self.composer.read(cx).pickers().read(cx).is_open()
             || self.open_side_chat_pickers(cx).is_some()
     }
@@ -8592,6 +8685,15 @@ impl Shell {
         WidthTween {
             started: self.render_time.unwrap_or_else(|| self.motion_time()),
             ..WidthTween::panel(from, to)
+        }
+    }
+
+    /// Edge feedback shares the panel frame clock, including synthetic test
+    /// frames that can advance independently of rendering wall time.
+    fn resize_edge_bounce(&self, edge: motion::ResizeEdge) -> motion::ResizeEdgeBounce {
+        motion::ResizeEdgeBounce {
+            edge,
+            started: self.render_time.unwrap_or_else(|| self.motion_time()),
         }
     }
 
@@ -9790,6 +9892,9 @@ impl Shell {
         // A one-line row under a project heading: branch glyph, title, size.
         nested: bool,
         search_query: Option<&str>,
+        // Activity shelves set the shape themselves: `Some(true)` for a
+        // compact parked row, `Some(false)` for a card.
+        compact_override: Option<bool>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -9817,12 +9922,14 @@ impl Shell {
         // The sidebar's own row layout; the palette keeps its three-line card.
         let sidebar = search_query.is_none();
         // Rows under a Projects heading follow Density; Compact shapes the rest.
-        let compact = sidebar && self.sidebar_row_compact(nested);
+        let compact =
+            sidebar && compact_override.unwrap_or_else(|| self.sidebar_row_compact(nested));
         // Under a machine heading the heading already says where a row runs.
         let device_row = sidebar
             && nested
             && self.settings.sidebar_organization == crate::settings::SidebarOrganization::ByDevice;
-        let show_label = search_query.is_some() || self.sidebar_project_labels();
+        let show_label =
+            search_query.is_some() || compact_override.is_some() || self.sidebar_project_labels();
         let two_line = sidebar && !compact && (nested || show_label);
         let avatar_size = if two_line {
             14.0
@@ -10902,7 +11009,7 @@ impl Shell {
                                         .id(SharedString::from(format!("{row_id}-agent")))
                                         .debug_selector({
                                             let id = id.clone();
-                                            move || format!("chat-agent-{id}")
+                                            move || format!("chat-agent-{id}-{name}")
                                         })
                                         .aria_label(name)
                                         .tip_above(name)
@@ -11390,19 +11497,6 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SidebarSessionItems {
-        if self.sidebar_session_transfer.as_ref().is_some_and(|drag| {
-            !cx.has_active_drag() || !self.sidebar_session_transfer_is_valid(&drag.payload, cx)
-        }) {
-            self.cancel_sidebar_session_transfer(cx);
-        }
-        // A release outside the sidebar ends GPUI's drag without calling the
-        // sidebar drop handler. Heal the ephemeral slide state here.
-        if self.pinned_session_drag.is_some()
-            && (!cx.has_active_drag() || !self.pinned_session_drag_is_valid(cx))
-        {
-            self.cancel_pinned_session_drag(cx);
-        }
-
         self.forget_unlisted_chat_hover(cx);
 
         // Keyed rows: (stable key, estimated height, element) — the key + height
@@ -11672,6 +11766,40 @@ impl Shell {
         }
     }
 
+    /// Keep navigation, automations and view controls in every computer layout.
+    fn render_computer_sidebar_header(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (nav, zappers) = if let Some(index) = self.active_remote_workspace {
+            self.remote_workspaces[index]
+                .shell
+                .clone()
+                .update(cx, |shell, cx| {
+                    (
+                        shell.render_sidebar_nav(theme, cx),
+                        shell.render_zapper_sidebar(theme, cx),
+                    )
+                })
+        } else {
+            (
+                self.render_sidebar_nav(theme, cx),
+                self.render_zapper_sidebar(theme, cx),
+            )
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(nav)
+            .child(zappers)
+            .child(self.render_sidebar_modes(theme, cx))
+            .children(self.render_cloud_sidebar_status(theme, cx))
+            .child(self.render_spaces_filter(theme, cx))
+            .into_any_element()
+    }
+
     fn render_chat_sidebar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.remote_workspaces.is_empty() {
             return self.render_multi_computer_sidebar(theme, cx);
@@ -11680,7 +11808,6 @@ impl Shell {
             list: active_list,
             moving_row,
         } = self.render_sidebar_session_items(theme, cx);
-        let filter_row = self.render_spaces_filter(theme, cx);
         // Marks where the single list ends, so its preview grows or shrinks
         // until "Show more" sits just above the footer.
         let fit_probe = (self.settings.sidebar_organization == SidebarOrganization::InOneList
@@ -11783,11 +11910,7 @@ impl Shell {
             .flex_col()
             // (No titlebar strip: the unified window titlebar spans the whole
             // window above this column.)
-            .child(self.render_sidebar_nav(theme, cx))
-            .child(self.render_zapper_sidebar(theme, cx))
-            .child(self.render_sidebar_modes(theme, cx))
-            .children(self.render_cloud_sidebar_status(theme, cx))
-            .child(filter_row)
+            .child(self.render_computer_sidebar_header(theme, cx))
             .child(sidebar_lists)
             // Global connection pill (durable-by-design UI truth): appears
             // whenever the edge posture is degraded; hidden while healthy —
@@ -11812,7 +11935,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Compact New chat, New project and Plugins actions.
+    /// Compact global navigation and creation actions.
     fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         // Workspace routes expose account controls in Remote access.
         let workspace =
@@ -12269,6 +12392,25 @@ impl Shell {
 
     /// Chats with a turn in flight — the same count the footer shows.
     fn working_agent_count(&self, cx: &App) -> usize {
+        if self.sidebar_activity() {
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            let signals = zuse_protocol::activity::activity_signals_on_hosts(
+                &state.chats,
+                &state.sessions,
+                now,
+                |id| state.device_online(id, now),
+            );
+            return state
+                .activity_entries(now, None)
+                .into_iter()
+                .filter(|(_, chat)| {
+                    signals
+                        .get(&chat.id)
+                        .is_some_and(|s| s.running && !s.urgent)
+                })
+                .count();
+        }
         self.state
             .read(cx)
             .sidebar_chats(Utc::now(), None)
@@ -13287,6 +13429,10 @@ impl Shell {
             cx.notify();
             return true;
         }
+        if self.snooze_dialog.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.discard_working_tree.is_some() {
             self.discard_working_tree = None;
             cx.notify();
@@ -13413,6 +13559,14 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        // The Snooze dialog can open over any route (a sidebar row's "Snooze
+        // until…" doesn't navigate), so dismiss it before the route-level
+        // Escape branches that would otherwise swallow the key.
+        if event.keystroke.key == "escape" && self.snooze_dialog.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape" && matches!(self.route, Route::Usage) {
             if let Some(dashboard) = self.usage_dashboard.clone() {
                 dashboard.update(cx, |dashboard, cx| dashboard.escape(window, cx));
@@ -13462,6 +13616,12 @@ impl Shell {
             && !modifiers.alt
             && !modifiers.platform
         {
+            // The Snooze dialog is modal but doesn't trap focus itself: consume
+            // Tab so it can't walk to a control behind the open dialog.
+            if self.snooze_dialog.is_some() {
+                cx.stop_propagation();
+                return;
+            }
             if modifiers.shift {
                 window.focus_prev(cx);
             } else {
@@ -13722,6 +13882,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_cloud_thread_rename(viewport, cx));
+        overlays.extend(self.render_snooze_dialog(viewport, cx));
 
         if let Some(chat_id) = self.delete_confirm.clone() {
             let workspace = chat_id.strip_prefix(CLOUD_ROW_PREFIX);
@@ -14575,6 +14736,7 @@ impl Shell {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
+                    .children(self.render_offline_device_notice(composer_width, cx))
                     .when(has_spaces || no_project || has_appshots, |el| {
                         let composer_opacity = self.composer_dock.borrow().opacity();
                         el.child(
@@ -14611,6 +14773,31 @@ impl Shell {
             })
             .child(Self::mention_drop_overlay(theme))
             .into_any_element()
+    }
+
+    fn render_offline_device_notice(&self, composer_width: f32, cx: &App) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        if !state.remote_reconnecting {
+            return None;
+        }
+        let theme = Theme::of(cx);
+        Some(
+            div()
+                .id("offline-device-notice")
+                .role(gpui::Role::Status)
+                .w(px(composer_width))
+                .mx_auto()
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text_muted)
+                .child(icon(icons::WIFI_OFF).size(px(14.)))
+                .child("Device offline · Showing cached chat. Reconnecting…")
+                .into_any_element(),
+        )
     }
 
     /// A chat's machine image build card and draft bar, above the composer.
@@ -15351,7 +15538,7 @@ impl Shell {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
-                        .and_then(|chat| chat.config.as_ref().map(|config| config.harness))
+                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
                 }),
                 RightSurface::Subagent(id) => {
                     self.subagent_tabs.get(&id).and_then(|tab| tab.harness)
@@ -15665,6 +15852,9 @@ impl Shell {
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
         self.right_pane_expanded = !self.right_pane_expanded;
+        self.panels.update(&self.panel_key(cx), |p| {
+            p.right_expanded = self.right_pane_expanded
+        });
         let to = self.right_target(cx);
         let right_transition = self.panel_tween(from, to);
         self.right_tween = Some(right_transition);
@@ -16383,6 +16573,7 @@ impl Render for Shell {
         self.pull_settings(cx);
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
+        self.sync_computer_choices(cx);
         self.persist_computers(cx);
         if let Some(index) = self.active_remote_workspace {
             let remote = self.remote_workspaces[index].shell.clone();
@@ -16925,6 +17116,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenBilling, _, cx| {
                 this.open_settings(SettingsSection::Billing, cx)
+            }))
+            .on_action(cx.listener(|this, open: &OpenProxySettings, _, cx| {
+                this.open_device_providers(
+                    open.0.clone(),
+                    Some(zuse_protocol::HarnessId::ClaudeProxy),
+                    cx,
+                )
             }))
             // A setup chat's draft row, bar or build card.
             .on_action(cx.listener(
@@ -17787,6 +17985,9 @@ mod tests {
         updated_at: DateTime<Utc>,
     ) -> zuse_protocol::Session {
         zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: "remote".into(),
@@ -21928,6 +22129,9 @@ impl Shell {
             if variant == "transcript-working" {
                 self.state.update(cx, |state, cx| {
                     state.apply_sessions(vec![zuse_protocol::Session {
+                        last_completed_turn_automatic: false,
+                        last_completed_turn_at: None,
+                        last_urgent_at: None,
                         last_completed_turn: None,
                         running_subagents: 1,
                         awaiting_input: None,
@@ -21966,6 +22170,9 @@ impl Shell {
                 };
                 self.state.update(cx, |state, cx| {
                     state.apply_sessions(vec![zuse_protocol::Session {
+                        last_completed_turn_automatic: false,
+                        last_completed_turn_at: None,
+                        last_urgent_at: None,
                         last_completed_turn: None,
                         running_subagents: 0,
                         notice: None,
@@ -23713,6 +23920,79 @@ mod settings_modal_regressions {
             // The settings sidebar stays usable beside the stage.
             assert_eq!(f32::from(stage.origin.x), shell.settings.sidebar_width);
         });
+    }
+
+    #[gpui::test]
+    fn escape_in_snooze_input_closes_dialog_without_interrupting_selected_run(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let (out, mut server_in) = tokio::sync::mpsc::channel::<String>(64);
+        let (_server_out, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let dir = tempfile::tempdir().unwrap();
+        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
+        // A selected chat with an engine draws the chat-usage button, which
+        // fetches its report on the app's Tokio runtime.
+        cx.update(gpui_tokio::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
+        let input_focus = cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.debug_gate = Some(GatePhase::Ready);
+                shell.splash = SplashPhase::Gone;
+                shell.settings.escape_stops_active_agent = true;
+                shell.state.update(cx, |state, _| {
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::RpcClient::new(out, inbound),
+                    ));
+                    state.apply_chats(
+                        ["a", "b"]
+                            .map(|id| {
+                                serde_json::from_value(serde_json::json!({
+                    "id":id,"deviceId":"local","createdAt":Utc::now(),"archived":false
+                })).unwrap()
+                            })
+                            .to_vec(),
+                    );
+                    state.selected_chat = Some("a".into());
+                    state.apply_sessions(vec![serde_json::from_value(serde_json::json!({
+                    "chatId":"a","deviceId":"local","status":"working","updatedAt":Utc::now()
+                })).unwrap()]);
+                });
+                shell.open_snooze_dialog(zuse_protocol::AttentionTarget::thread("b"), window, cx);
+                window.focused(cx).expect("Snooze input must receive focus")
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            shell.read_with(cx, |shell, cx| {
+                assert!(shell.snooze_dialog.is_some());
+                assert!(input_focus.is_focused(window));
+                assert_eq!(
+                    shell.state.read(cx).indicator_for("a", Utc::now()),
+                    Indicator::Working
+                );
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            assert!(
+                shell.snooze_dialog.is_none(),
+                "capture must close the dialog before the input bubbles Escape"
+            );
+            assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
+            assert!(!shell.composer.read(cx).is_interrupting("a"));
+        });
+        while let Ok(frame) = server_in.try_recv() {
+            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_ne!(
+                frame["method"],
+                zuse_rpc::methods::QUEUE_COMMAND,
+                "Escape must not queue an interrupt: {frame}"
+            );
+        }
     }
 
     #[gpui::test]

@@ -437,6 +437,20 @@ impl RuntimeControl {
         job: &jobs::Job,
     ) -> Result<(), ApiError> {
         let (mut tx, row, op) = self.recovery_stage_locked(job, "uploading").await?;
+        // A backup that cannot be verified must not wake the computer. Its
+        // size is unknown until capture, so check the least any backup needs.
+        if op["provider_effects"]["capture"]["state"] != "launched"
+            && effects::scratch_preflight(effects::SCRATCH_FLOOR).is_err()
+        {
+            let woke = !op["provider_effects"]["wake"].is_null();
+            let source = required(&op, "source_machine_id")?.to_owned();
+            let code = "archive-verification-scratch-full";
+            let error = self.recovery_attention(tx, job, &row, code).await?;
+            if woke {
+                self.recovery_park_source(provider, &source, code).await;
+            }
+            return Err(error);
+        }
         let mut a = archive(&row)?;
         if a.expires_at_ms <= clock_ms() {
             a.expires_at_ms = clock_ms() + TTL;
@@ -457,6 +471,22 @@ impl RuntimeControl {
             .ok_or_else(|| ApiError::unavailable("archive-source-missing"))?;
         self.recovery_observe(job, "uploading", Some(&machine))
             .await?;
+        if op["provider_effects"]["wake"]["state"] == "completed" && sleeping(&machine.state) {
+            // The source went back to sleep after this backup woke it: the
+            // backup parked it when it stopped for attention, or the provider
+            // reconciler slept it. That wake is spent; wake it afresh rather
+            // than failing on an asleep source forever.
+            let (mut tx, _, current) = self.recovery_stage_locked(job, "uploading").await?;
+            if current["provider_effects"]["wake"]["requestId"]
+                != op["provider_effects"]["wake"]["requestId"]
+            {
+                return Err(fenced());
+            }
+            sqlx::query("UPDATE zuse_rust_recovery_operations SET provider_effects=jsonb_set(provider_effects,'{wake,state}','\"reverted\"'::jsonb),updated_at=$2 WHERE operation_id=$1")
+                .bind(required(&current,"operation_id")?).bind(clock_ms()).execute(&mut *tx).await?;
+            tx.commit().await?;
+            tracing::warn!("Recovery source slept after its wake; waking it again");
+        }
         // Resolve a previous accepted/uncertain wake even if inspection now says running.
         if !op["provider_effects"]["wake"].is_null() || sleeping(&machine.state) {
             if !self
@@ -521,10 +551,29 @@ impl RuntimeControl {
             let plan = self.capture_plan(&row, &a, op["binding"].clone())?;
             let attempt = record["attempt"].as_i64().unwrap_or(0) + 1;
             tx.commit().await?;
-            provider
-                .capture(&plan)
-                .await
-                .map_err(|_| ApiError::unavailable("archive-capture-failed"))?;
+            if let Err(error) = provider.capture(&plan).await {
+                tracing::warn!(
+                    error = error_kind(&error),
+                    delivery = job.attempts,
+                    "Recovery capture launch failed"
+                );
+                // The job retries a failed launch until its attempts run out.
+                // Its last attempt gives up with this machine awake, so park it.
+                let max: Option<i32> =
+                    sqlx::query_scalar("SELECT max_attempts FROM zuse_rust_jobs WHERE job_id=$1")
+                        .bind(&job.id)
+                        .fetch_optional(&self.pool)
+                        .await?;
+                if max.is_some_and(|max| job.attempts >= max) {
+                    self.recovery_park_source(
+                        provider,
+                        &plan.source_machine_id,
+                        "archive-capture-failed",
+                    )
+                    .await;
+                }
+                return Err(ApiError::unavailable("archive-capture-failed"));
+            }
             let (mut tx, _, current) = self.recovery_stage_locked(job, "uploading").await?;
             sqlx::query("UPDATE zuse_rust_recovery_operations SET provider_effects=jsonb_set(provider_effects,'{capture}',$2),updated_at=$3 WHERE operation_id=$1")
                 .bind(required(&current,"operation_id")?).bind(json!({"state":"launched","launchedAtMs":now,"attempt":attempt})).bind(clock_ms()).execute(&mut *tx).await?;
@@ -569,7 +618,35 @@ impl RuntimeControl {
             attempt = current["provider_effects"]["capture"]["attempt"].as_i64(),
             "Recovery capture did not complete"
         );
-        Ok(Some(self.recovery_attention(tx, job, &row, code).await?))
+        let source = required(&current, "source_machine_id")?.to_owned();
+        let error = self.recovery_attention(tx, job, &row, code).await?;
+        self.recovery_park_source(provider, &source, code).await;
+        Ok(Some(error))
+    }
+    /// Put the source this backup woke back to sleep once the backup stops
+    /// for attention. Nothing else would: the database records the computer
+    /// archived (asleep), so idle sleep and the max-quiet-awake backstop never
+    /// look at it, and a stopped job has no next step. A retry wakes it again.
+    /// Best effort: the provider reconciler sleeps it if this fails.
+    pub(super) async fn recovery_park_source(
+        &self,
+        provider: &dyn RecoveryProvider,
+        source: &str,
+        code: &str,
+    ) {
+        match provider.pause(source).await {
+            Ok(()) => tracing::warn!(
+                machine = source,
+                code,
+                "Recovery stopped for attention; its woken source was put back to sleep"
+            ),
+            Err(error) => tracing::warn!(
+                machine = source,
+                code,
+                error = error_kind(&error),
+                "Recovery stopped for attention but could not put its source back to sleep; the provider reconciler will"
+            ),
+        }
     }
     /// Record why verification failed and decide: a full scratch disk or an
     /// archive that does not verify needs attention now; a transient failure

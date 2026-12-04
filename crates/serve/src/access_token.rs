@@ -42,6 +42,7 @@ pub(super) fn load_or_create(directory: &Path) -> anyhow::Result<String> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         };
+        #[cfg(unix)]
         let _ = std::fs::File::open(directory).and_then(|directory| directory.sync_all());
         read(&target)
     })();

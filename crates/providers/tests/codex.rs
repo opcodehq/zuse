@@ -2317,3 +2317,86 @@ for line in sys.stdin:
     token.cancel();
     drop(stream);
 }
+
+#[tokio::test]
+async fn capacity_errors_retry_with_delay_and_stop_after_three_attempts() {
+    for scenario in ["capacity-recover", "capacity-exhaust", "capacity-failed"] {
+        let (controls, _steer, token) = controls("Yes");
+        let mut stream = harness()
+            .run(request(&format!("scenario:{scenario}")), controls)
+            .await
+            .unwrap();
+        let mut retries = 0;
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            match event {
+                AgentEvent::Notice {
+                    message: Some(message),
+                } if message.contains("Retrying in 1 minute") => {
+                    retries += 1;
+                    assert!(retries <= 2);
+                    assert!(message.contains(&format!("attempt {}/3", retries + 1)));
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(59)).await;
+                    assert!(
+                        tokio::time::timeout(Duration::ZERO, stream.next())
+                            .await
+                            .is_err()
+                    );
+                    tokio::time::advance(Duration::from_secs(1)).await;
+                    tokio::time::resume();
+                }
+                AgentEvent::Error { message } => {
+                    assert_eq!(retries, 2, "premature error: {message}");
+                }
+                AgentEvent::Done { status, error, .. } => {
+                    assert_eq!(retries, 2);
+                    assert_eq!(
+                        status,
+                        if scenario == "capacity-recover" {
+                            DoneStatus::Completed
+                        } else {
+                            DoneStatus::Errored
+                        }
+                    );
+                    assert_eq!(error.is_some(), scenario != "capacity-recover");
+                    token.cancel();
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn stopping_during_capacity_backoff_cancels_retry() {
+    let (controls, _steer, token) = controls("Yes");
+    let turn = controls.turn.clone();
+    let mut stream = harness()
+        .run(request("scenario:capacity-exhaust"), controls)
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+        {
+            AgentEvent::Notice {
+                message: Some(message),
+            } if message.contains("Retrying in 1 minute") => turn.stop_turn(),
+            AgentEvent::Done { status, .. } => {
+                assert_eq!(status, DoneStatus::Interrupted);
+                token.cancel();
+                break;
+            }
+            _ => {}
+        }
+    }
+}

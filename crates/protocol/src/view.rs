@@ -238,6 +238,34 @@ pub fn gate_phase(
     }
 }
 
+/// Thread membership is independent of tab visibility and includes agent children.
+pub fn thread_usage_members<'a>(
+    chats: &'a [crate::Chat],
+    thread: &str,
+    device: &str,
+) -> std::collections::HashSet<&'a str> {
+    let mut members: std::collections::HashSet<_> = chats
+        .iter()
+        .filter(|chat| chat.device_id == device && chat.thread_id() == thread)
+        .map(|chat| chat.id.as_str())
+        .collect();
+    loop {
+        let before = members.len();
+        for chat in chats.iter().filter(|chat| chat.device_id == device) {
+            if chat
+                .parent_chat_id
+                .as_deref()
+                .is_some_and(|id| members.contains(id))
+            {
+                members.insert(chat.id.as_str());
+            }
+        }
+        if members.len() == before {
+            return members;
+        }
+    }
+}
+
 #[cfg(test)]
 mod project_tests {
     use super::*;
@@ -288,6 +316,9 @@ mod gate_tests {
 
     fn running_session(running: u32, updated_at: DateTime<Utc>) -> Session {
         Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             chat_id: "chat".into(),
             device_id: "dev".into(),

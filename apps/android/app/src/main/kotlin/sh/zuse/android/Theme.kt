@@ -3,9 +3,13 @@ package sh.zuse.android
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 private val light =
     lightColorScheme(
@@ -34,7 +38,7 @@ private val light =
         surfaceContainerHigh = Color(0xFFF0F0ED),
         surfaceContainerHighest = Color(0xFFECECEA),
         onSurfaceVariant = Color(0xFF686862),
-        outlineVariant = Color(0xFFD5D8CE),
+        outlineVariant = Color(0x17171716),
     )
 private val dark =
     darkColorScheme(
@@ -57,30 +61,86 @@ private val dark =
         onBackground = Color(0xFFEDEDEB),
         surface = Color(0xFF0F0F0F),
         onSurface = Color(0xFFEDEDEB),
-        surfaceContainerLowest = Color(0xFF0B0C09),
-        surfaceContainerLow = Color(0xFF191B16),
+        surfaceContainerLowest = Color(0xFF0B0B0B),
+        surfaceContainerLow = Color(0xFF191919),
         surfaceContainer = Color(0xFF1F1F1F),
-        surfaceContainerHigh = Color(0xFF282B24),
-        surfaceContainerHighest = Color(0xFF33372E),
+        surfaceContainerHigh = Color(0xFF282828),
+        surfaceContainerHighest = Color(0xFF333333),
         onSurfaceVariant = Color(0xFFAAAAA4),
-        outlineVariant = Color(0xFF454A3E),
+        outlineVariant = Color(0x17FFFFFF),
     )
+
+internal data class NativeAppearance(
+    val value: String = "system",
+    val select: (String) -> Unit = {},
+)
+
+internal val LocalNativeAppearance = staticCompositionLocalOf { NativeAppearance() }
+
+@Composable
+internal fun isZuseDarkTheme(): Boolean =
+    when (LocalNativeAppearance.current.value) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
 
 val brandFill: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(0xFF89CA21) else Color(0xFF81BF1D)
+    @Composable get() = if (isZuseDarkTheme()) Color(0xFF89CA21) else Color(0xFF81BF1D)
 
-/** Android typography and surfaces follow Material 3, with generous One UI-style grouping. */
+/** Shared measurements and palette mirror apps/ios/App/NativePlatform.swift and ChatsTab.swift. */
+val sendFill: Color
+    @Composable get() = if (isZuseDarkTheme()) Color(0xFF487408) else Color(0xFF528304)
+
+val userMessageFill: Color
+    @Composable get() = if (isZuseDarkTheme()) Color(0xFF262628) else Color(0xFFEAEAE6)
+
 @Composable
 fun ZuseTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) dark else light,
-        typography = Typography(),
-        shapes =
-            Shapes(
-                small = RoundedCornerShape(12.dp),
-                medium = RoundedCornerShape(12.dp),
-                large = RoundedCornerShape(12.dp),
-            ),
-        content = content,
-    )
+    val context = LocalContext.current
+    val preferences =
+        remember(context) {
+            context.getSharedPreferences("native-appearance", android.content.Context.MODE_PRIVATE)
+        }
+    var appearance by remember {
+        mutableStateOf(preferences.getString("appearance", "system") ?: "system")
+    }
+    CompositionLocalProvider(
+        LocalNativeAppearance provides
+            NativeAppearance(appearance) {
+                appearance = it
+                preferences.edit().putString("appearance", it).apply()
+            }
+    ) {
+        MaterialTheme(
+            colorScheme = if (isZuseDarkTheme()) dark else light,
+            typography =
+                Typography(
+                    titleMedium =
+                        TextStyle(
+                            fontSize = 17.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    bodyLarge = TextStyle(fontSize = 17.sp, lineHeight = 24.sp),
+                    bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 21.sp),
+                    bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
+                    labelLarge =
+                        TextStyle(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    labelMedium = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp),
+                    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp),
+                ),
+            shapes =
+                Shapes(
+                    small = RoundedCornerShape(12.dp),
+                    medium = RoundedCornerShape(12.dp),
+                    large = RoundedCornerShape(12.dp),
+                ),
+            content = content,
+        )
+    }
 }

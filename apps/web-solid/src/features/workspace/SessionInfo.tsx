@@ -11,6 +11,7 @@ import { DitherRing } from "@/ui/loaders";
 import { createMemo, createSignal, For, lazy, onCleanup, Show } from "solid-js";
 import { DiffStat, PrStateIcon } from "./parts";
 import { diffStatFor, openPanel, openPullRequest, ownedPullRequests, selectedTarget, targetMemoOptions, workspace } from "./store";
+import { BranchPicker } from "./BranchPicker";
 import type { BackgroundTask } from "./types";
 
 // The project's run actions, as desktop's card ends with them; loaded with the first open card.
@@ -72,10 +73,7 @@ export function SessionInfo(props: { onClose: () => void }) {
                 </Show>
               }
             >
-              <div class="ws-summary-row" title={t().cwd ?? t().branch ?? undefined}>
-                <span class="ws-summary-icon"><Icon name="git-branch" size={16} /></span>
-                <span class="ws-truncate ws-grow">{t().branch}</span>
-              </div>
+              <BranchPicker target={t()} branch={t().branch!} />
             </Show>
             {/* What it changed: the checkout's diff and the branch's pull request. */}
             <Show when={t().git}>

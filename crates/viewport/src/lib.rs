@@ -289,7 +289,12 @@ pub struct WorkspaceView {
     queue_actions: HashMap<u64, queue::PendingQueueAction>,
     queue_unconfirmed: std::collections::HashSet<String>,
     sessions: Vec<Value>,
-    notification_baselines: HashMap<String, zuse_protocol::notifications::SessionNotificationState>,
+    notification_baselines: zuse_protocol::notifications::NotificationBaselines,
+    /// Attention policies and worker sidebar mode from `WatchSidebarPreferences`
+    /// (engines advertising the attention capability). `None` until known.
+    sidebar_preferences: Option<zuse_protocol::SidebarPreferencesState>,
+    /// The connected engine stores attention choices.
+    attention_supported: bool,
     completion_preset_menu: bool,
     completion_preset_closed: Option<web_time::Instant>,
     completion_preset_active: usize,
@@ -876,7 +881,9 @@ impl WorkspaceView {
             queue_actions: HashMap::new(),
             queue_unconfirmed: Default::default(),
             sessions: vec![],
-            notification_baselines: HashMap::new(),
+            notification_baselines: Default::default(),
+            sidebar_preferences: None,
+            attention_supported: false,
             completion_preset_menu: false,
             completion_preset_closed: None,
             completion_preset_active: 0,
@@ -1663,6 +1670,18 @@ impl WorkspaceView {
                                 self.reset_recovery(cx);
                             }
                         }
+                    }
+                }
+                methods::WATCH_SIDEBAR_PREFERENCES => {
+                    if let Ok(next) = serde_json::from_value::<zuse_protocol::SidebarPreferencesState>(
+                        value.clone(),
+                    ) && self
+                        .sidebar_preferences
+                        .as_ref()
+                        .is_none_or(|current| next.revision >= current.revision)
+                    {
+                        self.sidebar_preferences = Some(next);
+                        self.reobserve_session_notifications();
                     }
                 }
                 methods::WATCH_SESSIONS => {

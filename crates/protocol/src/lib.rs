@@ -26,6 +26,7 @@ pub mod entities;
 pub mod external_chat;
 pub mod file_mentions;
 pub mod git_workspace;
+pub mod handoff;
 pub mod input_answers;
 pub mod invocation;
 pub mod machine_setup;
@@ -112,3 +113,10 @@ pub mod simulators;
 pub mod slack;
 
 pub mod computer_tasks;
+
+pub mod activity;
+pub mod attention;
+pub use attention::{
+    AttentionChange, AttentionEntry, AttentionPolicy, AttentionRequest, AttentionState,
+    AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
+};

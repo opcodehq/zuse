@@ -208,6 +208,45 @@ impl Shell {
         }
     }
 
+    fn is_account_computer(&self, environment: &str, subject: &str, cx: &App) -> bool {
+        matches!(self.boot.target.as_ref(), Some(crate::state::RemoteTarget::Account(target)) if target.environment == environment && target.subject == subject)
+            || self.state.read(cx).local_device_id.as_deref() == Some(environment)
+    }
+
+    pub(in crate::shell) fn request_remove_account_computer(
+        &mut self,
+        page: Entity<crate::settings::devices::DevicesPage>,
+        computer: crate::settings::devices::ComputerRemoved,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(owner) = self
+            .sidebar_owner
+            .as_ref()
+            .and_then(|owner| owner.upgrade())
+        {
+            cx.defer(move |cx| {
+                owner.update(cx, |owner, cx| {
+                    owner.request_remove_account_computer(page, computer, cx)
+                })
+            });
+            return;
+        }
+        let shells = std::iter::once(&*self).chain(
+            self.remote_workspaces
+                .iter()
+                .map(|workspace| workspace.shell.read(cx)),
+        );
+        if let Some(message) = shells
+            .filter(|shell| shell.is_account_computer(&computer.environment, &computer.subject, cx))
+            .find_map(|shell| shell.unsent_work("removing this computer", cx))
+        {
+            crate::toast::error(cx, message);
+            cx.notify();
+            return;
+        }
+        page.update(cx, |page, cx| page.remove_account_computer(&computer, cx));
+    }
+
     pub(in crate::shell) fn account_computer_removed(
         &mut self,
         environment: &str,
@@ -231,10 +270,10 @@ impl Shell {
             .map(|workspace| workspace.key.clone());
         self.remote_workspaces.retain_mut(|workspace| {
             let shell = workspace.shell.read(cx);
-            let matches = matches!(shell.boot.target.as_ref(), Some(crate::state::RemoteTarget::Account(target)) if target.environment == environment && target.subject == subject)
-                || shell.state.read(cx).local_device_id.as_deref() == Some(environment);
-            if !matches { return true; }
-            if !shell.all_file_edits_flushed(cx) || shell.composer.read(cx).has_draft(cx) {
+            if !shell.is_account_computer(environment, subject, cx) {
+                return true;
+            }
+            if shell.unsent_work("removing this computer", cx).is_some() {
                 workspace.removed = true;
                 return true;
             }
@@ -366,7 +405,81 @@ impl Shell {
         true
     }
 
-    pub(in crate::shell) fn request_remove_computer(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
+        let side_chats = self
+            .side_chats
+            .values()
+            .map(|side| (side.state.clone(), side.composer.clone()));
+        let cloud_chats = self
+            .cloud_conversation
+            .iter()
+            .chain(self.cloud_tabs.conversations())
+            .map(|view| (self.state.clone(), view.read(cx).composer.clone()));
+        std::iter::once((self.state.clone(), self.composer.clone()))
+            .chain(side_chats)
+            .chain(cloud_chats)
+            .find_map(|(state, composer)| Some((state, composer.read(cx).unsent_input_key(cx)?)))
+    }
+
+    pub(in crate::shell) fn unsent_work(&self, action: &str, cx: &App) -> Option<String> {
+        if !self.all_file_edits_flushed(cx) {
+            return Some(format!("Save files and clear the draft before {action}."));
+        }
+        let mut pull_requests = self
+            .chat_pull_requests
+            .values()
+            .map(|tab| &tab.page)
+            .chain(self.pull_request_pane.tabs.iter().map(|tab| &tab.page))
+            .chain(
+                self.zapper_ui
+                    .pull_request_page
+                    .iter()
+                    .map(|(_, page)| page),
+            );
+        let open_form = [
+            (
+                self.diffs
+                    .values()
+                    .any(|diff| diff.read(cx).has_comment_draft(cx)),
+                "A diff comment",
+            ),
+            (
+                pull_requests.any(|page| page.read(cx).has_unsent_edits(cx)),
+                "A pull request form",
+            ),
+            (
+                self.chat_rename.is_some()
+                    || self.cloud_thread_rename.is_some()
+                    || self.rename_space_dialog.is_some(),
+                "A rename",
+            ),
+            (
+                self.zapper_ui.page.is_some() || self.zapper_ui.dialog.is_some(),
+                "A Zapper form",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(open, form)| open.then_some(form));
+        if let Some(form) = open_form {
+            return Some(format!(
+                "{form} on this computer isn't finished. Save or cancel it before {action}."
+            ));
+        }
+        let (state, drafted) = self.unsent_input(cx)?;
+        Some(
+            match state.read(cx).chats.iter().find(|chat| chat.id == drafted) {
+                Some(chat) => format!(
+                    "\"{}\" has an unsent draft. Send or clear it before {action}.",
+                    chat.title.as_deref().unwrap_or("New session")
+                ),
+                None => format!(
+                    "A chat on this computer has an unsent draft. Send or clear it before {action}."
+                ),
+            },
+        )
+    }
+
+    pub(crate) fn request_remove_computer(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.computer_registry.removing.contains_key(key) {
             return;
         }
@@ -378,15 +491,12 @@ impl Shell {
             return;
         };
         let shell = workspace.shell.read(cx);
-        if !shell.all_file_edits_flushed(cx) || shell.composer.read(cx).has_draft(cx) {
+        if let Some(message) = shell.unsent_work("removing this computer", cx) {
             self.active_remote_workspace = self
                 .remote_workspaces
                 .iter()
                 .position(|workspace| workspace.key == key);
-            crate::toast::error(
-                cx,
-                "Save files and clear the draft before removing this computer.",
-            );
+            crate::toast::error(cx, message);
             cx.notify();
             return;
         }

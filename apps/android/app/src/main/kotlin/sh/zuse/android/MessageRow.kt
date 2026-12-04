@@ -241,8 +241,8 @@ fun MessageRow(
         } else if (user) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp, 4.dp, 16.dp, 16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(18.dp),
+                    color = userMessageFill,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.align(Alignment.TopEnd).widthIn(max = maxWidth * .85f),
                 ) {

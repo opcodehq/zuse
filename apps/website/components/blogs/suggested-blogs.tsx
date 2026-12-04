@@ -1,30 +1,34 @@
 import Link from "next/link";
-import { blog } from "@/lib/source";
+import { type BlogCopyLocale, blogCopy } from "@/lib/blog-copy";
+import { getRelatedPosts } from "@/lib/blog-related";
+import { type BlogPage, blog } from "@/lib/source";
 
-export const SuggestedBlogs = ({ currentUrl }: { currentUrl: string }) => {
-	const pages = blog.getPages();
-	const current = pages.find((page) => page.url === currentUrl);
-	const posts = pages
-		.filter((page) => page.url !== currentUrl)
-		.toSorted((a, b) => {
-			const relevance =
-				Number(b.data.category === current?.data.category) -
-				Number(a.data.category === current?.data.category);
-			return relevance || b.data.date.getTime() - a.data.date.getTime();
-		})
-		.slice(0, 3);
+export const SuggestedBlogs = ({
+	currentUrl,
+	locale = "en",
+	pages = blog.getPages(),
+	basePath = "/blog",
+}: {
+	currentUrl: string;
+	locale?: BlogCopyLocale;
+	/** Posts to choose from; translated pages pass their own language's posts. */
+	pages?: BlogPage[];
+	basePath?: string;
+}) => {
+	const copy = blogCopy(locale);
+	const posts = getRelatedPosts(currentUrl, pages, undefined, basePath);
 
 	return (
 		<section aria-labelledby="related-heading" className="journal-related">
 			<div className="mb-7 flex items-center justify-between gap-4">
 				<h2 id="related-heading" className="text-2xl">
-					Keep reading
+					{copy.keepReading}
 				</h2>
 				<Link
 					href="/blog"
 					className="text-xs text-muted-foreground hover:text-primary"
 				>
-					All stories <span aria-hidden="true">↗</span>
+					{copy.allStories} <span aria-hidden="true">↗</span>
 				</Link>
 			</div>
 			<div className="journal-related-grid">
@@ -34,7 +38,9 @@ export const SuggestedBlogs = ({ currentUrl }: { currentUrl: string }) => {
 						href={post.url}
 						className="journal-related-link group"
 					>
-						<p className="editorial-label">{post.data.category}</p>
+						<p className="editorial-label">
+							{copy.categories[post.data.category]}
+						</p>
 						<h3 className="mt-3 text-2xl group-hover:text-primary">
 							{post.data.title}
 						</h3>

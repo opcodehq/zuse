@@ -6234,19 +6234,23 @@ impl DocHost {
                     continue;
                 }
             }
-            // In-flight claim: guards the dead-command sweep (an id in
-            // `executing` is alive, not crashed) and serializes racing
-            // drains on the same entry.
-            if !lock(&self.inner.executing).insert(entry.id.clone()) {
-                skipped.insert(entry.id.clone());
-                continue;
-            }
-            // Mark BEFORE executing: a crash mid-execution must never double-run a
-            // command whose side effect may already have happened.
-            if let Err(err) = self.inner.store.mark_processed(&entry.id) {
-                tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
-                lock(&self.inner.executing).remove(&entry.id);
-                return;
+            match self.claim_command_execution(&entry.id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Another drain may have completed after this snapshot
+                    // was selected. Preserve its receipt, or quarantine a
+                    // genuinely consumed command without an outcome.
+                    if let Err(error) = self.reject_consumed_pending(handle, &entry) {
+                        tracing::warn!(chat = %handle.chat_id, %error, "command receipt recheck failed; halting drain");
+                        return;
+                    }
+                    skipped.insert(entry.id.clone());
+                    continue;
+                }
+                Err(err) => {
+                    tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
+                    return;
+                }
             }
             match disposition {
                 CommandDisposition::Skip => {
@@ -6407,6 +6411,26 @@ impl DocHost {
         out
     }
 
+    /// Claim both the live execution slot and the durable ledger. A stale
+    /// Pending snapshot must not execute after its first drainer has finished
+    /// and released the live slot.
+    fn claim_command_execution(&self, command: &str) -> Result<bool, EngineError> {
+        if !lock(&self.inner.executing).insert(command.to_string()) {
+            return Ok(false);
+        }
+        match self.inner.store.mark_processed(command) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                lock(&self.inner.executing).remove(command);
+                Ok(false)
+            }
+            Err(error) => {
+                lock(&self.inner.executing).remove(command);
+                Err(error.into())
+            }
+        }
+    }
+
     /// A drain may hold a Pending snapshot while another drain completes it.
     /// Recheck the current document while holding the same in-flight lock used
     /// by dispatch, so an old snapshot cannot overwrite a terminal receipt.
@@ -6492,11 +6516,15 @@ impl DocHost {
                     SessionCommandPayload::Steer { message_id, .. } => message_id,
                     _ => None,
                 });
+            let reason = (state != crate::execution_progress::State::Cancelled).then(|| {
+                crate::execution_progress::FailureReason::classify(resolution.unwrap_or_default())
+            });
             let _ = sessions.observe_command_execution(
                 &handle.chat_id,
                 command_id,
                 message.as_deref().unwrap_or(""),
                 state,
+                reason,
             );
         }
     }
@@ -6540,9 +6568,18 @@ impl DocHost {
             entry.payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
+        let mut reason = None;
         let state = match &result {
-            Err(_) => Some(crate::execution_progress::State::OutcomeUnknown),
-            Ok((SessionCommandStatus::Rejected, _)) => {
+            Err(error) => {
+                reason = Some(crate::execution_progress::FailureReason::classify(
+                    &error.to_string(),
+                ));
+                Some(crate::execution_progress::State::OutcomeUnknown)
+            }
+            Ok((SessionCommandStatus::Rejected, why)) => {
+                reason = Some(crate::execution_progress::FailureReason::classify(
+                    why.as_deref().unwrap_or_default(),
+                ));
                 Some(crate::execution_progress::State::Failed)
             }
             Ok((SessionCommandStatus::Applied, Some(reason)))
@@ -6561,7 +6598,13 @@ impl DocHost {
             _ => None,
         };
         if let Some(state) = state {
-            sessions.observe_command_execution(&handle.chat_id, &entry.id, message, state)?;
+            sessions.observe_command_execution(
+                &handle.chat_id,
+                &entry.id,
+                message,
+                state,
+                reason,
+            )?;
         }
         result
     }
@@ -6617,6 +6660,16 @@ impl DocHost {
                     return Err(EngineError::Other("Project files are not ready. Finish or retry project creation before sending.".into()));
                 }
                 let mut request = request.clone();
+                if let Some(harness) = request.harness.as_mut()
+                    && *harness == HarnessId::ClaudeProxy
+                {
+                    crate::agent_accounts::claude_chat_config(
+                        harness,
+                        &mut request.model_options,
+                        None,
+                        None,
+                    );
+                }
                 // Queued-attachment refs (`pending://`) resolve to this
                 // host's absolute paths before anything persists or
                 // dispatches — the drain already gated on the bytes being
@@ -6629,15 +6682,55 @@ impl DocHost {
                 // `take()` resolves the request before dispatch, so the journal
                 // and steer→new-turn fallbacks reuse the created path instead of
                 // minting another checkout.
-                let worktree_spec = request.worktree.take();
+                let worktree_spec = match request.worktree.take() {
+                    Some(spec) => Some(spec),
+                    None => self.unresolved_worktree_spec(handle, entry)?,
+                };
                 let fresh_worktree = match &worktree_spec {
                     Some(spec) => {
                         let (cwd, fresh) =
-                            self.materialize_worktree(&entry.id, chat_id, spec).await?;
+                            match self.materialize_worktree(&entry.id, chat_id, spec).await {
+                                Ok(materialized) => materialized,
+                                Err(error) => {
+                                    if spec.space_id.is_some()
+                                        && let Some((project_actions, _)) =
+                                            self.inner.project_action_runtime.get()
+                                    {
+                                        project_actions.complete_setup_handoff(
+                                            &entry.id,
+                                            chat_id,
+                                            ProjectActionSetupHandoff {
+                                                setup_action: None,
+                                                setup_error: Some(error.to_string()),
+                                            },
+                                        );
+                                    }
+                                    return Ok((
+                                        SessionCommandStatus::Rejected,
+                                        Some(error.to_string()),
+                                    ));
+                                }
+                            };
                         request.cwd = cwd;
                         fresh
                     }
-                    None => None,
+                    None => {
+                        // A send queued before materialization still names the
+                        // repository. Follow the chat's established worktree;
+                        // an explicit move back to the repository has no linked
+                        // cwd here and keeps the user's chosen checkout.
+                        if let Some(ws) = self.workspace()
+                            && let Some(chat) = ws.chat(chat_id)?
+                            && let Some(cwd) = chat.cwd
+                            && crate::workspace_host::linked_worktree_root(Path::new(&cwd))
+                                .is_some_and(|root| {
+                                    same_file::is_same_file(&root, &request.cwd).unwrap_or(false)
+                                })
+                        {
+                            request.cwd = cwd;
+                        }
+                        None
+                    }
                 };
                 // Claim-on-first-command: a run for a chat with no workspace row
                 // creates the row under our device id (we are about to host it).
@@ -6686,6 +6779,16 @@ impl DocHost {
                 if let Some(ws) = self.workspace()
                     && ws.chat_config(chat_id).is_none()
                 {
+                    if request.harness.is_none()
+                        && harness == HarnessId::ClaudeCode
+                        && zuse_providers::claude::connection_options(&request.model_options)
+                            .is_empty()
+                    {
+                        request.model_options.insert(
+                            zuse_providers::claude::CONNECTION_OPTION.into(),
+                            zuse_providers::claude::COMPUTER_CONNECTION.into(),
+                        );
+                    }
                     let config = zuse_protocol::ChatConfig {
                         plan: request.plan,
                         harness,
@@ -7081,6 +7184,22 @@ impl DocHost {
         request: zuse_protocol::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.dispatch_with_source_context_and_protection(
+            sessions, chat_id, harness, request, message_id, None,
+        )
+        .await
+    }
+
+    /// Internal redispatch preserves its captured source through catalog changes.
+    pub(crate) async fn dispatch_with_source_context_and_protection(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        harness: HarnessId,
+        request: zuse_protocol::RunRequest,
+        message_id: Option<String>,
+        turn_protection: Option<Arc<str>>,
+    ) -> Result<String, EngineError> {
         if let Some(workspace) = self.workspace()
             && let Some(context) = self.capture_source_context(&request.cwd).await
             && let Err(err) = workspace.set_chat_source_context(chat_id, &context)
@@ -7088,8 +7207,64 @@ impl DocHost {
             tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_with(
+                chat_id,
+                harness,
+                request,
+                message_id,
+                false,
+                turn_protection,
+            )
             .await
+    }
+
+    /// A rejected first send must not turn a later ordinary send into a run
+    /// in the repository. Recover its isolation directive from the durable
+    /// ledger, including after restart, until a run succeeds or the chat moves.
+    fn unresolved_worktree_spec(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        entry: &SessionCommandEntry,
+    ) -> Result<Option<zuse_protocol::WorktreeSpec>, EngineError> {
+        let commands = handle.doc.read_commands()?;
+        let Some(at) = commands.iter().position(|command| command.id == entry.id) else {
+            return Ok(None);
+        };
+        for command in commands[..at].iter().rev() {
+            let SessionCommandPayload::Run { request, .. } = &command.payload else {
+                continue;
+            };
+            // Cancelled-by-Stop runs are Applied too, but never dispatch and
+            // therefore cannot discharge an earlier isolation requirement.
+            if command.status == SessionCommandStatus::Applied && command.resolution.is_none() {
+                return Ok(None);
+            }
+            let Some(spec) = &request.worktree else {
+                continue;
+            };
+            if !matches!(
+                command.status,
+                SessionCommandStatus::Rejected | SessionCommandStatus::Pending
+            ) {
+                continue;
+            }
+            if let Some(ws) = self.workspace()
+                && let Some(chat) = ws.chat(&handle.chat_id)?
+                && let Some(cwd) = chat.cwd
+            {
+                let cwd = Path::new(&cwd);
+                let repo = Path::new(&spec.repo_path);
+                let in_repo = cwd == repo || same_file::is_same_file(cwd, repo).unwrap_or(false);
+                let in_worktree = crate::workspace_host::linked_worktree_root(cwd)
+                    .is_some_and(|root| same_file::is_same_file(root, repo).unwrap_or(false));
+                if !in_repo && !in_worktree {
+                    // The user explicitly selected a different checkout.
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(spec.clone()));
+        }
+        Ok(None)
     }
 
     async fn materialize_worktree(
@@ -8357,19 +8532,54 @@ mod publication_eviction_tests {
         .await
         .unwrap();
         assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
+        // Disconnect prevents future joins, but a scheduler pass may already
+        // have crossed that check. Use the host's worker-retirement barrier
+        // before stop_sync so no in-flight pass can readmit the stopped client.
+        // Keep the handles map intact: shutdown_workers would clear the cache
+        // whose LRU eviction and durable outbox replay this fixture exercises.
+        host.inner.edge_disconnected.store(true, Ordering::Release);
+        host.inner.shutdown.cancel();
+        host.inner.tasks.close();
+        tokio::time::timeout(std::time::Duration::from_secs(5), host.inner.tasks.wait())
+            .await
+            .expect("host workers retire before stopping the eviction target");
+        // Retain newer handles so eviction pressure survives transient worker
+        // references to the oldest document instead of evicting a newer one.
+        let mut other_handles = Vec::new();
         for i in 0..WARM_DOC_CAP {
-            host.open(&format!("other-{i}")).unwrap();
+            other_handles.push(host.open(&format!("other-{i}")).unwrap());
         }
 
         host.stop_sync(&handle).await;
+        assert!(!handle.sync_started.load(Ordering::Acquire));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            // stop_sync cancels workers; their handle/doc references release
+            // asynchronously. Only the cache and this caller should remain.
+            while host.pinned(&handle) || Arc::strong_count(&handle) != 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("stopped document workers release their references");
         assert!(
             !host.pinned(&handle),
             "durably queued ops need not retain the whole doc in memory"
         );
         drop(handle);
         host.open("overflow").unwrap();
-        host.evict_over_budget();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                host.evict_over_budget();
+                if !lock(&host.inner.handles).contains_key("evicted") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("oldest unpinned document is evicted");
         assert!(!lock(&host.inner.handles).contains_key("evicted"));
+        drop(other_handles);
         let before = store.pending_chat_updates("evicted").unwrap();
         let reopened = host.open("evicted").unwrap();
         assert_eq!(
@@ -8516,12 +8726,18 @@ mod consumed_pending_tests {
             .insert(entry.id.clone());
         store.mark_processed(&entry.id).unwrap();
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(lock(&host.inner.executing).contains(&entry.id));
         handle
             .doc
             .set_command_status(&entry.id, SessionCommandStatus::Applied, None)
             .unwrap();
         host.inner.executing.lock().unwrap().remove(&entry.id);
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
+        // The first drain is finished: the live slot is free, but a second
+        // drain holding the old Pending snapshot must still lose the claim.
+        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!lock(&host.inner.executing).contains(&entry.id));
         assert_eq!(
             handle.doc.read_commands().unwrap()[0].status,
             SessionCommandStatus::Applied
@@ -8541,6 +8757,14 @@ mod consumed_pending_tests {
                 .unwrap()
                 .starts_with("Outcome unknown")
         );
+        // A genuinely new command owns the slot until its executor releases
+        // it; a losing contender must not clear that ownership.
+        assert!(host.claim_command_execution("fresh-command").unwrap());
+        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        assert!(lock(&host.inner.executing).contains("fresh-command"));
+        lock(&host.inner.executing).remove("fresh-command");
+        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        assert!(!lock(&host.inner.executing).contains("fresh-command"));
         host.shutdown_workers().await;
     }
 }

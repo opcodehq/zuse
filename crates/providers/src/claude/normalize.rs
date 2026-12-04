@@ -10,7 +10,19 @@ use super::wire::{ContentBlock, Frame, SystemFrame};
 /// as a terse `error` field on an `assistant` frame — usually with NO text
 /// content and NOT as a `result` error — so a usage-limited or otherwise failed
 /// turn looks like the agent simply never replied unless we surface it.
-fn assistant_error_text(code: &str) -> String {
+fn assistant_error_text(code: &str, proxied: bool) -> String {
+    let account = match code {
+        "authentication_failed" => Some("Authentication failed"),
+        "oauth_org_not_allowed" => Some("Organization not allowed"),
+        "billing_error" => Some("Billing error"),
+        "rate_limit" => Some("Usage limit reached"),
+        _ => None,
+    };
+    if let Some(problem) = account.filter(|_| proxied) {
+        return format!(
+            "{problem}: CLIProxyAPI refused this chat. Check CLIProxyAPI in Settings > Providers."
+        );
+    }
     match code {
         "authentication_failed" => "Authentication failed — sign in to Claude again.".into(),
         "oauth_org_not_allowed" => "This organization isn't allowed to use Claude here.".into(),
@@ -317,6 +329,7 @@ pub(crate) struct Normalizer {
     compaction: Option<String>,
     /// Last session id seen (init or result) — used for synthetic Dones.
     pub session_id: Option<String>,
+    pub proxied: bool,
 }
 
 impl Normalizer {
@@ -334,6 +347,7 @@ impl Normalizer {
             assistant_message_id: new_message_id(),
             compaction: None,
             session_id: None,
+            proxied: false,
         }
     }
 
@@ -806,7 +820,7 @@ impl Normalizer {
                         out.push(tag(
                             parent,
                             AgentEvent::Error {
-                                message: assistant_error_text(code),
+                                message: assistant_error_text(code, self.proxied),
                             },
                         ));
                     }
@@ -901,7 +915,7 @@ impl Normalizer {
                 // and no `result` error — so surface it visibly.
                 if let Some(code) = &f.error {
                     out.push(AgentEvent::Error {
-                        message: assistant_error_text(code),
+                        message: assistant_error_text(code, self.proxied),
                     });
                 }
                 // The enclosing assistant frame closes the streamed message
@@ -1009,9 +1023,13 @@ impl Normalizer {
                             .and_then(|seconds| seconds.checked_mul(1000)),
                     },
                     AgentEvent::Error {
-                        message: format!(
-                            "Claude {window} limit reached — the turn was blocked. Try again after it resets."
-                        ),
+                        message: if self.proxied {
+                            assistant_error_text("rate_limit", true)
+                        } else {
+                            format!(
+                                "Claude {window} limit reached — the turn was blocked. Try again after it resets."
+                            )
+                        },
                     },
                 ]
             }

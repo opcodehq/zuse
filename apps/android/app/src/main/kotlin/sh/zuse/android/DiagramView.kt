@@ -64,7 +64,7 @@ fun DiagramView(source: String) {
 private fun DiagramSurface(source: String, modifier: Modifier) {
     var failed by remember(source) { mutableStateOf(false) }
     val currentSource by rememberUpdatedState(source)
-    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = isZuseDarkTheme()
     val currentDark by rememberUpdatedState(dark)
     if (failed || source.length > 32768) {
         Text(source, style = MaterialTheme.typography.bodySmall, modifier = modifier)

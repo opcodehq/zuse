@@ -2,7 +2,7 @@ import Foundation
 
 /// Work belongs to a restored session, and a late completion must not change another session.
 public struct SessionActivity: Sendable {
-  public enum Operation: Hashable, Sendable { case send, enqueue, upload, page }
+  public enum Operation: Hashable, Sendable { case send, enqueue, upload, attachmentImport, page }
   public struct Lease: Sendable {
     public let generation: UUID
     fileprivate let operation: Operation

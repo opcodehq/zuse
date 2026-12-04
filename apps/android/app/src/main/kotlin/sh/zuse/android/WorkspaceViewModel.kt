@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -147,6 +148,20 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var launching = true
     private var rpc: RpcClient? = null
+
+    /** Browse reads share the active connection; callers cancel them when leaving a tab. */
+    suspend fun browseSnapshot(method: String): JsonElement {
+        val client = rpc?.takeIf { it.canonical }
+            ?: throw ClientException("Connect a computer to browse its workspace.")
+        return client.stream(method).first()
+    }
+
+    suspend fun browseCall(method: String, payload: JsonObject = obj()): JsonElement {
+        val client = rpc?.takeIf { it.canonical }
+            ?: throw ClientException("Connect a computer to browse its workspace.")
+        return client.call(method, payload)
+    }
+
     private var connectionJob: Job? = null
     private var timelineJob: Job? = null
     private var diffJob: Job? = null

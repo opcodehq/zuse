@@ -5,6 +5,7 @@
 	"changelog": "변경 내역",
 	"open_menu": "메뉴 열기",
 	"download_for_linux": "Linux 다운로드",
+	"download_for_windows": "Windows 다운로드",
 	"star_zuse_on_github": "GitHub에 별표 Zuse",
 	"download_for_macos": "macOS 다운로드",
 	"download": "다운로드",
@@ -37,5 +38,8 @@
 	"light_theme": "밝은 테마로 전환",
 	"pricing": "요금",
 	"sitemap": "사이트맵",
-	"dither_studio": "디더링 스튜디오"
+	"dither_studio": "디더링 스튜디오",
+	"compare_agents": "에이전트 비교",
+	"language_suggestion": "Zuse는 다음 언어로도 제공됩니다:",
+	"language_suggestion_dismiss": "언어 제안 닫기"
 }

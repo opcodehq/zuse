@@ -1,4 +1,58 @@
 {
+	"0.27.15": {
+		"summary": "Chats that don't get stuck",
+		"scene": "steady-chat",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "cloud",
+				"title": "Messages wait for the computer",
+				"body": "A message is never refused because the cloud computer is setting up, restarting or asleep. It waits, says why, and sends when the computer is ready."
+			},
+			{
+				"icon": "refresh",
+				"title": "A plain reason and Retry",
+				"body": "A failed turn says what went wrong, like \"Model at capacity\", with Retry. Refusals name the reason, and stalled turns end on their own."
+			},
+			{
+				"icon": "agent",
+				"title": "Snooze and Settle",
+				"body": "Snooze a chat until later, or settle it until you reopen it. Turn on the Activity sidebar in View options to see Working, Snoozed and Settled shelves."
+			},
+			{
+				"icon": "star",
+				"title": "Your model, your account",
+				"body": "Cloud chats keep the model you picked, each saved account gets its own picker tab, and CLIProxyAPI sits under Claude Code."
+			}
+		]
+	},
+	"0.27.14": {
+		"summary": "See which PR feedback is still open",
+		"scene": "pr-feedback",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "pull-request",
+				"title": "Resolved or not, at a glance",
+				"body": "The PR view counts open and resolved review threads. Open ones show the full comment and the code it's on; resolved ones fold away."
+			},
+			{
+				"icon": "laptop",
+				"title": "Your prompt follows the computer",
+				"body": "Pick another computer in the composer and what you typed moves to its new chat. Connected computers always show in the list."
+			},
+			{
+				"icon": "activity",
+				"title": "Every model in the cost bar",
+				"body": "The cost popover shows each model's share, and cloud usage names chats by title instead of branch."
+			},
+			{
+				"icon": "cloud",
+				"title": "Steadier chats",
+				"body": "Chats stay readable when a computer goes offline, cloud chats reopen on the tab you left, and busy models retry before failing."
+			}
+		]
+	},
 	"0.27.13": {
 		"summary": "See and control your cloud computer's screen",
 		"scene": "cloud-desktop",

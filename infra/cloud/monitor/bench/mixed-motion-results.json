@@ -1,0 +1,78 @@
+{
+  "workload": "checks/mixed-motion.c, 1920x1080 at 60 Hz",
+  "viewer": "Playwright WebKit 27.2, headless, interactive HTTP proxy",
+  "link": {
+    "mbps": 5,
+    "rttMs": 60
+  },
+  "method": "Ten seconds after two seconds of warmup; pixel frame IDs sampled at requestAnimationFrame. Source, server and viewer colocated. One run per build. SSH and the native application were not exercised.",
+  "baselineCommit": "11f44b8",
+  "change": "Retain video references for 500 ms after an unpatchable update",
+  "before": {
+    "distinctFps": 18.374276013580985,
+    "worstSecondFps": 14.895729890764647,
+    "seconds": [
+      19.9203187250996,
+      19.940179461615156,
+      16.765285996055226,
+      17.91044776119403,
+      19.821605550049554,
+      19.76284584980237,
+      16.848364717542122,
+      20.854021847070506,
+      14.895729890764647
+    ],
+    "stream": {
+      "codec": "avc1.42c02a",
+      "kbps": 5120.722276741903,
+      "fps": 25.515210991167812
+    }
+  },
+  "after": {
+    "distinctFps": 41.21756487025948,
+    "worstSecondFps": 37.81094527363184,
+    "seconds": [
+      38.537549407114625,
+      43.737574552683895,
+      39.40886699507389,
+      48.85343968095713,
+      42.40631163708087,
+      37.81094527363184,
+      39.17727717923604,
+      38.80597014925373,
+      40.51383399209486
+    ],
+    "stream": {
+      "codec": "avc1.42c02a",
+      "kbps": 3949.7835153922542,
+      "fps": 59.58291956305859
+    }
+  },
+  "presentationDiagnostic": {
+    "method": "Same viewer and link; count unique drawn video timestamps at display callbacks without pixel readback. Headless WebKit only; this does not measure native panel scanout.",
+    "result": {
+      "sampleMode": "drawn-video-timestamps",
+      "animationCallbacksFps": 39.19216156768646,
+      "videoDrawsFps": 59.9880023995201,
+      "meanVideoDrawMs": 5.555,
+      "distinctFps": 35.592881423715255,
+      "worstSecondFps": 32.86852589641434,
+      "seconds": [
+        35.328753680078506,
+        35.36345776031434,
+        36.59742828882295,
+        35,
+        35.328753680078506,
+        37.93774319066148,
+        35.82089552238806,
+        36.31010794896958,
+        32.86852589641434
+      ],
+      "stream": {
+        "codec": "avc1.42c02a",
+        "kbps": 3937.6507936507937,
+        "fps": 60.51587301587302
+      }
+    }
+  }
+}

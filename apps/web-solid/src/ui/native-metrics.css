@@ -1,0 +1,12 @@
+/* Generated from native typography and settings metrics. */
+:root {
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 24px;
+  --text-base: 13px;
+  --settings-row-title: 12px;
+  --settings-row-description: 11px;
+}

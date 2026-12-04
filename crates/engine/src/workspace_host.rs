@@ -176,6 +176,8 @@ pub struct WorkspaceHostConfig {
 
 struct WorkspaceHostInner {
     analytics: std::sync::OnceLock<zuse_analytics::Analytics>,
+    /// The captain catalog this engine hosts, for resolving attention targets.
+    zappers: std::sync::OnceLock<crate::zappers::Zappers>,
     store: Arc<DocsStore>,
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
@@ -312,6 +314,8 @@ impl WorkspaceHost {
         let (spaces_tx, _) = watch::channel(state.spaces);
         let preferences = doc.sidebar_preferences();
         let (sidebar_preferences_tx, _) = watch::channel(SidebarPreferencesState {
+            attention: doc.attention_preferences(),
+            zapper_bindings: doc.zapper_bindings(),
             revision: 0,
             synced: false,
             initialized: preferences.is_some(),
@@ -328,6 +332,7 @@ impl WorkspaceHost {
         let host = Self {
             inner: Arc::new(WorkspaceHostInner {
                 analytics: std::sync::OnceLock::new(),
+                zappers: std::sync::OnceLock::new(),
                 store,
                 config,
                 reg: Arc::new(Mutex::new(doc)),
@@ -676,6 +681,19 @@ impl WorkspaceHost {
         let _ = self.inner.analytics.set(analytics);
     }
 
+    pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
+        let _ = self.inner.zappers.set(zappers);
+    }
+
+    /// Captains hosted here, read before taking the registry lock.
+    fn captains(&self) -> Vec<zuse_protocol::zappers::Zapper> {
+        self.inner
+            .zappers
+            .get()
+            .and_then(|store| store.list().ok())
+            .unwrap_or_default()
+    }
+
     pub fn record_chat_opened(&self, chat_id: &str, surface: &str) -> Result<(), EngineError> {
         let Some(chat) = self.chat(chat_id)? else {
             return Ok(());
@@ -743,6 +761,95 @@ impl WorkspaceHost {
 
     pub fn read_sessions(&self) -> Result<Vec<Session>, EngineError> {
         Ok(self.read(|doc| doc.read_sessions())?)
+    }
+
+    /// Conditional attention change. A thread target must be the stable
+    /// target of an existing conversation (its root, never a tab, a broken
+    /// graph or a captain's coordinator conversation); captain and cloud
+    /// targets are checked by the caller, which knows those catalogs.
+    pub fn change_attention(
+        &self,
+        change: &zuse_protocol::AttentionChange,
+    ) -> Result<zuse_doc::AttentionOutcome, zuse_doc::AttentionError> {
+        let captains = self.captains();
+        let outcome = self.mutate(|doc| {
+            if let zuse_protocol::AttentionTarget::Thread { thread_id } = &change.target
+                && doc.chat_attention_target(thread_id, &captains).as_ref() != Some(&change.target)
+            {
+                return Err(zuse_doc::AttentionError::Invalid(
+                    "Attention requires an existing thread; captains use their own target",
+                ));
+            }
+            doc.change_attention(change, Utc::now())
+        })?;
+        if outcome == zuse_doc::AttentionOutcome::Written {
+            self.publish_sidebar_preferences_now();
+            if let Err(error) = self.inner.persist_snapshot() {
+                tracing::warn!(%error, "attention change not yet persisted");
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Accepted human input or explicit restore for one stable target.
+    pub fn reopen_attention(&self, target: &zuse_protocol::AttentionTarget) -> bool {
+        let reopened = self.mutate(|doc| doc.reopen_attention(target, Utc::now()));
+        if reopened {
+            self.publish_sidebar_preferences_now();
+            if let Err(error) = self.inner.persist_snapshot() {
+                tracing::warn!(%error, "attention reopen not yet persisted");
+            }
+        }
+        reopened
+    }
+
+    /// A human message the engine accepted for `chat_id` returns its stable
+    /// target (thread root, or captain via the catalog, synced binding or
+    /// stored policy) to Active. Persisted before returning so a crash right
+    /// after the send was accepted cannot lose the reopen.
+    pub fn reopen_for_human_message(&self, chat_id: &str) {
+        let captains = self.captains();
+        if self.mutate(|doc| doc.reopen_chat_attention(chat_id, &captains, Utc::now())) {
+            self.attention_changed("attention reopen");
+        }
+    }
+
+    fn attention_changed(&self, what: &str) {
+        self.publish_sidebar_preferences_now();
+        if let Err(error) = self.inner.persist_snapshot() {
+            tracing::warn!(%error, "{what} not yet persisted");
+        }
+    }
+
+    /// Project trusted conversation→captain links into the synced registry.
+    pub fn sync_zapper_bindings(&self, bindings: &[zuse_protocol::ZapperBinding]) {
+        if self.read(|doc| doc.missing_zapper_bindings(bindings).is_empty()) {
+            return;
+        }
+        if self.mutate(|doc| doc.sync_zapper_bindings(bindings)) {
+            self.publish_sidebar_preferences_now();
+        }
+    }
+
+    /// The thread root a conversation's attention belongs to (tabs share it).
+    pub fn attention_thread_root(&self, chat_id: &str) -> Option<String> {
+        self.read(|doc| {
+            let chats = doc.read_chats().ok()?;
+            zuse_protocol::attention::thread_root(chat_id, &chats).map(str::to_owned)
+        })
+    }
+
+    /// Drop a removed captain's or cloud workspace's stored policy.
+    pub fn delete_attention(&self, target: &zuse_protocol::AttentionTarget) {
+        if self.mutate(|doc| doc.delete_attention(target)) {
+            self.publish_sidebar_preferences_now();
+        }
+    }
+
+    fn publish_sidebar_preferences_now(&self) {
+        let synced = self.sync_status().is_some_and(|status| status.synced);
+        let doc = lock(&self.inner.reg);
+        self.inner.publish_sidebar_preferences(&doc, synced);
     }
 
     pub fn change_sidebar_pin(
@@ -1298,11 +1405,18 @@ impl WorkspaceHost {
     }
 
     pub fn set_chat_archived(&self, chat_id: &str, archived: bool) -> Result<bool, EngineError> {
-        let (updated, changed) = self.mutate(|doc| -> Result<_, zuse_doc::DocError> {
+        let captains = self.captains();
+        let (updated, changed, reopened) = self.mutate(|doc| -> Result<_, zuse_doc::DocError> {
             let previous = doc.chat(chat_id)?.map(|chat| chat.archived);
             let updated = doc.set_chat_archived(chat_id, archived)?;
-            Ok((updated, updated && previous != Some(archived)))
+            let changed = updated && previous != Some(archived);
+            let reopened =
+                changed && !archived && doc.reopen_chat_attention(chat_id, &captains, Utc::now());
+            Ok((updated, changed, reopened))
         })?;
+        if reopened {
+            self.attention_changed("attention restore");
+        }
         if changed && let Ok(Some(chat)) = self.chat(chat_id) {
             self.record_chat_event(
                 if archived {
@@ -1428,12 +1542,13 @@ impl WorkspaceHost {
         checkout_id: Option<&str>,
         branch: Option<&str>,
     ) -> Result<bool, EngineError> {
-        let (updated, changed) = self.mutate(|doc| -> Result<_, zuse_doc::DocError> {
+        let captains = self.captains();
+        let (updated, changed, reopened) = self.mutate(|doc| -> Result<_, zuse_doc::DocError> {
             let Some(current) = doc.chat(&expected.id)? else {
-                return Ok((false, false));
+                return Ok((false, false, false));
             };
             if current.device_id != expected.device_id || current.cwd != expected.cwd {
-                return Ok((false, false));
+                return Ok((false, false, false));
             }
             if let Some(checkout) = checkout_id {
                 doc.set_chat_checkout(&expected.id, checkout)?;
@@ -1442,8 +1557,18 @@ impl WorkspaceHost {
                 doc.set_chat_branch(&expected.id, branch)?;
             }
             let updated = doc.set_chat_archived(&expected.id, archived)?;
-            Ok((updated, updated && current.archived != archived))
+            let changed = updated && current.archived != archived;
+            // Explicit unarchive returns the restored conversation's stable
+            // target to Active, under the same lock as the transition. A
+            // no-op or failed restore changes nothing.
+            let reopened = changed
+                && !archived
+                && doc.reopen_chat_attention(&expected.id, &captains, Utc::now());
+            Ok((updated, changed, reopened))
         })?;
+        if reopened {
+            self.attention_changed("attention restore");
+        }
         if changed && let Ok(Some(chat)) = self.chat(&expected.id) {
             self.record_chat_event(
                 if archived {
@@ -1475,6 +1600,78 @@ impl WorkspaceHost {
             self.record_config_change(previous.as_ref(), config);
         }
         Ok(updated)
+    }
+
+    pub fn once_synced(&self, then: impl FnOnce(&Self) + Send + 'static) {
+        if !self.edge_expected() {
+            return then(self);
+        }
+        let host = Arc::downgrade(&self.inner);
+        let mut ready = self.watch_sidebar_preferences();
+        tokio::spawn(async move {
+            let synced = ready.wait_for(|state| state.synced).await.is_ok();
+            if synced && let Some(inner) = host.upgrade() {
+                then(&Self { inner });
+            }
+        });
+    }
+
+    pub fn name_claude_connection(
+        &self,
+        default: zuse_protocol::HarnessId,
+    ) -> Result<(), EngineError> {
+        use zuse_providers::claude::{CONNECTION_OPTION as KEY, PROXY_CONNECTION as PROXY};
+        self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
+            for chat in doc.read_chats()? {
+                let mut config = chat.config.unwrap_or(ChatConfig {
+                    harness: default,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+                    plan: false,
+                });
+                if chat.device_id == self.inner.config.device_id
+                    && config.harness == zuse_protocol::HarnessId::ClaudeCode
+                    && zuse_providers::claude::connection_options(&config.model_options).is_empty()
+                {
+                    config.model_options.insert(KEY.into(), PROXY.into());
+                    doc.settle_chat_config(&chat.id, &config)?;
+                }
+            }
+            Ok(())
+        })?;
+        self.flush_checked()
+    }
+
+    pub fn keep_claude_connection(
+        &self,
+        chat_id: &str,
+        connection: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), EngineError> {
+        let unsettled = |config: &ChatConfig| {
+            let current = zuse_providers::claude::connection_options(&config.model_options);
+            config.harness == zuse_protocol::HarnessId::ClaudeCode
+                && (current.is_empty() || zuse_providers::claude::asks_computer(&current))
+        };
+        if !self
+            .chat_config(chat_id)
+            .is_some_and(|config| unsettled(&config))
+        {
+            return Ok(());
+        }
+        Ok(self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
+            if let Some(mut config) = doc.chat(chat_id)?.and_then(|chat| chat.config)
+                && unsettled(&config)
+            {
+                config
+                    .model_options
+                    .remove(zuse_providers::claude::CONNECTION_OPTION);
+                config.model_options.extend(connection);
+                doc.set_chat_config(chat_id, &config)?;
+            }
+            Ok(())
+        })?)
     }
 
     /// Replace the saved configuration; false when the chat does not exist.
@@ -1659,6 +1856,8 @@ impl WorkspaceHostInner {
 
     /// Called under the registry lock so publications cannot overtake one another.
     fn publish_sidebar_preferences(&self, doc: &RegistryDoc, synced: bool) {
+        let attention = doc.attention_preferences();
+        let zapper_bindings = doc.zapper_bindings();
         let preferences = doc.sidebar_preferences();
         let initialized = preferences.is_some();
         let sections = preferences
@@ -1676,10 +1875,14 @@ impl WorkspaceHostInner {
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
                 && current.sections == sections
+                && current.attention == attention
+                && current.zapper_bindings == zapper_bindings
             {
                 return false;
             }
             *current = SidebarPreferencesState {
+                attention,
+                zapper_bindings,
                 revision: current.revision + 1,
                 synced,
                 initialized,
@@ -2314,6 +2517,9 @@ mod tests {
             chat_id: "chat-1".into(),
             device_id: "test-device".into(),
             status: zuse_protocol::SessionStatus::Working,
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             started_at: None,
             updated_at: at,

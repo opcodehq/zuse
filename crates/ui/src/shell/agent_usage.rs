@@ -76,19 +76,31 @@ impl Shell {
         if let Some(cloud) = &self.cloud_conversation {
             let view = cloud.read(cx);
             let target = view.target.clone();
-            let activity = view
-                .state
-                .read(cx)
-                .session_for(&target.initial_session)
-                .and_then(|session| session.last_completed_turn.clone());
-            let machine = json!({
+            let activity: Vec<_> = self
+                .cloud_tabs
+                .conversations()
+                .iter()
+                .map(|tab| tab.read(cx))
+                .filter(|tab| tab.target.workspace == target.workspace)
+                .map(|tab| {
+                    (
+                        tab.target.initial_session.clone(),
+                        tab.state
+                            .read(cx)
+                            .session_for(&tab.target.initial_session)
+                            .and_then(|session| session.last_completed_turn.clone()),
+                    )
+                })
+                .collect();
+            let mut chat = json!({
                 "machineId": target.workspace, "expectedAccountId": target.subject,
                 "expectedOrganizationId": target.organization,
+                "activity": activity,
             });
-            let mut chat = machine.clone();
-            chat["chatId"] = json!(target.initial_session);
-            chat["lastCompletedTurn"] = json!(activity);
-            self.agent_usage.machine = Some((machine, chat.clone(), target.controller.clone()));
+            if let Some(thread) = view.thread_id() {
+                chat["threadId"] = json!(thread);
+            }
+            self.agent_usage.machine = None;
             return vec![self.agent_usage_button(
                 "chat",
                 methods::CLOUD_AGENT_USAGE,
@@ -104,11 +116,15 @@ impl Shell {
             return Vec::new();
         };
         let local = state.selected_chat_row().map(|chat| {
+            let members = zuse_protocol::view::thread_usage_members(&state.chats, chat.thread_id(), &chat.device_id);
+            let activity: Vec<_> = state.chats.iter().filter(|row| members.contains(row.id.as_str()))
+                .map(|row| (&row.id, state.session_for(&row.id).and_then(|session| session.last_completed_turn.as_deref())))
+                .collect();
             json!({
-                "chatId":chat.id,"targetDeviceId":chat.device_id,
+                "threadId":chat.thread_id(),"targetDeviceId":chat.device_id,
                 "viewer":state.cloud_user_id(),
                 "organization":state.cloud_account.as_ref().and_then(|account| account["orgId"].as_str()),
-                "lastCompletedTurn":state.session_for(&chat.id).and_then(|session| session.last_completed_turn.as_deref()),
+                "activity":activity,
             })
         });
         let viewer = state
@@ -643,6 +659,7 @@ impl Shell {
                 .map(|time| time.format("%b %-d").to_string())
                 .unwrap_or_default()
         };
+        let estimated = compute.as_ref().is_some_and(|c| c.estimated_minutes > 0);
         let mut foot = div()
             .h(px(30.))
             .px(px(10.))
@@ -651,14 +668,11 @@ impl Shell {
             .gap(px(10.))
             .child(
                 muted(match &compute {
-                    Some(compute) => format!(
-                        "{} machine min · {} – {}",
-                        compute.minutes,
-                        date(compute.period_start),
-                        date(compute.period_end)
-                    ),
+                    Some(compute) => machine_minutes_line(compute, date),
                     None => "Estimated at published model rates".into(),
                 })
+                .id("agent-usage-machine-minutes")
+                .when(estimated, |line| line.tip_above(ESTIMATE_TIP))
                 .flex_1()
                 .min_w_0()
                 .truncate(),
@@ -682,9 +696,56 @@ impl Shell {
     }
 }
 
+const ESTIMATE_TIP: &str = "Includes today's time, estimated until billing settles it (daily)";
+
+/// "47 machine min · Nov 19 – Dec 19", with "~" while part of it is estimated.
+fn machine_minutes_line(
+    compute: &zuse_protocol::usage::MachineMinutes,
+    date: impl Fn(i64) -> String,
+) -> String {
+    format!(
+        "{}{} machine min · {} – {}",
+        if compute.estimated_minutes > 0 {
+            "~"
+        } else {
+            ""
+        },
+        compute.shown_minutes(),
+        date(compute.period_start),
+        date(compute.period_end)
+    )
+}
+
 fn series(index: usize, theme: &Theme) -> Hsla {
     zuse_viewport::dither::SHARE_COLORS
         .get(index)
         .map(|color| gpui::rgb(*color).into())
         .unwrap_or(theme.text_muted)
+}
+
+#[cfg(test)]
+mod machine_minutes_tests {
+    use super::machine_minutes_line;
+    use zuse_protocol::usage::MachineMinutes;
+
+    #[test]
+    fn todays_estimate_is_added_and_marked() {
+        let date = |value: i64| value.to_string();
+        let mut compute = MachineMinutes {
+            minutes: 12,
+            period_start: 1,
+            period_end: 2,
+            estimated_minutes: 0,
+            settled_through: None,
+        };
+        assert_eq!(
+            machine_minutes_line(&compute, date),
+            "12 machine min · 1 – 2"
+        );
+        compute.estimated_minutes = 35;
+        assert_eq!(
+            machine_minutes_line(&compute, date),
+            "~47 machine min · 1 – 2"
+        );
+    }
 }

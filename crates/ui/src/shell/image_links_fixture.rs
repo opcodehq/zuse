@@ -1,7 +1,8 @@
 //! Screenshot fixture for image links in a cloud chat: the real shell opens
 //! a scripted cloud chat whose computer is asleep, a reply links an image,
 //! and the fixture clicks it, fails the wake, and finally wakes the computer
-//! with the image. No live provider is involved.
+//! with the image. The reply also shows a visual, which waits for the
+//! computer and renders once it wakes. No live provider is involved.
 use super::*;
 use crate::state::CloudTarget;
 use serde_json::{Value, json};
@@ -10,6 +11,24 @@ use zuse_protocol::methods;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 
 const IMAGE: &str = "/home/zuse/workspace/artifacts/reasoning-slider.png";
+const VISUAL: &str = "/home/zuse/.zuse/uploads/v_fixture-visual.luau";
+const VISUAL_SCRIPT: &str = r#"local s = ui.state { metric = "p95" }
+local data = {
+  { level = "Low", p95 = 0.8, p99 = 1.1 },
+  { level = "Medium", p95 = 1.6, p99 = 2.3 },
+  { level = "High", p95 = 3.4, p99 = 4.6 },
+  { level = "Max", p95 = 6.2, p99 = 8.9 },
+}
+return function()
+  return ui.column { gap = 16,
+    ui.text { "Time to first token by reasoning level", size = "lg", weight = 600 },
+    ui.tabs { options = { "p95", "p99" }, value = s.metric, on_change = function(v) s.metric = v end },
+    ui.chart { type = "bar", height = 220, unit = "s",
+      x = ui.map(data, function(d) return d.level end),
+      series = { { name = s.metric, values = ui.map(data, function(d) return d[s.metric] end) } } },
+  }
+end
+"#;
 
 fn chat() -> Value {
     json!({"id":"session","deviceId":"cloud:task","archived":false,"createdAt":"2026-11-23T11:00:00Z",
@@ -26,7 +45,7 @@ fn history() -> Value {
             "runtimeGeneration":1,"cursor":{"epoch":"fixture","version":1},"chat":chat(),"conversations":[chat()],
             "transcript":{"reset":[
                 {"id":"user","role":"user","parts":[{"id":"user-text","kind":"text","text":"Make the reasoning slider snap to each level, then show me."}],"createdAt":1,"deviceId":"cloud:task"},
-                {"id":"reply","role":"assistant","status":"complete","parts":[{"id":"reply-text","kind":"text","text":reply}],"createdAt":2,"deviceId":"cloud:task"}
+                {"id":"reply","role":"assistant","status":"complete","parts":[{"id":"reply-text","kind":"text","text":reply},{"id":"v:fixture","kind":"visual","path":VISUAL,"title":"Time to first token"}],"createdAt":2,"deviceId":"cloud:task"}
             ]},
             "queue":[],"queuePaused":false,"olderMessageSequence":null}})
 }
@@ -54,14 +73,27 @@ impl RpcService for SleepingComputer {
     }
 }
 
-/// The computer once awake: it serves the linked image.
+/// The computer once awake: it serves the linked image and the visual.
 struct AwakeComputer {
     png: Vec<u8>,
 }
 #[async_trait::async_trait]
 impl RpcService for AwakeComputer {
-    async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
         use base64::Engine as _;
+        if method == methods::READ_ATTACHMENT_CHUNK {
+            // The visual has no assets.
+            if params["path"] != VISUAL {
+                return Err(RpcError::Failed(zuse_protocol::ATTACHMENT_NOT_FOUND.into()));
+            }
+            return RpcReply::value(&json!({
+                "name": "v_fixture-visual.luau",
+                "mimeType": "application/octet-stream",
+                "data": base64::engine::general_purpose::STANDARD.encode(VISUAL_SCRIPT),
+                "nextOffset": VISUAL_SCRIPT.len(),
+                "done": true,
+            }));
+        }
         if method == methods::READ_WORKSPACE_IMAGE {
             return RpcReply::value(&zuse_protocol::WorkspaceImageChunk {
                 checkout_id: "checkout".into(),

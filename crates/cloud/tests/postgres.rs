@@ -3110,42 +3110,50 @@ for line in sys.stdin:
             !seen.exists(),
             "A late grant must not start the stopped turn"
         );
-        // Preparation hands the gateway from its diagnostic connection to the
-        // serving one; clients reconnect once, as the desktop does.
-        client.closed.cancel();
-        drop(client);
-        // Reconnect while a released guest is still preparing. Keep the
-        // request immutable across attempts so retries retain one command ID
-        // and identical admission evidence.
-        let request = json!({"chatId":"session-bob","entry":{"id":"explicit-run-after-grant","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"explicit-provider-message","request":{"prompt":"Run with the account credential","harness":"claude-code","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}});
+        // This connection was opened while the grant was blocked, so it belongs
+        // to preparation. Wait for its actual shutdown before dialing the serving
+        // gateway; a pause alone can leave the run racing that handoff.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            let client = api.client().await;
-            let sent = client
-                .client
-                .call(zuse_rpc::methods::RELAY_COMMAND, request.clone())
-                .await;
-            client.closed.cancel();
-            drop(client);
-            match sent {
-                Ok(_) => break,
-                Err(error)
-                    if matches!(&error, zuse_rpc::RpcError::Closed)
-                        || matches!(&error, zuse_rpc::RpcError::Failed(code) if code == "runtime_preparation_pending") =>
-                {
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "Guest never finished the diagnostic-to-serving handoff: {error:?}: {}",
-                        std::fs::read_to_string(&log).unwrap_or_default()
-                    );
-                    // The diagnostic gateway can close between connecting and
-                    // replying. Exact command replay is safe even if admission
-                    // succeeded before that connection disappeared.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout_at(deadline, client.closed.cancelled())
+            .await
+            .expect("diagnostic gateway did not hand off after the grant");
+        drop(client);
+        // Only an explicit preparation rejection proves the command was not
+        // admitted. Never retry a run after Closed/Transport (uncertain success).
+        let command = json!({"chatId":"session-bob","entry":{"id":"explicit-run-after-grant","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"explicit-provider-message","request":{"prompt":"Run with the account credential","harness":"claude-code","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}});
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                let client = match api.try_client().await {
+                    Ok(client) => client,
+                    // The diagnostic lease can disappear before serving attaches.
+                    // Scope this exact handshake error to this known transition.
+                    Err(zuse_rpc::RpcError::Transport(message))
+                        if message == "Cloud gateway is temporarily unavailable" =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    Err(error) => panic!("connect after grant: {error:?}"),
+                };
+                let sent = client
+                    .client
+                    .call(zuse_rpc::methods::RELAY_COMMAND, command.clone())
+                    .await;
+                client.closed.cancel();
+                drop(client);
+                match sent {
+                    Ok(_) => break,
+                    Err(zuse_rpc::RpcError::Failed(message))
+                        if message == "runtime_preparation_pending" =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(error) => panic!("run after grant: {error:?}"),
                 }
-                Err(error) => panic!("run after grant: {error:?}"),
             }
-        }
+        })
+        .await
+        .expect("serving gateway did not become ready after the grant");
         let ran = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if seen.exists() {
@@ -3484,6 +3492,24 @@ for line in sys.stdin:
             self.admin.close().await;
         }
         async fn client(&self) -> zuse_rpc::cloud::Connection {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            tokio::time::timeout_at(deadline, async {
+                loop {
+                    match self.try_client().await {
+                        Ok(client) => return client,
+                        Err(zuse_rpc::RpcError::Transport(message))
+                            if message == "Cloud gateway is temporarily unavailable" =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        Err(error) => panic!("connect guest gateway: {error:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("guest gateway handshake did not become ready within 15 seconds")
+        }
+        async fn try_client(&self) -> Result<zuse_rpc::cloud::Connection, zuse_rpc::RpcError> {
             let (status, ticket) = runtime_post_for_url(
                 &format!("{}/v1/cloud/workspaces/ws-bob/gateway/ticket", self.origin),
                 "bob",
@@ -3497,7 +3523,6 @@ for line in sys.stdin:
                 tokio_util::sync::CancellationToken::new(),
             )
             .await
-            .unwrap()
         }
     }
     #[tokio::test]

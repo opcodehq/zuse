@@ -24,12 +24,14 @@ public enum ChatPaneKind: String, Codable, Sendable, CaseIterable {
   case file
   /// One Drive document, by path.
   case document
+  /// A host file or message attachment, previewed beside the conversation.
+  case filePreview
 
   /// Lists and whole-chat views open once; asking again focuses the open one. Terminals are
   /// always new, and one-item panes are unique per target.
   public var isSingleton: Bool {
     switch self {
-    case .terminal, .pullRequest, .file, .document: return false
+    case .terminal, .pullRequest, .file, .document, .filePreview: return false
     default: return true
     }
   }
@@ -102,7 +104,9 @@ public struct ChatPaneDeck: Codable, Sendable, Equatable {
     _ kind: ChatPaneKind, target: String? = nil, title: String, id: String = UUID().uuidString
   ) -> ChatPane {
     if let existing = panes.first(where: { pane in
-      pane.kind == kind && (kind.isSingleton || (target != nil && pane.target == target))
+      guard pane.kind == kind else { return false }
+      if kind.isSingleton || (target != nil && pane.target == target) { return true }
+      return false
     }) {
       focus = existing.id
       return existing
@@ -196,5 +200,26 @@ public enum ChatSideThread {
       id: chatID, projectId: parent["spaceId"].string ?? CanonicalWorkspace.projectless,
       title: "New thread", providerId: config["harness"].string ?? "",
       model: config["model"].string ?? "", worktreeId: nil)
+  }
+}
+
+/// A stable pane identity. The display name stays in the pane title, so renaming a card
+/// does not open another copy of the same target.
+public struct ChatFilePreviewTarget: Codable, Sendable, Equatable {
+  public let path: String
+  public let attachment: Bool
+  public init(path: String, attachment: Bool = false) {
+    self.path = path
+    self.attachment = attachment
+  }
+  public var identity: String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+  }
+  public static func decode(_ identity: String?) -> Self? {
+    identity.flatMap { $0.data(using: .utf8) }.flatMap {
+      try? JSONDecoder().decode(Self.self, from: $0)
+    }
   }
 }

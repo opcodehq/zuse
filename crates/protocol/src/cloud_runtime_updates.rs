@@ -40,6 +40,9 @@ pub const RUNTIME_UPDATE_UNAVAILABLE: &str = "cloud_computer_runtime_update_unav
 /// The computer is being recreated (Update computer); nothing runs on it
 /// until that finishes.
 pub const RECREATING: &str = "computer_recreation_in_progress";
+/// The computer's runtime is restarting (Restart, or setup Retry); a message
+/// waits in the queue and is sent once it is back.
+pub const RESTARTING: &str = "computer_runtime_restarting";
 
 /// Query flag on `POST /v1/cloud/workspaces/{id}/task-commands` from a client
 /// that shows server-queued messages. A run that would be refused with

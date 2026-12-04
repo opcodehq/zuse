@@ -14,14 +14,14 @@ describe("resolveDownloadTarget", () => {
 		).toBe("macos");
 	});
 
-	test("selects the AppImage for a desktop Linux browser", () => {
+	test("selects the DEB for a desktop Linux browser", () => {
 		expect(
 			resolveDownloadTarget({
 				platform: null,
 				format: null,
 				userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
 			}),
-		).toBe("linux-appimage");
+		).toBe("linux-deb");
 	});
 
 	test("supports an explicit Linux deb request", () => {
@@ -34,19 +34,32 @@ describe("resolveDownloadTarget", () => {
 		).toBe("linux-deb");
 	});
 
-	test("does not send mobile or unsupported clients a desktop installer", () => {
-		expect(
-			resolveDownloadTarget({
-				platform: null,
-				format: null,
-				userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10)",
-			}),
-		).toBeNull();
+	test("selects the Windows installer for a desktop Windows browser", () => {
 		expect(
 			resolveDownloadTarget({
 				platform: null,
 				format: null,
 				userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+			}),
+		).toBe("windows");
+	});
+
+	test("supports an explicit Windows request", () => {
+		expect(
+			resolveDownloadTarget({
+				platform: "windows",
+				format: null,
+				userAgent: null,
+			}),
+		).toBe("windows");
+	});
+
+	test("does not send mobile clients a desktop installer", () => {
+		expect(
+			resolveDownloadTarget({
+				platform: null,
+				format: null,
+				userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10)",
 			}),
 		).toBeNull();
 	});
@@ -70,6 +83,18 @@ describe("selectReleaseAsset", () => {
 			name: "Zuse-0.16.0-linux-amd64.deb",
 			browser_download_url: "https://example.com/linux.deb",
 		},
+		{
+			name: "zuse-0.27.14-windows-x86_64.zip",
+			browser_download_url: "https://example.com/windows.zip",
+		},
+		{
+			name: "zuse-cli-0.27.14-windows-x86_64.zip",
+			browser_download_url: "https://example.com/windows-cli.zip",
+		},
+		{
+			name: "zuse-0.27.14-windows-x86_64-setup.exe",
+			browser_download_url: "https://example.com/windows-setup.exe",
+		},
 	];
 
 	test("selects the requested installer format", () => {
@@ -78,9 +103,53 @@ describe("selectReleaseAsset", () => {
 			/\.AppImage$/,
 		);
 		expect(selectReleaseAsset(assets, "linux-deb")?.name).toMatch(/\.deb$/);
+		expect(selectReleaseAsset(assets, "windows")?.name).toBe(
+			"zuse-0.27.14-windows-x86_64-setup.exe",
+		);
+	});
+
+	test("does not select the Windows portable zip or CLI zip", () => {
+		expect(
+			selectReleaseAsset(
+				assets.filter((asset) => !asset.name.endsWith("-setup.exe")),
+				"windows",
+			),
+		).toBeNull();
 	});
 
 	test("returns null when the release does not contain the requested format", () => {
 		expect(selectReleaseAsset([], "linux-appimage")).toBeNull();
+	});
+});
+
+describe("release architectures", () => {
+	const assets = [
+		"linux-aarch64.deb",
+		"macos-aarch64.dmg",
+		"macos-x86_64.dmg",
+		"linux-x86_64.deb",
+	].map((suffix) => ({
+		name: `zuse-0.27.14-${suffix}`,
+		browser_download_url: `https://example.com/${suffix}`,
+	}));
+	test("matches the requested CPU rather than taking the first installer", () => {
+		expect(selectReleaseAsset(assets, "macos")?.name).toContain("macos-x86_64");
+		expect(selectReleaseAsset(assets, "macos", "aarch64")?.name).toContain(
+			"macos-aarch64",
+		);
+		expect(selectReleaseAsset(assets, "linux-deb")?.name).toContain(
+			"linux-x86_64",
+		);
+		expect(selectReleaseAsset(assets, "linux-deb", "aarch64")?.name).toContain(
+			"linux-aarch64",
+		);
+	});
+	test("does not substitute a different CPU build", () => {
+		expect(
+			selectReleaseAsset(
+				assets.filter((asset) => asset.name.includes("aarch64")),
+				"macos",
+			),
+		).toBeNull();
 	});
 });

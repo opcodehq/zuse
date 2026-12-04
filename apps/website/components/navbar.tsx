@@ -1,7 +1,6 @@
 "use client";
 import { DitherButtonBackground } from "@repo/ui/dither";
 import { IconBrandDiscordFilled, IconMenu2, IconX } from "@tabler/icons-react";
-import { websitePath } from "@zuse/i18n/registry";
 import {
 	useWebsiteMessages,
 	type WebsiteMessage,
@@ -16,15 +15,25 @@ import {
 	useDownloadPlatform,
 } from "@/components/platform-download";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { DISCORD_URL, GITHUB_URL } from "@/lib/site";
+import { localizedHref } from "@/lib/localized-pages";
+import {
+	CLOUD_AGENTS_DIRECTORY_PATH,
+	DISCORD_URL,
+	DOCS_START_URL,
+	GITHUB_URL,
+} from "@/lib/site";
 import { cn } from "@/lib/utils";
 import { LanguageSelector } from "./language-selector";
 import { VerticalLine } from "./line";
 
 const getNavItems = (t: WebsiteMessage) => [
 	{ label: t("navigation:how_it_works"), href: "/#workflow" },
-	{ label: t("navigation:docs"), href: "/docs" },
+	{ label: t("navigation:docs"), href: DOCS_START_URL },
 	{ label: t("navigation:pricing"), href: "/pricing" },
+	{
+		label: t("navigation:compare_agents"),
+		href: CLOUD_AGENTS_DIRECTORY_PATH,
+	},
 	{ label: t("navigation:blog"), href: "/blog" },
 	{ label: t("navigation:changelog"), href: "/changelog" },
 ];
@@ -59,11 +68,7 @@ export const Navbar = ({
 							{getNavItems(t).map((item) => (
 								<Link
 									key={item.label}
-									href={
-										item.href.startsWith("/#")
-											? websitePath(locale) + item.href.slice(1)
-											: item.href
-									}
+									href={localizedHref(item.href, locale)}
 									className="text-muted-foreground hover:text-heading focus-visible:ring-heading/60 inline-flex min-h-11 items-center rounded-md px-2 text-xs font-normal transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-none"
 								>
 									{item.label}
@@ -110,11 +115,7 @@ export const Navbar = ({
 							{getNavItems(t).map((item) => (
 								<Link
 									key={item.label}
-									href={
-										item.href.startsWith("/#")
-											? websitePath(locale) + item.href.slice(1)
-											: item.href
-									}
+									href={localizedHref(item.href, locale)}
 									className="text-muted-foreground hover:text-heading focus-visible:ring-heading/60 flex min-h-11 items-center rounded-lg px-3 text-base font-medium transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-none"
 									onClick={() => setIsMenuOpen(false)}
 								>
@@ -178,7 +179,7 @@ const DownloadLink = ({ className }: { className?: string }) => {
 	const platform = useDownloadPlatform();
 
 	return (
-		<Link
+		<a
 			href={getDownloadHref(platform)}
 			aria-label={getDownloadLabel(platform, t)}
 			aria-keyshortcuts="D"
@@ -193,7 +194,7 @@ const DownloadLink = ({ className }: { className?: string }) => {
 			<kbd className="rounded bg-background/30 px-1 py-px font-mono text-[9px] leading-none opacity-65">
 				D
 			</kbd>
-		</Link>
+		</a>
 	);
 };
 

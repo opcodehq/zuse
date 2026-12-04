@@ -336,6 +336,125 @@ fn cost_check_flags_quiet_awake_machines_and_account_spikes() {
 // ---- PostgreSQL ------------------------------------------------------------
 
 /// A provider whose listing the test controls; records every mutation.
+#[test]
+fn an_asleep_computer_whose_lifecycle_step_stalled_is_slept() {
+    let config = config(Mode::Sleep);
+    let awake = machine("m", MachineState::Running);
+    for state in ["paused", "archived"] {
+        let stalled = CurrentWorkspace {
+            state: state.into(),
+            desired: state.into(),
+            lifecycle_phase: Some("quiescing".into()),
+            updated_at: Some(NOW - config.quiet_ms - 1),
+            ..ready(NOW - 30 * HOUR)
+        };
+        let verdict = classify(&awake, &current(stalled.clone()), NOW, &config);
+        assert_eq!(
+            (
+                verdict.class,
+                verdict.reason,
+                verdict.planned,
+                verdict.alert
+            ),
+            (
+                Class::ShouldSleep,
+                "asleep-in-database-stalled",
+                Planned::Sleep,
+                true
+            )
+        );
+        // A step that moved recently is still a transition.
+        let moving = CurrentWorkspace {
+            updated_at: Some(NOW - 60_000),
+            ..stalled
+        };
+        assert_eq!(
+            classify(&awake, &current(moving), NOW, &config).class,
+            Class::Expected
+        );
+    }
+}
+
+#[test]
+fn the_other_environments_awake_machine_is_watched_and_never_touched() {
+    let config = config(Mode::SleepAndDelete);
+    let verdict = classify(
+        &machine("other-env", MachineState::Running),
+        &Facts::default(),
+        NOW,
+        &config,
+    );
+    assert_eq!(
+        (
+            verdict.class,
+            verdict.reason,
+            verdict.planned,
+            verdict.alert
+        ),
+        (
+            Class::Foreign,
+            "awake-not-recorded-here",
+            Planned::Nothing,
+            false
+        )
+    );
+    assert_eq!(
+        classify(
+            &machine("other-env", MachineState::Paused),
+            &Facts::default(),
+            NOW,
+            &config
+        )
+        .reason,
+        "not-recorded-here"
+    );
+}
+
+#[test]
+fn an_owned_machine_awake_with_nothing_recorded_for_hours_is_a_cost_alert() {
+    let config = config(Mode::DryRun);
+    let awake = machine("m", MachineState::Running);
+    let quiet = |since: i64| Facts {
+        quiet_since: Some(since),
+        ..current(ready(since))
+    };
+    assert_eq!(
+        quiet_awake_ms(&awake, &quiet(NOW - config.awake_alert_ms), NOW, &config),
+        Some(config.awake_alert_ms)
+    );
+    assert_eq!(
+        quiet_awake_ms(&awake, &quiet(NOW - HOUR), NOW, &config),
+        None
+    );
+    // Asleep, or not ours: never.
+    assert_eq!(
+        quiet_awake_ms(
+            &machine("m", MachineState::Paused),
+            &quiet(NOW - 30 * HOUR),
+            NOW,
+            &config
+        ),
+        None
+    );
+    let foreign = Facts {
+        quiet_since: Some(NOW - 30 * HOUR),
+        ..Facts::default()
+    };
+    assert_eq!(quiet_awake_ms(&awake, &foreign, NOW, &config), None);
+    // A machine created recently has not been quiet longer than it existed.
+    let fresh = ListedMachine {
+        created_at_ms: Some(NOW - HOUR),
+        ..awake.clone()
+    };
+    assert_eq!(
+        quiet_awake_ms(&fresh, &quiet(NOW - 30 * HOUR), NOW, &config),
+        None
+    );
+    // The facts query names the field `quietSince`.
+    let parsed: Facts = serde_json::from_value(json!({"quietSince": 7})).unwrap();
+    assert_eq!(parsed.quiet_since, Some(7));
+}
+
 #[derive(Default)]
 struct Listing {
     machines: Mutex<Vec<ListedMachine>>,
@@ -662,11 +781,30 @@ async fn the_pass_classifies_against_the_database_and_acts_only_when_safe() {
     assert_eq!((summary.slept, summary.paused, summary.deleted), (0, 0, 0));
     assert!(provider.slept().is_empty() && provider.deleted().is_empty());
     let open = alerts(&pool).await;
-    assert_eq!(open.len(), 4, "{open:?}");
+    assert_eq!(
+        open.iter()
+            .filter(|(kind, _, _)| kind.starts_with("provider-machine:"))
+            .count(),
+        4,
+        "{open:?}"
+    );
     assert!(
         open.iter()
-            .all(|(_, subject, _)| !subject.contains("foreign"))
+            .all(|(_, subject, _)| !subject.contains("foreign")),
+        "a foreign machine is only watched until it has been awake long enough"
     );
+    // Owned, awake and quiet for ten hours: the live cost alert.
+    let mut quiet: Vec<_> = open
+        .iter()
+        .filter(|(kind, _, _)| kind == "cost:awake-quiet")
+        .map(|(_, subject, _)| subject.as_str())
+        .collect();
+    quiet.sort();
+    assert_eq!(
+        quiet,
+        vec!["boxd:vm-offline", "boxd:vm-paused", "boxd:vm-stale"]
+    );
+    assert_eq!(summary.quiet_awake, 3);
     // Not due again until the interval has passed.
     assert!(
         control
@@ -840,7 +978,7 @@ async fn a_resuming_computer_is_never_slept_and_off_does_nothing() {
     let open: Vec<_> = alerts(&pool)
         .await
         .into_iter()
-        .filter(|(_, _, resolved)| !resolved)
+        .filter(|(kind, _, resolved)| !resolved && kind.starts_with("provider-machine:"))
         .collect();
     assert!(open.is_empty(), "its alert resolved: {open:?}");
 
@@ -911,6 +1049,128 @@ async fn the_daily_cost_check_records_alerts_for_owned_machines_only() {
     let next: i64 = sqlx::query_scalar("SELECT next_run_at FROM zuse_rust_provider_reconciliation_schedule WHERE task='cost-anomalies'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(next, next_report_at(NOW));
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+/// A backup (archive recovery) that woke an archived computer and then gave
+/// up must never keep it "expected" awake: archived computers once ran for
+/// days behind failed backups because this in-flight check had no bound.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_failed_backup_never_keeps_an_archived_computer_awake() {
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let provider = Arc::new(Listing::default());
+    let mut registry = Registry::default();
+    registry.insert(provider.clone()).unwrap();
+    let archived =
+        json!({"rustLifecycleOperation":{"id":"op","action":"archive","phase":"paused"}});
+    for (id, machine_id, job_state) in [
+        ("ws-gave-up", "vm-gave-up", "failed"),
+        ("ws-backing-up", "vm-backing-up", "running"),
+    ] {
+        workspace(
+            &pool,
+            id,
+            Some(machine_id),
+            "archived",
+            "archived",
+            NOW - 8 * 24 * HOUR,
+            "offline",
+            archived.clone(),
+        )
+        .await;
+        let operation = format!("archive-{id}");
+        // Woken for its backup ten minutes ago.
+        sqlx::query("INSERT INTO zuse_rust_recovery_operations(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,binding,phase,expires_at,created_at,updated_at) VALUES($1,$2,1,$3,'disk','{}'::jsonb,'uploading',$4,$4,$4)")
+            .bind(&operation).bind(id).bind(machine_id).bind(NOW - 10 * 60_000).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_jobs(job_id,idempotency_key,kind,resource_id,resource_generation,payload,state,due_at,created_at,updated_at) VALUES($1,$1,'workspace-recovery',$2,1,$3,$4,0,$5,$5)")
+            .bind(format!("job-{id}")).bind(id).bind(json!({"operationId":operation})).bind(job_state).bind(NOW - 10 * 60_000)
+            .execute(&pool).await.unwrap();
+    }
+    provider.set(vec![
+        machine("vm-gave-up", MachineState::Running),
+        machine("vm-backing-up", MachineState::Running),
+        machine("vm-other-env", MachineState::Running),
+    ]);
+    let mut act = config(Mode::Sleep);
+    act.confirm_ms = 10 * 60_000;
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &act, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    // The live backup is in flight; the one that gave up is not.
+    assert_eq!(
+        (summary.expected, summary.should_sleep, summary.foreign),
+        (1, 1, 1)
+    );
+    let open = alerts(&pool).await;
+    assert!(
+        open.iter().any(
+            |(kind, subject, resolved)| kind == "provider-machine:asleep-in-database"
+                && subject == "boxd:vm-gave-up"
+                && !resolved
+        ),
+        "{open:?}"
+    );
+    // Within minutes (past the confirmation window) it is asleep; the live
+    // backup and the other environment's machine are untouched.
+    schedule_due(&pool, 0).await;
+    control
+        .provider_reconciliation_once(&registry, &act, NOW + 11 * 60_000)
+        .await
+        .unwrap();
+    assert_eq!(provider.slept(), vec!["vm-gave-up"]);
+
+    // The live backup's job gives up too, hours later: it is slept as well.
+    sqlx::query("UPDATE zuse_rust_jobs SET state='failed' WHERE resource_id='ws-backing-up'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let later = NOW + 7 * HOUR;
+    for at in [later, later + 11 * 60_000] {
+        schedule_due(&pool, 0).await;
+        control
+            .provider_reconciliation_once(&registry, &act, at)
+            .await
+            .unwrap();
+    }
+    let mut slept = provider.slept();
+    slept.sort();
+    assert_eq!(slept, vec!["vm-backing-up", "vm-gave-up"]);
+
+    // The other environment's machine is never touched, but once it has been
+    // awake for the cost alert bound it is alerted on ...
+    let open = alerts(&pool).await;
+    assert!(
+        open.iter().any(|(kind, subject, resolved)| kind
+            == "provider-machine:awake-not-recorded-here"
+            && subject == "boxd:vm-other-env"
+            && !resolved),
+        "{open:?}"
+    );
+    // ... and every alert resolves once the machines are asleep.
+    provider.set(vec![
+        machine("vm-gave-up", MachineState::Paused),
+        machine("vm-backing-up", MachineState::Paused),
+        machine("vm-other-env", MachineState::Paused),
+    ]);
+    schedule_due(&pool, 0).await;
+    control
+        .provider_reconciliation_once(&registry, &act, later + HOUR)
+        .await
+        .unwrap();
+    let open: Vec<_> = alerts(&pool)
+        .await
+        .into_iter()
+        .filter(|(_, _, resolved)| !resolved)
+        .collect();
+    assert!(open.is_empty(), "{open:?}");
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
         .await

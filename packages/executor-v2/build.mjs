@@ -55,6 +55,7 @@ try {
 				target: "ES2023",
 				module: "ESNext",
 				moduleResolution: "bundler",
+				types: ["node"],
 				strict: true,
 				exactOptionalPropertyTypes: true,
 				skipLibCheck: true,

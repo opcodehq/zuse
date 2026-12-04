@@ -35,3 +35,14 @@ export function columnCell(x: number, y: number, height: number): Cell {
 
 /** Rows a value fills out of `rows`, with any value above zero showing at least one. */
 export const filledRows = (value: number, max: number, rows: number) => (value > 0 && max > 0 ? Math.max(1, Math.round((Math.min(value, max) / max) * rows)) : 0);
+
+/** Match the desktop stack: trim rounded shares to the remaining columns. */
+export function stackSpans(fractions: readonly number[], columns: number): { start: number; span: number }[] {
+  let start = 0;
+  return fractions.map(fraction => {
+    const span = Math.min(litColumns(fraction, columns), columns - start);
+    const segment = { start, span };
+    start += span;
+    return segment;
+  });
+}

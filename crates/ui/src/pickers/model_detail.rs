@@ -288,8 +288,9 @@ impl Pickers {
         };
         Some(Detail {
             favorite: self.defaults.is_favorite(row.harness, &row.model.id),
-            is_default: crate::settings::default_model(cx)
-                .is_some_and(|m| m.provider == row.harness && m.model == row.model.id),
+            is_default: crate::settings::default_model(cx).is_some_and(|m| {
+                super::entry(m.provider, &m.model_options) == row.harness && m.model == row.model.id
+            }),
             effort,
             fast,
             long_context: long,
@@ -298,13 +299,13 @@ impl Pickers {
         })
     }
 
-    /// Keep the highlight on `harness`/`model` after the list re-sorts.
-    fn follow_row(&mut self, harness: HarnessId, model: &str, cx: &App) {
-        if let Some(ix) = self
-            .model_rows(cx)
-            .iter()
-            .position(|row| row.harness == harness && row.model.id == model)
-        {
+    /// Keep the highlight on the same account and model after the list re-sorts.
+    fn follow_row(&mut self, harness: HarnessId, model: &str, account_id: Option<&str>, cx: &App) {
+        if let Some(ix) = self.model_rows(cx).iter().position(|row| {
+            row.harness == harness
+                && row.model.id == model
+                && row.account_id.as_deref() == account_id
+        }) {
             self.active = ix;
         }
     }
@@ -321,7 +322,14 @@ impl Pickers {
         let row = self
             .model_rows(cx)
             .iter()
-            .find(|row| row.harness == harness && row.model.id == model)
+            .find(|row| {
+                row.harness == harness
+                    && row.model.id == model
+                    && self
+                        .model_rows(cx)
+                        .get(self.active)
+                        .is_none_or(|active| row.account_id == active.account_id)
+            })
             .cloned();
         let Some(row) = row else {
             return false;
@@ -335,8 +343,9 @@ impl Pickers {
             }
             self.pick_harness(harness, cx);
         }
+        self.pick_row_account(&row, cx);
         self.pick_model(model.to_owned(), cx);
-        self.follow_row(harness, model, cx);
+        self.follow_row(harness, model, row.account_id.as_deref(), cx);
         self.row_is_selected(&row, cx)
     }
 
@@ -376,6 +385,28 @@ impl Pickers {
         cx.notify();
     }
 
+    /// Open or close the card option's inline choice list (Fusion's
+    /// lead/sidekick selects), keyed to the list row it belongs to so a
+    /// hover to another model's card closes it.
+    pub(super) fn toggle_detail_option_list(
+        &mut self,
+        model: &str,
+        option: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model_menu
+            .open_option
+            .as_ref()
+            .is_some_and(|(open_model, id)| open_model == model && id == option)
+        {
+            self.model_menu.open_option = None;
+        } else {
+            self.model_menu.open_option = Some((model.to_owned(), option.to_owned()));
+        }
+        cx.notify();
+    }
+
     /// Choose one of the card model's option values (selecting it first).
     pub(super) fn set_detail_option(
         &mut self,
@@ -401,11 +432,16 @@ impl Pickers {
         model: &str,
         cx: &mut Context<Self>,
     ) {
+        let account_id = self
+            .model_rows(cx)
+            .get(self.active)
+            .filter(|row| row.harness == harness && row.model.id == model)
+            .and_then(|row| row.account_id.clone());
         self.reload_defaults();
         self.defaults.toggle_favorite(harness, model);
         self.persist_defaults();
         self.catalog_rev += 1;
-        self.follow_row(harness, model, cx);
+        self.follow_row(harness, model, account_id.as_deref(), cx);
         self.scroll_to_model_row(self.active, gpui::ScrollStrategy::Nearest, cx);
         cx.notify();
     }
@@ -419,11 +455,13 @@ impl Pickers {
         label: &str,
         cx: &mut Context<Self>,
     ) {
-        let selection = zuse_protocol::presentation::DefaultModelSelection {
+        let mut selection = zuse_protocol::presentation::DefaultModelSelection {
             provider: harness,
             model: model.to_owned(),
             label: label.to_owned(),
+            model_options: Default::default(),
         };
+        super::to_wire(&mut selection.provider, &mut selection.model_options);
         crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
             settings.default_model = Some(selection);
         });
@@ -916,74 +954,207 @@ impl Pickers {
                 ))
                 .into_any_element();
         }
-        // Two choices sit beside the label (Context window  200K | 1M);
-        // longer lists take their own line.
-        let inline = group.choices.len() <= 2;
-        let segments = group.choices.iter().enumerate().map(|(cx_ix, choice)| {
-            let model = model.clone();
-            let option = option.clone();
-            let value = choice.value.clone();
-            let default = choice.default;
-            div()
-                .id(SharedString::from(format!(
-                    "model-detail-option-{gx}-{cx_ix}"
-                )))
-                .role(gpui::Role::RadioButton)
-                .aria_label(SharedString::from(choice.label.clone()))
-                .aria_selected(choice.selected)
-                .tab_index(0)
-                .when(inline, |el| el.flex_none().min_w(px(52.)))
-                .when(!inline, |el| el.flex_1().min_w_0())
-                .h(px(22.))
-                .px(px(8.))
-                .rounded(px(6.))
+        if group.choices.len() <= 2 {
+            // Two choices sit beside the label (Context window  200K | 1M).
+            let segments = group.choices.iter().enumerate().map(|(cx_ix, choice)| {
+                let model = model.clone();
+                let option = option.clone();
+                let value = choice.value.clone();
+                let default = choice.default;
+                div()
+                    .id(SharedString::from(format!(
+                        "model-detail-option-{gx}-{cx_ix}"
+                    )))
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(SharedString::from(choice.label.clone()))
+                    .aria_selected(choice.selected)
+                    .tab_index(0)
+                    .flex_none()
+                    .min_w(px(52.))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(if choice.selected {
+                        theme.text
+                    } else {
+                        theme.text_muted
+                    })
+                    .when(choice.selected, |el| model_selected(el, theme))
+                    .when(!choice.selected, |el| {
+                        el.hover(|s| s.bg(theme.muted_fill().opacity(0.8)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_detail_option(
+                            harness,
+                            &model,
+                            option.clone(),
+                            value.clone(),
+                            default,
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(SharedString::from(choice.label.clone())),
+                    )
+            });
+            return div()
                 .flex()
+                .h(px(ROW))
                 .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(if choice.selected {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
-                .when(choice.selected, |el| model_selected(el, theme))
-                .when(!choice.selected, |el| {
-                    el.hover(|s| s.bg(theme.muted_fill().opacity(0.8)))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_detail_option(
-                        harness,
-                        &model,
-                        option.clone(),
-                        value.clone(),
-                        default,
-                        cx,
-                    );
-                }))
+                .gap(px(12.))
+                .text_size(crate::typography::text_xs())
+                .child(label)
                 .child(
                     div()
-                        .truncate()
-                        .child(SharedString::from(choice.label.clone())),
+                        .flex_none()
+                        .p(px(2.))
+                        .rounded(px(8.))
+                        .bg(theme.muted_fill().opacity(0.45))
+                        .flex()
+                        .gap(px(2.))
+                        .children(segments),
                 )
-        });
-        div()
+                .into_any_element();
+        }
+        // More than two choices (Devin Fusion's lead and sidekick lists)
+        // can never squeeze into one segmented row: every segment would
+        // shrink to a few pixels and truncate to nothing. They read as a
+        // select instead — the current value beside the label — opening
+        // inline into one readable row per choice.
+        let open = self
+            .model_menu
+            .open_option
+            .as_ref()
+            .is_some_and(|(open_model, id)| open_model.as_str() == model.as_ref() && *id == option);
+        let current = group
+            .choices
+            .iter()
+            .find(|choice| choice.selected)
+            .map(|choice| choice.label.clone())
+            .unwrap_or_default();
+        let click_option = option.clone();
+        let select_model = model.clone();
+        let mut select = div()
+            .id(SharedString::from(format!("model-detail-select-{gx}")))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(group.label.clone()))
+            .aria_expanded(open)
+            .tab_index(0)
+            .h(px(ROW))
             .flex()
-            .when(inline, |el| el.h(px(ROW)).items_center().gap(px(12.)))
-            .when(!inline, |el| el.py(px(8.)).flex_col().gap(px(6.)))
+            .items_center()
+            .gap(px(12.))
+            .cursor_pointer()
             .text_size(crate::typography::text_xs())
-            .child(label)
-            .child(
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_detail_option_list(&select_model, &click_option, cx);
+            }))
+            .child(label);
+        select = select.child(
+            div()
+                .flex_none()
+                .h(px(22.))
+                .max_w(px(CARD_WIDTH - 2. * PAD - 90.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .bg(theme.muted_fill().opacity(0.45))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text)
+                        .child(SharedString::from(current)),
+                )
+                .child(
+                    crate::icons::icon(if open {
+                        crate::icons::ALT_ARROW_UP
+                    } else {
+                        crate::icons::ALT_ARROW_DOWN
+                    })
+                    .size(px(10.))
+                    .flex_none()
+                    .text_color(theme.text_muted),
+                ),
+        );
+        let mut container = div().flex().flex_col().child(select);
+        if open {
+            let rows = group.choices.iter().enumerate().map(|(cx_ix, choice)| {
+                let model = model.clone();
+                let option = option.clone();
+                let value = choice.value.clone();
+                let default = choice.default;
                 div()
-                    .when(inline, |el| el.flex_none())
+                    .id(SharedString::from(format!(
+                        "model-detail-choice-{gx}-{cx_ix}"
+                    )))
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(SharedString::from(choice.label.clone()))
+                    .aria_selected(choice.selected)
+                    .tab_index(0)
+                    .h(px(24.))
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(if choice.selected {
+                        theme.text
+                    } else {
+                        theme.text_muted
+                    })
+                    .when(choice.selected, |el| model_selected(el, theme))
+                    .when(!choice.selected, |el| {
+                        el.hover(|s| s.bg(theme.muted_fill().opacity(0.8)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.model_menu.open_option = None;
+                        this.set_detail_option(
+                            harness,
+                            &model,
+                            option.clone(),
+                            value.clone(),
+                            default,
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(choice.label.clone())),
+                    )
+            });
+            container = container.child(
+                div()
+                    .id(SharedString::from(format!("model-detail-choices-{gx}")))
+                    .role(gpui::Role::RadioGroup)
+                    .aria_label(SharedString::from(group.label.clone()))
+                    .max_h(px(7. * 24. + 8.))
+                    .overflow_y_scroll()
+                    .mt(px(2.))
                     .p(px(2.))
                     .rounded(px(8.))
-                    .bg(theme.muted_fill().opacity(0.45))
+                    .bg(theme.muted_fill().opacity(0.25))
                     .flex()
+                    .flex_col()
                     .gap(px(2.))
-                    .children(segments),
-            )
-            .into_any_element()
+                    .children(rows),
+            );
+        }
+        container.into_any_element()
     }
 }
 
@@ -1547,5 +1718,157 @@ mod tests {
         assert!(!is_on_off(&group(["200K", "1M"])));
         assert!(!is_on_off(&group(["Standard", "1M tokens"])));
         assert!(is_on_off(&group(["Off", "On"])));
+    }
+
+    fn fusion_picker_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (tempfile::TempDir, gpui::WindowHandle<Pickers>) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Devin, "Devin")]);
+            let option =
+                |id: &str, label: &str, choices: &[(&str, &str)]| zuse_protocol::ModelOption {
+                    id: id.into(),
+                    label: label.into(),
+                    default_choice: choices[0].0.into(),
+                    choices: choices
+                        .iter()
+                        .map(|(id, label)| zuse_protocol::ModelOptionChoice {
+                            id: (*id).into(),
+                            label: (*label).into(),
+                        })
+                        .collect(),
+                };
+            let mut fusion = bare_model("fusion", "Fusion");
+            fusion.reasoning_levels = vec![ReasoningLevel::Medium, ReasoningLevel::High];
+            fusion.options = vec![
+                option(
+                    "lead",
+                    "Lead",
+                    &[
+                        ("claude-opus", "Claude Opus 5.5"),
+                        ("claude-fable", "Claude Fable 5.2"),
+                        ("claude-sonnet", "Claude Sonnet 5.5"),
+                        ("gpt-astra", "GPT-6.2 Astra"),
+                        ("gpt-sol", "GPT-6.2 Sol"),
+                        ("gemini-neon", "Gemini 4 Neon"),
+                    ],
+                ),
+                option(
+                    "sidekick",
+                    "Sidekick",
+                    &[
+                        ("swe-2-medium", "SWE-2 Medium"),
+                        ("swe-2-1-medium", "SWE-2.1 Medium"),
+                        ("swe-2-high", "SWE-2 High"),
+                        ("swe-2-flash-max", "SWE-2 Flash Max"),
+                        ("sonnet-medium", "Claude Sonnet 5.5 Medium"),
+                        ("haiku-medium", "Claude Haiku 5.5 Medium"),
+                        ("glm-high", "GLM-5.2 High"),
+                        ("luna-high", "GPT-6 Luna High"),
+                        ("terra-high", "GPT-6.1 Terra High"),
+                        ("sol-high", "GPT-5.6 Sol High"),
+                    ],
+                ),
+            ];
+            picker.models.insert(
+                HarnessId::Devin,
+                Loadable::Ready(vec![bare_model("adaptive", "Adaptive"), fusion]),
+            );
+            picker.config.harness = Some(HarnessId::Devin);
+            picker.config.model = Some("fusion".into());
+            picker
+        });
+        (dir, handle)
+    }
+
+    #[gpui::test]
+    fn many_choice_options_expand_into_a_readable_list(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = fusion_picker_window(cx);
+        handle
+            .update(cx, |picker, window, cx| {
+                picker.open_model_menu(window, cx);
+                let fusion = row_index(picker, "fusion", cx);
+                picker.active = fusion;
+                let detail = picker.model_detail(cx).unwrap();
+                // Fusion's lead and sidekick survive as card options.
+                assert!(
+                    detail
+                        .options
+                        .iter()
+                        .any(|g| g.id == ModelSetting::Option("lead".into()))
+                );
+                assert!(
+                    detail
+                        .options
+                        .iter()
+                        .any(|g| g.id == ModelSetting::Option("sidekick".into()))
+                );
+                assert_eq!(picker.model_menu.open_option, None);
+
+                // The select opens and closes, keyed to the model it opened on.
+                picker.toggle_detail_option_list("fusion", "lead", cx);
+                assert_eq!(
+                    picker.model_menu.open_option,
+                    Some(("fusion".to_string(), "lead".to_string()))
+                );
+                picker.toggle_detail_option_list("fusion", "lead", cx);
+                assert_eq!(picker.model_menu.open_option, None);
+
+                // Opening one select replaces another.
+                picker.toggle_detail_option_list("fusion", "lead", cx);
+                picker.toggle_detail_option_list("fusion", "sidekick", cx);
+                assert_eq!(
+                    picker.model_menu.open_option,
+                    Some(("fusion".to_string(), "sidekick".to_string()))
+                );
+
+                // A pick through the card lands on the model's configuration.
+                picker.model_menu.open_option = None;
+                picker.set_detail_option(
+                    HarnessId::Devin,
+                    "fusion",
+                    "lead".into(),
+                    "claude-fable".into(),
+                    false,
+                    cx,
+                );
+                assert_eq!(picker.config.model.as_deref(), Some("fusion"));
+                assert_eq!(
+                    picker
+                        .explicit_options(cx)
+                        .get("lead")
+                        .and_then(|v| v.as_str()),
+                    Some("claude-fable")
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_card_draws_with_an_expanded_choice_list(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = fusion_picker_window(cx);
+        handle
+            .update(cx, |picker, window, cx| {
+                picker.open_model_menu(window, cx);
+                let fusion = row_index(picker, "fusion", cx);
+                picker.active = fusion;
+                // Ten sidekick rows plus the lead row: the layout must fit.
+                picker.toggle_detail_option_list("fusion", "sidekick", cx);
+                picker.toggle_detail_option_list("fusion", "lead", cx);
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            .unwrap();
     }
 }

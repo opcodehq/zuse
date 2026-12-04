@@ -165,7 +165,7 @@ class NativeLayoutTests {
             .performTextInput("Keep this new chat draft")
         compose.onNodeWithContentDescription("Back to chats").performClick()
         compose.onNodeWithContentDescription("New chat message").assertDoesNotExist()
-        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithContentDescription("New chat").performClick()
         compose
             .onNodeWithContentDescription("New chat message")
             .assertTextContains("Keep this new chat draft")
@@ -176,10 +176,11 @@ class NativeLayoutTests {
     fun tabletRetainsListBesideConversation() {
         preview()
         compose.onNodeWithContentDescription("Ask Zuse").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Settings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More tab").assertIsDisplayed()
         compose.onNodeWithContentDescription("Chat transcript").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back to chats").assertDoesNotExist()
         screenshot("tablet-chat")
+        compose.onNodeWithContentDescription("More tab").performClick()
         compose.onNodeWithContentDescription("Settings").performClick()
         screenshot("tablet-settings")
     }
@@ -188,7 +189,7 @@ class NativeLayoutTests {
     @Config(qualifiers = "w841dp-h701dp-land-xhdpi")
     fun foldSizedWindowKeepsListAndConversation() {
         preview()
-        compose.onNodeWithContentDescription("Settings").assertExists()
+        compose.onNodeWithContentDescription("More tab").assertExists()
         compose.onNodeWithContentDescription("Back to chats").assertDoesNotExist()
         compose.onNodeWithContentDescription("Ask Zuse").assertIsDisplayed()
         screenshot("fold-open-chat")
@@ -339,9 +340,9 @@ class NativeLayoutTests {
                     )
                 )
         }
+        compose.onNodeWithContentDescription("More tab").performClick()
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.onNodeWithText("Manage computers").assertExists()
-        compose.onNodeWithText("Archived chats").assertDoesNotExist()
         screenshot("phone-settings")
         compose.onNodeWithText("Not signed in").performClick()
         screenshot("phone-account")
@@ -387,7 +388,7 @@ class NativeLayoutTests {
         compose.onNodeWithText("Migrate the settings store").assertDoesNotExist()
         screenshot("phone-filter-active")
         compose.onNodeWithContentDescription("Showing active chats").performClick()
-        compose.onNodeWithText("All chats").assertIsDisplayed()
+        compose.onAllNodesWithText("All chats").onLast().assertIsDisplayed()
         screenshot("phone-filter-menu")
         compose.onNodeWithText("Archived").performClick()
         compose.onNodeWithText("Migrate the settings store").assertIsDisplayed()
@@ -438,25 +439,73 @@ class NativeLayoutTests {
                 .forEach(workspace.sessions::add)
         }
         compose.onNodeWithContentDescription("Back to chats").performClick()
-        compose.onNodeWithText("Chats").assertIsDisplayed()
+        compose.onAllNodesWithText("Chats").onFirst().assertIsDisplayed()
         compose.onNodeWithText("zuse").assertIsDisplayed()
         compose.onNodeWithText(ChatList.NO_PROJECT).assertIsDisplayed()
         compose.onNodeWithText("Fix reconnect recovery").assertIsDisplayed()
         compose.onNodeWithText("Working…").assertIsDisplayed()
         compose.onNodeWithText("Needs input").assertIsDisplayed()
-        compose.onNodeWithText("The composer now opens into a card.").assertIsDisplayed()
-        compose.onNodeWithText("feature/composer").assertIsDisplayed()
+        // The compact iOS row exposes branch metadata to accessibility without a second line.
+        compose
+            .onNodeWithText("Review the Android composer")
+            .assert(
+                SemanticsMatcher.expectValue(
+                    androidx.compose.ui.semantics.SemanticsProperties.StateDescription,
+                    "Branch feature/composer",
+                )
+            )
         compose.onNodeWithText("5m").assertIsDisplayed()
         // One place to run chats: nothing about computers, and no refresh or add buttons.
         compose.onNodeWithText("All computers").assertDoesNotExist()
         compose.onNodeWithText("Computers & chats").assertDoesNotExist()
         compose.onNodeWithContentDescription("Refresh computers").assertDoesNotExist()
         compose.onNodeWithText("Connected").assertDoesNotExist()
+        screenshot("phone-home")
+        compose.onNodeWithContentDescription("Search tab").performClick()
         compose.onNodeWithContentDescription("Search chats").performTextInput("release")
         compose.onNodeWithText("Plan the release notes").assertIsDisplayed()
         compose.onNodeWithText("Fix reconnect recovery").assertDoesNotExist()
+        screenshot("phone-search")
         compose.onNodeWithContentDescription("Clear search").performClick()
-        screenshot("phone-home")
+        compose.onNodeWithText("Search Zuse").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Chats tab").performClick()
+        compose.onNodeWithText("Fix reconnect recovery").assertIsDisplayed()
+    }
+
+    @Test
+    fun tabsAndAppearanceKeepTheHomeNavigationUsable() {
+        preview()
+        compose.onNodeWithContentDescription("Back to chats").performClick()
+        compose.onNodeWithContentDescription("Zappers tab").performClick()
+        compose.onNodeWithText("Connect a computer to see its Zappers.").assertIsDisplayed()
+        screenshot("phone-zappers")
+        compose.onNodeWithContentDescription("PRs tab").performClick()
+        compose.onAllNodesWithText("Pull requests").onFirst().assertIsDisplayed()
+        screenshot("phone-pull-requests")
+        compose.onNodeWithContentDescription("More tab").performClick()
+        compose.onNodeWithText("Archived chats").assertIsDisplayed()
+        screenshot("phone-more")
+        compose.onNodeWithText("Appearance").performClick()
+        compose.onNodeWithText("Dark").performClick()
+        compose.onNodeWithText("Dark").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Chats tab").performClick()
+        screenshot("phone-home-dark")
+        compose.onNodeWithText("Build something worth using").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More tab").performClick()
+        compose.onNodeWithText("Appearance").performClick()
+        compose.onNodeWithText("System").performClick()
+        compose.onNodeWithText("Archived chats").performClick()
+        compose.onNodeWithText("Migrate the settings store").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Showing archived chats").performClick()
+        compose.onAllNodesWithText("All chats").onLast().performClick()
+        compose.onNodeWithText("Build something worth using").assertIsDisplayed()
+        // Folded projects hide their chats and expose them again.
+        compose.onNodeWithText("zuse").performClick()
+        compose.onNodeWithText("Build something worth using").assertDoesNotExist()
+        compose.onNodeWithText("zuse").performClick()
+        compose.onNodeWithText("Build something worth using").performClick()
+        compose.onNodeWithContentDescription("Chat transcript").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Chats tab").assertDoesNotExist()
     }
 
     @Test
@@ -563,7 +612,10 @@ class NativeLayoutTests {
             workspace.rememberCheckoutMode("preview-project", CheckoutMode.Worktree)
             workspace.rememberCheckoutMode(CanonicalWorkspace.PROJECTLESS, CheckoutMode.Worktree)
         }
-        org.junit.Assert.assertEquals(CheckoutMode.Worktree, workspace.checkoutMode("preview-project"))
+        org.junit.Assert.assertEquals(
+            CheckoutMode.Worktree,
+            workspace.checkoutMode("preview-project"),
+        )
         org.junit.Assert.assertEquals(
             CheckoutMode.Local,
             workspace.checkoutMode(CanonicalWorkspace.PROJECTLESS),

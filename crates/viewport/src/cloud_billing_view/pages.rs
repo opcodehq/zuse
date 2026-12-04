@@ -525,7 +525,9 @@ pub fn compute<T: 'static>(
             ),
         ));
     };
-    let plan = summary.plan.as_ref();
+    // Today's time is estimated until billing settles it.
+    let shown = summary.plan.as_ref().map(PlanUsage::with_estimate);
+    let plan = shown.as_ref();
     let by_minutes = plan.is_some();
     let rate = plan.map_or(DEFAULT_RATE, |p| p.default_machine_rate.max(1));
     let breakdown = breakdown(
@@ -554,22 +556,30 @@ pub fn compute<T: 'static>(
     match plan {
         Some(p) => {
             stats = stats
-                .child(stat(
-                    "Used",
-                    grouped(p.used_machine_minutes),
-                    "machine minutes",
-                    format!(
-                        "{} on {}",
-                        about_hours(p.used_machine_minutes, rate),
-                        plans::default_machine(p)
-                    ),
-                ))
-                .child(stat(
-                    "Left in your plan",
-                    grouped(p.remaining_machine_minutes),
-                    "machine minutes",
-                    plans::meter_hint(p),
-                ))
+                .child(
+                    stat(
+                        "Used",
+                        plans::estimated(p, p.used_machine_minutes),
+                        "machine minutes",
+                        format!(
+                            "{} on {}",
+                            about_hours(p.used_machine_minutes, rate),
+                            plans::default_machine(p)
+                        ),
+                    )
+                    .id("usage-minutes-used")
+                    .when(p.estimated(), |v| v.tip(plans::ESTIMATE_TIP)),
+                )
+                .child(
+                    stat(
+                        "Left in your plan",
+                        plans::estimated(p, p.remaining_machine_minutes),
+                        "machine minutes",
+                        plans::meter_hint(p),
+                    )
+                    .id("usage-minutes-left")
+                    .when(p.estimated(), |v| v.tip(plans::ESTIMATE_TIP)),
+                )
                 .child(cycle);
             let fraction = share(p.used_machine_minutes, p.included_machine_minutes);
             overview = overview.child(stats).child(plans::meter(

@@ -130,7 +130,7 @@ export function Footer() {
         onOpenChange={(open) => open && loadUsage(false)}
         trigger={(p) => (
           <button type="button" {...p} class="sb-fbtn" title="Usage limits" disabled={!available()} onPointerEnter={() => loadUsage(false)}>
-            <Icon name="dashboard-speed" size={16} />
+            <Icon name="analytics" size={16} />
           </button>
         )}
       />

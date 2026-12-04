@@ -197,6 +197,41 @@ async fn native_account_reconnect_preserves_handle_drops_lost_write_and_stops_on
     assert!(view.apply_remote_status(&original, &Status::Ready));
     assert!(!view.connectivity_observed);
     assert_eq!(view.selected_chat.as_deref(), Some("retained-chat"));
+    view.workspace_scope = Some(WorkspaceScope::Local);
+    view.transcript.push(SessionMessageEntry {
+        id: "cached-message".into(),
+        role: zuse_doc::MessageRole::User,
+        parts: Vec::new(),
+        created_at: 0,
+        device_id: info().device_id,
+        status: None,
+        continuation_of: None,
+        duration_ms: None,
+    });
+    assert!(view.apply_remote_status(&refreshed, &Status::Reconnecting));
+    assert!(view.remote_reconnecting);
+    assert_eq!(view.gate(), crate::state::GatePhase::Ready);
+    assert!(matches!(view.connection, ConnectionStatus::Failed(_)));
+    assert_eq!(view.selected_chat.as_deref(), Some("retained-chat"));
+    assert_eq!(view.transcript[0].id, "cached-message");
+    // Repeated recovery notifications must keep the cached workspace visible.
+    assert!(view.apply_remote_status(&refreshed, &Status::Reconnecting));
+    assert_eq!(view.gate(), crate::state::GatePhase::Ready);
+    // Cached content never bypasses the account's authentication gate.
+    view.workspace_scope = Some(WorkspaceScope::Synced);
+    view.auth = Some(AuthState::SignedOut);
+    assert_eq!(view.gate(), crate::state::GatePhase::SignIn);
+    view.workspace_scope = Some(WorkspaceScope::Local);
+    assert!(view.apply_remote_status(&refreshed, &Status::Blocked("Access revoked".into())));
+    assert!(!view.remote_reconnecting);
+    assert_eq!(
+        view.gate(),
+        crate::state::GatePhase::Failed("Access revoked".into())
+    );
+    assert!(view.apply_remote_status(&refreshed, &Status::Ready));
+    assert!(!view.remote_reconnecting);
+    assert_eq!(view.gate(), crate::state::GatePhase::Ready);
+
     assert!(view.engine().unwrap().same_connection(&refreshed));
     assert_eq!(
         engine.client().call("Read", json!({})).await.unwrap(),

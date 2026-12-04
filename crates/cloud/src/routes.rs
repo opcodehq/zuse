@@ -15,6 +15,7 @@ mod github_organizations;
 mod github_pull_request_links;
 mod machine_setup;
 mod recreations;
+mod refusal_log;
 mod task_commands;
 use crate::{
     access::{self, Access, AccessKind},
@@ -769,7 +770,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
     // Plugin routes stay outside the account-event wake: tool calls are POSTs
     // but change no account state other clients render. They also keep their
     // own streaming bodies, so the body deadline applies only to this router.
-    app.layer(middleware::from_fn(body_deadline::body_deadline))
+    app.route_layer(middleware::from_fn(refusal_log::log))
+        .layer(middleware::from_fn(body_deadline::body_deadline))
         .layer(middleware::from_fn(
             move |request: axum::extract::Request, next: middleware::Next| {
                 let events = account_events.clone();

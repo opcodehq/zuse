@@ -1,81 +1,247 @@
 #!/usr/bin/env python3
-"""A guest-side launcher. Input comes from the guest's normal X11 session."""
+"""A small X11 desktop shell with a workspace bar and application dock."""
+from datetime import datetime
 from pathlib import Path
+import math
+import os
 import shutil
 import subprocess
+
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GdkPixbuf, Gtk
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GdkX11, GLib, Gtk, Pango
+from Xlib import X, Xatom, display, protocol
+from Xlib.error import XError
+from Xlib.ext import shape
 
 home = Path.home()
 documents = home / "Documents"
 documents.mkdir(exist_ok=True)
+workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace")).absolute()
+if not workspace.is_dir():
+    workspace = documents
 browser = shutil.which("chromium") or shutil.which("google-chrome")
 files = shutil.which("thunar") or shutil.which("nautilus")
 editor = shutil.which("mousepad")
 apps = [
-    ("Browser", "web-browser", [browser, "--no-first-run", "--user-data-dir=" + str(home / ".local/share/zuse-monitor/chromium")]),
-    ("Files", "system-file-manager", [files, str(documents)]),
-    ("Editor", "accessories-text-editor", [editor] if editor else ["xterm", "-T", "Editor", "-e", "nano"]),
-    ("Terminal", "utilities-terminal", ["xterm", "-T", "Terminal"]),
+    ("Browser", "web-browser-symbolic", "browser", {"chromium", "chromium-browser", "google-chrome"},
+     [browser, "--no-first-run", "--user-data-dir=" + str(home / ".local/share/zuse-monitor/chromium")]),
+    ("Files", "folder-symbolic", "files", {"thunar", "nautilus", "org.gnome.nautilus"}, [files, str(workspace)]),
+    ("Editor", "document-edit-symbolic", "editor", {"mousepad", "org.xfce.mousepad"},
+     [editor] if editor else ["xterm", "-T", "Editor", "-e", "nano"]),
+    ("Terminal", "utilities-terminal-symbolic", "terminal", {"xterm"}, ["xterm", "-T", "Terminal"]),
 ]
 screen = Gdk.Screen.get_default()
 width, height = screen.get_width(), screen.get_height()
+x11 = display.Display()
+root = x11.screen().root
+resources = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "poof/Xresources"
+if resources.exists() and shutil.which("xrdb"):
+    subprocess.run(["xrdb", "-merge", str(resources)], check=True)
+clients_atom = x11.intern_atom("_NET_CLIENT_LIST")
+active_atom = x11.intern_atom("_NET_ACTIVE_WINDOW")
+root.change_attributes(event_mask=X.PropertyChangeMask)
+x11.flush()
 
-desktop = Gtk.Window(title="Zuse Desktop")
-desktop.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
-desktop.set_decorated(False)
+style = Gtk.CssProvider()
+style.load_from_data(b"""
+#desktop-bar { background: #111a26; color: #becbdd; }
+#desktop-bar box { padding: 0 22px; }
+#desktop-bar label { font-family: Inter, Sans; font-size: 12px; }
+#desktop-bar #brand { font-size: 15px; font-weight: 700; color: #edf3fc; }
+#desktop-bar #app-title { color: #a3b5cc; }
+#desktop-bar #environment { color: #92a6c1; }
+#dock { background: #17212e; border: 1px solid #41516a; border-radius: 18px; }
+#apps { padding: 10px 12px 8px; }
+#apps button { background: transparent; border: 1px solid transparent;
+  box-shadow: none; border-radius: 12px; padding: 7px 13px 4px; color: #c5d1e2; }
+#apps button:hover, #apps button:focus { background: #29394d; border-color: #415674; }
+#apps button:active, #apps button.active { background: #2d4058; border-color: #536e93; }
+#apps label { font-family: Inter, Sans; font-size: 11px; font-weight: 500; }
+#apps .app-icon { border-radius: 10px; min-width: 42px; min-height: 38px; }
+#apps .browser-icon { background: #234247; color: #9cd3dd; }
+#apps .files-icon { background: #2b3e59; color: #adc9fa; }
+#apps .editor-icon { background: #3b3351; color: #d1bcf5; }
+#apps .terminal-icon { background: #453e33; color: #ebc995; }
+#apps #indicator { min-width: 4px; min-height: 4px; border-radius: 2px; background: transparent; }
+#apps .running #indicator { background: #a5b9d5; }
+#apps .active #indicator { background: #c2d9ff; }
+""")
+Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+def shell_window(title, name, hint):
+    window = Gtk.Window(title=title)
+    window.set_name(name)
+    window.set_type_hint(hint)
+    window.set_decorated(False)
+    window.set_accept_focus(False)
+    window.set_skip_taskbar_hint(True)
+    window.set_skip_pager_hint(True)
+    window.set_resizable(False)
+    return window
+
+
+def reserve(window, top=0, bottom=0, left=0, right=None):
+    native = x11.create_resource_object("window", window.get_window().get_xid())
+    values = [0, 0, top, bottom, 0, 0, 0, 0, left, right or width - 1, left, right or width - 1]
+    native.change_property(x11.intern_atom("_NET_WM_STRUT_PARTIAL"), Xatom.CARDINAL, 32, values)
+    native.change_property(x11.intern_atom("_NET_WM_STRUT"), Xatom.CARDINAL, 32, values[:4])
+    x11.flush()
+
+
+desktop = shell_window("Poof Desktop", "desktop", Gdk.WindowTypeHint.DESKTOP)
 desktop.set_keep_below(True)
-desktop.set_accept_focus(False)
-desktop.set_skip_taskbar_hint(True)
-wallpaper = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-    "/usr/local/share/zuse-monitor/wallpaper.jpg", width, height, False)
+wallpaper_path = Path("/usr/local/share/zuse-monitor/wallpaper.jpg")
+# Running the launcher directly from a checkout uses the same packaged artwork.
+if not wallpaper_path.exists():
+    wallpaper_path = Path(__file__).with_name("assets") / "wallpaper.jpg"
+wallpaper = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wallpaper_path), width, height, False)
 desktop.add(Gtk.Image.new_from_pixbuf(wallpaper))
 desktop.move(0, 0)
 desktop.show_all()
 
-style = Gtk.CssProvider()
-style.load_from_data(b"""
-#dock { background: #252920; }
-#apps { padding: 7px; border: 1px solid #54594c; }
-#apps button { background: transparent; border: none; box-shadow: none;
-    border-radius: 7px; padding: 5px 7px; color: #f4f1e5; }
-#apps button:hover, #apps button:focus { background: #42483a; }
-#apps button:active { background: #565e4b; }
-#apps label { font: 12px Sans; }
-""")
-Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-window = Gtk.Window(title="Applications")
-window.set_name("dock")
-window.set_type_hint(Gdk.WindowTypeHint.DOCK)
-window.set_decorated(False)
+bar = shell_window("Workspace bar", "desktop-bar", Gdk.WindowTypeHint.DOCK)
+bar.set_keep_above(True)
+bar.set_size_request(width, 36)
+header = Gtk.Box(spacing=18)
+brand = Gtk.Label(label="poof")
+brand.set_name("brand")
+header.pack_start(brand, False, False, 0)
+app_title = Gtk.Label(label="Workspace")
+app_title.set_name("app-title")
+app_title.set_ellipsize(Pango.EllipsizeMode.END)
+app_title.set_max_width_chars(32)
+header.pack_start(app_title, False, False, 0)
+environment = Gtk.Label(label="Cloud desktop")
+environment.set_name("environment")
+header.pack_end(environment, False, False, 0)
+clock = Gtk.Label()
+header.pack_end(clock, False, False, 0)
+bar.add(header)
+bar.move(0, 0)
+bar.show_all()
+reserve(bar, top=36)
+
+
+def update_clock():
+    clock.set_text(datetime.now().strftime("%a, %d %b  ·  %H:%M"))
+    return True
+
+
+update_clock()
+GLib.timeout_add_seconds(60, update_clock)
+window = shell_window("Applications", "dock", Gdk.WindowTypeHint.DOCK)
 window.set_keep_above(True)
-window.set_skip_taskbar_hint(True)
-window.set_resizable(False)
-row = Gtk.Box(spacing=4)
+row = Gtk.Box(spacing=5)
 row.set_name("apps")
 window.add(row)
-icons = ["web-browser-symbolic", "folder-symbolic", "document-edit-symbolic", "utilities-terminal-symbolic"]
-for (name, fallback, command), icon in zip(apps, icons):
+buttons = []
+windows = {}
+
+
+def launch(_, index):
+    state = Gtk.get_current_event_state()
+    shift = state[0] and state[1] & Gdk.ModifierType.SHIFT_MASK
+    existing = windows.get(index, [])
+    if existing and not shift:
+        target = existing[-1]
+        event = protocol.event.ClientMessage(window=target, client_type=active_atom,
+            data=(32, [2, X.CurrentTime, 0, 0, 0]))
+        root.send_event(event, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        x11.flush()
+    else:
+        subprocess.Popen(apps[index][4], cwd=workspace, start_new_session=True)
+
+
+for index, (name, icon, palette, classes, command) in enumerate(apps):
     if not command[0] or not shutil.which(command[0]):
         continue
     button = Gtk.Button()
     button.get_accessible().set_name(name)
-    tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-    glyph = Gtk.Image.new_from_icon_name(
-        icon if Gtk.IconTheme.get_default().has_icon(icon) else fallback,
-        Gtk.IconSize.LARGE_TOOLBAR)
-    glyph.set_pixel_size(28)
-    tile.set_size_request(58, -1)
-    tile.pack_start(glyph, False, False, 0)
+    button.set_tooltip_text(name + " · Shift-click for a new window")
+    tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+    tile.set_size_request(62, -1)
+    icon_box = Gtk.Box()
+    icon_box.set_halign(Gtk.Align.CENTER)
+    icon_box.get_style_context().add_class("app-icon")
+    icon_box.get_style_context().add_class(palette + "-icon")
+    glyph = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR)
+    glyph.set_pixel_size(25)
+    glyph.set_halign(Gtk.Align.CENTER)
+    icon_box.set_center_widget(glyph)
+    tile.pack_start(icon_box, False, False, 0)
     tile.pack_start(Gtk.Label(label=name), False, False, 0)
+    indicator = Gtk.Box()
+    indicator.set_name("indicator")
+    indicator.set_halign(Gtk.Align.CENTER)
+    tile.pack_start(indicator, False, False, 0)
     button.add(tile)
-    button.connect("clicked", lambda _, cmd=command: subprocess.Popen(cmd, cwd=documents, start_new_session=True))
+    button.connect("clicked", launch, index)
     row.add(button)
+    buttons.append((index, button))
 window.connect("destroy", Gtk.main_quit)
 window.show_all()
 w, h = window.get_size()
-window.move((width-w)//2, height-h-20)
+left = (width - w) // 2
+window.move(left, height - h - 18)
+# X11 shape clipping gives the dock rounded corners without a compositor.
+rectangles = []
+radius = 18
+for y in range(h):
+    distance = max(radius - y - 0.5, y - (h - radius) + 0.5, 0)
+    inset = math.ceil(radius - math.sqrt(max(radius * radius - distance * distance, 0))) if distance else 0
+    rectangles.append((inset, y, max(w - 2 * inset, 1), 1))
+x11.create_resource_object("window", window.get_window().get_xid()).shape_rectangles(
+    shape.SO.Set, shape.SK.Bounding, X.YXBanded, 0, 0, rectangles)
+reserve(window, bottom=h + 36, left=left, right=left + w - 1)
+
+
+def update_windows():
+    windows.clear()
+    active = root.get_full_property(active_atom, X.AnyPropertyType)
+    active_id = int(active.value[0]) if active is not None and len(active.value) else 0
+    clients = root.get_full_property(clients_atom, X.AnyPropertyType)
+    title = "Workspace"
+    for xid in clients.value if clients is not None else []:
+        try:
+            candidate = x11.create_resource_object("window", int(xid))
+            classes = {name.lower() for name in candidate.get_wm_class() or []}
+            for index, app in enumerate(apps):
+                if classes & app[3]:
+                    windows.setdefault(index, []).append(int(xid))
+                    if int(xid) == active_id:
+                        title = app[0]
+        except XError:
+            continue
+    for index, button in buttons:
+        context = button.get_style_context()
+        for name, enabled in [("running", bool(windows.get(index))), ("active", active_id in windows.get(index, []))]:
+            if enabled:
+                context.add_class(name)
+            else:
+                context.remove_class(name)
+    app_title.set_text(title)
+
+
+def desktop_events(source, condition):
+    while True:
+        refresh = False
+        while x11.pending_events():
+            event = x11.next_event()
+            if event.type == X.PropertyNotify and event.atom in (clients_atom, active_atom):
+                refresh = True
+        if not refresh:
+            return True
+        update_windows()
+        # Synchronous property replies can also fill Xlib's internal event
+        # queue without leaving the socket readable. Drain those events too.
+
+
+GLib.io_add_watch(x11.fileno(), GLib.IO_IN, desktop_events)
+update_windows()
+desktop_events(None, None)
 Gtk.main()

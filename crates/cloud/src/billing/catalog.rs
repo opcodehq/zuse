@@ -169,6 +169,8 @@ impl Store {
             let (used, charged) = super::plans::usage_totals(&mut *tx, id).await?;
             plan_summary(&mut result, &p, used, charged)?;
         }
+        // Billing settles whole days; until a day settles, its time is estimated.
+        let unsettled = super::unsettled::unsettled(&mut tx, &p, None, now).await?;
         result.usage_provisional = row.try_get("provisional")?;
         result.last_provider_reconciled_at = row.try_get("provider_at")?;
         result.last_billing_reconciled_at = row.try_get("billing_at")?;
@@ -195,6 +197,10 @@ impl Store {
                 Some("ended") => BillingStatus::Ended,
                 _ => BillingStatus::BillingHold,
             };
+        }
+        if let (Some(plan), Some(unsettled)) = (result.plan.as_mut(), unsettled) {
+            plan.estimated_machine_minutes = unsettled.minutes();
+            plan.settled_through = unsettled.settled_through;
         }
         Ok(result)
     }

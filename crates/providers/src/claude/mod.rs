@@ -99,6 +99,7 @@ use zuse_protocol::{
 
 use crate::process::{Child, ChildStdin, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child};
+pub use catalog::proxy_models;
 use catalog::{apply_ultrathink, to_effort};
 use normalize::Normalizer;
 use wire::{ControlRequestFrame, Frame, allow_response, control_response_line};
@@ -174,10 +175,24 @@ fn option_is_on(options: &serde_json::Map<String, Value>, key: &str) -> bool {
     }
 }
 
-/// Run option the host stamps on every Claude request: which connection
-/// (`direct`, or a host-defined endpoint id) the process launches against.
-/// Its environment is fixed at spawn, so a different value needs a new process.
-pub const CONNECTION_OPTION: &str = "zuseClaudeConnection";
+pub use zuse_protocol::{
+    CLAUDE_COMPUTER_CONNECTION as COMPUTER_CONNECTION,
+    CLAUDE_CONNECTION_OPTION as CONNECTION_OPTION, claude_connection_options as connection_options,
+};
+pub const PROXY_CONNECTION: &str = "proxy";
+pub const DIRECT_CONNECTION: &str = "direct";
+pub const API_SWITCHES: [&str; 7] = [
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_VERTEX",
+];
+pub fn asks_computer(options: &serde_json::Map<String, Value>) -> bool {
+    options.get(CONNECTION_OPTION).and_then(Value::as_str) == Some(COMPUTER_CONNECTION)
+}
 
 /// Run option the host stamps on a request whose standing instructions belong
 /// in the system prompt rather than in every user turn (a Zapper's brief).
@@ -683,7 +698,7 @@ impl Harness for ClaudeHarness {
         request.worktree = None;
         request.attachments.clear();
         request.mcp = None;
-        request.model_options.clear();
+        request.model_options = connection_options(&request.model_options);
         request.auto_approve = false;
         self.run_with_mode(request, controls, true).await
     }
@@ -749,7 +764,7 @@ impl ClaudeHarness {
             // config with settings-sourced ones.
             cmd.args(["--mcp-config", &mcp_config_arg(mcp)]);
         }
-        let normalizer = if let Some(session_id) = &request.resume {
+        let mut normalizer = if let Some(session_id) = &request.resume {
             let config = crate::model_context::root(
                 "CLAUDE_CONFIG_DIR",
                 crate::executable::home_or_current_dir().join(".claude"),
@@ -758,6 +773,11 @@ impl ClaudeHarness {
         } else {
             Normalizer::new()
         };
+        normalizer.proxied = request
+            .model_options
+            .get(CONNECTION_OPTION)
+            .and_then(Value::as_str)
+            .is_some_and(|connection| connection.starts_with(PROXY_CONNECTION));
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))

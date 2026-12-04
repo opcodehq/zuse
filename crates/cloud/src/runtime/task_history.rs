@@ -287,6 +287,11 @@ impl RuntimeControl {
             .task_registered_session_tx(&mut tx, &row, session)
             .await?;
         let conversations = self.task_registered_chats_tx(&mut tx, &row).await?;
+        // The computer's chat config is the one the chat was created with;
+        // the server records what every later message ran with.
+        let saved_config = self
+            .task_session_saved_config_tx(&mut tx, &row, session)
+            .await?;
         let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
         let decorate = |mut value: Value| {
             if !admissions.is_empty() {
@@ -324,6 +329,9 @@ impl RuntimeControl {
                 )
                 .map_err(|_| invalid())?;
             let mut head: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
+            if let Some(config) = &saved_config {
+                overlay_saved_config(&mut head, session, config);
+            }
             let cursor = format!(
                 "{}:{}:{}",
                 head["runtimeGeneration"].as_i64().ok_or_else(invalid)?,
@@ -440,12 +448,47 @@ impl RuntimeControl {
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_task_history_invalid")
 }
+/// Show `session` with the agent settings its latest message ran with. The
+/// computer only records a chat's settings when it creates the chat, so its
+/// saved head would otherwise send every reader back to the first model.
+fn overlay_saved_config(head: &mut Value, session: &str, config: &Value) {
+    if head["chat"]["id"] == session && head["chat"].is_object() {
+        head["chat"]["config"] = config.clone();
+    }
+    if let Some(conversations) = head["conversations"].as_array_mut() {
+        for chat in conversations {
+            if chat["id"] == session && chat.is_object() {
+                chat["config"] = config.clone();
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{access::Scope, auth::Principal};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn saved_head_shows_the_settings_the_latest_message_ran_with() {
+        let created = json!({"harness":"codex","model":"gpt-6.1-sol","sandbox":"workspace-write"});
+        let mut head = json!({
+            "chat":{"id":"session","config":created},
+            "conversations":[{"id":"session","config":created},{"id":"other","config":created}],
+        });
+        let latest = json!({"harness":"claude-code","model":"opus-5.5","reasoning":"high","modelOptions":{},"sandbox":"workspace-write"});
+        overlay_saved_config(&mut head, "session", &latest);
+        assert_eq!(head["chat"]["config"], latest);
+        assert_eq!(head["conversations"][0]["config"], latest);
+        assert_eq!(
+            head["conversations"][1]["config"], created,
+            "another conversation keeps its own settings"
+        );
+        let mut foreign = json!({"chat":{"id":"other","config":created}});
+        overlay_saved_config(&mut foreign, "session", &latest);
+        assert_eq!(foreign["chat"]["config"], created);
+    }
 
     #[tokio::test]
     #[ignore = "requires explicit isolated localhost PostgreSQL"]

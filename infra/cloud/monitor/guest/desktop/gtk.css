@@ -1,0 +1,33 @@
+/* Shared surfaces for the guest's GTK applications. */
+@define-color theme_bg_color #1c2531;
+@define-color theme_fg_color #e2e9f2;
+@define-color theme_base_color #17202b;
+@define-color theme_text_color #e2e9f2;
+@define-color theme_selected_bg_color #344e70;
+@define-color theme_selected_fg_color #f4f7fc;
+@define-color borders #303d4e;
+textview { padding: 8px; }
+window, dialog { background-color: @theme_bg_color; color: @theme_fg_color; }
+.view, textview text { background-color: @theme_base_color; color: @theme_text_color; }
+.view:selected, .view:selected:focus { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+menubar, toolbar, .primary-toolbar { background: #202b39; border-color: @borders; }
+menubar { padding: 3px 6px; }
+toolbar, .primary-toolbar { padding: 6px; }
+button { background-image: none; box-shadow: none; border-color: transparent; border-radius: 6px; }
+button:hover { background-color: #303e50; }
+button:checked, button:active { background-color: #344e70; color: #f4f7fc; }
+button:checked label, button:active label { color: #f4f7fc; }
+entry { background: #141d28; color: #e2e9f2; border: 1px solid #354357; border-radius: 6px; padding: 6px 8px; }
+entry:focus { border-color: #8caee0; }
+.sidebar, .sidebar .view { background: #151e29; }
+.sidebar row, .sidebar .view { padding: 4px 6px; }
+treeview.view { -GtkTreeView-vertical-separator: 8; }
+treeview header button { padding: 7px 9px; color: #a6b5c9; background: #202b39; border-bottom: 1px solid #303d4e; }
+notebook > header { background: #202b39; border-color: #303d4e; }
+notebook > header tab { padding: 8px 14px; color: #a6b5c9; }
+notebook > header tab:checked { color: #eef3fa; background: #2a394d; }
+statusbar { padding: 5px 8px; color: #a6b5c9; background: #202b39; }
+menu, popover { background: #202b39; color: #e2e9f2; border-color: #354357; }
+menuitem { padding: 6px 10px; }
+menuitem:hover { background: #344e70; }
+scrollbar slider { min-width: 7px; min-height: 7px; border-radius: 8px; background: #4b5c72; }

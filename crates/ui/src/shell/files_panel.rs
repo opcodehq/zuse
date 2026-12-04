@@ -240,19 +240,27 @@ impl Shell {
         if !state.chats_synced {
             return;
         }
-        let cloud_session = self
-            .cloud_conversation
-            .as_ref()
-            .map(|view| view.read(cx).target.initial_session.clone());
-        let live = state
+        let mut live = state
             .chats
             .iter()
-            .map(|chat| chat.id.as_str())
-            .chain(cloud_session.as_deref())
+            .map(|chat| chat.thread_id().to_owned())
             .collect::<std::collections::HashSet<_>>();
-        // Only the tree is dropped: a chat's Files tab stays in its strip
-        // and [`Self::files_explorer`] builds a fresh tree when it shows
-        // again (a cloud chat counts as live only while it is in front).
+        for view in self
+            .cloud_tabs
+            .conversations()
+            .iter()
+            .chain(self.cloud_conversation.iter())
+        {
+            let target = &view.read(cx).target;
+            live.insert(format!(
+                "cloud-panel:{}:{}:{}",
+                target.subject,
+                target.organization.as_deref().unwrap_or_default(),
+                target.workspace
+            ));
+        }
+        // Only the tree is dropped: file tabs stay in the thread's strip.
+        // Retained cloud tabs keep their shared explorer alive too.
         for key in self.files.keys().filter(|key| !live.contains(key.as_str())) {
             self.panels.update(key, |panels| panels.files_open = false);
         }

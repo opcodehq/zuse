@@ -17,13 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  # Boat while it can start sandboxes, GitHub's ubuntu-24.04 when it refuses.
-  runner:
-    uses: ./.github/workflows/linux-runner.yml
-
   web:
-    needs: runner
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/browser
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
@@ -35,17 +30,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # The browser client rebuilds std for wasm threads.
-      - uses: dtolnay/rust-toolchain@nightly
+      # Only the shared encrypted transport is WebAssembly; the UI is DOM.
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rust-src
           targets: wasm32-unknown-unknown
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: trunk@0.21.14
+      - name: Install the locked wasm-bindgen CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"/\1/p;}' "$GITHUB_WORKSPACE/Cargo.lock")
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          echo "ZUSE_WASM_BINDGEN=$RUNNER_TEMP/wasm-bindgen-$version-x86_64-unknown-linux-musl/wasm-bindgen" >> "$GITHUB_ENV"
       - run: python scripts/cargo_dev.py --github-env
       - uses: Swatinem/rust-cache@v2
         with:
@@ -54,10 +54,14 @@ jobs:
           env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION
           cache-on-failure: true
       - run: bash scripts/build-web.sh --release
+      - name: Require the desktop web UI and encrypted transport
+        run: |
+          test -f dist/web/index.html
+          test -n "$(find dist/web/assets -name '*.wasm' -print -quit)"
+          ! grep -q 'TrunkApplicationStarted' dist/web/index.html
       - uses: actions/upload-artifact@v4
         with:
           name: web-assets
           path: dist/web
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
-

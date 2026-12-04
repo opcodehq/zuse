@@ -49,6 +49,8 @@ export interface Device {
   platform: string;
   lastSeenAt?: Iso | null;
   createdAt?: Iso | null;
+  /** Protocol features of the engine owning this device row (absent on older engines). */
+  capabilities?: string[];
   [key: string]: unknown;
 }
 

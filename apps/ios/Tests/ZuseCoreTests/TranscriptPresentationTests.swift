@@ -22,7 +22,7 @@ private func activity(_ items: [TimelineItem]) -> TimelineActivity? {
   return nil
 }
 private func reply(_ items: [TimelineItem]) -> TimelineReply? {
-  for item in items { if case .reply(let value) = item { return value } }
+  for item in items.reversed() { if case .reply(let value) = item { return value } }
   return nil
 }
 private func footer(_ items: [TimelineItem]) -> TimelineFooter? {
@@ -33,7 +33,7 @@ private func users(_ items: [TimelineItem]) -> [TimelineUser] {
   items.compactMap { if case .user(let value) = $0 { value } else { nil } }
 }
 
-@Test func legacyToolOutputPairsByItemAndFoldsIntoOneActivity() {
+@Test func legacyToolOutputPairsByItemAndKeepsProgressOutsideActivity() {
   let items = ChatTimeline.project([
     legacy("ask", "user", role: "user", text: "Check it"),
     legacy("intro", "assistant", text: "Looking."),
@@ -42,12 +42,12 @@ private func users(_ items: [TimelineItem]) -> [TimelineUser] {
     legacy("answer", "assistant", text: "All good."),
     legacy("usage", "usage"),
   ])
-  #expect(items.map(\.id) == ["ask", "ask:activity", "ask:reply", "ask:footer"])
+  #expect(items.map(\.id) == ["ask", "intro:reply", "ask:activity", "answer:reply", "ask:footer"])
   let work = activity(items)
-  #expect(work?.steps.map(\.id) == ["intro", "read", "run"])
-  #expect(work?.steps.map(\.kind) == [.narration, .tool, .tool])
-  #expect(work?.steps[1].result?.id == "out-a")
-  #expect(work?.steps[2].result?.id == "out-b")
+  #expect(work?.steps.map(\.id) == ["read", "run"])
+  #expect(work?.steps.map(\.kind) == [.tool, .tool])
+  #expect(work?.steps[0].result?.id == "out-a")
+  #expect(work?.steps[1].result?.id == "out-b")
   #expect(reply(items)?.text == "All good.")
 }
 
@@ -147,7 +147,7 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
         part("t2", "text", ["text": .string("Done.\n\n| File | Change |\n|---|---|\n| a | b |")]),
       ], duration: 13_229),
   ])
-  #expect(items.map(\.id) == ["u1:t0", "u1:t0:activity", "u1:t0:reply", "u1:t0:footer"])
+  #expect(items.map(\.id) == ["u1:t0", "u1:t0:activity", "a1:t2:reply", "u1:t0:footer"])
   #expect(users(items).first?.text == "List the files and add a line to README.md.")
   let work = try #require(activity(items))
   #expect(!work.live)
@@ -163,7 +163,7 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
   #expect(reply(items)?.streaming == false)
 }
 
-@Test func reasoningAndNarrationFoldWhileTheFinalTextIsTheReply() throws {
+@Test func reasoningAndToolsFormSeparateGroupsAroundMarkdownProgress() throws {
   let items = try project([
     entry("u1", "user", [part("t", "text", ["text": .string("Fix it")])]),
     entry(
@@ -188,9 +188,17 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
       ], duration: 65_000),
   ])
   let work = try #require(activity(items))
-  #expect(work.steps.map(\.kind) == [.thinking, .narration, .tool])
-  #expect(work.steps[2].additions == 3 && work.steps[2].deletions == 1)
-  #expect(work.title == "Edited a.rs")
+  #expect(work.steps.map(\.kind) == [.thinking])
+  let groups = items.compactMap { if case .activity(let group) = $0 { group } else { nil } }
+  #expect(groups.count == 2)
+  #expect(groups[1].steps.map(\.kind) == [.tool])
+  #expect(groups[1].steps[0].additions == 3 && groups[1].steps[0].deletions == 1)
+  #expect(groups[1].title == "Edited a.rs")
+  #expect(
+    items.map(\.id) == [
+      "u1:t", "u1:t:activity", "a1:n1:reply", "a1:e1:activity", "a1:t2:reply", "a1:err",
+      "u1:t:footer",
+    ])
   #expect(reply(items)?.text == "Fixed the parser.")
   guard case .notice(let notice) = items[items.count - 2] else {
     Issue.record("Expected the error after the reply")
@@ -360,4 +368,154 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
   #expect(lines.map(\.kind) == [.context, .deletion, .addition, .context])
   #expect(lines.filter { $0.kind == .addition }.map(\.text) == ["D"])
   #expect(TextDiff.lines(old: "", new: "x\ny").map(\.kind) == [.addition, .addition])
+}
+
+@Test func legacyProgressInterleavesGroupsWithoutDuplicatingDelayedResults() {
+  let items = ChatTimeline.project([
+    legacy("ask", "user", role: "user", text: "Inspect"),
+    legacy("intro", "assistant", text: "**First**, inspect."),
+    legacy("a", "tool_use", item: "a"),
+    legacy("middle", "assistant", text: "Now run the check."),
+    legacy("out-a", "tool_result", item: "a"),
+    legacy("b", "tool_use", item: "b"),
+    legacy("out-b", "tool_result", item: "b"),
+    legacy("answer", "assistant", text: "Finished."),
+    legacy("answer-more", "assistant", text: "Everything passed."),
+  ])
+  #expect(
+    items.map(\.id) == [
+      "ask", "intro:reply", "ask:activity", "middle:reply", "b:activity", "answer:reply",
+      "ask:footer",
+    ])
+  let groups = items.compactMap { if case .activity(let group) = $0 { group } else { nil } }
+  #expect(groups.map { $0.steps.map(\.id) } == [["a"], ["b"]])
+  #expect(groups.map { $0.steps.first?.result?.id } == ["out-a", "out-b"])
+  #expect(groups.allSatisfy { !$0.live && !$0.steps.contains { $0.kind == .narration } })
+  #expect(footer(items)?.text == "Finished.\n\nEverything passed.")
+  #expect(Set(items.map(\.id)).count == items.count)
+}
+
+@Test func legacyStreamingProgressKeepsIdentityWhenToolsAndAnswerArrive() {
+  let intro = legacy("intro", "assistant", text: "Starting **here**.")
+  let call = legacy("call", "tool_use", item: "call")
+  let middle = legacy("middle", "assistant", text: "Next check.")
+  let next = legacy("next", "tool_use", item: "next")
+  let before = ChatTimeline.project([intro], running: true)
+  let during = ChatTimeline.project([intro, call], running: true)
+  let between = ChatTimeline.project([intro, call, middle], running: true)
+  let after = ChatTimeline.project([intro, call, middle, next], running: true)
+  #expect(before.first?.id == during.first?.id)
+  #expect(before.first?.id == after.first?.id)
+  #expect(reply(before)?.streaming == true)
+  #expect(reply(during)?.streaming == false)
+  #expect(reply(between)?.id == "middle:reply")
+  #expect(reply(between)?.streaming == true)
+  #expect(activity(between)?.replying == true)
+  let groups = after.compactMap { if case .activity(let group) = $0 { group } else { nil } }
+  #expect(groups.map(\.live) == [true, true])
+  #expect(groups[0].steps[0].running == true)
+  #expect(groups[1].steps[0].running == true)
+  #expect(groups[0].id == activity(during)?.id)
+  #expect(after.map(\.id) == ["intro:reply", "intro:activity", "middle:reply", "next:activity"])
+  #expect(footer(after) == nil)
+
+  let settled = ChatTimeline.project([intro, call, middle, next])
+  // A progress-only turn has no answer to copy.
+  #expect(footer(settled) == nil)
+}
+
+@Test func canonicalStreamingProgressStaysVisibleAcrossToolAndTextUpdates() throws {
+  let user = entry("u", "user", [part("prompt", "text", ["text": .string("Check")])])
+  let intro = part("intro", "text", ["text": .string("I'll inspect **both** paths.")])
+  let middle = part("middle", "text", ["text": .string("The first check passed.")])
+  let first = try project([
+    user, entry("a", "assistant", [intro], status: "streaming"),
+  ])
+  let tools = try project([
+    user, entry("a", "assistant", [intro, exec("one", "ls")], status: "streaming"),
+  ])
+  let between = try project([
+    user, entry("a", "assistant", [intro, exec("one", "ls"), middle], status: "streaming"),
+  ])
+  let working = try project([
+    user,
+    entry(
+      "a", "assistant",
+      [
+        intro, exec("one", "ls"), middle,
+        exec("two", "pwd", resolved: false),
+      ], status: "streaming"),
+  ])
+  let answer = part("answer", "text", ["text": .string("All done.")])
+  let completed = try project([
+    user,
+    entry(
+      "a", "assistant",
+      [
+        intro, exec("one", "ls"), middle,
+        exec("two", "pwd"), answer,
+      ], duration: 2400),
+  ])
+  #expect(reply(first)?.id == "a:intro:reply")
+  #expect(reply(tools)?.id == reply(first)?.id)
+  #expect(reply(tools)?.streaming == false)
+  #expect(reply(between)?.streaming == true)
+  #expect(activity(between)?.liveTitle == "Writing…")
+  #expect(working.map(\.id) == Array(completed.map(\.id).prefix(working.count)))
+  let groups = completed.compactMap { if case .activity(let group) = $0 { group } else { nil } }
+  #expect(groups.map(\.toolCount) == [1, 1])
+  #expect(groups.last?.durationMs == 2400)
+  #expect(footer(completed)?.durationMs == 2400)
+  #expect(footer(completed)?.text == "All done.")
+  #expect(reply(completed)?.streaming == false)
+  #expect(Set(completed.map(\.id)).count == completed.count)
+}
+
+@Test func footerCombinesChangesAndTimingAcrossActivityGroups() throws {
+  func edit(_ id: String, added: Int) -> JSONValue {
+    part(
+      id, "tool",
+      [
+        "call": .object(["kind": .string("editFile"), "path": .string("file.txt")]),
+        "resolved": .bool(true),
+        "diffStats": .array([
+          .object([
+            "path": .string("file.txt"), "additions": .number(Double(added)),
+            "deletions": .number(1),
+          ])
+        ]),
+      ])
+  }
+  let items = try project([
+    entry("u", "user", [part("prompt", "text", ["text": .string("Edit")])]),
+    entry(
+      "a", "assistant",
+      [
+        edit("one", added: 2),
+        part("progress", "text", ["text": .string("One more change.")]),
+      ], duration: 1000),
+    entry(
+      "b", "assistant",
+      [
+        edit("two", added: 3),
+        part("answer", "text", ["text": .string("Done.")]),
+      ], duration: 2000),
+  ])
+  #expect(footer(items)?.text == "Done.")
+  #expect(footer(items)?.durationMs == 3000)
+  #expect(
+    footer(items)?.changes == [TimelineDiffStat(path: "file.txt", additions: 5, deletions: 2)])
+}
+
+@Test func delayedToolResultSettlesOnlyItsActivityGroup() {
+  let first = legacy("first", "tool_use", item: "first")
+  let progress = legacy("progress", "assistant", text: "Another check is running.")
+  let second = legacy("second", "tool_use", item: "second")
+  let result = legacy("first-result", "tool_result", item: "first")
+  let items = ChatTimeline.project([first, progress, second, result], running: true)
+  let groups = items.compactMap { if case .activity(let group) = $0 { group } else { nil } }
+  #expect(groups.map(\.live) == [false, true])
+  #expect(groups[0].steps[0].running == false)
+  #expect(groups[0].steps[0].result?.id == "first-result")
+  #expect(groups[1].steps[0].running == true)
 }

@@ -1115,11 +1115,10 @@ impl Shell {
             .map(|chat| {
                 let active = chat.id == selected_id && main_tab.is_none();
                 let title = conversation_tab_title(chat.title.as_deref()).to_owned();
-                let brand = chat
-                    .config
-                    .as_ref()
-                    .map(|c| crate::pickers::harness_brand_icon(c.harness));
+                let provider = chat.config.as_ref().map(crate::pickers::chat_provider);
+                let brand = provider.map(crate::pickers::harness_brand_icon);
                 let id = chat.id;
+                let mark_id = id.clone();
                 let group = SharedString::from(format!("thread-conversation-{id}"));
                 let (close_id, middle_id) = (id.clone(), id.clone());
                 tab_chip(group.clone(), title.clone().into(), active)
@@ -1142,9 +1141,19 @@ impl Shell {
                         )
                     } else {
                         match brand {
-                            Some((path, tint)) => {
-                                icons::brand_icon(path, 14., tint.unwrap_or(theme.text_muted))
-                            }
+                            Some((path, tint)) => div()
+                                .flex_none()
+                                .debug_selector(move || {
+                                    let name =
+                                        provider.map_or("", crate::pickers::harness_display_name);
+                                    format!("thread-mark-{mark_id}-{name}")
+                                })
+                                .child(icons::brand_icon(
+                                    path,
+                                    14.,
+                                    tint.unwrap_or(theme.text_muted),
+                                ))
+                                .into_any_element(),
                             None => icon(icons::CHAT_ROUND_LINE)
                                 .size(px(14.))
                                 .flex_none()
@@ -1198,7 +1207,7 @@ impl Shell {
                 let brand = chat
                     .config
                     .as_ref()
-                    .map(|c| crate::pickers::harness_brand_icon(c.harness));
+                    .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
                 let id = chat.id;
                 let rename = self.rename_input_for(&id, ChatRenameSurface::Tab);
                 let (open_id, menu_id, rename_id) = (id.clone(), id.clone(), id.clone());
@@ -1362,7 +1371,7 @@ impl Shell {
             let brand = chat
                 .config
                 .as_ref()
-                .map(|c| crate::pickers::harness_brand_icon(c.harness));
+                .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
             let title: SharedString = chat
                 .title
                 .clone()
@@ -1457,6 +1466,9 @@ impl Shell {
                 // the tab strip); a wheel over the tabs must scroll the
                 // strip, never the surface behind it.
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+            // The open conversation stays open when snoozed or settled; a
+            // quiet label says why it left the sidebar, with Reopen.
+            controls = controls.children(self.render_attention_pill(&theme, cx));
             if right_pane_visible {
                 // The right pane's SURFACE TABS — the diff
                 // options that used to live here moved into the pane's own

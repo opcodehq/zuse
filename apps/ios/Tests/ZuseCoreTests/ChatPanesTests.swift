@@ -116,3 +116,32 @@ import Testing
   #expect(row.providerId == "codex")
   #expect(row.model == "gpt")
 }
+
+@Test func filePreviewPanesPersistAndFocusByTarget() throws {
+  let target = ChatFilePreviewTarget(path: "/Users/a/Downloads/report.pdf")
+  var deck = ChatPaneDeck()
+  let first = deck.open(.filePreview, target: target.identity, title: "report.pdf", id: "preview")
+  deck.focus(ChatPaneDeck.mainID)
+  let repeated = deck.open(
+    .filePreview, target: target.identity, title: "A report", id: "duplicate")
+  #expect(repeated.id == first.id)
+  #expect(deck.panes.count == 1 && deck.focus == first.id)
+  let attachmentOfSameFile = ChatFilePreviewTarget(path: target.path, attachment: true)
+  let attachmentPane = deck.open(
+    .filePreview, target: attachmentOfSameFile.identity, title: "Attached report",
+    id: "absolute-attachment")
+  #expect(attachmentPane.id != first.id)
+  #expect(ChatFilePreviewTarget.decode(attachmentPane.target)?.attachment == true)
+  #expect(deck.panes.count == 2)
+  let second = ChatFilePreviewTarget(path: "upload-id", attachment: true)
+  deck.open(.filePreview, target: second.identity, title: "Attachment", id: "attachment")
+  let restored = try JSONDecoder().decode(ChatPaneDeck.self, from: JSONEncoder().encode(deck))
+  #expect(restored == deck)
+  #expect(ChatFilePreviewTarget.decode(restored.panes.first?.target) == target)
+  deck.close("attachment")
+  #expect(deck.focus == "absolute-attachment")
+  deck.close("absolute-attachment")
+  #expect(deck.focus == "preview")
+  deck.close("preview")
+  #expect(deck.focus == ChatPaneDeck.mainID && deck.panes.isEmpty)
+}

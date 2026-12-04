@@ -121,11 +121,13 @@ export function classifyPublicLink(
 							: "linux-appimage"
 					: ["mac", "macos", "darwin"].includes(platform ?? "")
 						? "macos"
-						: platform === "linux"
-							? url.searchParams.get("format") === "deb"
-								? "linux-deb"
-								: "linux-appimage"
-							: "auto",
+						: ["windows", "win", "win32"].includes(platform ?? "")
+							? "windows"
+							: platform === "linux"
+								? url.searchParams.get("format") === "appimage"
+									? "linux-appimage"
+									: "linux-deb"
+								: "auto",
 			},
 		};
 	}

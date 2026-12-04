@@ -447,6 +447,9 @@ pub(crate) fn seed(
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {
             doc.upsert_session(&Session {
+                last_completed_turn_automatic: false,
+                last_completed_turn_at: None,
+                last_urgent_at: None,
                 last_completed_turn: None,
                 running_subagents: 0,
                 awaiting_input: None,

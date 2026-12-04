@@ -1,0 +1,92 @@
+name: Native client core
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/ios/**
+      - crates/engine/src/workspace_files/**
+      - crates/engine/src/workspace_files.rs
+      - crates/engine/src/rpc.rs
+      - crates/engine/tests/workspace_files.rs
+      - crates/engine/tests/device_routing.rs
+      - crates/protocol/src/**
+      - .github/workflows/native-client-core.yml
+  pull_request:
+    paths:
+      - apps/ios/**
+      - crates/engine/src/workspace_files/**
+      - crates/engine/src/workspace_files.rs
+      - crates/engine/src/rpc.rs
+      - crates/engine/tests/workspace_files.rs
+      - crates/engine/tests/device_routing.rs
+      - crates/protocol/src/**
+      - .github/workflows/native-client-core.yml
+  workflow_dispatch:
+
+concurrency:
+  group: native-client-core-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash apps/ios/scripts/test-portable.sh
+
+  apple-builds:
+    # Project and syntax validation stays on the automatic path.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install xcodeproj --no-document
+      - name: Verify project source membership
+        run: ruby apps/ios/scripts/check-project.rb
+      - name: Parse Mac and iOS app sources
+        run: |
+          swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
+          swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
+
+  apple-integration:
+    # Full SDK and RPC integration validation is opt-in through Run workflow.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install xcodeproj --no-document
+      - name: Verify project source membership
+        run: ruby apps/ios/scripts/check-project.rb
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      - name: Swift core and RPC tests
+        run: bash apps/ios/scripts/test-rpc.sh
+      - name: Build the Mac client
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          CODE_SIGNING_ALLOWED=NO build
+      - name: Build the iPhone and iPad client
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build

@@ -4730,6 +4730,9 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             "test-device",
             temp.path().join("default-worktrees"),
         );
+        // The fake remote supplies PR identity only. Select the fixture's
+        // local commit explicitly so worktree creation needs no remote fetch.
+        let base = repos.head_sha(&checkout).await.unwrap().unwrap();
         let custom_root = temp.path().join("other disk/worktrees");
         repos
             .set_worktree_settings(zuse_protocol::WorktreeSettings {
@@ -4738,7 +4741,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             })
             .await
             .unwrap();
-        let worktree = repos.create_worktree(&checkout, "HEAD").await.unwrap();
+        let worktree = repos.create_worktree(&checkout, &base).await.unwrap();
         assert!(Path::new(&worktree.path).starts_with(custom_root.canonicalize().unwrap()));
         std::fs::write(
             &fake_gh,
@@ -4767,7 +4770,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             .set_worktree_settings(zuse_protocol::WorktreeSettings::default())
             .await
             .unwrap();
-        let default_worktree = repos.create_worktree(&checkout, "HEAD").await.unwrap();
+        let default_worktree = repos.create_worktree(&checkout, &base).await.unwrap();
         assert!(
             Path::new(&default_worktree.path).starts_with(temp.path().join("default-worktrees"))
         );

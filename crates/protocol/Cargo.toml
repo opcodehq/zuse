@@ -12,7 +12,9 @@ uuid.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true
 url = "2.5"
-ts-rs = { version = "11", features = ["serde-json-impl"] }
+# Strict wire types use serde attributes ts-rs cannot express; they do not
+# change the generated TypeScript shape.
+ts-rs = { version = "11", features = ["serde-json-impl", "no-serde-warnings"] }
 schemars = "1"
 
 [dev-dependencies]

@@ -1,6 +1,8 @@
+import { compactDeadline } from "@/core/attention-model";
 // One session row (crates/ui shell.rs render_chat_row, sidebar branch): one line under a project
 // heading, or the two-line card with avatar, title, age, location and diff size.
 import type { Chat } from "@/core/protocol";
+import { chatAttentionState, quietLabel } from "./attention";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -141,6 +143,18 @@ export function Row(props: { item: RowItem; search: boolean }) {
 
 function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   const id = () => props.chat.id;
+  // Search lists quiet threads labelled; their real status still shows.
+  const quiet = () => (props.search || props.item.showQuiet ? quietLabel(props.chat.id) : null);
+  const compactQuiet = () => {
+    const attention = chatAttentionState(id());
+    if (props.search || props.item.shelf !== "snoozed" || attention.mode !== "snoozed") return quiet();
+    return compactDeadline(attention.until, now());
+  };
+  const fullQuiet = () => {
+    const attention = chatAttentionState(id());
+    return props.item.shelf === "snoozed" && attention.mode === "snoozed"
+      ? `Snoozed until ${new Date(attention.until).toLocaleString()}` : quiet();
+  };
   const status = () => props.item.indicator;
   const archived = () => isArchived(props.chat);
   const selected = createMemo(() => {
@@ -150,7 +164,9 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   });
   const twoLine = () => props.item.twoLine;
   const nested = () => props.item.nested;
-  const title = () => singleLine(titleOf(props.chat)) || "New session";
+  const name = () => singleLine(titleOf(props.chat)) || "New session";
+  // Accessible name keeps the quiet state; the visible title truncates on its own.
+  const title = () => [name(), fullQuiet()].filter(Boolean).join(" · ");
   const label = () => LABELS[status()];
   const working = () => status() === "working";
   const unseenDone = () => status() === "completed";
@@ -218,6 +234,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
         style={{ height: `${props.item.size - props.item.top}px` }}
         data-selected={selected() ? "true" : undefined}
         data-two-line={twoLine() ? "true" : undefined}
+        data-shelf={props.item.shelf}
         data-unread={unseenDone() && !archived() ? "true" : undefined}
         data-archived={archived() ? "true" : undefined}
         data-dragging={dragging() === id() ? "true" : undefined}
@@ -265,8 +282,12 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
               <Show when={leadsTitle()}>
                 <StatusMark chatId={id()} status={status()} />
               </Show>
-              <Show when={renaming() === id()} fallback={<span class="sb-row-title">{title()}</span>}>
+              <Show when={renaming() === id()} fallback={<span class="sb-row-title">{name()}</span>}>
                 <RenameField chat={props.chat} />
+              </Show>
+              {/* Search rows: quiet state stays readable however long the title is. */}
+              <Show when={renaming() !== id() && quiet()}>
+                {(state) => <span class="sb-row-quiet" title={fullQuiet() ?? state()} aria-label={fullQuiet() ?? state()}>{compactQuiet()}</span>}
               </Show>
             </span>
             <Show when={twoLine()}>
@@ -294,7 +315,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           <button
             type="button"
             class="sb-row-archive"
-            aria-label={archived() ? `Unarchive ${title()}` : `Archive ${title()}`}
+            aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`}
             title={archived() ? "Unarchive session" : "Archive session"}
             onClick={(e) => {
               e.stopPropagation();
@@ -308,7 +329,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
       <ContextMenu.Portal>
         <ContextMenu.Content
           class="menu"
-          aria-label={`Actions for ${title()}`}
+          aria-label={`Actions for ${name()}`}
           onCloseAutoFocus={(e: Event) => {
             // The trigger is not focusable: hand focus to the rename field, or back to the row when
             // the menu came from the keyboard.

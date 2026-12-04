@@ -1,4 +1,4 @@
-import { isWebsiteLocale, websitePath } from "@zuse/i18n/registry";
+import { isWebsiteLocale } from "@zuse/i18n/registry";
 import { type NextRequest, NextResponse } from "next/server";
 import { NOT_FOUND_MARKDOWN } from "@/lib/agent-content";
 import { jsonError } from "@/lib/api-error";
@@ -6,18 +6,26 @@ import { appendVary, negotiateContent } from "@/lib/content-negotiation";
 import {
 	LANGUAGE_COOKIE,
 	LANGUAGE_COOKIE_MAX_AGE,
-	resolveWebsiteLanguage,
 } from "@/lib/language-preference";
 import { LEGAL_PAGE_PATHS } from "@/lib/legal-pages";
+import { hasLocalizedPage, splitLocalizedPath } from "@/lib/localized-pages";
 
 const MARKDOWN_ALTERNATE = '</home.md>; rel="alternate"; type="text/markdown"';
+
+const knownLocalizedPage = (pathname: string) => {
+	const { locale, path } = splitLocalizedPath(pathname);
+	return locale !== "en" && path !== "/" && hasLocalizedPage(path, locale);
+};
 
 const knownPage = (pathname: string) =>
 	pathname === "/" ||
 	isWebsiteLocale(pathname.slice(1)) ||
+	knownLocalizedPage(pathname) ||
 	pathname === "/blog" ||
 	pathname.startsWith("/blog/") ||
 	pathname === "/changelog" ||
+	pathname.startsWith("/changelog/") ||
+	pathname === "/cloud-coding-agents" ||
 	pathname === "/developers" ||
 	pathname === "/tools/dither" ||
 	pathname === "/demo/guided-review" ||
@@ -29,6 +37,7 @@ const publicMachineRoute = (pathname: string) =>
 	pathname === "/download" ||
 	pathname === "/home.md" ||
 	pathname === "/llms.txt" ||
+	pathname === "/llms-full.txt" ||
 	pathname === "/manifest.webmanifest" ||
 	pathname === "/openapi.json" ||
 	pathname === "/robots.txt" ||
@@ -101,25 +110,10 @@ export function proxy(request: NextRequest) {
 			return response;
 		}
 
-		const locale = resolveWebsiteLanguage(
-			request.cookies.get(LANGUAGE_COOKIE)?.value,
-			request.headers.get("accept-language"),
-			request.headers.get("cf-ipcountry"),
-		);
-		const url = request.nextUrl.clone();
-		url.pathname = websitePath(locale);
-		const response = withNegotiationHeaders(
-			locale === "en" ? NextResponse.next() : NextResponse.redirect(url, 307),
-		);
-
-		response.headers.set("Cache-Control", "private, no-store");
-		for (const header of ["Accept-Language", "Cookie", "CF-IPCountry"]) {
-			response.headers.set(
-				"Vary",
-				appendVary(response.headers.get("Vary"), header),
-			);
-		}
-		return response;
+		// English is always served at `/`. A dismissible language suggestion
+		// offers other locales in the page; `/en` still sets a cookie and
+		// redirects here. Do not vary or privatize this response for language.
+		return withNegotiationHeaders(NextResponse.next());
 	}
 
 	const isKnownRoute =

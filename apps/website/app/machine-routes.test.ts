@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LEGAL_PAGES } from "@/lib/legal-pages";
 import { GET as getHomepageMarkdown } from "./home.md/route";
 import { GET as getLlmsText } from "./llms.txt/route";
+import { GET as getLlmsFull } from "./llms-full.txt/route";
 import {
 	GET as getOpenApi,
 	OPTIONS as getOpenApiOptions,
@@ -11,7 +12,7 @@ import sitemap from "./sitemap";
 
 describe("machine-readable routes", () => {
 	it("serves homepage and instruction Markdown with cache-safe negotiation headers", async () => {
-		for (const response of [getHomepageMarkdown(), getLlmsText()]) {
+		for (const response of [getHomepageMarkdown(), getLlmsText(), getLlmsFull()]) {
 			expect(response.status).toBe(200);
 			expect(response.headers.get("content-type")).toContain("text/markdown");
 			expect(response.headers.get("vary")).toContain("Accept");
@@ -42,6 +43,9 @@ describe("machine-readable routes", () => {
 		expect(sitemap().some((entry) => entry.url.endsWith("/developers"))).toBe(
 			true,
 		);
+		expect(
+			sitemap().some((entry) => entry.url.endsWith("/cloud-coding-agents")),
+		).toBe(true);
 	});
 
 	it("includes every public legal and trust page in the sitemap", () => {
@@ -49,5 +53,22 @@ describe("machine-readable routes", () => {
 		expect(paths).toEqual(
 			expect.arrayContaining(LEGAL_PAGES.map((page) => page.path)),
 		);
+	});
+
+	it("serves llms.txt with a single H1 and markdown links", async () => {
+		const text = await getLlmsText().text();
+		expect(text.match(/^# /gm)).toHaveLength(1);
+		expect(text).toMatch(/^# Zuse$/m);
+		const links = text.match(/\[[^\]]+\]\(https?:\/\/[^)\s]+\)/g) ?? [];
+		expect(links.length).toBeGreaterThanOrEqual(1);
+	});
+
+	it("serves llms-full.txt with markdown links and no bare primary-link labels", async () => {
+		const text = await getLlmsFull().text();
+		expect(text.match(/^# /gm)).toHaveLength(1);
+		const links = text.match(/\[[^\]]+\]\(https?:\/\/[^)\s]+\)/g) ?? [];
+		expect(links.length).toBeGreaterThanOrEqual(1);
+		expect(text).not.toMatch(/^- Website: https?:\/\//m);
+		expect(text).toContain("[Compare cloud coding agents](");
 	});
 });

@@ -540,6 +540,28 @@ case "$turnline" in
   exec sleep 30
   ;;
 
+*scenario:capacity-*)
+  attempt=1
+  while :; do
+    emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"capacity-$attempt\"}}}"
+    if [ "$attempt" = 3 ] && has "$turnline" 'scenario:capacity-recover'; then
+      emit "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"capacity-$attempt\",\"status\":\"completed\"}}}"
+      break
+    fi
+    emit '{"method":"error","params":{"message":"Selected model is at capacity. Please try a different model.","willRetry":false}}'
+    if has "$turnline" 'scenario:capacity-failed'; then
+      method='turn/failed'
+    else
+      method='turn/completed'
+    fi
+    emit "{\"method\":\"$method\",\"params\":{\"turn\":{\"id\":\"capacity-$attempt\",\"status\":\"failed\",\"error\":{\"message\":\"Selected model is at capacity. Please try a different model.\"}}}}"
+    read -r next || exit 0
+    has "$next" '"method":"turn/start"' || exit 8
+    has "$next" 'Continue the previous request from where it stopped.' || exit 9
+    tid=$(rid "$next")
+    attempt=$((attempt + 1))
+  done
+  ;;
 *scenario:fail*)
   emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
   emit '{"method":"turn/started","params":{"turn":{"id":"t-1"}}}'

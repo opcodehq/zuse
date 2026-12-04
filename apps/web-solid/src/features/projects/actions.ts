@@ -3,6 +3,7 @@ import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
+import { openPanel } from "@/features/workspace/store";
 import { setView, view } from "@/core/view";
 import { createEffect, createRoot, createStore } from "solid-js";
 import { errorText, target, unknownMethod } from "./hosts";
@@ -287,7 +288,7 @@ export async function runAction(action: ProjectAction): Promise<ProjectActionRun
       ])(draft["list"]);
     });
     rememberLastAction(context.spaceId, action.id);
-    if (view.selectedChatId === context.chatId) setView(draft => { draft["rightPanel"] = "terminal"; });
+    if (view.selectedChatId === context.chatId) openPanel("terminal");
     return run;
   } catch (error) {
     markUnavailable(context.key, mutationError(error));

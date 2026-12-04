@@ -45,8 +45,10 @@ pub const KIND_PREFERENCES: &str = "preferences";
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
+mod attention;
 mod sidebar_pins;
 mod sidebar_sections;
+pub use attention::{AttentionError, AttentionOutcome};
 
 /// Snapshot row id in the local `DocsStore` for the persisted registry state.
 pub const REGISTRY_DOC_ID: &str = "registry1";
@@ -379,9 +381,13 @@ fn fits_op_budget(op: &RowOp) -> bool {
 /// (`notificationFor` in `edge/src/push-notify.ts`): the status indicator
 /// and the completed-turn marker. `updatedAt` only gates staleness, so the
 /// 10 s keepalive touch differs from its predecessor only there.
-fn session_signal(op: &RowOp) -> (Option<&Value>, Option<&Value>) {
+fn session_signal(op: &RowOp) -> (Option<&Value>, Option<&Value>, Option<&Value>) {
     let field = |name: &str| op.set.as_ref().and_then(|s| s.get(name));
-    (field("status"), field("lastCompletedTurn"))
+    (
+        field("status"),
+        field("lastCompletedTurn"),
+        field("lastCompletedTurnAutomatic"),
+    )
 }
 
 /// A `chats` op that can change what a session notification sees
@@ -886,6 +892,13 @@ impl RegistryDoc {
                     continue;
                 };
                 let here = (bi, oi);
+                // A push decision reads the attention preferences in effect
+                // at its batch, so nothing moves across an attention write
+                // and attention writes never merge.
+                if attention::gates_notifications(op) {
+                    last.clear();
+                    continue;
+                }
                 let key = (op.kind.clone(), op.id.clone());
                 let prev = last
                     .get(&key)
@@ -1207,6 +1220,9 @@ impl RegistryDoc {
         }
         keys.push((KIND_SPACES, space_id));
         self.delete_row_ops(&keys);
+        for chat_id in &chat_ids {
+            self.delete_chat_attention(chat_id);
+        }
         Ok(DeletedSpace { existed, chat_ids })
     }
 
@@ -1464,6 +1480,42 @@ impl RegistryDoc {
         self.set_chat_config(chat_id, config)
     }
 
+    pub fn settle_chat_config(
+        &mut self,
+        chat_id: &str,
+        config: &ChatConfig,
+    ) -> Result<bool, DocError> {
+        let Some(row) = self
+            .overlay_row(KIND_CHATS, chat_id)
+            .filter(|row| !row.deleted)
+        else {
+            return Ok(false);
+        };
+        let read = row.clocks.get("config").map(|clock| {
+            let part = |range: std::ops::Range<usize>| {
+                clock.get(range).and_then(|p| p.parse::<i64>().ok())
+            };
+            (part(0..13).unwrap_or(0), part(14..20).unwrap_or(0))
+        });
+        let hlc = match read {
+            None => encode_hlc(0, 0, &self.device_id),
+            Some((ms, counter)) if counter < 999_999 => {
+                encode_hlc(ms, counter as u32 + 1, &self.device_id)
+            }
+            Some((ms, _)) => encode_hlc(ms + 1, 0, &self.device_id),
+        };
+        let value = serde_json::to_value(config)?;
+        self.enqueue_ops(vec![RowOp {
+            kind: KIND_CHATS.into(),
+            id: chat_id.into(),
+            op: OpKind::Update,
+            set: Some(fields([("config", value)])),
+            hlc,
+            clocks: None,
+        }]);
+        Ok(true)
+    }
+
     pub fn set_chat_config(
         &mut self,
         chat_id: &str,
@@ -1568,6 +1620,7 @@ impl RegistryDoc {
     pub fn delete_chat(&mut self, chat_id: &str) -> Result<bool, DocError> {
         let existed = self.row_exists(KIND_CHATS, chat_id);
         self.delete_row_ops(&[(KIND_CHATS, chat_id), (KIND_SESSIONS, chat_id)]);
+        self.delete_chat_attention(chat_id);
         Ok(existed)
     }
 
@@ -1581,6 +1634,15 @@ impl RegistryDoc {
             ("deviceId", json!(session.device_id)),
             ("status", serde_json::to_value(session.status)?),
             ("lastCompletedTurn", json!(session.last_completed_turn)),
+            (
+                "lastCompletedTurnAutomatic",
+                json!(session.last_completed_turn_automatic),
+            ),
+            (
+                "lastCompletedTurnAt",
+                opt_ms(session.last_completed_turn_at),
+            ),
+            ("lastUrgentAt", opt_ms(session.last_urgent_at)),
             ("startedAt", opt_ms(session.started_at)),
             ("updatedAt", json!(session.updated_at.timestamp_millis())),
             ("runningSubagents", json!(session.running_subagents)),
@@ -1765,6 +1827,15 @@ impl RegistryDoc {
                     ("deviceId", json!(session.device_id)),
                     ("status", serde_json::to_value(session.status)?),
                     ("lastCompletedTurn", json!(session.last_completed_turn)),
+                    (
+                        "lastCompletedTurnAutomatic",
+                        json!(session.last_completed_turn_automatic),
+                    ),
+                    (
+                        "lastCompletedTurnAt",
+                        opt_ms(session.last_completed_turn_at),
+                    ),
+                    ("lastUrgentAt", opt_ms(session.last_urgent_at)),
                     ("startedAt", opt_ms(session.started_at)),
                     ("updatedAt", json!(session.updated_at.timestamp_millis())),
                     ("runningSubagents", json!(session.running_subagents)),

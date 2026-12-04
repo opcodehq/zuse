@@ -117,6 +117,9 @@ async fn two_clients_converge_and_stream_live_updates() {
     {
         let mut doc = doc_a.lock().unwrap();
         doc.upsert_session(&Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -430,6 +433,9 @@ async fn churn_stays_bounded_no_history_growth() {
         {
             let mut d = doc.lock().unwrap();
             d.upsert_session(&Session {
+                last_completed_turn_automatic: false,
+                last_completed_turn_at: None,
+                last_urgent_at: None,
                 last_completed_turn: None,
                 running_subagents: 0,
                 awaiting_input: None,

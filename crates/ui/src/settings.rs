@@ -1127,6 +1127,7 @@ pub struct UiSettings {
     pub composer_send_behavior: ComposerSendBehavior,
     pub quit_gesture: QuitGesture,
     pub default_model: Option<zuse_protocol::presentation::DefaultModelSelection>,
+    pub claude_proxy_adopted: bool,
     pub default_permission_mode: zuse_protocol::presentation::PermissionMode,
     /// Legacy global opt-in; per-harness preferences take precedence.
     pub skills_in_slash_menu: bool,
@@ -1157,6 +1158,13 @@ pub struct UiSettings {
     pub sidebar_show_project_filter: bool,
     /// The Archived accordion below the active session list.
     pub sidebar_show_archived: bool,
+    /// Standard (projects, devices or one list) or the unified Activity
+    /// list. Device-local; switching leaves every Standard option alone.
+    pub sidebar_layout: zuse_protocol::activity::SidebarLayout,
+    /// Activity shelves the user collapsed, by
+    /// [`zuse_protocol::activity::ActivityShelf::key`]. Every lower shelf
+    /// starts collapsed.
+    pub sidebar_collapsed_shelves: Vec<String>,
     /// The sidebar's "Star on GitHub" banner was dismissed (its close button
     /// or following the link). Device-local; never shown again once set.
     pub github_star_banner_dismissed: bool,
@@ -1387,6 +1395,8 @@ impl Default for UiSettings {
             sidebar_show_pull_request: true,
             sidebar_show_project_filter: true,
             sidebar_show_archived: true,
+            sidebar_layout: zuse_protocol::activity::SidebarLayout::Standard,
+            sidebar_collapsed_shelves: vec!["working".into(), "snoozed".into(), "settled".into()],
             github_star_banner_dismissed: false,
             whats_new_seen_version: None,
             last_space_id: None,
@@ -1420,6 +1430,7 @@ impl Default for UiSettings {
             composer_send_behavior: ComposerSendBehavior::default(),
             quit_gesture: QuitGesture::default(),
             default_model: None,
+            claude_proxy_adopted: false,
             default_permission_mode: Default::default(),
             skills_in_slash_menu: false,
             skill_completion_by_harness: Default::default(),
@@ -2286,6 +2297,7 @@ impl UiSettings {
             composer_send_behavior,
             quit_gesture,
             default_model,
+            claude_proxy_adopted,
             default_permission_mode,
             skills_in_slash_menu,
             skill_completion_by_harness,
@@ -2306,6 +2318,8 @@ impl UiSettings {
             sidebar_show_pull_request,
             sidebar_show_project_filter,
             sidebar_show_archived,
+            sidebar_layout,
+            sidebar_collapsed_shelves,
             github_star_banner_dismissed,
             whats_new_seen_version,
             last_space_id,
@@ -3301,7 +3315,9 @@ mod tests {
                 provider: zuse_protocol::HarnessId::Codex,
                 model: "catalog-model".into(),
                 label: "Configured model".into(),
+                model_options: Default::default(),
             }),
+            claude_proxy_adopted: true,
             default_permission_mode: zuse_protocol::presentation::PermissionMode::FullAccess,
             completion_sound_preset: zuse_protocol::completion_sound::CompletionSoundPreset::Pop,
             dictation_enabled: false,
@@ -3323,6 +3339,8 @@ mod tests {
             sidebar_show_pull_request: false,
             sidebar_show_project_filter: false,
             sidebar_show_archived: false,
+            sidebar_layout: zuse_protocol::activity::SidebarLayout::Activity,
+            sidebar_collapsed_shelves: vec!["working".into()],
             github_star_banner_dismissed: true,
             whats_new_seen_version: Some("0.26.1".into()),
             last_space_id: Some("space-1".into()),

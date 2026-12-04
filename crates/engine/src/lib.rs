@@ -389,6 +389,7 @@ impl EngineCore {
                 local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
         )?;
+        workspace.set_zappers(zappers.clone());
         doc_host.set_workspace(workspace.clone());
         doc_host.set_sessions(sessions.clone());
         sessions.set_doc_host(doc_host.clone());
@@ -472,8 +473,10 @@ impl EngineCore {
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
-        // Claude runs launch against the connection picked in Accounts — the
-        // CLI's own login, or a local proxy (see `agent_accounts::connection`).
+        let workspace_key = format!("{}/{}", profile.org_id(), profile.user_id());
+        agent_accounts.adopt_legacy_proxy_chats(&workspace, workspace_key, default_harness);
+        // Claude runs launch against the connection their chat names: the
+        // CLI's own login, or the CLIProxyAPI (see `agent_accounts::connection`).
         let connections: Arc<dyn zuse_providers::credentials::CredentialResolver> =
             Arc::new(agent_accounts::ClaudeConnections(agent_accounts.clone()));
         registry.set_factory(
@@ -495,17 +498,31 @@ impl EngineCore {
                 ) as Arc<dyn zuse_providers::Harness>)
             }),
         );
-        let stamp_accounts = agent_accounts.clone();
-        sessions.set_request_stamp(Arc::new(move |harness, request| {
+        let (stamp_accounts, stamp_workspace) = (agent_accounts.clone(), workspace.clone());
+        sessions.set_request_stamp(Arc::new(move |chat_id, mut harness, request| {
+            let chat = stamp_workspace.chat_config(chat_id);
+            agent_accounts::claude_chat_config(
+                &mut harness,
+                &mut request.model_options,
+                chat.as_ref(),
+                Some(stamp_accounts.claude_default()),
+            );
+            if harness == HarnessId::ClaudeCode {
+                let connection = zuse_providers::claude::connection_options(&request.model_options);
+                let _ = stamp_workspace
+                    .keep_claude_connection(chat_id, connection)
+                    .inspect_err(|error| tracing::warn!(%error, "chat connection not saved"));
+            }
             stamp_accounts.stamp_selected_account(harness, request);
             if harness == HarnessId::ClaudeCode
                 && !request
                     .model_options
                     .contains_key(zuse_providers::credentials::ACCOUNT_OPTION)
             {
+                let connection = stamp_accounts.claude_connection(request);
                 request.model_options.insert(
                     zuse_providers::claude::CONNECTION_OPTION.into(),
-                    stamp_accounts.claude_connection().into(),
+                    connection.into(),
                 );
             }
         }));

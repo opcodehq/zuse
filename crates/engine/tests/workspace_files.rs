@@ -929,3 +929,118 @@ async fn absolute_paths_read_inside_normally_and_outside_read_only() {
     );
     core.shutdown().await;
 }
+
+/// General previews admit PDFs beyond the checkout through a chat, while preserving the
+/// absolute reader's grammar and the workspace/device authorization boundary.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_file_chunks_read_host_pdf_and_reject_unsafe_targets() {
+    use base64::Engine as _;
+    use zuse_protocol::{WORKSPACE_FILE_CHUNK_BYTES, WorkspaceFileChunk};
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    init_repo(&repo).await;
+    let outside = temp.path().join("Downloads");
+    std::fs::create_dir(&outside).unwrap();
+    let pdf = outside.join("Quarterly report.pdf");
+    let bytes = [
+        b"%PDF-1.4\n".as_slice(),
+        &vec![42u8; WORKSPACE_FILE_CHUNK_BYTES],
+    ]
+    .concat();
+    std::fs::write(&pdf, &bytes).unwrap();
+    let path = pdf.canonicalize().unwrap().to_string_lossy().into_owned();
+    let core = assemble(&temp.path().join("data"), "device-preview");
+    core.workspace
+        .create_space(
+            "space-preview",
+            &core.device_id,
+            &repo.to_string_lossy(),
+            None,
+            true,
+        )
+        .unwrap();
+    core.workspace
+        .create_chat("chat-preview", Some("space-preview"), None, None, None)
+        .unwrap();
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    let first: WorkspaceFileChunk = serde_json::from_value(
+        client
+            .call(
+                methods::READ_WORKSPACE_FILE_CHUNK,
+                serde_json::json!({"chatId":"chat-preview", "path":path, "offset":0}),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first.checkout_id, "");
+    assert_eq!(first.mime_type, "application/pdf");
+    assert_eq!(first.name, "Quarterly report.pdf");
+    let continuation = serde_json::json!({"chatId":"chat-preview", "path":path, "offset":first.next_offset,
+        "expectedContentHash":first.content_hash, "expectedCheckoutId":""});
+    let last: WorkspaceFileChunk = serde_json::from_value(
+        client
+            .call(methods::READ_WORKSPACE_FILE_CHUNK, continuation.clone())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let mut received = base64::engine::general_purpose::STANDARD
+        .decode(&first.data)
+        .unwrap();
+    received.extend(
+        base64::engine::general_purpose::STANDARD
+            .decode(&last.data)
+            .unwrap(),
+    );
+    assert_eq!(received, bytes);
+    assert!(last.done);
+    std::fs::write(&pdf, vec![43u8; bytes.len()]).unwrap();
+    assert!(
+        client
+            .call(methods::READ_WORKSPACE_FILE_CHUNK, continuation.clone())
+            .await
+            .is_err()
+    );
+    for invalid in [
+        serde_json::json!({"spaceId":"space-preview", "path":path, "offset":0}),
+        serde_json::json!({"chatId":"missing-chat", "path":path, "offset":0}),
+        serde_json::json!({"chatId":"chat-preview", "path":format!("{}/../Downloads/Quarterly report.pdf", outside.display()), "offset":0}),
+        serde_json::json!({"chatId":"chat-preview", "path":"//server/report.pdf", "offset":0}),
+        serde_json::json!({"chatId":"chat-preview", "path":"https://example.org/report.pdf", "offset":0}),
+        serde_json::json!({"chatId":"chat-preview", "path":path, "offset":1}),
+        serde_json::json!({"chatId":"chat-preview", "path":path, "offset":0, "expectedCheckoutId":"wrong"}),
+        serde_json::json!({"chatId":"chat-preview", "path":path, "offset":-1}),
+    ] {
+        assert!(
+            client
+                .call(methods::READ_WORKSPACE_FILE_CHUNK, invalid.clone())
+                .await
+                .is_err(),
+            "accepted {invalid}"
+        );
+    }
+    let inside: WorkspaceFileChunk = serde_json::from_value(
+        client
+            .call(
+                methods::READ_WORKSPACE_FILE_CHUNK,
+                serde_json::json!({"chatId":"chat-preview", "path":"README.md", "offset":0}),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!inside.checkout_id.is_empty());
+    assert!(
+        client
+            .call(
+                methods::READ_WORKSPACE_FILE_CHUNK,
+                serde_json::json!({"chatId":"chat-preview", "path":"README.md", "offset":1,
+            "expectedContentHash":inside.content_hash, "expectedCheckoutId":"stale"})
+            )
+            .await
+            .is_err()
+    );
+    assert!(zuse_protocol::control::METHODS.contains(&methods::READ_WORKSPACE_FILE_CHUNK));
+}

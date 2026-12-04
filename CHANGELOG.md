@@ -14,19 +14,85 @@
 - Zapper characters keep their retro pixel art on desktop and web, and their pixel faces now show what the Zapper is doing: idle, working, threads working, needs you, a failed turn, done, paused or offline. Every expression changes whole pixels, idle faces hold still between blinks and glances, and reduced motion shows a still face for each state. The web app now draws the same characters as desktop instead of its older sprites.
 - The desktop transcript's agent activity is back to the live layout: the group header names and shimmers the step running now ("Running command…") instead of a static "Ran 1 command", and the "Working for…" / "Worked for…" line above replies is gone. Thoughts show a brain icon; commands read "Running" / "Ran".
 - Desktop read, edit and write rows show the file in a soft pill with its file-type icon and `+N −N`; patches across several files read "Edited N files". File types the tree icon set lacks (`.toml`, `.env`, …) use the full theme's icon instead of a blank page.
-- Sign-in and integration pages in the browser now show an animated Zapper mascot that smiles when it worked and looks worried when it didn't, following your pointer. Every callback page drops the dithered background for a plain one.
 - The web app's working line rotates through a refreshed set of anime loading phrases.
 - Steering a running Devin turn sends your message straight into it instead of cancelling and re-prompting, and an idle Devin chat stays warm for 30 minutes so the next message skips a full conversation reload.
 
 ### Fixed
 
-- A chat's Files tab stays open when you switch away and come back (for example between cloud chats). Before, the pane could fall back to its launcher with no Files entry, leaving no way back to the tree.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.
 - Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+
+## 0.27.15 - 2026-12-03
+
+### Added
+
+- Snooze and Settle for chats, Zappers and cloud workspaces. Snooze hides one until a time you pick, and a new question, approval or failure brings it back early. Settle parks it until you reopen it. Undo, search and the context menu always bring it back.
+- An optional Activity sidebar, turned on from the sidebar's View options: Pinned and Active chats sit above Working, Snoozed and Settled shelves, and running chats move into Working by themselves. The Standard sidebar stays the default, with Zappers in their usual place.
+- CLIProxyAPI is one of Claude Code's ways to run: if you run one, it shows under Claude Code in the model picker, after your saved accounts, and gets its own place under Claude Code in Settings → Providers (address, status, Check, Edit, Forget, On/Off). A chat runs on exactly one of the device login, a saved account or the proxy, and a proxy chat that can't reach its proxy fails instead of quietly running on your account. The web client has the same entry, settings and errors.
+- A cloud turn that failed for a known reason gets a row naming it, for example "Model at capacity", with Retry and Dismiss. Retry resends the same text, files and settings.
+- Prepare handoff in the conversation summary menu packages a local chat's history, commits and uncommitted changes as a checkpoint for moving it to another machine. Moving the checkpoint isn't available yet.
+
+### Changed
+
+- A message is never refused because of what the cloud computer is doing. While it's setting up, restarting, going to sleep or recovering from a failed wake, the message waits and is sent once the computer is ready.
+- A cloud turn that makes no progress for 20 minutes ends as stalled instead of showing as running for hours, and the messages queued behind it move on.
+- Queued messages say why they're waiting: "Waiting: sends when the computer wakes" or "Waiting: retry or discard the earlier message".
+- When Cloud refuses an action, the desktop says why (machine minutes used up, plan ended, a billing problem, credit used up, the chat's account not available, GitHub account changed, repository no longer reachable) instead of "no access". A send refused for billing offers Open Billing next to Retry and Edit.
+- A repository setup that can't reach GitHub says "Couldn't reach GitHub from the cloud computer" instead of asking you to check GitHub access. Retry restarts setup on the same computer and the waiting message is sent once it finishes. Archive works while a computer is still setting up.
+- Each saved Claude Code or Codex account gets its own tab in the model picker, with a letter badge and the email in its tooltip, instead of numbered model names like "Opus 5.5 · 1".
+- A chat's cost covers the whole thread, including closed tabs and subagents, and its tabs share open panels and review state. Separate chats keep their own layouts.
+- Remote browser access opens the same sidebar, conversation tabs, settings and pages as the desktop app.
+
+### Fixed
+
+- Cloud chats keep the model you switched to when you reopen them or come back to them.
+- Chat visuals load in local, remote and cloud chats. A cloud chat's visuals load once the computer wakes, failed reads retry by themselves, and "Visual unavailable" offers Retry.
+- A billing refusal no longer deletes a cloud chat's saved history or clears the sidebar's cloud chats; only lost access does.
+- The model picker shows one recovery note at a time, Tab reaches its Retry and Settings buttons, and Retry keeps focus in the picker.
+- Forgetting CLIProxyAPI can't be undone by a save that started earlier, and a model switch made on another device wins over an older pick on this one.
+- The cost bar keeps its last model's segment visible.
+- Reopening a cloud chat moves its open file tabs to the reopened chat instead of leaving them waiting for a connection that never comes.
+- Pairing a device with a Windows computer no longer fails with "Pairing authority is closed".
+
+## 0.27.14 - 2026-12-01
+
+### Added
+
+- The PR view shows which review feedback is resolved. Feedback counts unresolved and resolved threads, and each comment is marked Resolved, Unresolved or Outdated. Unresolved comments open with the full text and the diff lines they're on; resolved ones start folded into one row. Any card can be opened or closed.
+- Picking another computer in the composer carries what you typed into that computer's new chat, below anything already drafted there. Attachments and chips stay with their own computer, and the move is one undo step.
+- When a model says it's at capacity, the chat retries up to three times a minute apart and shows that it's waiting. Stop cancels the wait.
+- Cloud projects show their GitHub owner's avatar in the sidebar instead of a "HO" monogram.
+- Settings → Remote access lists your saved computers, shows which are offline, and lets you remove one. Remove waits while that computer still has unsent work, such as a draft, a pending send or unsaved files, and says what's holding it.
+
+### Changed
+
+- Cloud Desktop has a refreshed dark look with a dock and workspace bar, and scrolling and redraws stream with fewer stalls. New cloud images include it.
+- Cloud usage names chats by their title instead of their branch, with "Untitled chat" when there is none.
+- The chat cost popover counts today's cloud machine minutes as a labelled estimate until billing settles them, instead of showing 0.
+- Clicking a cloud chat in the sidebar reopens the tab you last had open in it.
+- When a computer goes offline, the open chat stays on screen from the local copy with an offline notice above the composer, instead of a full-page retry screen.
+- Desktop is offered only in cloud chats.
+- Connected computers always show in the new-chat computer picker, even without a checkout of the current project.
+- Long conversations handed to a fresh session send a bounded summary of the history; the agent can still read older messages when it needs them.
+- Connected plugin calls that fail in the cloud say why (bad input, sign-in, tool policy or the call itself) instead of a generic rejection.
+- Empty cloud projects no longer get a sidebar heading.
+- Sign-in and integration pages in the browser now show an animated Zapper mascot that smiles when it worked and looks worried when it didn't, following your pointer. Every callback page drops the dithered background for a plain one.
+
+### Fixed
+
+- The chat cost popover's bar shows every model's share; a chat that used two models no longer shows only one.
+- Connecting a computer no longer hides Zappers and the sidebar view and order controls, resets your view and filter, or shows projects without chats.
+- Dragging a chat in the sidebar and releasing it outside a drop target no longer leaves a blank slot.
+- The model picker keeps the account you chose for a chat after accounts load, and starring a model keeps the hovered account.
+- Tailscale shows as connected when Zuse is opened from Finder on macOS.
+- Devin Fusion's lead and sidekick choices are readable in the model detail card: long option lists open as a list you can actually read instead of squeezing into one row of segments truncated to dots.
+- Racing command drains can no longer apply an input answer twice and then mark the successful answer as rejected.
+- New worktrees start from the freshly fetched remote default branch instead of the project folder's current branch. Failed fetches stop creation, and retries keep the worktree requirement across restarts so later messages cannot run in the original checkout.
+- A chat's Files tab stays open when you switch away and come back (for example between cloud chats). Before, the pane could fall back to its launcher with no Files entry, leaving no way back to the tree.
 
 ## 0.27.13 - 2026-11-30
 

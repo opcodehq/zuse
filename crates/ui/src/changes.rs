@@ -1775,7 +1775,25 @@ impl Render for DiffHeaderTooltip {
     }
 }
 
+#[cfg(test)]
 impl Changes {
+    pub(crate) fn open_comment_draft_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ComposerInput> {
+        self.open_draft("src/lib.rs".into(), CommentSide::New, 1, window, cx);
+        self.draft.as_ref().unwrap().input.clone()
+    }
+}
+
+impl Changes {
+    pub(crate) fn has_comment_draft(&self, cx: &App) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| !draft.input.read(cx).is_empty())
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let git_controls = cx.new(|cx| crate::git_controls::GitPanel::new(state.clone(), cx));
         let observe = cx.observe(&state, |this: &mut Self, _, cx| this.sync(cx));

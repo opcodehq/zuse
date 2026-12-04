@@ -26,7 +26,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
@@ -99,7 +98,8 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                         showSelection =
                             navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] !=
                                 PaneAdaptedValue.Hidden,
-                        onSettings = { openSettings("home") },
+                        onSettings = openSettings,
+                        openUri = openUri,
                         onComputers = { computers = "list" },
                         onPair = { computers = "add" },
                         onSignIn = { workspace.signIn(openUri) },
@@ -125,17 +125,18 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                                 onBack = back,
                                 onCloud = { cloud = true },
                             )
-                        else key(workspace.conversationKey) {
-                            ConversationPane(
-                                workspace,
-                                onBack = { scope.launch { navigator.navigateBack() } },
-                                showBack =
-                                    navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
-                                        PaneAdaptedValue.Hidden,
-                                onNewChat = startNewChat,
-                                onDiffs = { diffs = true },
-                            )
-                        }
+                        else
+                            key(workspace.conversationKey) {
+                                ConversationPane(
+                                    workspace,
+                                    onBack = { scope.launch { navigator.navigateBack() } },
+                                    showBack =
+                                        navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
+                                            PaneAdaptedValue.Hidden,
+                                    onNewChat = startNewChat,
+                                    onDiffs = { diffs = true },
+                                )
+                            }
                     }
                 }
             },
@@ -197,16 +198,14 @@ fun PaneHeader(
     leading: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        leading()
-        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp)) {
+        Column(
+            Modifier.align(Alignment.Center).padding(horizontal = 48.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -216,14 +215,20 @@ fun PaneHeader(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
         }
-        actions()
+        Box(Modifier.align(Alignment.CenterStart)) { leading() }
+        Row(
+            Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            content = actions,
+        )
     }
 }
 
 @Composable
-private fun HomePane(
+internal fun ChatsPane(
     workspace: WorkspaceViewModel,
     showSelection: Boolean,
     onSettings: () -> Unit,
@@ -232,8 +237,13 @@ private fun HomePane(
     onSignIn: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (ChatRow) -> Unit,
+    search: String = "",
+    showHeader: Boolean = true,
 ) {
-    var search by rememberSaveable { mutableStateOf("") }
+    var project by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewMenu by remember { mutableStateOf(false) }
+    var actions by remember { mutableStateOf(false) }
+    var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
     LaunchedEffect(workspace.devices.toList(), workspace.computers.toList(), workspace.signedIn) {
         // Returning to the list refreshes in place; only pulling shows the indicator.
         workspace.refreshComputerInboxes(quiet = true)
@@ -253,30 +263,85 @@ private fun HomePane(
     val places = workspace.places
     val filter = workspace.activePlaceFilter
     val archive = workspace.archiveFilter
-    val groups = ChatList.groups(workspace.chatRows(), search, filter, archive)
+    val groups =
+        ChatList.groups(workspace.chatRows(), search, filter, archive).filter {
+            project == null || it.title == project
+        }
     val unconfigured = workspace.unconfigured
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .heightIn(min = 64.dp)
-                    .padding(start = 20.dp, end = 8.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
+            if (showHeader) {
+                NativeNavigationHeader(
                     "Chats",
-                    Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    actions = {
+                        Box {
+                            SmallIcon(Icons.Outlined.MoreHoriz, "Chats menu", { actions = true })
+                            ZuseMenu(actions, { actions = false }) {
+                                MenuItem("New chat", Icons.Outlined.Edit, onClick = onNewChat)
+                                MenuDivider()
+                                MenuItem(
+                                    "Computers",
+                                    Icons.Outlined.Computer,
+                                    onClick = onComputers,
+                                )
+                                MenuItem("Settings", Icons.Outlined.Settings, onClick = onSettings)
+                            }
+                        }
+                    },
                 )
-                if (places.size > 1) PlaceSwitcher(workspace, places, filter)
-                if (!unconfigured) ComputersButton(workspace, onComputers)
-                SmallIcon(Icons.Outlined.Settings, "Settings", onSettings)
+                if (!unconfigured)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            NativeFilterChip(
+                                if (archive == ArchiveFilter.Archived) "Archived"
+                                else project ?: "All chats",
+                                description = "Showing ${archive.label.lowercase()} chats",
+                            ) {
+                                viewMenu = true
+                            }
+                            ZuseMenu(viewMenu, { viewMenu = false }, alignEnd = false) {
+                                MenuItem(
+                                    "All chats",
+                                    Icons.Outlined.ChatBubbleOutline,
+                                    selected = archive == ArchiveFilter.Active && project == null,
+                                ) {
+                                    workspace.archiveFilter = ArchiveFilter.Active
+                                    project = null
+                                }
+                                MenuItem(
+                                    "Archived",
+                                    Icons.Outlined.Archive,
+                                    selected = archive == ArchiveFilter.Archived,
+                                ) {
+                                    workspace.archiveFilter = ArchiveFilter.Archived
+                                    project = null
+                                    workspace.loadArchivedChats()
+                                }
+                                MenuDivider()
+                                workspace
+                                    .chatRows()
+                                    .mapNotNull { it.projectName }
+                                    .distinct()
+                                    .forEach { name ->
+                                        MenuItem(
+                                            name,
+                                            Icons.Outlined.FolderOpen,
+                                            selected = project == name,
+                                        ) {
+                                            project = name
+                                            workspace.archiveFilter = ArchiveFilter.Active
+                                        }
+                                    }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (places.size > 1) PlaceSwitcher(workspace, places, filter)
+                    }
             }
-            if (!unconfigured) {
-                SearchField(search, { search = it }, archive) { workspace.archiveFilter = it }
-                HomeBanner(workspace)
-            }
+            HomeBanner(workspace)
             val refreshing = workspace.inboxRefreshing || workspace.cloudLoading
             PullToRefreshBox(
                 refreshing,
@@ -285,14 +350,28 @@ private fun HomePane(
             ) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                 ) {
                     groups.forEach { group ->
                         item(key = "group:${group.key}", contentType = "header") {
-                            ProjectHeader(group.title, group.place)
+                            ProjectHeader(
+                                group.title,
+                                group.place,
+                                group.key in folded,
+                                {
+                                    folded =
+                                        if (group.key in folded) folded - group.key
+                                        else folded + group.key
+                                },
+                            )
                         }
-                        items(group.rows, key = { it.key }, contentType = { "chat" }) { row ->
-                            if (row.archived) ArchivedChatRow(workspace, row, archive == ArchiveFilter.All)
+                        items(
+                            if (group.key in folded) emptyList() else group.rows,
+                            key = { it.key },
+                            contentType = { "chat" },
+                        ) { row ->
+                            if (row.archived)
+                                ArchivedChatRow(workspace, row, archive == ArchiveFilter.All)
                             else
                                 ChatListRow(row, showSelection && workspace.isOpen(row)) {
                                     onOpen(row)
@@ -331,18 +410,6 @@ private fun HomePane(
                 }
             }
         }
-        if (!unconfigured)
-            ExtendedFloatingActionButton(
-                onClick = onNewChat,
-                containerColor = brandFill,
-                contentColor = Color(0xFF17220B),
-                elevation = FloatingActionButtonDefaults.elevation(2.dp, 2.dp, 2.dp, 2.dp),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-            ) {
-                Icon(Icons.Outlined.Edit, null, Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                Text("New chat", style = MaterialTheme.typography.labelLarge)
-            }
     }
 }
 
@@ -363,8 +430,7 @@ private fun PlaceSwitcher(
                 ButtonDefaults.textButtonColors(
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 ),
-            modifier =
-                Modifier.semantics { contentDescription = "Showing chats from $label" },
+            modifier = Modifier.semantics { contentDescription = "Showing chats from $label" },
         ) {
             Text(
                 label,
@@ -390,35 +456,6 @@ private fun PlaceSwitcher(
                     workspace.placeFilter = key
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SearchField(
-    value: String,
-    onChange: (String) -> Unit,
-    archive: ArchiveFilter,
-    onArchive: (ArchiveFilter) -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(24.dp),
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.height(48.dp).padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Outlined.Search,
-                null,
-                Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            BasicSearch(value, onChange, Modifier.weight(1f))
-            if (value.isNotEmpty()) SmallIcon(Icons.Outlined.Close, "Clear search", { onChange("") })
-            ArchiveFilterButton(archive, onArchive)
         }
     }
 }
@@ -449,9 +486,9 @@ fun QuietBanner(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(12.dp),
         modifier =
-            Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                .fillMaxWidth()
-                .semantics { liveRegion = LiveRegionMode.Polite },
+            Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().semantics {
+                liveRegion = LiveRegionMode.Polite
+            },
     ) {
         Row(
             Modifier.heightIn(min = 40.dp).padding(start = 14.dp, end = 4.dp),
@@ -486,20 +523,38 @@ fun QuietBanner(
 }
 
 @Composable
-private fun ProjectHeader(title: String, place: String?) {
+private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 6.dp)
+            .clickable(
+                onClickLabel = if (folded) "Expand project" else "Collapse project",
+                onClick = toggle,
+            )
+            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 4.dp)
+            .heightIn(min = 36.dp)
             .semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(
+            Icons.Outlined.FolderOpen,
+            null,
+            Modifier.size(22.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(10.dp))
         Text(
             title,
             Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .88f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+            if (folded) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+            null,
+            Modifier.padding(start = 6.dp).size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (place != null)
             Text(
@@ -516,97 +571,73 @@ private val warning = Color(0xFFC98A1B)
 
 @Composable
 private fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
-    val time = ChatList.relativeTime(row.activityAt)
-    val detail = ChatList.detail(row)
-    val statusColor =
+    val label =
         when (row.status) {
-            ChatStatus.NeedsInput -> warning
-            ChatStatus.Failed -> MaterialTheme.colorScheme.error
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
+            ChatStatus.Working -> "Working…"
+            ChatStatus.NeedsInput -> "Needs input"
+            ChatStatus.Failed -> "Failed"
+            else -> ChatList.relativeTime(row.activityAt)
         }
     Row(
         Modifier.fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
             )
             .clickable(onClickLabel = "Open chat", onClick = onClick)
-            .semantics(mergeDescendants = true) {}
-            .heightIn(min = 64.dp)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .semantics(mergeDescendants = true) {
+                row.branch?.let { stateDescription = "Branch $it" }
+            }
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // A cloud chat is an ordinary chat; only the dithered cloud says where it runs.
-                if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE)
-                    Icon(
-                        androidx.compose.ui.res.painterResource(R.drawable.dither_cloud),
-                        "Zuse Cloud",
-                        Modifier.padding(end = 6.dp).size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Icon(
+            Icons.Outlined.CallSplit,
+            null,
+            Modifier.size(22.dp).padding(3.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            row.title,
+            Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 15.5.sp,
+        )
+        Spacer(Modifier.width(8.dp))
+        if (row.status == ChatStatus.Working)
+            CircularProgressIndicator(
+                Modifier.size(10.dp),
+                strokeWidth = 1.5.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        else if (row.status == ChatStatus.NeedsInput || row.status == ChatStatus.Failed)
+            Box(
+                Modifier.size(6.dp)
+                    .background(
+                        if (row.status == ChatStatus.Failed) MaterialTheme.colorScheme.error
+                        else warning,
+                        CircleShape,
                     )
-                Text(
-                    row.title,
-                    Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (time.isNotEmpty())
-                    Text(
-                        time,
-                        Modifier.padding(start = 12.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-            }
-            if (detail != null || row.branch != null)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    when (row.status) {
-                        ChatStatus.Working ->
-                            CircularProgressIndicator(
-                                Modifier.size(10.dp),
-                                strokeWidth = 1.5.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        ChatStatus.NeedsInput,
-                        ChatStatus.Failed -> Box(Modifier.size(7.dp).background(statusColor, CircleShape))
-                        else -> {}
-                    }
-                    Text(
-                        detail.orEmpty(),
-                        Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = statusColor,
-                    )
-                    row.branch?.let { branch ->
-                        Icon(
-                            Icons.Outlined.CallSplit,
-                            null,
-                            Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            branch,
-                            Modifier.widthIn(max = 120.dp).semantics {
-                                contentDescription = "Branch $branch"
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-        }
+            )
+        Icon(
+            if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) Icons.Outlined.CloudQueue
+            else Icons.Outlined.Computer,
+            if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) "Zuse Cloud"
+            else "Runs on your computer",
+            Modifier.padding(horizontal = 6.dp).size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f),
+        )
+        if (label.isNotEmpty())
+            Text(
+                label,
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
     }
 }
 
@@ -667,7 +698,7 @@ private fun QuietEmptyState(title: String, body: String) {
 }
 
 @Composable
-private fun BasicSearch(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun BasicSearch(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
     androidx.compose.foundation.text.BasicTextField(
         value,
         onChange,
@@ -765,7 +796,9 @@ private fun ConversationPane(
                 list.layoutInfo.totalItemsCount - 1
         }
     }
-    val groups by remember { derivedStateOf { TranscriptGroup.project(workspace.messages.toList()) } }
+    val groups by remember {
+        derivedStateOf { TranscriptGroup.project(workspace.messages.toList()) }
+    }
     // A finished turn may have renamed the chat; refresh the list behind it quietly.
     LaunchedEffect(workspace.activeTurnId == null) {
         if (workspace.activeTurnId == null && session != null) {
@@ -779,9 +812,7 @@ private fun ConversationPane(
     LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom }
     LaunchedEffect(session?.id) {
         if (workspace.messages.isNotEmpty())
-            list.scrollToItem(
-                groups.lastIndex + if (workspace.olderSequence != null) 1 else 0
-            )
+            list.scrollToItem(groups.lastIndex + if (workspace.olderSequence != null) 1 else 0)
     }
     LaunchedEffect(
         workspace.messages.size,
@@ -812,7 +843,7 @@ private fun ConversationPane(
             },
             actions = {
                 Box {
-                    SmallIcon(Icons.Outlined.MoreVert, "Chat actions", { actions = true })
+                    SmallIcon(Icons.Outlined.MoreHoriz, "Chat actions", { actions = true })
                     ZuseMenu(actions, { actions = false }) {
                         MenuItem(
                             "New chat",
@@ -1027,10 +1058,9 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
     }
 }
 
-
 /**
- * Which chats the list shows, tucked into the search bar: an icon while showing active chats, and
- * a small label when another filter is on so the list never looks mysteriously short.
+ * Which chats the list shows, tucked into the search bar: an icon while showing active chats, and a
+ * small label when another filter is on so the list never looks mysteriously short.
  */
 @Composable
 private fun ArchiveFilterButton(archive: ArchiveFilter, onArchive: (ArchiveFilter) -> Unit) {
@@ -1040,7 +1070,8 @@ private fun ArchiveFilterButton(archive: ArchiveFilter, onArchive: (ArchiveFilte
             Modifier.heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(
-                    if (archive != ArchiveFilter.Active) MaterialTheme.colorScheme.surfaceContainerHighest
+                    if (archive != ArchiveFilter.Active)
+                        MaterialTheme.colorScheme.surfaceContainerHighest
                     else Color.Transparent
                 )
                 .clickable(onClickLabel = "Choose which chats to show") { open = true }
@@ -1071,13 +1102,25 @@ private fun ArchiveFilterButton(archive: ArchiveFilter, onArchive: (ArchiveFilte
         }
         ZuseMenu(open, { open = false }) {
             MenuLabel("Show")
-            MenuItem("Active", Icons.Outlined.ChatBubbleOutline, selected = archive == ArchiveFilter.Active) {
+            MenuItem(
+                "Active",
+                Icons.Outlined.ChatBubbleOutline,
+                selected = archive == ArchiveFilter.Active,
+            ) {
                 onArchive(ArchiveFilter.Active)
             }
-            MenuItem("Archived", Icons.Outlined.Archive, selected = archive == ArchiveFilter.Archived) {
+            MenuItem(
+                "Archived",
+                Icons.Outlined.Archive,
+                selected = archive == ArchiveFilter.Archived,
+            ) {
                 onArchive(ArchiveFilter.Archived)
             }
-            MenuItem("All chats", Icons.Outlined.AllInbox, selected = archive == ArchiveFilter.All) {
+            MenuItem(
+                "All chats",
+                Icons.Outlined.AllInbox,
+                selected = archive == ArchiveFilter.All,
+            ) {
                 onArchive(ArchiveFilter.All)
             }
         }
@@ -1094,7 +1137,9 @@ private fun ArchivedChatRow(workspace: WorkspaceViewModel, row: ChatRow, tagged:
             Modifier.fillMaxWidth()
                 .padding(horizontal = 8.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(onClickLabel = "Restore options", enabled = !workspace.chatActionBusy) { menu = true }
+                .clickable(onClickLabel = "Restore options", enabled = !workspace.chatActionBusy) {
+                    menu = true
+                }
                 .semantics(mergeDescendants = true) {}
                 .heightIn(min = 56.dp)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1118,16 +1163,25 @@ private fun ArchivedChatRow(workspace: WorkspaceViewModel, row: ChatRow, tagged:
             if (tagged)
                 Text(
                     "Archived",
-                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
+                    Modifier.background(
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            RoundedCornerShape(6.dp),
+                        )
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             if (time.isNotEmpty())
-                Text(time, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    time,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
         }
         ZuseMenu(menu, { menu = false }) {
-            MenuItem("Restore and open", Icons.Outlined.Unarchive) { workspace.restoreChat(row, open = true) }
+            MenuItem("Restore and open", Icons.Outlined.Unarchive) {
+                workspace.restoreChat(row, open = true)
+            }
             MenuItem("Restore", Icons.Outlined.Restore) { workspace.restoreChat(row, open = false) }
         }
     }

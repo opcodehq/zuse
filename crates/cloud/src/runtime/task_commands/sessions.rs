@@ -1,6 +1,22 @@
 //! API-registered conversations render before a guest document/checkpoint exists.
 use super::*;
 impl RuntimeControl {
+    /// A registered conversation's sealed metadata: its title and the agent
+    /// settings its latest message ran with (admission keeps them current).
+    fn task_session_metadata(&self, row: &Value, session: &Value) -> Result<Value, ApiError> {
+        let id = required(row, "workspace_id")?;
+        let owner = required(row, "account_id")?;
+        let sid = required(session, "session_id")?;
+        let Some(cipher) = session["metadata_ciphertext"].as_str() else {
+            return Ok(json!({}));
+        };
+        let plain = self
+            .master
+            .open_api(&context(owner, id, sid, "session", "metadata"), cipher)
+            .map_err(|_| ApiError::unavailable("cloud_task_session_unavailable"))?;
+        serde_json::from_slice::<Value>(&plain)
+            .map_err(|_| ApiError::unavailable("cloud_task_session_unavailable"))
+    }
     fn task_registered_chat(
         &self,
         row: &Value,
@@ -8,21 +24,11 @@ impl RuntimeControl {
         session: &Value,
     ) -> Result<Value, ApiError> {
         let id = required(row, "workspace_id")?;
-        let owner = required(row, "account_id")?;
         let sid = required(session, "session_id")?;
         if session["thread_id"] != row["chat_id"] {
             return Err(error("cloud_task_session_identity_conflict"));
         }
-        let metadata = if let Some(cipher) = session["metadata_ciphertext"].as_str() {
-            let plain = self
-                .master
-                .open_api(&context(owner, id, sid, "session", "metadata"), cipher)
-                .map_err(|_| ApiError::unavailable("cloud_task_session_unavailable"))?;
-            serde_json::from_slice::<Value>(&plain)
-                .map_err(|_| ApiError::unavailable("cloud_task_session_unavailable"))?
-        } else {
-            json!({})
-        };
+        let metadata = self.task_session_metadata(row, session)?;
         let sandbox = match policy.runtime_mode {
             zuse_protocol::cloud::CloudRuntimeMode::FullAccess => "danger-full-access",
             zuse_protocol::cloud::CloudRuntimeMode::Auto => "auto",
@@ -52,6 +58,30 @@ impl RuntimeControl {
         Ok(Some(
             json!({"sessionId":session,"threadId":row["chat_id"],"createdAt":entry["created_at"],"queuePaused":entry["queue_paused"],"chat":chat}),
         ))
+    }
+    /// The agent settings the latest message in `session` ran with, as
+    /// admission recorded them; `None` before one has run or outside
+    /// command mode.
+    pub(in crate::runtime) async fn task_session_saved_config_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        if !command_mode(row) {
+            return Ok(None);
+        }
+        let Some(entry):Option<Value>=sqlx::query_scalar("SELECT to_jsonb(s) FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2").bind(required(row,"workspace_id")?).bind(session).fetch_optional(&mut **tx).await? else {
+            return Ok(None);
+        };
+        if entry["thread_id"] != row["chat_id"] {
+            return Ok(None);
+        }
+        let config = self.task_session_metadata(row, &entry)?["config"].clone();
+        // Only a complete choice replaces the computer's copy.
+        let complete = serde_json::from_value::<zuse_protocol::ChatConfig>(config.clone())
+            .is_ok_and(|saved| saved.model.is_some_and(|model| !model.trim().is_empty()));
+        Ok(complete.then_some(config))
     }
     pub(in crate::runtime) async fn task_registered_chats_tx(
         &self,

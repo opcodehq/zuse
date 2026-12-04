@@ -75,6 +75,14 @@ const RESERVED_HEADERS: [&str; 8] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginFailure {
     OperationFailed,
+    InvalidInput,
+    ToolNotFound,
+    ToolBlocked,
+    ApprovalRequired,
+    ToolPolicyFailed,
+    ToolExecutionFailed,
+    AppEvaluationFailed,
+    ProtocolFailed,
     ClientRegistrationUnsupported,
     AuthUnsupported,
     Unreachable,
@@ -87,6 +95,14 @@ impl PluginFailure {
     pub fn code(self) -> &'static str {
         match self {
             Self::OperationFailed => "plugin_operation_failed",
+            Self::InvalidInput => "plugin_invalid_input",
+            Self::ToolNotFound => "plugin_tool_not_found",
+            Self::ToolBlocked => "plugin_tool_blocked",
+            Self::ApprovalRequired => "plugin_approval_required",
+            Self::ToolPolicyFailed => "plugin_tool_policy_failed",
+            Self::ToolExecutionFailed => "plugin_tool_execution_failed",
+            Self::AppEvaluationFailed => "plugin_app_evaluation_failed",
+            Self::ProtocolFailed => "plugin_protocol_failed",
             Self::ClientRegistrationUnsupported => "plugin_client_registration_unsupported",
             Self::AuthUnsupported => "plugin_auth_unsupported",
             Self::Unreachable => "plugin_unreachable",

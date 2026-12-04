@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 
 const uploads = new Map<string, Buffer[]>();
@@ -22,9 +23,85 @@ const fixtureSession: FixtureSession = {
 	model: "fixture",
 	worktreeId: null,
 };
+// A real, single-page PDF, large enough to exercise continuation frames.
+function reportPDF(): Buffer {
+	let source = "%PDF-1.4\n";
+	const offsets = [0];
+	const content = "BT /F1 18 Tf 40 100 Td (Fixture report) Tj ET";
+	const objects = [
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+		`<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	];
+	for (const [index, object] of objects.entries()) {
+		offsets.push(Buffer.byteLength(source));
+		source += `${index + 1} 0 obj\n${object}\nendobj\n`;
+	}
+	source += `%${".".repeat(50000)}\n`;
+	const xref = Buffer.byteLength(source);
+	source += "xref\n0 6\n0000000000 65535 f \n";
+	for (const offset of offsets.slice(1)) {
+		source += `${String(offset).padStart(10, "0")} 00000 n \n`;
+	}
+	source += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+	return Buffer.from(source);
+}
+const previewPDF = reportPDF();
+const previewFiles = new Map([
+	["/Users/fixture/Downloads/Quarterly report.pdf", previewPDF],
+	[
+		"/Users/fixture/Downloads/notes.txt",
+		Buffer.from("Preview notes from the connected computer."),
+	],
+	[
+		"/Users/fixture/Downloads/pixel.png",
+		Buffer.from(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+			"base64",
+		),
+	],
+]);
+const previewMessages = [
+	{
+		id: "preview-user",
+		sessionId: fixtureSession.id,
+		role: "user",
+		content: {
+			_tag: "user_rich",
+			text: "Keep this conversation.",
+			attachments: [
+				{
+					id: "fixture-report",
+					originalName: "Attached report",
+					mimeType: "application/pdf",
+				},
+			],
+		},
+		createdAt: "2026-01-01T00:00:00Z",
+	},
+	{
+		id: "preview-reply",
+		sessionId: fixtureSession.id,
+		role: "assistant",
+		content: {
+			_tag: "assistant",
+			text: 'Your report is ready. :codex-file-citation{path="/Users/fixture/Downloads/Quarterly report.pdf" purpose="output"}\n:codex-file-citation{path="/Users/fixture/Downloads/notes.txt" purpose="output"}\n:codex-file-citation{path="/Users/fixture/Downloads/pixel.png" purpose="output"}',
+		},
+		createdAt: "2026-01-01T00:00:01Z",
+	},
+];
+files.set("fixture-report", {
+	bytes: previewPDF.toString("base64"),
+	mimeType: "application/pdf",
+	originalName: "Attached report",
+});
+
 const server = Bun.serve<{
 	timeline?: string;
 	version: number;
+	previewFiles?: boolean;
 	session?: FixtureSession;
 	initialPrompt?: string;
 	settings?: Record<string, unknown>;
@@ -32,7 +109,14 @@ const server = Bun.serve<{
 	hostname: "127.0.0.1",
 	port: 0,
 	fetch(request, server) {
-		if (server.upgrade(request, { data: { version: 0 } })) return;
+		if (
+			server.upgrade(request, {
+				data: {
+					version: 0,
+					previewFiles: new URL(request.url).searchParams.has("filePreview"),
+				},
+			})
+		) return;
 		return new Response("WebSocket required", { status: 426 });
 	},
 	websocket: {
@@ -178,7 +262,9 @@ const server = Bun.serve<{
 													createdAt: new Date().toISOString(),
 												},
 											]
-										: [],
+										: socket.data.previewFiles
+											? previewMessages
+											: [],
 									status: "idle",
 									interactions: [],
 								},
@@ -280,6 +366,30 @@ const server = Bun.serve<{
 						sizeBytes: size,
 					});
 				}
+			} else if (frame.tag === "ReadWorkspaceFileChunk") {
+				const p = frame.payload;
+				const data = previewFiles.get(p.path);
+				if (!data || p.chatId !== fixtureSession.id) {
+					throw new Error("Invalid preview target");
+				}
+				const hash = createHash("sha256").update(data).digest("hex");
+				if (
+					p.offset > 0 &&
+					(p.expectedContentHash !== hash || p.expectedCheckoutId !== "")
+				) throw new Error("Missing continuation identity");
+				const end = Math.min(p.offset + 45 * 1024, data.length);
+				reply({
+					data: data.subarray(p.offset, end).toString("base64"),
+					nextOffset: end,
+					size: data.length,
+					done: end === data.length,
+					contentHash: hash,
+					checkoutId: "",
+					name: p.path.split("/").pop(),
+					mimeType: p.path.endsWith(".pdf")
+						? "application/pdf"
+						: "application/octet-stream",
+				});
 			} else if (frame.tag === "attachments.read")
 				reply(files.get(frame.payload.id));
 			else if (frame.tag === "fixture.echo") reply(frame.payload);

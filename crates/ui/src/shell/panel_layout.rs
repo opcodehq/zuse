@@ -165,7 +165,7 @@ impl Shell {
                 sidebar_limit: self.settings.sidebar_width,
             };
         }
-        let panels = self.panels.get(&self.active_chat);
+        let panels = self.panels.get(&self.active_panel_key);
         let on_chat = !self.active_chat.is_empty();
         // A closing column keeps its slot while it still paints: one the fit
         // had already hidden closes from zero and claims nothing.
@@ -208,6 +208,7 @@ impl Shell {
     /// slot until their mask is gone, so a returning neighbour never jumps
     /// into their space mid-close.
     pub(super) fn track_horizontal_fit(&mut self, cx: &App) {
+        self.active_panel_key = self.panel_key(cx);
         if !matches!(self.route, Route::Chat) {
             self.painted_columns = None;
             return;
@@ -234,7 +235,7 @@ impl Shell {
         }
         if let Some((previous, painted)) = previous.filter(|_| !direct) {
             // Closing columns count too: the fit may hide one mid-close.
-            let panels = self.panels.get(&self.active_chat);
+            let panels = self.panels.get(&self.active_panel_key);
             let open = [
                 !self.settings.sidebar_collapsed || self.tween_active(self.sidebar_tween),
                 panels.changes_open || self.tween_active(self.right_tween),

@@ -7,7 +7,7 @@ import { RpcError, type Subscription } from "@/core/rpc";
 import { state } from "@/core/store";
 import { errorText } from "@/core/util";
 import { setView, view, type RightPanel } from "@/core/view";
-import { createEffect, createMemo, createRoot, createStore, reconcile, snapshot as snapshotStore, untrack } from "solid-js";
+import { createEffect, createMemo, createRoot, createStore, flush, reconcile, snapshot as snapshotStore, untrack } from "solid-js";
 import type { CheckoutChangeRequestStatus, CheckoutDiff, GitWorkspace, OwnedPullRequest, PreviewSnapshot, SourceControlFrame, } from "./types";
 
 export interface Target {
@@ -100,6 +100,8 @@ interface WorkspaceData {
   tabs: Exclude<RightPanel, null>[];
   lastPanel: Exclude<RightPanel, null>;
   sessionInfoOpen: boolean;
+  bottomTerminalOpen: boolean;
+  terminalHeight: number;
 }
 
 export const [workspace, setWorkspace] = createStore<WorkspaceData>({
@@ -113,6 +115,8 @@ export const [workspace, setWorkspace] = createStore<WorkspaceData>({
   tabs: [],
   lastPanel: "files",
   sessionInfoOpen: false,
+  bottomTerminalOpen: false,
+  terminalHeight: 280,
 });
 
 /** A stream that resubscribes after it ends with an error while connected. */
@@ -197,6 +201,12 @@ export function openPullRequest(chatId: string, url: string) {
 
 /** Open a surface in the right panel, adding its tab when needed. */
 export function openPanel(panel: Exclude<RightPanel, null>) {
+  // A link can select another thread and open its surface in the same event.
+  flush();
+  if (panel === "terminal") {
+    setWorkspace(draft => { draft.bottomTerminalOpen = true; });
+    return;
+  }
   (() => {
     if (!workspace.tabs.includes(panel)) setWorkspace(draft => { draft["tabs"] = ((tabs) => [...tabs, panel])(draft["tabs"]); });
     setWorkspace(draft => { draft["lastPanel"] = panel; });
@@ -243,9 +253,51 @@ export function keyedWatch<K extends readonly unknown[]>(key: () => K, start: (k
 const connected = () => state.connection.kind === "connected";
 
 createRoot(() => {
+  const layouts = new Map<string, {
+    panel: RightPanel;
+    tabs: typeof workspace.tabs;
+    lastPanel: typeof workspace.lastPanel;
+    sessionInfoOpen: boolean;
+    bottomTerminalOpen: boolean;
+  }>();
+  let layoutKey: string | undefined;
+  createEffect(() => {
+    const id = view.selectedChatId;
+    const chat = id ? state.chats[id] : undefined;
+    if (id && !chat) return null;
+    const user = state.account?.user as { id?: string } | undefined;
+    return JSON.stringify([user?.id, state.account?.orgId, chat?.deviceId, chat?.threadId ?? id]);
+  }, key => {
+    if (key === null || key === layoutKey) return;
+    if (layoutKey !== undefined) layouts.set(layoutKey, {
+      panel: untrack(() => view.rightPanel),
+      tabs: untrack(() => [...workspace.tabs]),
+      lastPanel: untrack(() => workspace.lastPanel),
+      sessionInfoOpen: untrack(() => workspace.sessionInfoOpen),
+      bottomTerminalOpen: untrack(() => workspace.bottomTerminalOpen),
+    });
+    const saved = layouts.get(key);
+    // Preserve the restored panel on first load; other threads start closed.
+    if (layoutKey !== undefined) {
+      setView(draft => { draft.rightPanel = saved?.panel ?? null; });
+      setWorkspace(draft => {
+        draft.tabs = saved?.tabs ?? [];
+        draft.lastPanel = saved?.lastPanel ?? "files";
+        draft.sessionInfoOpen = saved?.sessionInfoOpen ?? false;
+        draft.bottomTerminalOpen = saved?.bottomTerminalOpen ?? false;
+      });
+    }
+    layoutKey = key;
+  });
+
   // Shell links (sidebar, palette) may set view.rightPanel directly; keep the strip in step.
   createEffect(() => view.rightPanel, (panel) => {
     if (!panel) return;
+    if (panel === "terminal") {
+      setWorkspace(draft => { draft.bottomTerminalOpen = true; });
+      setView(draft => { draft.rightPanel = untrack(() => workspace.lastPanel === "terminal" ? null : workspace.lastPanel); });
+      return;
+    }
     if (!untrack(() => workspace.tabs.includes(panel))) setWorkspace(draft => { draft["tabs"] = ((tabs) => [...tabs, panel])(draft["tabs"]); });
     setWorkspace(draft => { draft["lastPanel"] = panel; });
   });
@@ -389,4 +441,8 @@ export function setGitSnapshot(chatId: string, snapshot: GitWorkspace) {
   setWorkspace(draft => { draft["git"]![chatId] = ((prev) => ({ ...emptyGit(), ...prev, snapshot: null }))(draft["git"]![chatId]); });
   setWorkspace(draft => { { const next = snapshot; if (draft["git"]![chatId]!["snapshot"] == null) draft["git"]![chatId]!["snapshot"] = next; else reconcile(next)(draft["git"]![chatId]!["snapshot"]); } });
   if (snapshot.branch) setWorkspace(draft => { draft["branches"]![chatId] = snapshot.branch; });
+}
+
+export function toggleTerminal() {
+  setWorkspace(draft => { draft.bottomTerminalOpen = !draft.bottomTerminalOpen; });
 }

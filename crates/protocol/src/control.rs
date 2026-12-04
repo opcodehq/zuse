@@ -31,6 +31,8 @@ pub const METHODS: &[&str] = &[
     "WatchSpaces",
     "WatchChats",
     "WatchSessions",
+    // Pins, sections, attention policies and the worker sidebar mode.
+    "WatchSidebarPreferences",
     "Mutate",
     "ListHarnesses",
     "ListModels",
@@ -62,6 +64,7 @@ pub const METHODS: &[&str] = &[
     "SearchWorkspaceFiles",
     "SearchWorkspaceContent",
     "ReadWorkspaceFile",
+    "ReadWorkspaceFileChunk",
     "WriteWorkspaceFile",
     "MoveWorkspaceEntry",
     "DeleteWorkspaceEntry",

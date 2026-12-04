@@ -169,6 +169,8 @@ pub(crate) fn plan_usage(period: &Value, used: i64, charged: i64) -> Option<Plan
         default_machine_rate: plans::DEFAULT_RATE,
         max_vcpus: plan.max_vcpus,
         max_memory_mib: plan.max_memory_mib,
+        estimated_machine_minutes: 0,
+        settled_through: None,
     })
 }
 

@@ -1,6 +1,82 @@
+import UIKit
+import UniformTypeIdentifiers
 import XCTest
 
 final class NativeChatTests: XCTestCase {
+  @MainActor private func connectedComposerApp() throws -> XCUIApplication {
+    guard let url = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_URL"] else {
+      throw XCTSkip("Run scripts/test-simulator.sh to start the RPC fixture.")
+    }
+    let app = XCUIApplication()
+    app.launchArguments = ["--rpc-fixture", "--tab=chats"]
+    app.launchEnvironment["ZUSE_IOS_FIXTURE_URL"] = url
+    app.launch()
+    let chat = app.staticTexts["Fixture conversation"].firstMatch
+    XCTAssertTrue(chat.waitForExistence(timeout: 15))
+    chat.tap()
+    XCTAssertTrue(app.textViews["chat-composer"].waitForExistence(timeout: 15))
+    return app
+  }
+
+  @MainActor func testComposerPastesTextAndImagesAsAttachments() throws {
+    let app = try connectedComposerApp()
+    let input = app.textViews["chat-composer"]
+    let afterDraft = input.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+    func paste() {
+      afterDraft.press(forDuration: 1.2)
+      let item = app.menuItems["Paste"]
+      if item.waitForExistence(timeout: 3) {
+        item.tap()
+      } else {
+        let button = app.buttons["Paste"]
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+        button.tap()
+      }
+    }
+    UIPasteboard.general.string = "Keep this pasted draft"
+    input.tap()
+    paste()
+    XCTAssertEqual(input.value as? String, "Keep this pasted draft")
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { context in
+      UIColor.red.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+    }
+    UIPasteboard.general.image = image
+    paste()
+    XCTAssertTrue(app.buttons["Remove"].firstMatch.waitForExistence(timeout: 20))
+    XCTAssertEqual(input.value as? String, "Keep this pasted draft")
+    app.buttons["Remove"].firstMatch.tap()
+    afterDraft.tap()
+    input.typeText(
+      String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Keep this pasted draft".count))
+    UIPasteboard.general.items = [
+      [
+        UTType.png.identifier: image.pngData()!,
+        UTType.utf8PlainText.identifier: "Image alternate text",
+      ],
+      [UTType.utf8PlainText.identifier: "Caption with image"],
+    ]
+    paste()
+    XCTAssertTrue(app.buttons["Remove"].firstMatch.waitForExistence(timeout: 20))
+    XCTAssertEqual(input.value as? String, "Caption with image")
+    app.buttons["Remove"].firstMatch.tap()
+    UIPasteboard.general.items = []
+  }
+
+  @MainActor func testPhotoLibraryPresentsFromAttachmentMenu() throws {
+    let app = try connectedComposerApp()
+    app.buttons["Add attachment"].tap()
+    app.buttons["Photo library"].tap()
+    let cancel = app.buttons["Cancel"]
+    XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+    cancel.tap()
+    XCTAssertTrue(app.textViews["chat-composer"].waitForExistence(timeout: 5))
+    app.buttons["Add attachment"].tap()
+    app.buttons["Photo library"].tap()
+    XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+    cancel.tap()
+  }
+
   @MainActor func testSampleModelPickerChangesOnlyPreviewSelection() throws {
     let app = XCUIApplication()
     app.launchArguments = ["--native-preview", "--conversation-preview", "--model-picker-preview"]
@@ -67,7 +143,7 @@ final class NativeChatTests: XCTestCase {
     screenshot.name = "Expanded tool call and composer"
     screenshot.lifetime = .keepAlways
     add(screenshot)
-    XCTAssertTrue(app.textFields["chat-composer"].exists)
+    XCTAssertTrue(app.textViews["chat-composer"].exists)
     XCTAssertFalse(app.buttons["Send message"].isEnabled)
   }
 
@@ -79,7 +155,7 @@ final class NativeChatTests: XCTestCase {
     XCTAssertTrue(collapsed.waitForExistence(timeout: 15))
     XCTAssertLessThanOrEqual(collapsed.frame.height, 58)
     let collapsedHeight = collapsed.frame.height
-    let input = app.textFields["chat-composer"]
+    let input = app.textViews["chat-composer"]
     XCTAssertLessThan(app.staticTexts["Offline preview"].frame.maxY, input.frame.minY)
     let screenshot = XCTAttachment(screenshot: app.screenshot())
     screenshot.name = "Compact conversation"
@@ -98,8 +174,9 @@ final class NativeChatTests: XCTestCase {
     app.terminate()
     app.launchArguments = ["--native-preview", "--home-preview", "--tab=chats"]
     app.launch()
-    app.buttons["New chat options"].tap()
-    app.buttons["New chat"].tap()
+    let newChat = app.buttons["ask-anything"]
+    XCTAssertTrue(newChat.waitForExistence(timeout: 5))
+    newChat.tap()
     XCTAssertTrue(app.navigationBars["New Chat"].waitForExistence(timeout: 5))
     let newPrompt = app.textFields["new-chat-prompt"]
     XCTAssertTrue(newPrompt.waitForExistence(timeout: 5))
@@ -247,7 +324,7 @@ final class NativeChatTests: XCTestCase {
     app.launch()
     let latest = app.staticTexts["Review the changes for task 9999."]
     XCTAssertTrue(latest.waitForExistence(timeout: 20))
-    let input = app.textFields["chat-composer"]
+    let input = app.textViews["chat-composer"]
     input.tap()
     input.typeText("Keep this draft")
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -297,7 +374,7 @@ final class NativeChatTests: XCTestCase {
     XCTAssertTrue(transcript.exists)
     transcript.swipeDown()
     transcript.swipeDown()
-    XCTAssertTrue(app.textFields["chat-composer"].exists)
+    XCTAssertTrue(app.textViews["chat-composer"].exists)
     XCTAssertFalse(app.buttons["Send message"].isEnabled)
     let attachment = XCTAttachment(screenshot: app.screenshot())
     attachment.name = "Native transcript"
@@ -332,7 +409,7 @@ final class NativeChatTests: XCTestCase {
       XCTAssertTrue(link.waitForExistence(timeout: 10))
       link.tap()
     }
-    let composer = app.textFields["chat-composer"]
+    let composer = app.textViews["chat-composer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15))
     composer.tap()
     composer.typeText("Hello from native UI")
@@ -353,6 +430,92 @@ final class NativeChatTests: XCTestCase {
     diffCapture.lifetime = .keepAlways
     add(diffCapture)
   }
+  /// A fixture-backed host PDF opens beside the conversation, keeping its draft and pane identity.
+  @MainActor func testFileCitationsAndAttachmentsOpenPreviewPanes() throws {
+    guard let url = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_URL"] else {
+      throw XCTSkip("Requires the hosted RPC fixture.")
+    }
+    let app = XCUIApplication()
+    app.launchArguments = ["--rpc-fixture", "--file-preview-fixture", "--tab=chats"]
+    app.launchEnvironment["ZUSE_IOS_FIXTURE_URL"] =
+      url + (url.contains("?") ? "&" : "?") + "filePreview=1"
+    app.launch()
+    let chat = app.buttons["Fixture conversation"]
+    if chat.waitForExistence(timeout: 10) {
+      chat.tap()
+    } else {
+      let link = app.staticTexts["Fixture conversation"].firstMatch
+      XCTAssertTrue(link.waitForExistence(timeout: 10))
+      link.tap()
+    }
+    let citation = app.buttons["file-citation-Quarterly report.pdf"]
+    XCTAssertTrue(citation.waitForExistence(timeout: 15))
+    XCTAssertTrue(citation.label.contains("Quarterly report.pdf"))
+    XCTAssertEqual(
+      app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':codex-file-citation{'")).count,
+      0)
+    let composer = app.textViews["chat-composer"]
+    composer.tap()
+    composer.typeText("Keep my draft")
+    // Collapse the keyboard before opening the report's pane.
+    app.scrollViews["chat-transcript"].swipeDown()
+    if !citation.isHittable { app.scrollViews["chat-transcript"].swipeUp() }
+    citation.tap()
+    let close = app.buttons["Close Quarterly report.pdf"]
+    XCTAssertTrue(close.waitForExistence(timeout: 10))
+    XCTAssertTrue(
+      app.buttons["Share file"].waitForExistence(timeout: 15), "The host PDF finished loading")
+    XCTAssertFalse(app.sheets.firstMatch.exists)
+    let dots = app.descendants(matching: .any)["pane-dots"].firstMatch
+    func expectPage(_ label: String) {
+      let ready = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "label ENDSWITH %@", label), object: dots)
+      XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+    }
+    func returnToChat() {
+      app.buttons["pane-dots"].tap()
+      let main = app.buttons["pane-card-main"]
+      XCTAssertTrue(main.waitForExistence(timeout: 5))
+      main.tap()
+      XCTAssertTrue(citation.waitForExistence(timeout: 5))
+    }
+    expectPage("Page 2 of 3")
+    let capture = XCTAttachment(screenshot: app.screenshot())
+    capture.name = "Connected host PDF in chat pane"
+    capture.lifetime = .keepAlways
+    add(capture)
+    returnToChat()
+    XCTAssertEqual(composer.value as? String, "Keep my draft")
+    citation.tap()
+    XCTAssertTrue(close.waitForExistence(timeout: 5))
+    expectPage("Page 2 of 3")
+    close.tap()
+    expectPage("Page 1 of 2")
+    XCTAssertEqual(composer.value as? String, "Keep my draft")
+    for name in ["notes.txt", "pixel.png"] {
+      app.buttons["file-citation-\(name)"].tap()
+      XCTAssertTrue(app.buttons["Share file"].waitForExistence(timeout: 10))
+      if name == "notes.txt" {
+        XCTAssertTrue(app.staticTexts["Preview notes from the connected computer."].exists)
+      } else {
+        XCTAssertTrue(app.images["file-preview-image"].exists)
+      }
+      XCTAssertFalse(app.sheets.firstMatch.exists)
+      app.buttons["Close \(name)"].tap()
+      expectPage("Page 1 of 2")
+    }
+    let attachment = app.buttons["Attached report"]
+    if !attachment.isHittable { app.scrollViews["chat-transcript"].swipeDown() }
+    XCTAssertTrue(attachment.waitForExistence(timeout: 5))
+    attachment.tap()
+    XCTAssertTrue(app.buttons["Close Attached report"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Share file"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.sheets.firstMatch.exists)
+    expectPage("Page 2 of 3")
+    app.buttons["Close Attached report"].tap()
+    expectPage("Page 1 of 2")
+  }
+
   @MainActor func testDiagramRendersOffline() throws {
     let app = XCUIApplication()
     app.launchArguments = ["--native-preview", "--diagram-preview"]
@@ -387,7 +550,7 @@ final class NativeChatTests: XCTestCase {
     firstPrompt.typeText("Start with this prompt")
     create.tap()
     XCTAssertTrue(app.staticTexts["Start with this prompt"].waitForExistence(timeout: 10))
-    let composer = app.textFields["chat-composer"]
+    let composer = app.textViews["chat-composer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15))
     composer.tap()
     composer.typeText("A fresh native chat")

@@ -21,6 +21,7 @@ let ownerSession = true;
 export function setTransportFactory(next: TransportFactory, options: { ownerSession?: boolean } = {}) {
   factory = next;
   ownerSession = options.ownerSession ?? true;
+  setState(draft => { draft.transportGeneration += 1; });
 }
 
 /** Thrown by a transport that cannot connect until the user acts, such as a revoked pairing. */
@@ -162,7 +163,16 @@ onConnected(() => {
 });
 onConnected(() => rpc.subscribe(M.WATCH_SPACES, {}, (rows) => applySnapshot("spaces", rows)));
 onConnected(() => rpc.subscribe(M.WATCH_DEVICES, {}, (rows) => applySnapshot("devices", rows)));
-onConnected(() => rpc.subscribe(M.CLOUD_ACCOUNT_STATUS, {}, (status) => setState(draft => { draft["account"] = status as Record<string, unknown>; })));
+onConnected((epoch) => rpc.subscribe(
+  M.CLOUD_ACCOUNT_STATUS,
+  {},
+  (status) => setState(draft => { draft["account"] = status as Record<string, unknown>; draft.accountEpoch = epoch; }),
+  // An engine without account status still has a known (accountless) scope.
+  (error) => {
+    if (error && /unknown method|capability|not supported/i.test(error.message))
+      setState(draft => { draft["account"] = null; draft.accountEpoch = epoch; });
+  },
+));
 onConnected(() => {
   void rpc.call<{ deviceId: string }>(M.LOCAL_DEVICE).then((value) => setState(draft => { draft["localDeviceId"] = value.deviceId; }), () => {});
   void rpc.call(M.AUTH_STATUS).then((value) => setState(draft => { draft["auth"] = value; }), () => {});
@@ -173,6 +183,19 @@ onConnected(() => {
 export function refreshRepos() {
   return rpc.call<unknown[]>(M.LIST_REPOS).then((repos) => setState(draft => { draft["repos"] = repos as never; }), () => {});
 }
+let harnessCalls = 0;
+let readsShown = 0;
+let writesShown = 0;
+export async function callHarnesses(method: string, params?: Record<string, unknown>): Promise<void> {
+  const read = method === M.LIST_HARNESSES;
+  const call = ++harnessCalls;
+  const rows = await rpc.call<unknown[]>(method, params);
+  if (!Array.isArray(rows) || (read && call <= readsShown)) return;
+  if (!read && call < writesShown) return refreshHarnesses();
+  if (!read) writesShown = call;
+  readsShown = read ? call : harnessCalls;
+  setState(draft => { { const next = rows as never[]; if (draft["harnesses"] == null) draft["harnesses"] = next; else reconcile(next, "id")(draft["harnesses"]); } });
+}
 export function refreshHarnesses() {
-  return rpc.call<unknown[]>(M.LIST_HARNESSES).then((rows) => setState(draft => { draft["harnesses"] = rows as never; }), () => {});
+  return callHarnesses(M.LIST_HARNESSES).catch(() => {});
 }

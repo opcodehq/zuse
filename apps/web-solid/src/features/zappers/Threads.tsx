@@ -1,6 +1,8 @@
 import { useReport, WorkerUsage } from "@/features/settings/usage/ScopedUsage";
 import { finishedThreads, workerRank, workerStatus } from "./threads-model";
-import { ZapperModelPicker } from "./Controls";
+import { ZapperModelPicker, ZapperSelect } from "./Controls";
+import { ACCOUNT_OPTION } from "@/features/composer/catalog";
+import { without } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { state } from "@/core/store";
@@ -202,11 +204,8 @@ export function WorkerDialog(props: {
   );
   const [chat, setChat] = createSignal("");
   const [base, setBase] = createSignal("HEAD");
-  const [harness, setHarness] = createSignal(() =>
-    untrack(() => props.zapper.config.coordinatorModel.harness),
-  );
   const [model, setModel] = createSignal(() =>
-    untrack(() => props.zapper.config.coordinatorModel.model ?? ""),
+    untrack(() => props.zapper.config.coordinatorModel),
   );
   const repository = () => props.zapper.config.repositories[repo()];
   const candidates = createMemo(() =>
@@ -239,7 +238,7 @@ export function WorkerDialog(props: {
               type: "delegate",
               worker,
               issueId: props.issueId,
-              model: { harness: harness(), model: model().trim() || null },
+              model: r.deviceId === props.zapper.config.homeDeviceId ? model() : { ...model(), modelOptions: without(model().modelOptions ?? {}, ACCOUNT_OPTION) },
               base: base(),
             },
       );
@@ -268,25 +267,9 @@ export function WorkerDialog(props: {
       <form class="zp-form" onSubmit={save}>
         <label>
           Repository
-          <select
-            required
-            value={repo()}
-            onChange={(e) => {
-              setRepo(Number(e.currentTarget.value));
-              setChat("");
-            }}
-          >
-            <For each={props.zapper.config.repositories}>
-              {(r, i) => (
-                <option value={i()}>
-                  {state.spaces[r.spaceId]?.name ||
-                    state.spaces[r.spaceId]?.path ||
-                    r.spaceId}{" "}
-                  · {state.devices[r.deviceId]?.name || "This computer"}
-                </option>
-              )}
-            </For>
-          </select>
+          <ZapperSelect label="Repository" value={String(repo())}
+            options={props.zapper.config.repositories.map((r, index) => ({ value: String(index), label: `${state.spaces[r.spaceId]?.name || state.spaces[r.spaceId]?.path || r.spaceId} · ${state.devices[r.deviceId]?.name || "This computer"}`, icon: "folder" }))}
+            onChange={value => { setRepo(Number(value)); setChat(""); }} />
         </label>
         <Show when={!props.zapper.config.repositories.length}>
           <p>Add a repository in Zapper settings before delegating work.</p>
@@ -294,18 +277,9 @@ export function WorkerDialog(props: {
         <Show when={props.mode === "adopt"}>
           <label>
             Existing thread
-            <select
-              required
-              value={chat()}
-              onChange={(e) => setChat(e.currentTarget.value)}
-            >
-              <option value="">Choose a thread</option>
-              <For each={candidates()}>
-                {(c) => (
-                  <option value={c.id}>{c.title || "Untitled thread"}</option>
-                )}
-              </For>
-            </select>
+            <ZapperSelect label="Existing thread" value={chat()}
+              options={[{ value: "", label: "Choose a thread", icon: "chat-round-line" }, ...candidates().map(c => ({ value: c.id, label: c.title || "Untitled thread", icon: "chat-round-line" }))]}
+              onChange={setChat} />
           </label>
         </Show>
         <label>
@@ -317,7 +291,7 @@ export function WorkerDialog(props: {
           />
         </label>
         <Show when={props.mode === "delegate"}>
-          <label>Agent and model<ZapperModelPicker label="Worker model" deviceId={repository()?.deviceId ?? props.zapper.config.workerDeviceId} value={{harness:harness(),model:model() || null}} onChange={value => { setHarness(value.harness); setModel(value.model ?? ""); }} /></label>
+          <label>Agent and model<ZapperModelPicker label="Worker model" deviceId={repository()?.deviceId ?? props.zapper.config.workerDeviceId} value={model()} onChange={setModel} /></label>
           <label>
             Base branch or commit
             <input

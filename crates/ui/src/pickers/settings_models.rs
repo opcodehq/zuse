@@ -61,12 +61,15 @@ impl Pickers {
             .and_then(|models| models.iter().find(|row| row.id == model))
             .map(|row| row.label.clone())
             .unwrap_or_else(|| model.clone());
+        let mut selection = zuse_protocol::presentation::DefaultModelSelection {
+            provider,
+            model,
+            label,
+            model_options: Default::default(),
+        };
+        super::to_wire(&mut selection.provider, &mut selection.model_options);
         crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
-            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
-                provider,
-                model,
-                label,
-            });
+            settings.default_model = Some(selection);
         });
         self.config.harness = None;
         self.config.model = None;

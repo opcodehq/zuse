@@ -139,6 +139,38 @@ async fn scene(
         &format!("model-picker-detail-{label}.png"),
     )
     .await?;
+    // Fusion: the detail card's lead/sidekick selects, collapsed and with
+    // the sidekick list expanded — every choice must read in full.
+    window.update(cx, |view, _, cx| {
+        view.composer.update(cx, |composer, cx| {
+            composer.pickers().update(cx, |pickers, cx| {
+                pickers.fixture_highlight_model("fusion", cx)
+            });
+        });
+    })?;
+    pause(cx).await;
+    capture(
+        window.into(),
+        cx,
+        output,
+        &format!("model-picker-fusion-{label}.png"),
+    )
+    .await?;
+    window.update(cx, |view, _, cx| {
+        view.composer.update(cx, |composer, cx| {
+            composer.pickers().update(cx, |pickers, cx| {
+                pickers.fixture_open_detail_option("sidekick", cx)
+            });
+        });
+    })?;
+    pause(cx).await;
+    capture(
+        window.into(),
+        cx,
+        output,
+        &format!("model-picker-fusion-open-{label}.png"),
+    )
+    .await?;
     press(window.into(), cx, "escape")?;
     pause(cx).await;
 
@@ -186,6 +218,7 @@ fn main() -> anyhow::Result<()> {
                 provider: zuse_protocol::HarnessId::Codex,
                 model: "gpt-5.4".into(),
                 label: "GPT-5.4".into(),
+                model_options: Default::default(),
             });
             settings::init(prefs.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);
@@ -268,6 +301,51 @@ fn main() -> anyhow::Result<()> {
                     press(window.into(), cx, "enter")?;
                     pause(cx).await;
                     capture(window.into(), cx, &output, "composer-after-pick-dark.png").await?;
+
+                    // CLIProxyAPI as one of Claude Code's tabs, then its
+                    // setup tab on a computer without one.
+                    for (set_up, name) in [
+                        (true, "cliproxy-desktop-picker.png"),
+                        (false, "cliproxy-desktop-picker-add.png"),
+                    ] {
+                        window.update(cx, |view, window, cx| {
+                            view.title = "Model picker · CLIProxyAPI";
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.open_model_menu(window, cx);
+                                    pickers.fixture_cliproxyapi(set_up, cx);
+                                });
+                            });
+                        })?;
+                        pause(cx).await;
+                        pause(cx).await;
+                        capture(window.into(), cx, &output, name).await?;
+                    }
+
+                    // Two saved accounts on one provider: a rail tab per
+                    // account, then that account's tab narrowing the list.
+                    window.update(cx, |view, window, cx| {
+                        view.title = "Model picker · saved accounts";
+                        view.composer.update(cx, |composer, cx| {
+                            composer.pickers().update(cx, |pickers, cx| {
+                                pickers.fixture_saved_accounts(cx);
+                                pickers.open_model_menu(window, cx);
+                            });
+                        });
+                    })?;
+                    pause(cx).await;
+                    pause(cx).await;
+                    capture(window.into(), cx, &output, "model-picker-accounts-dark.png").await?;
+                    window.update(cx, |view, _, cx| {
+                        view.composer.update(cx, |composer, cx| {
+                            composer
+                                .pickers()
+                                .update(cx, |pickers, cx| pickers.fixture_scope_account(1, cx));
+                        });
+                    })?;
+                    pause(cx).await;
+                    capture(window.into(), cx, &output, "model-picker-account-tab-dark.png")
+                        .await?;
 
                     std::fs::write(
                         output.join("result.txt"),

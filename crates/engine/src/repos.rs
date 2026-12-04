@@ -68,44 +68,52 @@ struct WorktreeBase {
     offline: bool,
 }
 
-/// Fetch one branch into its remote-tracking ref, never prompting for
-/// credentials. `false` on any failure, including the timeout.
-async fn fetch_branch(repo_path: &Path, remote: &str, branch: &str) -> bool {
+/// Fetch to a request-owned ref so neither narrow fetch configuration nor a
+/// concurrent fetch changing FETCH_HEAD can select an unrelated/stale commit.
+async fn fetch_branch(
+    repo_path: &Path,
+    remote: &str,
+    branch: &str,
+    destination: &str,
+) -> Result<(), EngineError> {
     let mut cmd = tokio::process::Command::new("git");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.as_std_mut().creation_flags(0x08000000);
     }
-    // `--` keeps a hostile name (`--upload-pack=…`) from parsing as an option.
-    cmd.args(["fetch", "--quiet", "--no-tags", "--", remote, branch])
-        .current_dir(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    match tokio::time::timeout(WORKTREE_FETCH_TIMEOUT, cmd.output()).await {
-        Ok(Ok(output)) if output.status.success() => true,
-        Ok(Ok(output)) => {
-            tracing::info!(
-                remote,
-                branch,
-                stderr = %String::from_utf8_lossy(&output.stderr).trim(),
-                "worktree base fetch failed; using the local ref"
-            );
-            false
-        }
-        Ok(Err(error)) => {
-            tracing::info!(remote, branch, %error, "worktree base fetch did not start");
-            false
-        }
-        Err(_) => {
-            tracing::info!(remote, branch, "worktree base fetch timed out");
-            false
-        }
-    }
+    let refspec = format!("+refs/heads/{branch}:{destination}");
+    cmd.args([
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--",
+        remote,
+        &refspec,
+    ])
+    .current_dir(repo_path)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
+    .kill_on_drop(true);
+    let reason = match tokio::time::timeout(WORKTREE_FETCH_TIMEOUT, cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => return Ok(()),
+        Ok(Ok(output)) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "fetch timed out after 15 seconds".to_string(),
+    };
+    Err(EngineError::Other(format!(
+        "Could not refresh {remote}/{branch}: {reason}. Check remote access and that the branch still exists, or explicitly select a local-only branch or commit. No worktree was created."
+    )))
+}
+
+struct RemoteWorktreeBranch {
+    remote: String,
+    branch: String,
+    local: Option<String>,
 }
 
 const ADJECTIVES: &[&str] = &[
@@ -778,9 +786,8 @@ impl Repos {
 
     // ── branches ────────────────────────────────────────────────────────────
 
-    /// All branches (`git branch -a`), local first, deduped against their remote
-    /// counterparts, with the repo's default branch first.
-    pub async fn branches(&self, repo_path: &Path) -> Result<Vec<String>, EngineError> {
+    /// Local and remote branch names, without network discovery or ordering.
+    async fn branch_names(&self, repo_path: &Path) -> Result<Vec<String>, EngineError> {
         let out = self
             .git(&["branch", "-a", "--format=%(refname)"], Some(repo_path))
             .await?;
@@ -804,25 +811,37 @@ impl Repos {
                 push(name);
             }
         }
-        // Default branch first: origin/HEAD's target, else the checked-out branch.
-        let default = match self
-            .git(
-                &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-                Some(repo_path),
-            )
-            .await
-        {
-            Ok(short) => short.split_once('/').map(|(_, b)| b.to_string()),
-            Err(_) => None,
-        };
-        let default = match default {
-            Some(branch) => Some(branch),
-            None => self
-                .current_branch(repo_path)
+        Ok(names)
+    }
+
+    /// All branches, deduped against remote counterparts, default branch first.
+    pub async fn branches(&self, repo_path: &Path) -> Result<Vec<String>, EngineError> {
+        let mut names = self.branch_names(repo_path).await?;
+        // Listing refs stays local. Creation refreshes the cached default.
+        let remotes = self.git(&["remote"], Some(repo_path)).await?;
+        let mut remotes: Vec<_> = remotes.lines().collect();
+        remotes.sort_by_key(|remote| *remote != "origin");
+        let mut default = None;
+        for remote in remotes {
+            if let Some(branch) = self.remote_default_branch(repo_path, remote).await {
+                default = Some(branch);
+                break;
+            }
+        }
+        let default = if default.is_some() {
+            default
+        } else {
+            self.current_branch(repo_path)
                 .await
                 .ok()
-                .filter(|b| b != "HEAD"),
+                .filter(|b| b != "HEAD")
         };
+        // A newly discovered default may not have a local tracking ref yet.
+        if let Some(branch) = default.as_ref()
+            && !names.contains(branch)
+        {
+            names.push(branch.clone());
+        }
         if let Some(default) = default
             && let Some(pos) = names.iter().position(|n| *n == default)
         {
@@ -1505,7 +1524,9 @@ impl Repos {
         branch: &str,
         progress: impl Fn(zuse_protocol::WorktreeProgress),
     ) -> Result<Worktree, EngineError> {
-        let base = self.fresh_worktree_base(repo_path, branch, &progress).await;
+        let base = self
+            .fresh_worktree_base(repo_path, branch, &progress)
+            .await?;
         progress(zuse_protocol::WorktreeProgress::Creating {
             branch: base.label.clone(),
             offline: base.offline,
@@ -1513,135 +1534,178 @@ impl Repos {
         self.add_worktree(repo_path, &base.start).await
     }
 
-    /// The start point for a new worktree off `base`, fetched first so new
-    /// chats begin on the remote's latest commits. `HEAD` means the remote's
-    /// default branch (falling back to the current branch). The remote commit
-    /// wins when the local branch is behind it. A local branch that is only
-    /// ahead (unpushed work on top of the remote) wins. When the two have
-    /// diverged, the remote wins for the remote's default branch: a stale
-    /// local trunk (never pulled, or left behind by an upstream history
-    /// rewrite) must not pin every new worktree to old code. A diverged
-    /// feature branch keeps the local commits (a local rebase not yet
-    /// force-pushed). Fetching is best effort: offline, a missing remote, or
-    /// auth failure falls back to the refs already on disk without failing.
+    /// Resolve an implicit `HEAD` base to the remote default. Remote-backed
+    /// branches must refresh successfully; local-only branches, tags and commits
+    /// remain usable without a remote. Preserve unpushed local branch work,
+    /// except when a diverged default branch has been replaced upstream.
     async fn fresh_worktree_base(
         &self,
         repo_path: &Path,
         base: &str,
         progress: &impl Fn(zuse_protocol::WorktreeProgress),
-    ) -> WorktreeBase {
+    ) -> Result<WorktreeBase, EngineError> {
         let unchanged = || WorktreeBase {
             label: base.to_string(),
             start: base.to_string(),
             offline: false,
         };
+        // Revision expressions are explicit local commit selections, even
+        // when they begin with a remote name (for example origin/main~1).
+        if base != "HEAD"
+            && !base.starts_with('-')
+            && self
+                .git(&["check-ref-format", "--branch", base], Some(repo_path))
+                .await
+                .is_err()
+            && let Some(start) = self.commit_of(repo_path, base).await
+        {
+            return Ok(WorktreeBase {
+                label: base.to_string(),
+                start,
+                offline: false,
+            });
+        }
         let remotes: Vec<String> = self
             .git(&["remote"], Some(repo_path))
-            .await
-            .unwrap_or_default()
+            .await?
             .lines()
-            .map(|line| line.trim().to_string())
-            .filter(|line| !line.is_empty())
+            .map(str::to_string)
             .collect();
-        let Some((remote, branch)) = self.worktree_base_branch(repo_path, base, &remotes).await
-        else {
-            return unchanged();
+        let Some(target) = self.worktree_base_branch(repo_path, base, &remotes).await else {
+            if base == "HEAD" && !remotes.is_empty() {
+                return Err(EngineError::Other(
+                    "Could not determine the remote default branch. Check remote access or explicitly select a base branch or commit. No worktree was created.".into(),
+                ));
+            }
+            return Ok(unchanged());
         };
-        // The base arrives over RPC; only a well-formed branch name is ever
-        // handed to `git fetch`.
+        let RemoteWorktreeBranch {
+            remote,
+            branch,
+            local,
+        } = target;
         if branch.starts_with('-')
             || self
                 .git(&["check-ref-format", "--branch", &branch], Some(repo_path))
                 .await
                 .is_err()
         {
-            return unchanged();
+            return Err(EngineError::Other("Invalid worktree base branch".into()));
         }
-        let local_ref = format!("refs/heads/{branch}");
-        let remote_ref = format!("refs/remotes/{remote}/{branch}");
         progress(zuse_protocol::WorktreeProgress::Fetching {
             branch: branch.clone(),
         });
-        let offline = !fetch_branch(repo_path, &remote, &branch).await;
-        let local = self.commit_of(repo_path, &local_ref).await;
-        let upstream = self.commit_of(repo_path, &remote_ref).await;
-        let start = match (local, upstream) {
-            (Some(local), Some(upstream)) if local != upstream => {
-                let use_remote = if self.is_ancestor(repo_path, &local, &upstream).await {
-                    true
-                } else if self.is_ancestor(repo_path, &upstream, &local).await {
-                    false
-                } else {
-                    self.remote_default_branch(repo_path, &remote)
-                        .await
-                        .as_deref()
-                        == Some(branch.as_str())
-                };
-                if use_remote {
-                    tracing::info!(
-                        remote = %remote,
-                        branch = %branch,
-                        local = %local,
-                        upstream = %upstream,
-                        "worktree base: starting from the remote commit"
-                    );
-                }
-                // A bare commit keeps `worktree add -b` from tracking the
-                // remote branch (autoSetupMerge), matching a local base.
-                if use_remote { upstream } else { branch.clone() }
-            }
-            (Some(_), _) => branch.clone(),
-            (None, Some(upstream)) => upstream,
-            (None, None) => return unchanged(),
+        let destination = format!("refs/zuse/worktree-bases/{}", uuid::Uuid::new_v4());
+        let fetched = fetch_branch(repo_path, &remote, &branch, &destination).await;
+        let upstream = if fetched.is_ok() {
+            self.commit_of(repo_path, &destination).await
+        } else {
+            None
         };
-        WorktreeBase {
+        // Always clean up this request's ref, including a partially failed fetch.
+        let _ = self
+            .git(&["update-ref", "-d", &destination], Some(repo_path))
+            .await;
+        fetched?;
+        let upstream = upstream.ok_or_else(|| EngineError::Other(format!(
+            "Could not resolve the fetched commit for {remote}/{branch}. Retry creating the worktree."
+        )))?;
+        let local = match local {
+            Some(name) => {
+                self.commit_of(repo_path, &format!("refs/heads/{name}"))
+                    .await
+            }
+            None => None,
+        };
+        let start = if let Some(local) = local {
+            if self.is_ancestor(repo_path, &local, &upstream).await {
+                upstream
+            } else if self.is_ancestor(repo_path, &upstream, &local).await {
+                local
+            } else if self
+                .remote_default_branch(repo_path, &remote)
+                .await
+                .as_deref()
+                == Some(branch.as_str())
+            {
+                upstream
+            } else {
+                local
+            }
+        } else {
+            upstream
+        };
+        Ok(WorktreeBase {
             label: branch,
             start,
-            offline,
-        }
+            offline: false,
+        })
     }
 
-    /// The `(remote, branch)` behind a worktree base, or `None` when it names
-    /// no branch with a remote (a commit, a tag, detached HEAD, no remotes).
+    /// Identify a remote source separately from the optional local branch whose
+    /// unpushed work should be preserved. Qualified remote refs never use locals.
     async fn worktree_base_branch(
         &self,
         repo_path: &Path,
         base: &str,
         remotes: &[String],
-    ) -> Option<(String, String)> {
-        if remotes.is_empty() {
-            return None;
-        }
+    ) -> Option<RemoteWorktreeBranch> {
         if base == "HEAD" {
-            let mut ordered: Vec<&String> = remotes.iter().collect();
+            let mut ordered: Vec<_> = remotes.iter().collect();
             ordered.sort_by_key(|remote| *remote != "origin");
             for remote in ordered {
-                if let Some(branch) = self.remote_default_branch(repo_path, remote).await {
-                    return Some((remote.clone(), branch));
+                if let Some(branch) = self.discover_remote_default_branch(repo_path, remote).await {
+                    return Some(RemoteWorktreeBranch {
+                        remote: remote.clone(),
+                        local: None,
+                        branch,
+                    });
                 }
             }
-            let current = self
+            return None;
+        }
+        let qualified = base.strip_prefix("refs/remotes/").unwrap_or(base);
+        for remote in remotes.iter().filter(|_| !base.starts_with("refs/heads/")) {
+            if let Some(branch) = qualified.strip_prefix(&format!("{remote}/")) {
+                return Some(RemoteWorktreeBranch {
+                    remote: remote.clone(),
+                    branch: branch.to_string(),
+                    local: None,
+                });
+            }
+        }
+        let local = base.strip_prefix("refs/heads/").unwrap_or(base);
+        if self.branch_exists(repo_path, local).await {
+            let remote = self.branch_remote(repo_path, local, remotes).await?;
+            let branch = self
                 .git(
-                    &["symbolic-ref", "--quiet", "--short", "HEAD"],
+                    &["config", "--get", &format!("branch.{local}.merge")],
                     Some(repo_path),
                 )
                 .await
-                .ok()?;
-            let remote = self.branch_remote(repo_path, &current, remotes).await?;
-            return Some((remote, current));
+                .ok()
+                .and_then(|merge| merge.strip_prefix("refs/heads/").map(str::to_string))
+                .unwrap_or_else(|| local.to_string());
+            return Some(RemoteWorktreeBranch {
+                remote,
+                branch,
+                local: Some(local.to_string()),
+            });
         }
-        if self.branch_exists(repo_path, base).await {
+        if !base.starts_with("refs/")
+            && self
+                .commit_of(repo_path, &format!("refs/tags/{base}"))
+                .await
+                .is_none()
+        {
             let remote = self.branch_remote(repo_path, base, remotes).await?;
-            return Some((remote, base.to_string()));
+            return Some(RemoteWorktreeBranch {
+                remote,
+                branch: base.to_string(),
+                local: None,
+            });
         }
-        // A remote-tracking base such as `origin/main`, when that ref exists.
-        self.commit_of(repo_path, &format!("refs/remotes/{base}"))
-            .await?;
-        remotes.iter().find_map(|remote| {
-            base.strip_prefix(&format!("{remote}/"))
-                .filter(|branch| !branch.is_empty())
-                .map(|branch| (remote.clone(), branch.to_string()))
-        })
+        None
     }
 
     async fn is_ancestor(&self, repo_path: &Path, ancestor: &str, descendant: &str) -> bool {
@@ -1653,8 +1717,51 @@ impl Repos {
         .is_ok()
     }
 
-    /// The branch `refs/remotes/<remote>/HEAD` points at (the remote's
-    /// default branch as of clone or `remote set-head`), if recorded.
+    /// Discover the current default at creation time, then cache it for local
+    /// branch lists. A missing/stale clone-time HEAD never picks a feature base.
+    async fn discover_remote_default_branch(
+        &self,
+        repo_path: &Path,
+        remote: &str,
+    ) -> Option<String> {
+        let mut cmd = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.as_std_mut().creation_flags(0x08000000);
+        }
+        cmd.args(["ls-remote", "--symref", "--", remote, "HEAD"])
+            .current_dir(repo_path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(output)) = tokio::time::timeout(WORKTREE_FETCH_TIMEOUT, cmd.output()).await
+            && output.status.success()
+        {
+            let branch = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("ref: refs/heads/")?
+                        .strip_suffix("\tHEAD")
+                        .map(str::to_string)
+                })?;
+            let _ = self
+                .git(
+                    &[
+                        "symbolic-ref",
+                        &format!("refs/remotes/{remote}/HEAD"),
+                        &format!("refs/remotes/{remote}/{branch}"),
+                    ],
+                    Some(repo_path),
+                )
+                .await;
+            return Some(branch);
+        }
+        self.remote_default_branch(repo_path, remote).await
+    }
+
+    /// Read clone-time or previously refreshed default metadata without network.
     async fn remote_default_branch(&self, repo_path: &Path, remote: &str) -> Option<String> {
         let default = self
             .git(
@@ -1689,17 +1796,37 @@ impl Repos {
                 Some(repo_path),
             )
             .await
-            && remotes.contains(&remote)
         {
-            return Some(remote);
+            // `.` explicitly tracks another local branch, not a remote.
+            if remote == "." {
+                return None;
+            }
+            if remotes.contains(&remote) {
+                return Some(remote);
+            }
         }
         let mut ordered: Vec<&String> = remotes.iter().collect();
         ordered.sort_by_key(|remote| *remote != "origin");
         for remote in ordered {
+            // This must be an exact branch ref, not a revision expression
+            // such as main~1 that happens to resolve through a tracking ref.
             if self
-                .commit_of(repo_path, &format!("refs/remotes/{remote}/{branch}"))
+                .git(
+                    &[
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/remotes/{remote}/{branch}"),
+                    ],
+                    Some(repo_path),
+                )
                 .await
-                .is_some()
+                .is_ok()
+                || self
+                    .remote_default_branch(repo_path, remote)
+                    .await
+                    .as_deref()
+                    == Some(branch)
             {
                 return Some(remote.clone());
             }
@@ -1746,7 +1873,7 @@ impl Repos {
         }
         // Auto-generate a name colliding with neither an existing dir nor branch.
         let existing: HashSet<String> = self
-            .branches(repo_path)
+            .branch_names(repo_path)
             .await
             .unwrap_or_default()
             .into_iter()

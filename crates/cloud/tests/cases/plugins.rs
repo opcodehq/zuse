@@ -752,18 +752,16 @@ async fn native_plugins_executor_validates_protocol_schemas_and_lifecycle() {
     assert_eq!(descriptor["readOnly"], false);
     let before = p.calls.load(Ordering::SeqCst);
     for arguments in [json!({"n":"wrong"}), json!({})] {
-        assert_ne!(
-            send(
-                &app,
-                "/v1/plugins/tools",
-                "alice",
-                "personal",
-                json!({"action":"call","address":address,"arguments":arguments})
-            )
-            .await
-            .0,
-            StatusCode::OK
-        );
+        let (status, error) = send(
+            &app,
+            "/v1/plugins/tools",
+            "alice",
+            "personal",
+            json!({"action":"call","address":address,"arguments":arguments}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["error"], "plugin_invalid_input");
     }
     assert_eq!(
         p.calls.load(Ordering::SeqCst),

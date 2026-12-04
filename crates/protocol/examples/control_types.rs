@@ -1,6 +1,6 @@
 //! Generate the public SDK contracts from Rust. Run with --check in CI.
 use ts_rs::TS;
-use zuse_protocol::{control::*, zappers::*};
+use zuse_protocol::{attention::*, control::*, zappers::*};
 fn main() {
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk");
     for manifest in ["package.json", "package-lock.json"] {
@@ -50,7 +50,14 @@ fn main() {
         ZapperAction,
         ZapperCommand,
         ZapperEvent,
-        ControlInfo
+        AttentionTarget,
+        AttentionPolicy,
+        AttentionEntry,
+        AttentionChange,
+        ZapperRole,
+        ZapperBinding,
+        ControlInfo,
+        serde_json::Value
     );
     text.push_str(&format!(
         "export const API_VERSION = {API_VERSION} as const;\n"
@@ -60,6 +67,10 @@ fn main() {
         serde_json::to_string(zuse_protocol::control::METHODS).unwrap()
     ));
     text.push_str("export type ControlMethod = typeof METHODS[number];\n");
+    text.push_str(&format!(
+        "export const ATTENTION_CAPABILITY = {:?} as const;\n",
+        zuse_protocol::attention::CAPABILITY
+    ));
     let text = text
         .lines()
         .map(str::trim_end)

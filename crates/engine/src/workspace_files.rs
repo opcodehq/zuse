@@ -66,6 +66,7 @@ struct WorkspaceFilesInner {
     mutation_gates: Mutex<HashMap<String, Weak<tokio::sync::RwLock<()>>>>,
     write_locks: Mutex<HashMap<WorkspaceFileKey, Weak<tokio::sync::Mutex<()>>>>,
     watches: Mutex<HashMap<String, Arc<CheckoutWatch>>>,
+    preview_snapshot: Mutex<Option<PreviewSnapshot>>,
     cancel: CancellationToken,
 }
 
@@ -73,6 +74,34 @@ struct WorkspaceFilesInner {
 struct WorkspaceFileKey {
     checkout_id: String,
     path: PathBuf,
+}
+
+// One slot per service instance retains at most 32 MiB of immutable file bytes. Reads and
+// response encoding are serialized; eviction drops the old allocation before a new read,
+// so concurrent requests cannot pin extra retained snapshots. No process-global cache.
+struct PreviewSnapshot {
+    root: PathBuf,
+    relative: WorkspaceRelativePath,
+    checkout: String,
+    revision: String,
+    content_hash: String,
+    bytes: Box<[u8]>,
+    #[cfg(test)]
+    capture_id: Arc<()>,
+}
+
+fn same_preview_revision(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        // Includes device/inode and ctime nanoseconds, not just size and mtime.
+        mutations::revision(before) == mutations::revision(after)
+    }
+    #[cfg(not(unix))]
+    {
+        // No cache reuse on platforms lacking a strong metadata identity. Every frame is
+        // reread and verified against its expected full content hash instead.
+        same_file_revision(before, after)
+    }
 }
 
 struct CheckoutWatch {
@@ -257,6 +286,7 @@ impl WorkspaceFiles {
                 mutation_gates: Mutex::new(HashMap::new()),
                 write_locks: Mutex::new(HashMap::new()),
                 watches: Mutex::new(HashMap::new()),
+                preview_snapshot: Mutex::new(None),
                 cancel: CancellationToken::new(),
             }),
         }
@@ -539,6 +569,38 @@ impl WorkspaceFiles {
             }
             file
         })
+    }
+
+    /// General previews are independent of image/text classification and never write host files.
+    pub async fn read_file_chunk(
+        &self,
+        request: zuse_protocol::ReadWorkspaceFileChunkRequest,
+    ) -> Result<zuse_protocol::WorkspaceFileChunk, WorkspaceFilesError> {
+        // Never resolve an archived checkout into a live host path.
+        if self.target_is_archived(&request.target)? {
+            return Err(WorkspaceFilesError::Authorization(
+                "Unarchive this thread to preview host files.".into(),
+            ));
+        }
+        let workspace = self.resolve_target(&request.target).await?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_on_drop = CancelOnDrop::new(cancel.clone());
+        let inner = self.inner.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let (base, relative, checkout) = preview_file_target(&workspace, &request)?;
+            read_preview_chunk_blocking(
+                &base,
+                &relative,
+                &checkout,
+                &request,
+                &cancel,
+                &inner.preview_snapshot,
+            )
+        })
+        .await
+        .map_err(|error| WorkspaceFilesError::Io(format!("preview read worker failed: {error}")))?;
+        cancel_on_drop.disarm();
+        result
     }
 
     pub async fn read_image(
@@ -1532,6 +1594,234 @@ fn validate_workspace_search_query(query: &str) -> Result<(), WorkspaceFilesErro
         )));
     }
     Ok(())
+}
+
+/// Use exactly the existing absolute-read grammar, restricted to chat targets.
+fn preview_file_target(
+    workspace: &ResolvedWorkspace,
+    request: &zuse_protocol::ReadWorkspaceFileChunkRequest,
+) -> Result<(PathBuf, WorkspaceRelativePath, String), WorkspaceFilesError> {
+    let (base, relative, checkout) =
+        if request.target.chat_id.is_some() && request.path.starts_with('/') {
+            match resolve_absolute_read(workspace, &request.path)? {
+                AbsoluteRead::Inside(relative) => (
+                    workspace.root.clone(),
+                    relative,
+                    workspace.checkout_id.clone(),
+                ),
+                AbsoluteRead::Outside { base, relative } => (base, relative, String::new()),
+            }
+        } else {
+            (
+                workspace.root.clone(),
+                WorkspaceRelativePath::file(&request.path)?,
+                workspace.checkout_id.clone(),
+            )
+        };
+    if request
+        .expected_checkout_id
+        .as_ref()
+        .is_some_and(|expected| expected != &checkout)
+        || (request.offset > 0 && request.expected_checkout_id.is_none())
+    {
+        return Err(WorkspaceFilesError::Authorization(
+            "Workspace changed; reopen the preview".into(),
+        ));
+    }
+    Ok((base, relative, checkout))
+}
+
+fn read_preview_chunk_blocking(
+    root: &Path,
+    relative: &WorkspaceRelativePath,
+    checkout: &str,
+    request: &zuse_protocol::ReadWorkspaceFileChunkRequest,
+    cancel: &AtomicBool,
+    cache: &Mutex<Option<PreviewSnapshot>>,
+) -> Result<zuse_protocol::WorkspaceFileChunk, WorkspaceFilesError> {
+    use base64::Engine as _;
+    use zuse_protocol::{MAX_WORKSPACE_FILE_PREVIEW_BYTES, WORKSPACE_FILE_CHUNK_BYTES};
+    if request.offset > MAX_WORKSPACE_FILE_PREVIEW_BYTES
+        || (request.offset > 0 && request.expected_content_hash.is_none())
+    {
+        return Err(bad_path(
+            "Preview continuation requires a valid offset and content hash",
+        ));
+    }
+    let mut slot = cache.lock().map_err(|_| {
+        WorkspaceFilesError::Io("Preview snapshot unavailable; reopen the preview".into())
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(WorkspaceFilesError::Io("File preview cancelled".into()));
+    }
+    let before = checked_file_metadata(root, relative)?;
+    if before.len() > MAX_WORKSPACE_FILE_PREVIEW_BYTES as u64 {
+        return Err(WorkspaceFilesError::Unsupported(
+            "File exceeds the 32 MiB preview limit".into(),
+        ));
+    }
+    if request.offset > before.len() as usize {
+        return Err(bad_path("Preview offset exceeds file size"));
+    }
+    if cfg!(unix) && request.offset > 0 {
+        let snapshot = slot.as_ref().ok_or_else(|| {
+            WorkspaceFilesError::Io("Preview snapshot evicted; reopen the preview".into())
+        })?;
+        if snapshot.root != root
+            || snapshot.relative != *relative
+            || snapshot.checkout != checkout
+            || Some(&snapshot.content_hash) != request.expected_content_hash.as_ref()
+            || snapshot.revision != mutations::revision(&before)
+        {
+            return Err(WorkspaceFilesError::Io(
+                "File changed between chunks or snapshot replaced; reopen the preview".into(),
+            ));
+        }
+    } else {
+        // Offset zero always captures a fresh revision. On other platforms even a continuation
+        // does a verified reread. Drop the old bytes before allocating, under the same lock.
+        *slot = None;
+        *slot = Some(read_preview_snapshot(
+            root, relative, checkout, &before, request, cancel,
+        )?);
+    }
+    let snapshot = slot.as_ref().expect("verified preview snapshot");
+    // Recheck the current path (including every parent and regular-file validation) even on hits.
+    let after = checked_file_metadata(root, relative)?;
+    if !same_preview_revision(&before, &after) || cancel.load(Ordering::Relaxed) {
+        return Err(WorkspaceFilesError::Io(
+            "File changed during preview read or preview cancelled; reopen the preview".into(),
+        ));
+    }
+    let size = snapshot.bytes.len();
+    if request.offset > size {
+        return Err(bad_path("Preview offset exceeds file size"));
+    }
+    let chunk =
+        &snapshot.bytes[request.offset..(request.offset + WORKSPACE_FILE_CHUNK_BYTES).min(size)];
+    let content_hash = snapshot.content_hash.clone();
+    let name = relative
+        .as_path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("File");
+    let mime = match relative
+        .as_path()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "txt" | "md" | "rs" | "swift" | "ts" | "js" | "log" | "csv" => "text/plain",
+        "json" => "application/json",
+        _ => "application/octet-stream",
+    };
+    let next_offset = request.offset + chunk.len();
+    Ok(zuse_protocol::WorkspaceFileChunk {
+        checkout_id: checkout.into(),
+        content_hash,
+        name: name.into(),
+        mime_type: mime.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(chunk),
+        next_offset,
+        size,
+        done: next_offset == size,
+    })
+}
+
+fn read_preview_snapshot(
+    root: &Path,
+    relative: &WorkspaceRelativePath,
+    checkout: &str,
+    before: &std::fs::Metadata,
+    request: &zuse_protocol::ReadWorkspaceFileChunkRequest,
+    cancel: &AtomicBool,
+) -> Result<PreviewSnapshot, WorkspaceFilesError> {
+    use std::io::Read;
+    use zuse_protocol::MAX_WORKSPACE_FILE_PREVIEW_BYTES;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options
+        .open(root.join(relative.as_path()))
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    if !opened.is_file() || !same_preview_revision(before, &opened) {
+        return Err(WorkspaceFilesError::Io(
+            "File changed before preview read".into(),
+        ));
+    }
+    // Allocate at most the advertised file length; growth aborts before extending the bytes.
+    let mut hash = Sha256::new();
+    let mut bytes = Vec::with_capacity(before.len() as usize);
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size = 0usize;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(WorkspaceFilesError::Io("File preview cancelled".into()));
+        }
+        let count = file
+            .read(&mut buffer)
+            .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+        if count == 0 {
+            break;
+        }
+        let end = size.saturating_add(count);
+        if end > MAX_WORKSPACE_FILE_PREVIEW_BYTES || end > before.len() as usize {
+            return Err(WorkspaceFilesError::Io(
+                "File grew during preview read; reopen the preview".into(),
+            ));
+        }
+        hash.update(&buffer[..count]);
+        bytes.extend_from_slice(&buffer[..count]);
+        size = end;
+    }
+    let after = checked_file_metadata(root, relative)?;
+    let handle_after = file
+        .metadata()
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    if !same_preview_revision(before, &after)
+        || !same_preview_revision(&opened, &handle_after)
+        || size as u64 != after.len()
+    {
+        return Err(WorkspaceFilesError::Io(
+            "File changed during preview read".into(),
+        ));
+    }
+    let content_hash = hex(&hash.finalize());
+    if request
+        .expected_content_hash
+        .as_ref()
+        .is_some_and(|expected| expected != &content_hash)
+    {
+        return Err(WorkspaceFilesError::Io(
+            "File changed between chunks; reopen the preview".into(),
+        ));
+    }
+    Ok(PreviewSnapshot {
+        root: root.to_path_buf(),
+        relative: relative.clone(),
+        checkout: checkout.into(),
+        revision: mutations::revision(&after),
+        content_hash,
+        bytes: bytes.into_boxed_slice(),
+        #[cfg(test)]
+        capture_id: Arc::new(()),
+    })
 }
 
 fn read_image_blocking(
@@ -3790,6 +4080,280 @@ mod image_tests {
                 )
                 .is_err()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod preview_chunk_tests {
+    use super::*;
+    use zuse_protocol::{
+        MAX_WORKSPACE_FILE_PREVIEW_BYTES, ReadWorkspaceFileChunkRequest, WORKSPACE_FILE_CHUNK_BYTES,
+    };
+
+    fn request() -> ReadWorkspaceFileChunkRequest {
+        ReadWorkspaceFileChunkRequest {
+            target: WorkspaceTarget {
+                chat_id: Some("chat".into()),
+                space_id: None,
+                checkout_path: None,
+            },
+            path: "report.pdf".into(),
+            offset: 0,
+            expected_checkout_id: None,
+            expected_content_hash: None,
+        }
+    }
+
+    #[test]
+    fn preview_chunks_are_bounded_versioned_and_cancelable() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("report.pdf").unwrap();
+        let bytes = vec![42u8; WORKSPACE_FILE_CHUNK_BYTES + 1];
+        std::fs::write(root.join("report.pdf"), &bytes).unwrap();
+        let cancel = AtomicBool::new(false);
+        let cache = Mutex::new(None);
+        let mut request = request();
+        let first =
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .unwrap();
+        assert_eq!(first.content_hash, hash_bytes(&bytes));
+        assert_eq!(first.mime_type, "application/pdf");
+        assert_eq!(first.size, bytes.len());
+        assert_eq!(first.next_offset, WORKSPACE_FILE_CHUNK_BYTES);
+        assert!(first.data.len() <= 60 * 1024);
+        assert!(!first.done);
+        request.offset = first.next_offset;
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+        request.expected_content_hash = Some(first.content_hash);
+        let last = read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+            .unwrap();
+        assert!(last.done);
+        assert_eq!(last.next_offset, bytes.len());
+        request.offset = bytes.len() + 1;
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+        request.offset = 1;
+        std::fs::write(root.join("report.pdf"), vec![43u8; bytes.len()]).unwrap();
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+        request.offset = 0;
+        request.expected_content_hash = None;
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_continuations_reuse_one_verified_snapshot() {
+        use base64::Engine as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("report.pdf").unwrap();
+        let bytes: Vec<_> = (0..WORKSPACE_FILE_CHUNK_BYTES * 3 + 7)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        std::fs::write(root.join("report.pdf"), &bytes).unwrap();
+        let cache = Mutex::new(None);
+        let cancel = AtomicBool::new(false);
+        let mut request = request();
+        let mut result =
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .unwrap();
+        let capture = cache.lock().unwrap().as_ref().unwrap().capture_id.clone();
+        let mut assembled = base64::engine::general_purpose::STANDARD
+            .decode(&result.data)
+            .unwrap();
+        request.expected_checkout_id = Some(result.checkout_id.clone());
+        request.expected_content_hash = Some(result.content_hash.clone());
+        while !result.done {
+            request.offset = result.next_offset;
+            result =
+                read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                    .unwrap();
+            assert!(Arc::ptr_eq(
+                &capture,
+                &cache.lock().unwrap().as_ref().unwrap().capture_id
+            ));
+            assembled.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&result.data)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(assembled, bytes);
+        assert_eq!(hash_bytes(&assembled), result.content_hash);
+
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+        cancel.store(false, Ordering::Relaxed);
+        request.offset = 0;
+        read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache).unwrap();
+        assert!(!Arc::ptr_eq(
+            &capture,
+            &cache.lock().unwrap().as_ref().unwrap().capture_id
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_invalidates_same_size_changes_with_restored_mtime_and_replacements() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("report.pdf").unwrap();
+        let full_path = root.join("report.pdf");
+        let bytes = vec![42; WORKSPACE_FILE_CHUNK_BYTES + 1];
+        std::fs::write(&full_path, &bytes).unwrap();
+        let mtime = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let times = std::fs::FileTimes::new().set_modified(mtime);
+        std::fs::File::open(&full_path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        let cache = Mutex::new(None);
+        let cancel = AtomicBool::new(false);
+        let mut request = request();
+        let first =
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .unwrap();
+        request.offset = first.next_offset;
+        request.expected_content_hash = Some(first.content_hash);
+        request.expected_checkout_id = Some(first.checkout_id);
+        std::fs::write(&full_path, vec![43; bytes.len()]).unwrap();
+        std::fs::File::open(&full_path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&full_path).unwrap().modified().unwrap(),
+            mtime
+        );
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+
+        request.offset = 0;
+        request.expected_content_hash = None;
+        let fresh =
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .unwrap();
+        request.offset = fresh.next_offset;
+        request.expected_content_hash = Some(fresh.content_hash);
+        // Even replacement with identical contents and mtime must not reuse the old inode.
+        let replacement = root.join("replacement.pdf");
+        std::fs::write(&replacement, vec![43; bytes.len()]).unwrap();
+        std::fs::File::open(&replacement)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        std::fs::rename(&replacement, &full_path).unwrap();
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn preview_retains_only_one_snapshot_within_the_byte_cap() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("report.pdf").unwrap();
+        let other = WorkspaceRelativePath::file("other.pdf").unwrap();
+        for name in ["report.pdf", "other.pdf"] {
+            std::fs::File::create(root.join(name))
+                .unwrap()
+                .set_len(MAX_WORKSPACE_FILE_PREVIEW_BYTES as u64)
+                .unwrap();
+        }
+        let cache = Mutex::new(None);
+        let cancel = AtomicBool::new(false);
+        let mut request = request();
+        let first =
+            read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                .unwrap();
+        let evicted = {
+            let slot = cache.lock().unwrap();
+            let snapshot = slot.as_ref().unwrap();
+            assert_eq!(snapshot.bytes.len(), MAX_WORKSPACE_FILE_PREVIEW_BYTES);
+            Arc::downgrade(&snapshot.capture_id)
+        };
+        read_preview_chunk_blocking(&root, &other, "checkout", &request, &cancel, &cache).unwrap();
+        assert!(evicted.upgrade().is_none());
+        assert_eq!(
+            cache.lock().unwrap().as_ref().unwrap().bytes.len(),
+            MAX_WORKSPACE_FILE_PREVIEW_BYTES
+        );
+        #[cfg(unix)]
+        {
+            request.offset = first.next_offset;
+            request.expected_content_hash = Some(first.content_hash);
+            request.expected_checkout_id = Some(first.checkout_id);
+            let error =
+                read_preview_chunk_blocking(&root, &path, "checkout", &request, &cancel, &cache)
+                    .unwrap_err();
+            assert!(error.to_string().contains("reopen the preview"));
+        }
+        #[cfg(not(unix))]
+        let _ = (first, &mut request);
+    }
+
+    #[test]
+    fn preview_rejects_size_limit_links_and_nonregular_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("report.pdf").unwrap();
+        let file = std::fs::File::create(root.join("report.pdf")).unwrap();
+        file.set_len(MAX_WORKSPACE_FILE_PREVIEW_BYTES as u64 + 1)
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let cache = Mutex::new(None);
+        assert!(
+            read_preview_chunk_blocking(&root, &path, "", &request(), &cancel, &cache).is_err()
+        );
+        std::fs::create_dir(root.join("folder")).unwrap();
+        assert!(
+            read_preview_chunk_blocking(
+                &root,
+                &WorkspaceRelativePath::file("folder").unwrap(),
+                "",
+                &request(),
+                &cancel,
+                &cache
+            )
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("report.pdf"), root.join("link.pdf")).unwrap();
+            assert!(
+                read_preview_chunk_blocking(
+                    &root,
+                    &WorkspaceRelativePath::file("link.pdf").unwrap(),
+                    "",
+                    &request(),
+                    &cancel,
+                    &cache
+                )
+                .is_err()
+            );
+            std::fs::create_dir(root.join(".git")).unwrap();
+            assert!(WorkspaceRelativePath::file(".git/config").is_err());
         }
     }
 }

@@ -316,13 +316,23 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_harness_update_steps(&mut self, device: String, cx: &mut Context<Self>) {
+    pub(super) fn open_device_providers(
+        &mut self,
+        device: String,
+        provider: Option<HarnessId>,
+        cx: &mut Context<Self>,
+    ) {
         let target = (self.state.read(cx).local_device_id.as_deref() != Some(device.as_str()))
             .then_some(device);
         self.set_harness_updates_expanded(false, cx);
         self.open_settings(SettingsSection::Harnesses, cx);
         let page = cx.new(|cx| HarnessesPage::new(self.state.clone(), cx));
-        page.update(cx, |page, cx| page.set_target_device(target, cx));
+        page.update(cx, |page, cx| {
+            page.set_target_device(target, cx);
+            if let Some(provider) = provider {
+                page.select_provider(provider, cx);
+            }
+        });
         self.harnesses_page = Some(page);
     }
 
@@ -384,7 +394,7 @@ impl Shell {
                             if let Some(method) = method {
                                 this.run_harness_update_action(device.clone(), method, harness, cx);
                             } else {
-                                this.open_harness_update_steps(device.clone(), cx);
+                                this.open_device_providers(device.clone(), None, cx);
                             }
                         }))
                         .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
@@ -398,7 +408,7 @@ impl Shell {
                                         cx,
                                     );
                                 } else {
-                                    this.open_harness_update_steps(key_device.clone(), cx);
+                                    this.open_device_providers(key_device.clone(), None, cx);
                                 }
                             }
                         }))

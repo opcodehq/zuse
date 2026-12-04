@@ -1132,22 +1132,25 @@ impl CloudBillingPage {
             .filter_map(|w| {
                 let id = w["workspaceId"].as_str()?.to_owned();
                 let branch = w["branch"].as_str().unwrap_or("").to_owned();
-                let chat = w["chatId"].as_str().and_then(|chat| {
-                    state
-                        .chats
-                        .iter()
-                        .find(|c| c.id == chat || c.id.ends_with(chat))
-                });
-                let title = chat
-                    .and_then(|c| c.title.clone())
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        if branch.is_empty() {
-                            "Cloud computer".into()
-                        } else {
-                            branch.clone()
-                        }
+                let chat = w["initialSessionId"]
+                    .as_str()
+                    .and_then(|session| {
+                        state
+                            .chats
+                            .iter()
+                            .find(|c| c.id == session || c.id.ends_with(session))
+                    })
+                    .or_else(|| {
+                        w["chatId"].as_str().and_then(|chat| {
+                            state
+                                .chats
+                                .iter()
+                                .find(|c| c.id == chat || c.id.ends_with(chat))
+                        })
                     });
+                let title =
+                    usage_chat_title(w["title"].as_str(), chat.and_then(|c| c.title.as_deref()))
+                        .to_owned();
                 let detail = match w["state"].as_str() {
                     Some("deleted") => format!("{branch} · deleted"),
                     _ => branch,
@@ -1161,6 +1164,33 @@ impl CloudBillingPage {
                 ))
             })
             .collect()
+    }
+}
+
+fn usage_chat_title<'a>(saved: Option<&'a str>, local: Option<&'a str>) -> &'a str {
+    saved
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| local.filter(|title| !title.trim().is_empty()))
+        .unwrap_or("Untitled chat")
+}
+
+#[cfg(test)]
+mod usage_title_tests {
+    use super::usage_chat_title;
+
+    #[test]
+    fn saved_titles_work_without_a_local_chat_and_override_stale_local_titles() {
+        assert_eq!(usage_chat_title(Some("Fix login"), None), "Fix login");
+        assert_eq!(
+            usage_chat_title(Some("Renamed chat"), Some("Old title")),
+            "Renamed chat"
+        );
+        assert_eq!(
+            usage_chat_title(Some("  "), Some("Local title")),
+            "Local title"
+        );
+        assert_eq!(usage_chat_title(None, Some("\n")), "Untitled chat");
+        assert_eq!(usage_chat_title(None, None), "Untitled chat");
     }
 }
 

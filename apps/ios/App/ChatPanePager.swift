@@ -140,10 +140,10 @@ struct ChatPanePager<Page: View>: View {
       .offset(y: -24 * progress + lifted)
       .opacity(leaving == page.id ? 0 : 1)
       .contentShape(Rectangle())
-      .onTapGesture {
-        guard overview, page != .selection else { return }
-        bringForward(page.id)
-      }
+      .gesture(
+        TapGesture().onEnded { bringForward(page.id) },
+        including: overview && page != .selection ? .all : .subviews
+      )
       .modifier(
         CardLift(
           enabled: overview && page.isClosable,
@@ -459,7 +459,6 @@ private struct CardAccessibility: ViewModifier {
   let close: () -> Void
   func body(content: Content) -> some View {
     content
-      .accessibilityHidden(hidden)
       .accessibilityElement(children: overview ? .ignore : .contain)
       .accessibilityLabel(overview ? title : "")
       .accessibilityAddTraits(overview ? .isButton : [])
@@ -468,6 +467,7 @@ private struct CardAccessibility: ViewModifier {
         if overview && closable { Button("Close", action: close) }
       }
       .accessibilityIdentifier("pane-card-" + id)
+      .accessibilityHidden(hidden)
   }
 }
 

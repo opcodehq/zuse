@@ -1880,6 +1880,12 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         "answered turn to complete",
     )
     .await;
+    // The document is finalized before the session publishes its terminal status.
+    wait_for(
+        || core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Idle),
+        "answered session to become idle",
+    )
+    .await;
     assert_eq!(
         core.sessions.session_status(CHAT).map(|s| s.status),
         Some(SessionStatus::Idle)
@@ -3402,6 +3408,7 @@ async fn session_row_counts_running_subagents_until_the_run_ends() {
 /// stores nothing.
 #[tokio::test]
 async fn publish_visual_lands_in_the_live_turn() {
+    use base64::Engine as _;
     struct HoldsTurn {
         events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
     }
@@ -3477,7 +3484,18 @@ async fn publish_visual_lands_in_the_live_turn() {
         text: "Building it.".into(),
     })
     .unwrap();
-    wait_for(|| core.sessions.turn_in_flight(CHAT), "turn starts").await;
+    wait_for(
+        || {
+            entries_now(&core).iter().any(|e| {
+                e.role == MessageRole::Assistant
+                    && e.parts.iter().any(|p| {
+                        matches!(p, MessagePart::Text { text, .. } if text.ends_with("Building it."))
+                    })
+            })
+        },
+        "text before visual",
+    )
+    .await;
     let broken = publish(CHAT, "return ui.text { 'x', color = '#f00' }")
         .await
         .unwrap_err()
@@ -3489,6 +3507,18 @@ async fn publish_visual_lands_in_the_live_turn() {
         text: "Uploads dominate.".into(),
     })
     .unwrap();
+    wait_for(
+        || {
+            entries_now(&core).iter().any(|e| {
+                e.role == MessageRole::Assistant
+                    && e.parts.iter().any(|p| {
+                        matches!(p, MessagePart::Text { text, .. } if text == "Uploads dominate.")
+                    })
+            })
+        },
+        "text after visual",
+    )
+    .await;
     // A UI block in the same turn keeps its spec through the doc (it once
     // lost it on write and read back as "UI block unavailable").
     const SPEC: &str = r#"root = BarChart("Load", [{label: "A", value: 3}], "ms")"#;
@@ -3525,6 +3555,22 @@ async fn publish_visual_lands_in_the_live_turn() {
     };
     assert_eq!(title, "Latency");
     assert_eq!(std::fs::read_to_string(path).unwrap(), SCRIPT);
+    // The desktop reads it back over the attachment surface, like a chat's
+    // images.
+    let chunk = client
+        .call(
+            zuse_rpc::methods::READ_ATTACHMENT_CHUNK,
+            serde_json::json!({ "path": path, "offset": 0 }),
+        )
+        .await
+        .expect("visual script reads back");
+    assert_eq!(chunk["done"], true);
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(chunk["data"].as_str().unwrap())
+            .unwrap(),
+        SCRIPT.as_bytes()
+    );
     assert_eq!(
         parts
             .iter()

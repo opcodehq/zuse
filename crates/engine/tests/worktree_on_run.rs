@@ -14,7 +14,9 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zuse_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
+use zuse_doc::{
+    MessageRole, MessageStatus, SessionCommandPayload, SessionCommandStatus, SessionMessageEntry,
+};
 use zuse_engine::{EngineCore, HarnessRegistry};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ProjectActionDraft, ProjectActionIcon,
@@ -440,6 +442,236 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     assert_eq!(core.repos.current_branch(&repo_dir).await.unwrap(), "main");
     assert_eq!(core.workspace.read_spaces().unwrap().len(), 1);
 
+    core.shutdown().await;
+}
+
+fn ordinary_run(message_id: &str, cwd: &str) -> SessionCommandPayload {
+    let mut payload = run_payload(message_id, cwd, None);
+    if let SessionCommandPayload::Run { request, .. } = &mut payload {
+        request.worktree = None;
+    }
+    payload
+}
+
+async fn wait_for_command(
+    core: &EngineCore,
+    chat_id: &str,
+    command_id: &str,
+    status: SessionCommandStatus,
+) {
+    wait_for(
+        || {
+            core.doc_host
+                .open(chat_id)
+                .unwrap()
+                .doc()
+                .read_commands()
+                .unwrap()
+                .iter()
+                .any(|command| command.id == command_id && command.status == status)
+        },
+        "command outcome",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejected_worktree_creation_retries_on_ordinary_send_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    let remote = root.join("remote.git");
+    let unavailable_remote = root.join("unavailable.git");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    std::fs::write(repo.join("README.md"), "old base\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+    git(&root, &["clone", "--bare", "repo", "remote.git"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&repo, &["fetch", "origin"]);
+    git(&repo, &["branch", "--set-upstream-to=origin/main", "main"]);
+    std::fs::rename(&remote, &unavailable_remote).unwrap();
+    let repo_path = repo.to_str().unwrap();
+    let data = root.join("data");
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&data, registry.clone(), HarnessId::Mock, None).unwrap();
+    core.workspace
+        .create_space(
+            "space-retry",
+            &core.device_id,
+            repo_path,
+            Some("Repo".into()),
+            true,
+        )
+        .unwrap();
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            zuse_rpc::methods::SET_WORKTREE_SETTINGS,
+            serde_json::json!({"useCustomDirectory": true, "customDirectory": root.join("worktrees")}),
+        )
+        .await
+        .unwrap();
+    client
+        .call(
+            zuse_rpc::methods::UPSERT_PROJECT_ACTION,
+            serde_json::json!({
+                "spaceId": "space-retry",
+                "action": ProjectActionDraft {
+                    name: "Setup".into(),
+                    command: "echo setup".into(),
+                    icon: ProjectActionIcon::Configure,
+                    run_on_worktree_create: true,
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    client
+        .call(
+            zuse_rpc::methods::MUTATE,
+            serde_json::json!({"op": "createChat", "chatId": CHAT, "deviceId": core.device_id}),
+        )
+        .await
+        .unwrap();
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    core.workspace.set_chat_cwd(CHAT, repo_path).unwrap();
+    let first = core
+        .doc_host
+        .queue_command(
+            CHAT,
+            run_payload("failed-first", repo_path, Some("space-retry")),
+        )
+        .unwrap();
+    wait_for_command(&core, CHAT, &first, SessionCommandStatus::Rejected).await;
+    let handoff = core
+        .project_actions
+        .take_setup_handoff(&first, CHAT)
+        .expect("terminal failure handoff");
+    assert!(handoff.setup_error.is_some());
+    assert!(handoff.setup_action.is_none());
+    assert!(
+        cwds.lock().unwrap().is_empty(),
+        "never dispatch in the repository"
+    );
+    assert_eq!(
+        core.workspace.chat(CHAT).unwrap().unwrap().cwd.as_deref(),
+        Some(repo_path)
+    );
+    drop(client);
+    core.shutdown().await;
+    drop(core);
+
+    // Only the durable command ledger carries the original spec into this engine.
+    let core = EngineCore::assemble(&data, registry, HarnessId::Mock, None).unwrap();
+    let second = core
+        .doc_host
+        .queue_command(CHAT, ordinary_run("failed-retry", repo_path))
+        .unwrap();
+    wait_for_command(&core, CHAT, &second, SessionCommandStatus::Rejected).await;
+    let retry = core
+        .project_actions
+        .take_setup_handoff(&second, CHAT)
+        .expect("retry failure handoff");
+    assert!(retry.setup_error.is_some());
+    assert!(retry.setup_action.is_none());
+    assert!(cwds.lock().unwrap().is_empty());
+
+    // Advance the remote without updating the repository's stale tracking ref.
+    std::fs::rename(&unavailable_remote, &remote).unwrap();
+    let updater = root.join("updater");
+    git(&root, &["clone", remote.to_str().unwrap(), "updater"]);
+    git(&updater, &["config", "user.email", "t@example.com"]);
+    git(&updater, &["config", "user.name", "Test"]);
+    std::fs::write(updater.join("README.md"), "fresh remote base\n").unwrap();
+    git(&updater, &["commit", "-am", "advance base"]);
+    git(&updater, &["push", "origin", "main"]);
+    let third = core
+        .doc_host
+        .queue_command(CHAT, ordinary_run("successful-retry", repo_path))
+        .unwrap();
+    wait_for_command(&core, CHAT, &third, SessionCommandStatus::Applied).await;
+    wait_for(|| complete_assistant_count(&core) == 1, "isolated turn").await;
+    let isolated = cwds.lock().unwrap()[0].clone();
+    assert_ne!(isolated, repo_path);
+    assert!(PathBuf::from(&isolated).join(".git").is_file());
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(&isolated).join("README.md")).unwrap(),
+        "fresh remote base\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README.md")).unwrap(),
+        "old base\n"
+    );
+    assert_eq!(
+        core.workspace.chat(CHAT).unwrap().unwrap().cwd.as_deref(),
+        Some(isolated.as_str())
+    );
+    let success = core
+        .project_actions
+        .take_setup_handoff(&third, CHAT)
+        .expect("recovered setup handoff");
+    assert!(success.setup_error.is_none());
+    assert!(success.setup_action.is_some());
+
+    // A follow-up prepared before recovery can still carry the repository cwd.
+    // It must use the established worktree, while an explicit move back to the
+    // repository must not revive the old rejected spec.
+    core.doc_host
+        .queue_command(CHAT, ordinary_run("reuse", repo_path))
+        .unwrap();
+    wait_for(|| complete_assistant_count(&core) == 2, "reused checkout").await;
+    assert_eq!(cwds.lock().unwrap()[1], isolated);
+    core.workspace.set_chat_cwd(CHAT, repo_path).unwrap();
+    std::fs::rename(&remote, &unavailable_remote).unwrap();
+    core.doc_host
+        .queue_command(CHAT, ordinary_run("explicit-move", repo_path))
+        .unwrap();
+    wait_for(
+        || complete_assistant_count(&core) == 3,
+        "explicit checkout move",
+    )
+    .await;
+    assert_eq!(cwds.lock().unwrap()[2], repo_path);
+
+    // A move while creation is still unresolved also overrides the old spec.
+    let moved_chat = "chat-moved-after-rejection";
+    core.workspace
+        .claim_chat(moved_chat, Some(repo_path))
+        .unwrap();
+    core.workspace
+        .rename_chat(moved_chat, "Moved chat")
+        .unwrap();
+    let rejected = core
+        .doc_host
+        .queue_command(
+            moved_chat,
+            run_payload("before-move", repo_path, Some("space-retry")),
+        )
+        .unwrap();
+    wait_for_command(&core, moved_chat, &rejected, SessionCommandStatus::Rejected).await;
+    assert_eq!(cwds.lock().unwrap().len(), 3);
+    core.workspace
+        .set_chat_cwd(moved_chat, updater.to_str().unwrap())
+        .unwrap();
+    let moved = core
+        .doc_host
+        .queue_command(
+            moved_chat,
+            ordinary_run("after-move", updater.to_str().unwrap()),
+        )
+        .unwrap();
+    wait_for_command(&core, moved_chat, &moved, SessionCommandStatus::Applied).await;
+    wait_for(|| cwds.lock().unwrap().len() == 4, "moved checkout run").await;
+    assert_eq!(cwds.lock().unwrap()[3], updater.to_str().unwrap());
     core.shutdown().await;
 }
 

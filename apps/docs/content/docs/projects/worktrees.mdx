@@ -57,12 +57,12 @@ If the `ZUSE_WORKTREES_DIR` environment variable is set for the Zuse host, it ta
 
 When you send the first message of a chat in **Worktree** mode, Zuse:
 
-1. Resolves the base. With the default base, Zuse uses the remote's default branch (preferring `origin`), falling back to the current branch. The composer shows **Fetching latest …** while it fetches that branch from its remote.
-2. Picks the starting commit. If your local branch is behind the remote, the new worktree starts from the remote commit. A local branch that is only ahead of the remote keeps your local commits. If they have diverged, the remote wins for the remote's default branch and your local commits win for any other branch.
+1. Resolves the base. With no explicit branch picked, Zuse uses the remote's default branch (preferring `origin`), independently of the branch checked out in your project folder. The composer shows **Fetching latest …** while it fetches that branch from its remote.
+2. Picks the starting commit. The default base starts at the freshly fetched remote commit. When you explicitly select a local branch, a branch behind its remote starts from the remote commit, while a branch only ahead keeps your local commits. If they have diverged, the remote wins for the remote's default branch and your local commits win for any other branch.
 3. Creates the worktree and its branch (**Creating worktree from …**).
 4. Runs the project's setup action, if one is set to run on worktree creation. Its output opens in a terminal tab named `<action name> (setup)`.
 
-Fetching is best effort. If the remote cannot be reached within about 15 seconds, or authentication fails, the composer shows **Couldn't reach the remote · using local …** and Zuse creates the worktree from your local branch. A repository with no remote starts from the selected local ref.
+If a remote-backed base cannot be fetched, including when the branch has been deleted or authentication fails, creation stops with an error. Check remote access or choose another base, then retry. Zuse does not create a worktree from stale refs after a failed fetch. A repository with no remote, or an explicitly selected local-only branch, tag, or commit, can still start from that local ref.
 
 If setup fails, Zuse shows an error notice and keeps the worktree. Fix the command, then run the action again from the chat's **Actions** list; you do not need to recreate the chat. See [Project actions](/projects/scripts).
 
@@ -114,7 +114,7 @@ If the saved branch has moved on or is checked out elsewhere, Zuse restores your
 | Problem | What to check |
 | --- | --- |
 | Setup failed | Read the setup terminal output, run the command yourself in the worktree terminal, fix the cause, then run the action again |
-| A task started from unexpected code | Check the selected base, the current branch, and the latest commit. An unreachable remote makes Zuse fall back to your local branch |
+| A task started from unexpected code | Check the selected base and latest commit. New worktrees default to the freshly fetched remote default branch; a failed fetch stops creation |
 | Worktree creation says the location is inside the repository | Choose a different folder under **Settings → General → Worktrees** |
 | Disk usage keeps growing | Inspect per-worktree build output and archive finished chats |
 | The checkout remains after archiving | Another active chat may share it, a terminal may not have exited, or it is not a Zuse-created worktree |

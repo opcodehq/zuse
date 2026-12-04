@@ -10,13 +10,20 @@ import { Popover } from "@kobalte/core/popover";
 import { Tooltip as KTooltip } from "@kobalte/core/tooltip";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { brandIcon, BrandMark } from "./assets";
-import { ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, reasoningLabel, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
+import { BrandMark } from "./assets";
+import { ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
 import { focusComposer } from "./drafts";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const harnessName = (h: HarnessInfo) => h.name || h.id;
+const CLAUDE = "claude-code";
+const PROXY = "cliproxyapi";
+/** CLIProxyAPI is one more way to run Claude Code's models, so the picker names it under Claude Code. */
+export const PROXY_ENTRY_NAME = "Claude Code · CLIProxyAPI";
+export const ADD_PROXY_LABEL = "Claude Code · Add CLIProxyAPI address";
+const harnessName = (h: HarnessInfo) => (h.id === PROXY ? PROXY_ENTRY_NAME : h.name || h.id);
+/** Settings → Providers on `device`, opened at Claude Code's CLIProxyAPI. */
+export const openProxySettings = (device?: string | null) => navigate({ kind: "settings", section: "providers", device: device ?? undefined, focus: PROXY });
 const accountName = (account: ChatAccount) => account.displayName?.trim() || account.email?.split("@")[0] || account.organization || "Account";
 const accountBadge = (account: ChatAccount) => accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join("");
 interface ProviderChoice { key: string; harness: HarnessInfo; account?: ChatAccount; name: string }
@@ -145,12 +152,12 @@ export function ModelPill() {
 /** Explicit new-chat default, independent of the active chat and recent picks. */
 const isDefaultModel = (harness: string, model: string) => view.preferences.defaultModel?.provider === harness && view.preferences.defaultModel?.model === model;
 function makeDefault(row: Row) {
-  setView(draft => { draft.preferences.defaultModel = {provider:row.harness.id,model:row.model.id,label:row.model.label}; });
+  setView(draft => { draft.preferences.defaultModel = pinnedDefault(row.harness.id, row.model.id, row.model.label); });
   const r = resolve();
   // On the new-chat canvas the current pick stays put while the default moves.
   if (!selectedChat() && r.harness) setCatalog(draft => { Object.assign(draft["draft"]!, { harness: r.harness, model: r.modelId }); });
   updateDefaults((d) => {
-    d.harness = row.harness.id;
+    rememberHarness(d, row.harness.id);
     d.models[row.harness.id] = { id: row.model.id, label: row.model.label };
   });
 }
@@ -168,8 +175,19 @@ function PickerBody(props: { close: () => void }) {
     const current = r().harness;
     const own = current && !offered.some((h) => h.id === current) ? l.value.find((h) => h.id === current && h.installed !== false) : undefined;
     const all = own ? [own, ...offered] : offered;
-    return locked() ? all.filter((h) => h.id === current) : all;
+    const shown = locked() ? all.filter((h) => h.id === current) : all;
+    // CLIProxyAPI sits right after Claude Code's own tabs.
+    const proxy = shown.find((h) => h.id === PROXY);
+    if (!proxy || !shown.some((h) => h.id === CLAUDE)) return shown;
+    const rest = shown.filter((h) => h !== proxy);
+    rest.splice(rest.findIndex((h) => h.id === CLAUDE) + 1, 0, proxy);
+    return rest;
   });
+  // A computer without a CLIProxyAPI yet offers its setup beside Claude Code (one that is set up but off stays hidden).
+  const offersProxySetup = () => {
+    const l = list();
+    return l.status === "ready" && !locked() && providers().some((h) => h.id === CLAUDE) && !l.value.some((h) => h.id === PROXY);
+  };
   const choices = createMemo<ProviderChoice[]>(() => {
     const accounts = accountList(device());
     return providers().flatMap(harness => {
@@ -220,10 +238,9 @@ function PickerBody(props: { close: () => void }) {
     return out;
   });
   const loading = () => list().status === "loading" || catalogs().some((c) => c.models.status === "loading");
-  // A provider's failure belongs to its own tab; All keeps listing the healthy ones.
+  // A provider's failure belongs to its own tab, and to All while it is the current pick; All keeps listing the healthy ones.
   const failed = () => {
-    if (selectedScope() === null) return undefined;
-    const entry = catalogs().find((c) => c.models.status === "error");
+    const entry = catalogs().find((c) => c.models.status === "error" && (selectedScope() !== null || c.harness.id === r().harness));
     return entry && { harness: entry.harness, message: (entry.models as { message: string }).message };
   };
   const isSelected = (row: Row) => row.harness.id === r().harness && row.model.id === r().modelId && (row.account ? row.account.id === r().options[ACCOUNT_OPTION] || (!r().options[ACCOUNT_OPTION] && row.account.active) : !r().options[ACCOUNT_OPTION]);
@@ -302,7 +319,7 @@ function PickerBody(props: { close: () => void }) {
               All
             </button>
             <For each={choices()}>
-              {(choice) => (
+              {(choice, index) => (<>
                 <button
                   type="button"
                   role="tab"
@@ -312,12 +329,27 @@ function PickerBody(props: { close: () => void }) {
                   title={choice.account ? `${choice.name} (${accountLabel(choice.account)})` : choice.name}
                   onClick={() => chooseScope(choice.key)}
                 >
-                  <Icon name={brandIcon(choice.harness.id)} size={16} />
+                  <BrandMark harness={choice.harness.id} size={16} />
                   <Show when={choice.account && choices().filter(other => other.harness.id === choice.harness.id).length > 1}>
                     <span class="cmp-account-badge">{accountBadge(choice.account!)}</span>
                   </Show>
+                  <Show when={choice.harness.id === PROXY}>
+                    <span class="cmp-proxy-badge" aria-hidden="true"><Icon name="link" size={8} /></span>
+                  </Show>
                 </button>
-              )}
+                <Show when={offersProxySetup() && choice.harness.id === CLAUDE && choices()[index() + 1]?.harness.id !== CLAUDE}>
+                  <button
+                    type="button"
+                    class="cmp-rail-tab cmp-add-proxy"
+                    aria-label={ADD_PROXY_LABEL}
+                    title={ADD_PROXY_LABEL}
+                    onClick={() => { props.close(); openProxySettings(device()); }}
+                  >
+                    <BrandMark harness={CLAUDE} size={16} />
+                    <span class="cmp-proxy-badge" aria-hidden="true">+</span>
+                  </button>
+                </Show>
+              </>)}
             </For>
           </div>
           <div class="cmp-models-body">
@@ -344,12 +376,18 @@ function PickerBody(props: { close: () => void }) {
               <RetryNote message="Couldn't load accounts for this device." onRetry={() => accountList(device(), true)} />
             </Show>
             <Show when={failed()}>
-              {(f) => <RetryNote message={catalogNotice(f().message)} onRetry={() => modelList(device(), f().harness.id, true)} />}
+              {(f) => (
+                <RetryNote message={catalogNotice(f().message)} onRetry={() => modelList(device(), f().harness.id, true)}>
+                  <Show when={f().harness.id === PROXY}>
+                    <button type="button" class="cmp-text-action" onClick={() => { props.close(); openProxySettings(device()); }}>Settings</button>
+                  </Show>
+                </RetryNote>
+              )}
             </Show>
-            <div class="cmp-models-list" id="cmp-model-list" role="listbox" aria-label="Models" ref={listEl}>
+            <div class="cmp-models-list" id="cmp-model-list" role="listbox" aria-label="Models" aria-busy={loading() ? "true" : "false"} ref={listEl}>
               <Show
                 when={rows().length}
-                fallback={<div class="cmp-models-note">{loading() ? "Checking available agents…" : "No models match your search."}</div>}
+                fallback={<Show when={!failed()}><div class="cmp-models-note">{loading() ? "Checking available agents…" : "No models match your search."}</div></Show>}
               >
                 <Show when={!grouped()}><div class="cmp-models-label" aria-hidden="true">{label()}</div></Show>
                 <For each={rows()}>
@@ -362,7 +400,7 @@ function PickerBody(props: { close: () => void }) {
                         <Show when={first()}>
                           <div class="cmp-models-group" role="presentation">
                             <div class="cmp-models-group-head">
-                              <Icon name={row.favoriteSection ? "dither-bookmark" : brandIcon(row.harness.id)} size={14} />
+                              {row.favoriteSection ? <Icon name="dither-bookmark" size={14} /> : <BrandMark harness={row.harness.id} size={14} />}
                               <span class="cmp-models-group-name">{row.favoriteSection ? "Favorites" : row.account ? `${harnessName(row.harness)} · ${accountName(row.account)}` : harnessName(row.harness)}</span>
 
                             </div>
@@ -384,7 +422,7 @@ function PickerBody(props: { close: () => void }) {
                           }}
                           onClick={() => pick(row)}
                         >
-                          <span class="cmp-model-glyph"><Icon name={brandIcon(row.harness.id)} size={16} /></span>
+                          <span class="cmp-model-glyph"><BrandMark harness={row.harness.id} size={16} /></span>
                           <div class="cmp-model-text">
                             <span class="cmp-model-name">{row.model.label}</span>
                             <Show when={row.account && (needle() || row.favoriteSection)}><span class="cmp-row-account" title={accountLabel(row.account!)}>{accountBadge(row.account!)}</span></Show>
@@ -417,11 +455,12 @@ function catalogNotice(message: string) {
   return message.trim() ? `Couldn't load models: ${message}` : "Couldn't load models";
 }
 
-function RetryNote(props: { message: string; onRetry: () => void }) {
+function RetryNote(props: { message: string; onRetry: () => void; children?: JSX.Element }) {
   return (
     <div class="cmp-models-retry" role="alert">
       <Icon name="alert-circle" size={14} />
       <span class="cmp-models-retry-text">{props.message}</span>
+      {props.children}
       <button type="button" class="cmp-text-action" onClick={() => props.onRetry()}>Retry</button>
     </div>
   );
@@ -594,7 +633,7 @@ function ModelDetail(props: { row: Row }) {
     updateDefaults(draft => { delete draft.harness; delete draft.models[harness]; });
   };
   return <aside class="cmp-model-detail" aria-label="Model details">
-    <header class="cmp-detail-header"><Icon name={brandIcon(props.row.harness.id)} size={16} /><strong>{props.row.model.label}</strong><span title={props.row.account ? accountLabel(props.row.account) : undefined}>{props.row.account ? accountName(props.row.account) : harnessName(props.row.harness)}</span></header>
+    <header class="cmp-detail-header"><BrandMark harness={props.row.harness.id} size={16} /><strong>{props.row.model.label}</strong><span title={props.row.account ? accountLabel(props.row.account) : undefined}>{props.row.account ? accountName(props.row.account) : harnessName(props.row.harness)}</span></header>
     <div class="cmp-detail-body">
       <Show when={effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span><span>{e().labels[e().selected]}</span></div><EffortSlider effort={e()} /></>}</Show>
       <div class="cmp-detail-controls">

@@ -1,6 +1,7 @@
 {
 	"download_for_macos": "Download for macOS",
 	"download_for_linux": "Download for Linux",
+	"download_for_windows": "Download for Windows",
 	"view_downloads": "View downloads",
 	"download_zuse": "Download Zuse",
 	"how_it_works": "How it works",
@@ -37,5 +38,8 @@
 	"dark_theme": "Switch to dark theme",
 	"pricing": "Pricing",
 	"sitemap": "Sitemap",
-	"dither_studio": "Dither studio"
+	"dither_studio": "Dither studio",
+	"compare_agents": "Compare agents",
+	"language_suggestion": "Zuse is also available in",
+	"language_suggestion_dismiss": "Dismiss language suggestion"
 }

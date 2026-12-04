@@ -696,6 +696,7 @@ impl Shell {
 
         // ── The project's run actions.
         let actions = self.render_session_info_actions(&theme, cx);
+        let handoff = (local && git).then(|| self.render_session_handoff(&chat, &theme, cx));
 
         let body = div()
             .id("session-info-body")
@@ -715,6 +716,7 @@ impl Shell {
             })
             .child(fade_rule(&theme))
             .child(side_chat)
+            .children(handoff)
             .children(actions)
             .child(self.recovery.clone());
 
@@ -1238,10 +1240,9 @@ impl Shell {
             return rows;
         }
         // Native subagents run inside the chat's own provider.
-        let brand = chat
-            .config
-            .as_ref()
-            .map(|config| crate::pickers::harness_brand_icon(config.harness));
+        let brand = chat.config.as_ref().map(|config| {
+            crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+        });
         let show_all = self.session_info_folded.contains("agents-all");
         let hidden = if show_all {
             0

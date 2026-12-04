@@ -1,6 +1,7 @@
 "use client";
 import {
 	IconBrandAppleFilled,
+	IconBrandWindows,
 	IconDownload,
 	IconTerminal2,
 } from "@tabler/icons-react";
@@ -9,7 +10,7 @@ import { useEffect, useState } from "react";
 import { resolveDownloadTarget } from "@/lib/download";
 import { DOWNLOAD_URL } from "@/lib/site";
 
-export type DownloadPlatform = "detecting" | "macos" | "linux" | "other";
+export type DownloadPlatform = "detecting" | "macos" | "windows" | "linux" | "other";
 
 export const useDownloadPlatform = () => {
 	const [platform, setPlatform] = useState<DownloadPlatform>("detecting");
@@ -26,6 +27,11 @@ export const useDownloadPlatform = () => {
 			return;
 		}
 
+		if (target === "windows") {
+			setPlatform("windows");
+			return;
+		}
+
 		if (target?.startsWith("linux")) {
 			setPlatform("linux");
 			return;
@@ -39,6 +45,7 @@ export const useDownloadPlatform = () => {
 
 export const getDownloadHref = (platform: DownloadPlatform) => {
 	if (platform === "macos") return `${DOWNLOAD_URL}?platform=macos`;
+	if (platform === "windows") return `${DOWNLOAD_URL}?platform=windows`;
 	if (platform === "linux") return `${DOWNLOAD_URL}?platform=linux`;
 	return DOWNLOAD_URL;
 };
@@ -48,6 +55,7 @@ export const getDownloadLabel = (
 	t: WebsiteMessage,
 ) => {
 	if (platform === "macos") return t("navigation:download_for_macos");
+	if (platform === "windows") return t("navigation:download_for_windows");
 	if (platform === "linux") return t("navigation:download_for_linux");
 	if (platform === "other") return t("navigation:view_downloads");
 	return t("navigation:download_zuse");
@@ -62,6 +70,10 @@ export const PlatformDownloadIcon = ({
 }) => {
 	if (platform === "macos") {
 		return <IconBrandAppleFilled aria-hidden="true" className={className} />;
+	}
+
+	if (platform === "windows") {
+		return <IconBrandWindows aria-hidden="true" className={className} />;
 	}
 
 	if (platform === "linux") {

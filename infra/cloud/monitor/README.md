@@ -1,6 +1,6 @@
 # poof
 
-The agent controls one X11 desktop. Its default size is 1920×1080. Set `-e POOF_DISPLAY_SIZE=2560x1600` on the container for a larger monitor. An Applications bar launches Chromium, Thunar, Mousepad and XTerm. Viewers can disconnect and return to the same running applications. The Rust streamer sends changed regions as lossless patches and uses indexed images or H.264 when a viewer needs a full frame. The guest user owns the applications and their files. The guest CLI works from the existing agent shell.
+The agent controls one X11 desktop. Its default size is 1920×1080. Set `-e POOF_DISPLAY_SIZE=2560x1600` on the container for a larger monitor. A workspace bar and application dock launch the browser, Files, Editor and Terminal. Viewers can disconnect and return to the same running applications. The Rust streamer sends changed regions as lossless patches and uses indexed images or H.264 when a viewer needs a full frame. The guest user owns the applications and their files. The guest CLI works from the existing agent shell.
 
 On a two-vCPU Boxd guest at 1080p, Chromium presented 60.1 distinct FPS over a 5 Mbps link with 60 ms RTT. Patched voxl presented 47.5 on the same test. During a two-job build the readings were 58.7 and 46.1 FPS. These are ten-second browser samples. [Full comparison and raw results](bench/native/RESULTS.md)
 
@@ -46,9 +46,17 @@ Turn on **Desktop** in **Settings → Cloud computer**, open a chat, and select 
 
 Zuse prepares SSH with the computer’s pinned host key and runs `zuse-monitor attach-control`. The interactive viewer uses guest loopback port 6912 and a separate credential sent through the SSH session. Port 6901 remains available for read-only clients. Closing the tab disconnects the viewer. Applications continue running on the machine until the machine stops. `zuse-monitor stop` stops the display and its applications. A computer whose image has no `zuse-monitor` shows “Desktop isn’t on this computer yet”. Managed bases include it when built with a monitor archive; see [Cloud Desktop](../MANAGED_BASE_RELEASES.md#cloud-desktop).
 
+## Desktop appearance
+
+The desktop uses a coordinated slate theme, Inter UI text, folder and file icons, and a monospace editor with syntax colors, line numbers and current-line highlighting. The dock marks running applications: click to focus an existing window, or Shift-click to open another. Files opens the workspace directory when it exists, with Documents as the fallback. Maximized windows leave room for both bars.
+
+GTK, editor, file-manager and window-manager defaults are installed when the desktop starts. Existing explicit settings and window-manager configuration are preserved. The terminal uses the shared palette through X resources. The dock uses X11 shape clipping and event driven running indicators; the clock updates once a minute.
+
+New images include the UI font, icon theme and session bus. The monitor archive includes all theme assets. Run the guest system Python with `python3 checks/desktop-style.py` to verify repeatable setup and preference preservation. `python3 checks/desktop-runtime.py` checks session-bus inheritance, window-event draining, and recovery-rate limits.
+
 ## Streaming implementation
 
-The Rust service shares a capture worker among viewers of each protocol version and stops it when the last viewer disconnects. XDamage wakes the worker after a paint. The capture adapter alternates between two MIT-SHM images. The Rust encoder locates the changed rectangle, estimates its vertical movement, and sends replacement pixels for the parts that differ. Patches use LZ4, with DEFLATE available for larger updates. Desktops with up to 256 colors can use a lossless indexed recovery image. Repeated scanlines share one row in its dictionary. Richer images fall back to libyuv and x264.
+The Rust service shares a capture worker among viewers of each protocol version and stops it when the last viewer disconnects. XDamage wakes the worker after a paint. The capture adapter alternates between two MIT-SHM images. The Rust encoder locates the changed rectangle, estimates its vertical movement, and sends replacement pixels for the parts that differ. Patches use LZ4, with DEFLATE available for larger updates. Desktops with up to 256 colors can use a lossless indexed recovery image. Repeated scanlines share one row in its dictionary. Richer images fall back to libyuv and x264. After a video fallback, the regional stream keeps video active for at least 500 ms after the last unpatchable update. Mixed scrolling and repaints can then reuse video references instead of forcing a full recovery image on every codec switch.
 
 A viewer requests a recovery frame when it connects or falls behind. An idle desktop sends a heartbeat every five seconds. The legacy routes keep periodic keyframes for existing readers. The WebCodecs viewer applies each patch in order on the same canvas. During continuous motion it allows up to 7 ms for arrival jitter. The first frame after idle is drawn immediately. FFmpeg handles on-demand PNG screenshots. HTTPS viewers use authenticated binary WebSockets so a proxy can forward each frame immediately. The embedded loopback viewer uses an authenticated HTTP stream through the SSH forward. Screenshots require the same guest credential.
 
@@ -67,6 +75,10 @@ zuse-monitor start
 node ./checks/smoke.mjs /tmp/agent.png /tmp/viewer.png
 bash ./bench/bench.sh
 ```
+
+To check mixed desktop motion, build `zuse-capture` as in the Dockerfile and run `python3 checks/mixed-motion.py /path/to/zuse-capture`. This uses a separate 1080p Xvfb display and checks sustained capture, keyframe frequency and payload bandwidth. It fails on a stream that alternates patches and full video recovery images at roughly 30 switches per second.
+
+For browser presentation, compile `checks/mixed-motion.c` with `cc -O2 checks/mixed-motion.c -o /tmp/mixed-motion -lX11`, run it on an isolated monitor display, then run `node bench/mixed-bench.mjs`. The benchmark samples distinct pixel frame IDs over ten seconds and reports the slowest second as well as the average. Set `MONITOR_BROWSER=webkit` to test WebKit, `MONITOR_VIEWER_PORT` for the interactive proxy or a shaped link, and `MONITOR_VIEWER_TOKEN` for its separate controller credential. Set `MONITOR_SAMPLE_MODE=timing` to diagnose video presentation without reading pixels each display tick. This mode reports video draw rate, display callback rate and mean video draw time; its distinct count uses drawn video timestamps rather than pixel markers. Synthetic capture checks do not certify the physical embedded viewer or the live SSH path. A local headless WebKit sample through the interactive proxy at 5 Mbps / 60 ms improved from 18.4 distinct FPS (14.9 in the slowest second) to 41.2 (37.8). These are single ten-second runs with source, server and viewer on the same machine. [Raw mixed-motion samples](bench/mixed-motion-results.json)
 
 The smoke test compares guest input with the read-only viewer, exercises viewer reconnect, and captures both views. Set `MONITOR_VIEWER_PORT` to exercise a local SSH forward. On Linux, pipe `zuse-monitor password` to `python3 ./checks/webkit-probe.py /path/to/zuse-webkit <forwarded-port>` from a separate desktop display to test the real Zuse WebKit helper.
 

@@ -29,6 +29,10 @@ impl ZapperSupervisor {
             loop {
                 tokio::select! { _ = tick.tick() => {}, value = changed.changed() => { if value.is_err() { break; } }, value = statuses.changed() => { if value.is_err() { break; } } }
                 let bindings=match zappers.sync_worker_bindings().await {Ok(bindings)=>bindings,Err(error)=>{tracing::warn!(%error,"worker binding reconciliation failed");continue;}};
+                match zappers.attention_bindings() {
+                    Ok(links) => workspace.sync_zapper_bindings(&links),
+                    Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
+                }
                 if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &bindings) {
                     tracing::warn!(%error, "Zapper supervision needs reconciliation");
                 }
@@ -80,7 +84,7 @@ fn config(model: &ZapperModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
         harness: serde_json::from_value(serde_json::json!(model.harness))?,
         model: model.model.clone(),
         reasoning: None,
-        model_options: Default::default(),
+        model_options: model.model_options.clone().unwrap_or_default(),
         plan: false,
         sandbox: sandbox.unwrap_or(SandboxLevel::Auto),
     })
@@ -152,6 +156,38 @@ fn archive_unstarted_worker(workspace: &WorkspaceHost, zapper: &Zapper, chat: &s
     Ok(())
 }
 
+/// Snapshot durable admission references before live lease sampling.
+fn pending_wake_messages(
+    all: &[Zapper],
+    docs: &DocHost,
+) -> Result<std::collections::HashSet<String>> {
+    // Read pending docs BEFORE sampling live leases: a command stays Pending
+    // until dispatch has installed its lease. This closes the admission gap.
+    // A failed read skips pruning rather than forgetting unknown pending work.
+    let mut pending_wakes = std::collections::HashSet::new();
+    for zapper in all {
+        for chat in
+            std::iter::once(&zapper.coordinator_chat_id).chain(&zapper.previous_coordinator_chats)
+        {
+            for command in docs.open_local(chat)?.doc_arc().read_commands()? {
+                if command.status == zuse_doc::SessionCommandStatus::Pending {
+                    match command.payload {
+                        SessionCommandPayload::Run { message_id, .. }
+                        | SessionCommandPayload::Steer {
+                            message_id: Some(message_id),
+                            ..
+                        } => {
+                            pending_wakes.insert(message_id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(pending_wakes)
+}
+
 fn reconcile(
     zappers: &Zappers,
     sessions: &SessionsEngine,
@@ -159,12 +195,37 @@ fn reconcile(
     docs: &DocHost,
     bindings: &std::collections::HashSet<(String, String)>,
 ) -> Result<()> {
+    reconcile_with_pending(
+        zappers,
+        sessions,
+        workspace,
+        docs,
+        bindings,
+        pending_wake_messages,
+    )
+}
+
+fn reconcile_with_pending(
+    zappers: &Zappers,
+    sessions: &SessionsEngine,
+    workspace: &WorkspaceHost,
+    docs: &DocHost,
+    bindings: &std::collections::HashSet<(String, String)>,
+    read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
+) -> Result<()> {
     let _admission = zappers
         .inner
         .admission
         .lock()
         .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
     let all = zappers.list()?;
+    let mut pending_wakes = match read_pending(&all, docs) {
+        Ok(pending) => Some(pending),
+        Err(error) => {
+            tracing::warn!(%error, "pending wake references unavailable; retaining turn summaries");
+            None
+        }
+    };
     let mut statuses = workspace.read_sessions()?;
     let local = sessions.watch_sessions().borrow().clone();
     statuses.retain(|s| s.device_id != zappers.inner.device);
@@ -496,6 +557,10 @@ fn reconcile(
                     let events: Vec<ZapperEvent> =
                         pending.iter().map(|(_, event)| event.clone()).collect();
                     zappers.record_turn_summary(&id, &turns::turn_summary(&events))?;
+                    if let Some(pending) = &mut pending_wakes {
+                        pending.insert(id.clone());
+                        zappers.prune_turn_summaries(pending.clone())?;
+                    }
                     docs.queue_identified_command(
                         &zapper.coordinator_chat_id,
                         SessionCommandPayload::Run {
@@ -696,6 +761,9 @@ fn reconcile(
             }
         }
     }
+    if let Some(pending) = pending_wakes {
+        zappers.prune_turn_summaries(pending)?;
+    }
     Ok(())
 }
 
@@ -703,6 +771,259 @@ fn reconcile(
 mod abort_tests {
     use super::*;
     use zuse_doc::{SessionCommandEntry, SessionCommandStatus};
+
+    #[tokio::test]
+    async fn pending_wake_survives_restart_pruning_and_deleted_coordinator_is_reclaimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let assemble = || {
+            crate::EngineCore::assemble_with_profile(
+                crate::EngineProfile::local(dir.path()).unwrap(),
+                Arc::new(crate::HarnessRegistry::new()),
+                zuse_protocol::HarnessId::Mock,
+                None,
+            )
+            .unwrap()
+        };
+        let core = assemble();
+        let mut config = super::super::tests::config();
+        config.home_device_id = core.device_id.clone();
+        core.zappers
+            .command(super::super::tests::command(
+                "release",
+                "create",
+                ZapperAction::Create { config },
+            ))
+            .unwrap();
+        let chat = core.zappers.get("release").unwrap().coordinator_chat_id;
+        core.workspace
+            .create_chat(&chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        // Seed a real durable pending ledger after stopping delivery workers.
+        core.doc_host.shutdown_workers().await;
+        let handle = core.doc_host.open_local(&chat).unwrap();
+        handle
+            .doc_arc()
+            .queue_command(&SessionCommandEntry {
+                id: "pending-wake-command".into(),
+                payload: SessionCommandPayload::Steer {
+                    prompt: "update".into(),
+                    message_id: Some("pending-wake".into()),
+                },
+                issued_by: core.device_id.clone(),
+                issued_at: chrono::Utc::now().timestamp_millis(),
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+            })
+            .unwrap();
+        core.doc_host.flush_chat_checked(&handle).unwrap();
+        core.zappers
+            .record_turn_summary("pending-wake", "1 report")
+            .unwrap();
+        drop(handle);
+        core.shutdown().await;
+        drop(core);
+        let core = assemble();
+        for n in 0..600 {
+            core.zappers
+                .record_turn_summary(&format!("new-{n}"), "update")
+                .unwrap();
+        }
+        let pending = pending_wake_messages(&core.zappers.list().unwrap(), &core.doc_host).unwrap();
+        assert!(pending.contains("pending-wake"));
+        core.zappers.prune_turn_summaries(pending).unwrap();
+        assert!(core.zappers.engine_queued_turn(&chat, "pending-wake"));
+        core.zappers
+            .command(super::super::tests::command(
+                "release",
+                "delete",
+                ZapperAction::Delete,
+            ))
+            .unwrap();
+        let pending = pending_wake_messages(&core.zappers.list().unwrap(), &core.doc_host).unwrap();
+        assert!(pending.is_empty());
+        core.zappers.prune_turn_summaries(pending).unwrap();
+        assert_eq!(
+            core.zappers
+                .inner
+                .db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM zapper_turn_summaries WHERE id='pending-wake'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unreadable_pending_references_do_not_block_stop_archive_or_prune_summaries() {
+        use crate::zappers::tests::{command, config, worker};
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        if let Some(supervisor) = &core._zapper_supervisor {
+            supervisor.stop();
+        }
+        core.doc_host.shutdown_workers().await;
+        let mut config = config();
+        config.home_device_id = core.device_id.clone();
+        core.zappers
+            .command(command(
+                "release",
+                "create",
+                ZapperAction::Create {
+                    config: config.clone(),
+                },
+            ))
+            .unwrap();
+        // The report wake needs a real coordinator row to queue its Run.
+        let coordinator = core.zappers.get("release").unwrap().coordinator_chat_id;
+        core.workspace
+            .create_chat(&coordinator, None, Some(&core.device_id), None, None)
+            .unwrap();
+        for (chat, action) in [("stop-me", false), ("archive-me", true)] {
+            core.zappers
+                .command(command(
+                    "release",
+                    &format!("delegate-{chat}"),
+                    ZapperAction::Delegate {
+                        issue_id: None,
+                        worker: ZapperWorker {
+                            chat_id: chat.into(),
+                            ..worker()
+                        },
+                        model: config.coordinator_model.clone(),
+                        base: "origin/main".into(),
+                    },
+                ))
+                .unwrap();
+            // Existing chats force real interrupt ledger delivery rather than
+            // the unstarted-worker shortcut. No provider is needed.
+            core.workspace
+                .create_chat(chat, None, Some(&core.device_id), None, None)
+                .unwrap();
+            core.zappers
+                .command(command(
+                    "release",
+                    &format!("stop-{chat}"),
+                    if action {
+                        ZapperAction::ArchiveWorker {
+                            chat_id: chat.into(),
+                        }
+                    } else {
+                        ZapperAction::StopWorker {
+                            chat_id: chat.into(),
+                        }
+                    },
+                ))
+                .unwrap();
+        }
+        core.zappers
+            .record_turn_summary("protected-old", "pending wake")
+            .unwrap();
+        for n in 0..501 {
+            core.zappers
+                .record_turn_summary(&format!("new-{n}"), "update")
+                .unwrap();
+        }
+        // This report queues a new automatic wake in the first pruning branch.
+        core.zappers
+            .record_event(&ZapperEvent {
+                id: "report".into(),
+                zapper_id: "release".into(),
+                worker_chat_id: String::new(),
+                kind: "workerComplete".into(),
+                summary: "finished".into(),
+                acknowledged: false,
+            })
+            .unwrap();
+        let retained = || {
+            core.zappers
+                .inner
+                .db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM zapper_turn_summaries WHERE id='protected-old'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let bindings = Default::default();
+        reconcile_with_pending(
+            &core.zappers,
+            &core.sessions,
+            &core.workspace,
+            &core.doc_host,
+            &bindings,
+            |_, _| anyhow::bail!("injected coordinator command read failure"),
+        )
+        .unwrap();
+        assert_eq!(retained(), 1, "unknown references must skip pruning");
+        // 1 protected + 501 updates + the report's new summary: the first
+        // pruning branch ran (it recorded the summary) and skipped pruning.
+        let total: i64 = core
+            .zappers
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM zapper_turn_summaries", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            total, 503,
+            "the report wake must reach the first prune branch"
+        );
+        for chat in ["stop-me", "archive-me"] {
+            let commands = core
+                .doc_host
+                .open_local(chat)
+                .unwrap()
+                .doc_arc()
+                .read_commands()
+                .unwrap();
+            assert!(
+                commands.iter().any(|c| c.id == format!("stop-{chat}")
+                    && matches!(c.payload, SessionCommandPayload::Interrupt {})),
+                "outbox must progress for {chat}"
+            );
+        }
+        assert!(core.workspace.chat("archive-me").unwrap().unwrap().archived);
+        assert!(
+            core.zappers
+                .outbox()
+                .unwrap()
+                .iter()
+                .all(|(_, _, _, action, phase)| !matches!(
+                    action,
+                    ZapperAction::StopWorker { .. } | ZapperAction::ArchiveWorker { .. }
+                ) || phase == "settled")
+        );
+        reconcile(
+            &core.zappers,
+            &core.sessions,
+            &core.workspace,
+            &core.doc_host,
+            &bindings,
+        )
+        .unwrap();
+        assert_eq!(retained(), 0, "a later successful reference scan may prune");
+        core.shutdown().await;
+    }
 
     fn stop(id: &str, at: i64) -> SessionCommandEntry {
         SessionCommandEntry {

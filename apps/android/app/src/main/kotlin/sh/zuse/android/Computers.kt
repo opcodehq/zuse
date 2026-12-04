@@ -45,7 +45,7 @@ import sh.zuse.android.WorkspaceViewModel.ComputerState
 import sh.zuse.core.*
 
 private val connectedGreen: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(0xFF3FCB7A) else Color(0xFF1F9D57)
+    @Composable get() = if (isZuseDarkTheme()) Color(0xFF3FCB7A) else Color(0xFF1F9D57)
 private val pendingAmber = Color(0xFFD08C1F)
 
 @Composable

@@ -5,7 +5,6 @@ import {
 	languageNames,
 	type WebsiteLocale,
 	websiteLocales,
-	websitePath,
 } from "@zuse/i18n/registry";
 import { useWebsiteMessages } from "@zuse/i18n/website/react";
 import { useId } from "react";
@@ -17,6 +16,7 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import { rememberWebsiteLanguage } from "@/lib/language-preference";
+import { localizedHref, splitLocalizedPath } from "@/lib/localized-pages";
 
 const shortNames: Record<WebsiteLocale, string> = {
 	en: "EN",
@@ -38,8 +38,13 @@ export function LanguageSelector() {
 			onValueChange={(value) => {
 				if (value && isWebsiteLocale(value)) {
 					rememberWebsiteLanguage(value);
-					if (value !== locale)
-						window.location.assign(websitePath(value) + window.location.hash);
+					if (value !== locale) {
+						// Same page in the new language when it exists, else its English page.
+						const { path } = splitLocalizedPath(window.location.pathname);
+						window.location.assign(
+							localizedHref(path, value) + window.location.hash,
+						);
+					}
 				}
 			}}
 		>

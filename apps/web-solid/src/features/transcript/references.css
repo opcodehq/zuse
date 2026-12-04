@@ -23,7 +23,7 @@
 .md-ref[data-tone="success"] .md-ref-icon { color: var(--success); }
 .md-ref[data-tone="warning"] .md-ref-icon { color: var(--warning); }
 .md-ref[data-tone="danger"] .md-ref-icon { color: var(--danger); }
-.md-ref[data-tone="merged"] .md-ref-icon { color: #a78bfa; }
+.md-ref[data-tone="merged"] .md-ref-icon { color: var(--status-merged); }
 .md-ref[data-tone="muted"] .md-ref-icon { color: var(--text-muted); }
 
 .t-waiting {

@@ -146,12 +146,17 @@ async fn seeded_parent_and_initial_session_skip_real_title_generator_with_positi
     create(&core, dir.path(), "control", "control").await;
     seed_adoption_titles(&core, "parent", "initial", "Admitted task title").unwrap();
     let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+    let request: RunRequest = serde_json::from_value(serde_json::json!({
+        "prompt": "The admitted first prompt",
+        "cwd": dir.path().to_string_lossy(),
+        "sandbox": "read-only",
+    }))
+    .unwrap();
     for id in ["parent", "initial", "control"] {
         generator.maybe_generate(
             id,
             HarnessId::Codex,
-            "The admitted first prompt",
-            &dir.path().to_string_lossy(),
+            &request,
             zuse_engine::titles::TitleTrigger::TurnCompleted,
         );
     }

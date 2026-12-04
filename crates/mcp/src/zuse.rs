@@ -68,6 +68,8 @@ pub struct HarnessInfo {
     pub installed: bool,
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub claude_default: bool,
 }
 
 fn default_true() -> bool {
@@ -404,7 +406,7 @@ impl Zuse {
         let reply = self
             .call(
                 methods::QUEUE_COMMAND,
-                json!({ "chatId": chat_id, "command": command }),
+                json!({ "chatId": chat_id, "command": command, "automated": true }),
             )
             .await?;
         Ok(reply
@@ -420,7 +422,7 @@ impl Zuse {
         let reply = self
             .call(
                 methods::QUEUE_MESSAGE,
-                json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true }),
+                json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true, "automated": true }),
             )
             .await?;
         Ok(reply

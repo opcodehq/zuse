@@ -10,4 +10,5 @@ for attempt in {1..50}; do
   [[ -s .build/rpc-port ]] && break
   sleep 0.1
 done
-ZUSE_RPC_TEST_URL="ws://127.0.0.1:$(cat .build/rpc-port)" swift test
+# Timer and subprocess regressions need isolation from other suites on small CI runners.
+ZUSE_RPC_TEST_URL="ws://127.0.0.1:$(cat .build/rpc-port)" swift test --no-parallel

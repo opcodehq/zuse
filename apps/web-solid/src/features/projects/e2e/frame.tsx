@@ -4,6 +4,7 @@ import { start } from "@/core/connection";
 import { state } from "@/core/store";
 import * as viewModule from "@/core/view";
 import { NewProject, ProjectActions, ProjectArchive, ProjectCreationNotice } from "@/features/projects";
+import { workspace } from "@/features/workspace/store";
 import * as actions from "@/features/projects/actions";
 import * as setupModule from "@/features/projects/setup";
 import "@/features/settings/settings.css";
@@ -15,7 +16,7 @@ import { render } from "@solidjs/web";
 import { Match, Switch } from "solid-js";
 
 const { view } = viewModule;
-(window as unknown as { __zuse: unknown }).__zuse = { state, view, viewModule, actions, setupModule };
+(window as unknown as { __zuse: unknown }).__zuse = { state, view, viewModule, actions, setupModule, workspace };
 
 function Frame() {
   const chat = () => (view.selectedChatId ? state.chats[view.selectedChatId] : undefined);

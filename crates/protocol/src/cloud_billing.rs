@@ -70,6 +70,37 @@ pub struct PlanUsage {
     pub default_machine_rate: u32,
     pub max_vcpus: u32,
     pub max_memory_mib: u32,
+    /// Machine minutes since `settled_through`, estimated from computers'
+    /// awake time. Billing settles whole days, so today's time shows here
+    /// until it does; never part of `used_machine_minutes`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub estimated_machine_minutes: i64,
+    /// End of the newest settled time; the estimate starts here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_through: Option<i64>,
+}
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+impl PlanUsage {
+    /// Whether the shown usage includes time billing has not settled yet.
+    pub fn estimated(&self) -> bool {
+        self.estimated_machine_minutes > 0
+    }
+    /// This usage as shown: settled and estimated minutes together. The
+    /// extra charge stays the settled one.
+    pub fn with_estimate(&self) -> Self {
+        let mut shown = self.clone();
+        let estimate = self.estimated_machine_minutes.max(0);
+        shown.used_machine_minutes = self.used_machine_minutes.saturating_add(estimate);
+        shown.remaining_machine_minutes =
+            (self.included_machine_minutes - shown.used_machine_minutes).max(0);
+        shown.extra_machine_minutes = self
+            .extra_machine_minutes
+            .max(shown.used_machine_minutes - self.included_machine_minutes)
+            .max(0);
+        shown
+    }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]

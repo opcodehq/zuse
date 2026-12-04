@@ -2,6 +2,7 @@
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
+import { wireHarness } from "@/ui/harness";
 import type { Draft } from "./drafts";
 
 export interface Token { kind: "mention" | "slash"; start: number; end: number; query: string }
@@ -53,7 +54,8 @@ export function searchFiles(query: string, scope: Record<string, string>, target
 }
 
 const catalogCache = new Map<string, Promise<{ commands: SlashCommand[]; skills: Skill[]; error?: string }>>();
-export function slashCatalog(harness: string, scope: Record<string, string> | null, targetDeviceId: string | null) {
+export function slashCatalog(picked: string, scope: Record<string, string> | null, targetDeviceId: string | null) {
+  const harness = wireHarness(picked);
   const key = `${state.epoch}|${harness}|${JSON.stringify(scope)}|${targetDeviceId}`;
   let entry = catalogCache.get(key);
   if (!entry) {

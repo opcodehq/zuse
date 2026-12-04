@@ -1577,6 +1577,7 @@ mod database {
             request_id: uuid::Uuid::new_v4().to_string(),
             runtime_generation: 1,
             credential_public_jwk: public.clone(),
+            fork_repository: None,
         };
         let sealed = runtime
             .github_grant(&authority, "task", "runtime-fixture", request(), now())

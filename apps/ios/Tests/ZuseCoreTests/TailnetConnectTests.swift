@@ -25,11 +25,29 @@ import Testing
     #expect(try TailnetConnect.baseURL("[fd7a:115c:a1e0::1]:4000").port == 4000)
   }
 
+  @Test func httpsInputsUseNativeTransport() throws {
+    for input in [
+      "https://studio.tail1234.ts.net", "https://studio.tail1234.ts.net/",
+      " \nHTTPS://STUDIO.TAIL1234.TS.NET/ \t",
+    ] {
+      #expect(
+        try TailnetConnect.baseURL(input).absoluteString
+          == "http://studio.tail1234.ts.net:27657")
+    }
+    #expect(try TailnetConnect.baseURL("https://whizzy").absoluteString == "http://whizzy:27657")
+    #expect(
+      try TailnetConnect.baseURL("https://studio.tail1234.ts.net:4000/").absoluteString
+        == "http://studio.tail1234.ts.net:4000")
+  }
+
   @Test func publicOrMalformedAddressesAreRefused() {
     for input in [
-      "", "example.com", "8.8.8.8", "100.128.0.1", "https://whizzy", "ftp://whizzy",
+      "", "example.com", "8.8.8.8", "100.128.0.1", "ftp://whizzy",
       "whizzy/path", "whizzy?x=1", "user@whizzy", "my mac", "my_mac", "-mac", "whizzy:0",
       "whizzy:70000", "100.101.102", "2001:db8::1",
+      "https://example.com", "https://8.8.8.8", "https://", "https://user:pass@studio",
+      "https://studio/path", "https://studio?x=1", "https://studio#fragment",
+      "https://studio:0", "https://studio:70000", "https://my mac",
     ] {
       #expect(throws: ClientError.self, "\(input)") { try TailnetConnect.baseURL(input) }
     }

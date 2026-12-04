@@ -57,7 +57,9 @@ import Testing
 }
 
 extension SessionActivity.Operation {
-  fileprivate static let allForTesting: [Self] = [.send, .enqueue, .upload, .page]
+  fileprivate static let allForTesting: [Self] = [
+    .send, .enqueue, .upload, .attachmentImport, .page,
+  ]
 }
 
 @Suite struct RetryBackoffTests {
@@ -88,4 +90,24 @@ extension SessionActivity.Operation {
   var retry = RetryBackoff(maximum: 8)
   _ = retry.nextDelay(jitter: 1)
   for _ in 0..<20 { #expect(retry.nextDelay(jitter: 1.25) <= 8) }
+}
+
+@Test func oldAttachmentImportCannotReleaseTheCurrentDraftReservation() throws {
+  var activity = SessionActivity()
+  activity.restored(generation: activity.generation)
+  let previousAttempt = activity.begin(.attachmentImport)
+  let previous = try #require(previousAttempt)
+  #expect(activity.begin(.attachmentImport) == nil)
+  let uploadAttempt = activity.begin(.upload)
+  let upload = try #require(uploadAttempt)
+  activity.end(upload)
+  #expect(activity.isActive(.attachmentImport))
+  activity.restart()
+  activity.restored(generation: activity.generation)
+  let currentAttempt = activity.begin(.attachmentImport)
+  let current = try #require(currentAttempt)
+  activity.end(previous)
+  #expect(activity.isActive(.attachmentImport))
+  activity.end(current)
+  #expect(!activity.isActive(.attachmentImport))
 }

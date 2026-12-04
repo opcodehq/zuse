@@ -222,7 +222,7 @@ public struct TimelineSubagent: Equatable, Sendable {
   public let reference: String?
 }
 
-/// One turn's work, folded behind a single line.
+/// One contiguous group of a turn's work, folded behind a single line.
 public struct TimelineActivity: Equatable, Sendable {
   public let id: String
   public let steps: [TimelineStep]
@@ -367,8 +367,8 @@ public enum ChatTimeline {
     }
   }
 
-  /// Turns a transcript into display items: your messages, then per agent turn one activity line
-  /// (reasoning, tools and narration), the reply, and anything else it produced.
+  /// Turns a transcript into display items, interleaving Markdown prose and contiguous groups
+  /// of reasoning and tools in their original order.
   /// `running` says the host reports a turn in progress.
   public static func project(_ messages: [ChatMessage], running: Bool = false) -> [TimelineItem] {
     let parts = normalize(messages)
@@ -418,55 +418,76 @@ public enum ChatTimeline {
     if parts.isEmpty {
       return live ? [.waiting(id: key + ":waiting", since: start)] : []
     }
-    // Everything up to the last piece of work folds into the activity line; text after it is the
-    // reply. Images, errors and generated UI follow the reply, as on the desktop.
     let lastWork = parts.lastIndex { $0.isActivity }
+    let lastText = parts.lastIndex {
+      if case .text(let message) = $0 {
+        return !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+      return false
+    }
     var steps: [TimelineStep] = []
+    var group: [TimelineStep] = []
+    var prose: [ChatMessage] = []
     var replies: [ChatMessage] = []
     var extras: [TimelineItem] = []
     var images: [ChatMessage] = []
+    var items: [TimelineItem] = []
+    var activityCount = 0
+    let duration = durationMs(parts)
+    func flushProse() {
+      guard let first = prose.first else { return }
+      let streaming =
+        live && (lastText ?? -1) > (lastWork ?? -1)
+        && prose.last?.id == lastText.map { parts[$0].message.id }
+      items.append(
+        .reply(
+          TimelineReply(
+            id: first.id + ":reply", text: prose.map(\.text).joined(separator: "\n\n"),
+            streaming: streaming, messages: prose)))
+      prose = []
+    }
+    func flushActivity(current: Bool) {
+      guard let first = group.first else { return }
+      let groupLive = live && (current || group.contains(where: \.running))
+      steps += group
+      items.append(
+        .activity(
+          TimelineActivity(
+            id: activityCount == 0 ? key + ":activity" : first.id + ":activity",
+            steps: group, live: groupLive, durationMs: current ? duration : nil,
+            startedAt: start, replying: live && current && (lastText ?? -1) > (lastWork ?? -1))))
+      activityCount += 1
+      group = []
+    }
     for (offset, part) in parts.enumerated() {
-      let folded = lastWork.map { offset < $0 } ?? false
+      if part.isActivity { flushProse() }
       switch part {
       case .thinking(let message):
         let text = message.content["text"].string ?? ""
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           || message.content["redacted"].bool
         {
-          steps.append(TimelineStep(kind: .thinking, message: message, result: nil, live: live))
+          group.append(TimelineStep(kind: .thinking, message: message, result: nil, live: live))
         }
       case .tool(let message, let result):
-        steps.append(TimelineStep(kind: .tool, message: message, result: result, live: live))
+        group.append(TimelineStep(kind: .tool, message: message, result: result, live: live))
       case .orphanResult(let message):
-        steps.append(TimelineStep(kind: .tool, message: message, result: nil, live: false))
+        group.append(TimelineStep(kind: .tool, message: message, result: nil, live: false))
       case .text(let message):
         if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-        if folded {
-          steps.append(TimelineStep(kind: .narration, message: message, result: nil, live: live))
-        } else {
-          replies.append(message)
-        }
+        flushActivity(current: offset > (lastWork ?? -1))
+        prose.append(message)
+        // Copy/share retains the actual answer after the final piece of work.
+        if offset > (lastWork ?? -1) { replies.append(message) }
       case .notice(let notice): extras.append(.notice(notice))
       case .image(let message): images.append(message)
       case .detail(let message): extras.append(.detail(message))
       case .user: break
       }
     }
-    var items: [TimelineItem] = []
-    let duration = durationMs(parts)
-    if !steps.isEmpty || (live && replies.isEmpty) {
-      items.append(
-        .activity(
-          TimelineActivity(
-            id: key + ":activity", steps: steps, live: live, durationMs: duration,
-            startedAt: start, replying: live && !replies.isEmpty)))
-    }
+    flushActivity(current: true)
+    flushProse()
     let replyText = replies.map(\.text).joined(separator: "\n\n")
-    if !replies.isEmpty {
-      items.append(
-        .reply(
-          TimelineReply(id: key + ":reply", text: replyText, streaming: live, messages: replies)))
-    }
     if !images.isEmpty {
       items.append(
         .images(
@@ -474,6 +495,7 @@ public enum ChatTimeline {
           sessionID: images[0].sessionId))
     }
     items += extras
+    if live && items.isEmpty { return [.waiting(id: key + ":waiting", since: start)] }
     // A settled turn closes with how long it took, what it changed and actions on the reply.
     let changes = TimelineFooter.changes(steps)
     if !live, !replies.isEmpty || duration != nil || !changes.isEmpty {

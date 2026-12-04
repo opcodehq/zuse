@@ -260,6 +260,32 @@ public struct CanonicalWorkspace: Sendable {
       model: model, worktreeId: nil)
   }
 
+  /// The chat's live config (model, sandbox, plan…) from the host's `WatchChats` snapshot.
+  public func chatConfig(chatID: String) async throws -> JSONValue {
+    let chats = try await rpc.snapshot("WatchChats").array
+    guard let chat = chats.first(where: { $0["id"].string == chatID }) else {
+      throw ClientError("This chat no longer exists.")
+    }
+    return chat["config"]
+  }
+
+  /// Changes the chat's access level. The cloud runtime admits a new, valid mode from the next
+  /// message on, so `send` carrying the updated `config["sandbox"]` is all that is needed.
+  public func setAccess(chatID: String, level: String) async throws {
+    let chats = try await rpc.snapshot("WatchChats").array
+    guard let chat = chats.first(where: { $0["id"].string == chatID }),
+      case .object(var config) = chat["config"]
+    else { throw ClientError("This chat no longer exists.") }
+    config["sandbox"] = .string(AccessLevel.sandbox(level))
+    _ = try await rpc.call(
+      "Mutate",
+      [
+        "op": .string("setChatConfig"), "chatId": .string(chatID),
+        "expectedConfig": .object(["deviceId": chat["deviceId"], "config": chat["config"]]),
+        "config": .object(config),
+      ])
+  }
+
   public func addProject(path: String) async throws -> ProjectRow {
     let identity = try await rpc.call("EngineInfo")
     let id = UUID().uuidString
@@ -302,6 +328,7 @@ public struct CanonicalWorkspace: Sendable {
     let config = chat["config"]
     let options: JSONValue =
       if case .object = config["modelOptions"] { config["modelOptions"] } else { .object([:]) }
+    let sandbox = AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)
     return .object([
       "kind": .string("run"), "messageId": .string(message.messageID),
       "request": .object([
@@ -309,9 +336,12 @@ public struct CanonicalWorkspace: Sendable {
         "harness": .string(harness),
         "cwd": .string(cwd), "model": config["model"], "reasoning": config["reasoning"],
         "modelOptions": options,
-        "sandbox": .string(config["sandbox"].string ?? AccessLevel.ask),
+        "sandbox": .string(sandbox),
         "plan": .bool(config["plan"].bool),
-        "autoApprove": .bool(false), "resume": chat["harnessSessionId"],
+        // Full access runs with automatic approval; the cloud server rejects the pair
+        // (danger-full-access, autoApprove: false) as an invalid permission policy.
+        "autoApprove": .bool(sandbox == AccessLevel.full),
+        "resume": chat["harnessSessionId"],
       ]),
     ])
   }

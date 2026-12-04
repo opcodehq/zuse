@@ -3,6 +3,12 @@ import Testing
 
 @testable import ZuseCore
 
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
+
 /// Only socket I/O is replaced. Production serialization, request routing, cancellation,
 /// timers, gateway handling, backpressure and attachment code all run unchanged.
 private actor CanonicalUploadState {
@@ -28,6 +34,26 @@ private actor CanonicalUploadState {
         "data": .string(bytes.subdata(in: start..<end).base64EncodedString()),
         "nextOffset": .number(Double(end)), "done": .bool(end == bytes.count),
         "mimeType": .string("application/octet-stream"), "name": .string("test.bin"),
+      ])
+    case "ReadWorkspaceFileChunk":
+      guard params["chatId"].string == "chat", params["path"].string == "/host/Downloads/report.pdf"
+      else {
+        throw ClientError("Wrong preview target")
+      }
+      let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+      let start = params["offset"].int ?? 0
+      if start > 0 {
+        guard params["expectedContentHash"].string == hash,
+          params["expectedCheckoutId"].string == ""
+        else {
+          throw ClientError("Unpinned preview")
+        }
+      }
+      let end = min(start + FilePreviews.chunkBytes, bytes.count)
+      return .object([
+        "data": .string(bytes.subdata(in: start..<end).base64EncodedString()),
+        "size": .number(Double(bytes.count)), "nextOffset": .number(Double(end)),
+        "done": .bool(end == bytes.count), "contentHash": .string(hash), "checkoutId": .string(""),
       ])
     case "ListRefs":
       return .array([
@@ -64,12 +90,14 @@ private struct MemoryRPC: Sendable {
   private let canonicalUploads = CanonicalUploadState()
   let incoming = AsyncThrowingStream<Data, Error>.makeStream()
   let outgoing = AsyncStream<JSONValue>.makeStream()
+  var supportsFilePreview = true
   var handshakeVersion = RPCClient.wireVersion
   var transport: RPCTransport {
     let incoming = incoming
     let outgoing = outgoing
     let version = handshakeVersion
     let canonicalUploads = canonicalUploads
+    let supportsFilePreview = supportsFilePreview
     return RPCTransport(
       start: {},
       receive: {
@@ -81,6 +109,14 @@ private struct MemoryRPC: Sendable {
         try Task.checkCancellation()
         let frame = try JSONDecoder().decode(JSONValue.self, from: bytes)
         outgoing.continuation.yield(frame)
+        if frame["method"].string == "ReadWorkspaceFileChunk" && !supportsFilePreview {
+          incoming.continuation.yield(
+            try JSONEncoder().encode(
+              JSONValue.object([
+                "id": frame["id"], "err": .string("unknown method: ReadWorkspaceFileChunk"),
+              ])))
+          return
+        }
         if let result = try await canonicalUploads.respond(frame) {
           incoming.continuation.yield(
             try JSONEncoder().encode(
@@ -158,6 +194,21 @@ private struct MemoryRPC: Sendable {
 
 @Suite(.timeLimit(.minutes(1)))
 struct RPCTransportTests {
+  @Test func missingPreviewRPCExplainsHowToUpgrade() async throws {
+    var fixture = MemoryRPC()
+    fixture.supportsFilePreview = false
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    do {
+      _ = try await FilePreviews.read("/host/Downloads/report.pdf", chatID: "chat", rpc: client)
+      Issue.record("An older host unexpectedly supported file previews")
+    } catch let error as ClientError {
+      #expect(error.code == "previewUpgradeRequired")
+      #expect(error.message.contains("Update Zuse on your computer"))
+    }
+    await client.close()
+  }
+
   @Test func canonicalAttachmentBytesAndQuestionLabelsRoundTrip() async throws {
     let fixture = MemoryRPC()
     let client = RPCClient(transport: fixture.transport, canonical: true)
@@ -169,6 +220,9 @@ struct RPCTransportTests {
       ref["id"].string!, sessionID: "chat", rpc: client)
     #expect(received == bytes)
     #expect(name == "test.bin")
+    let preview = try await FilePreviews.read(
+      "/host/Downloads/report.pdf", chatID: "chat", rpc: client)
+    #expect(preview == bytes)
     try await CanonicalWorkspace(client).answer(
       chatID: "chat", requestID: "request",
       questions: [

@@ -41,11 +41,12 @@ public enum TailnetConnect {
     "Enter the computer’s Tailscale name, like my-mac or my-mac.tail1234.ts.net, or its 100.x address."
 
   /// Turns what someone typed (`my-mac`, `my-mac.tail1234.ts.net`, `100.101.102.103:27657`,
-  /// `http://my-mac`) into the computer's base URL. Only tailnet and private addresses pass.
+  /// `https://my-mac`) into the computer's base URL. Only tailnet and private addresses pass.
   public static func baseURL(_ input: String) throws -> URL {
     var text = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if let range = text.range(of: "://") {
-      guard text[..<range.lowerBound] == "http" else { throw ClientError(invalidAddress) }
+      let scheme = text[..<range.lowerBound]
+      guard scheme == "http" || scheme == "https" else { throw ClientError(invalidAddress) }
       text = String(text[range.upperBound...])
     }
     while text.hasSuffix("/") { text.removeLast() }

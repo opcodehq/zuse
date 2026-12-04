@@ -1,3 +1,4 @@
+import { type BlogFaqItem, faqPageJsonLd } from "@/lib/blog-faq";
 import { siteConfig } from "@/lib/seo";
 export function ArticleStructuredData({
 	title,
@@ -7,6 +8,10 @@ export function ArticleStructuredData({
 	date,
 	updated,
 	author,
+	faq,
+	inLanguage = "en",
+	journalName = "Journal",
+	translationOf,
 }: {
 	title: string;
 	description?: string;
@@ -15,8 +20,14 @@ export function ArticleStructuredData({
 	date: Date;
 	updated?: Date;
 	author: string;
+	faq?: readonly BlogFaqItem[];
+	inLanguage?: string;
+	journalName?: string;
+	/** Path of the English original when this post is a translation. */
+	translationOf?: string;
 }) {
 	const absoluteUrl = new URL(url, siteConfig.url).toString();
+	const faqPage = faqPageJsonLd(absoluteUrl, faq);
 	const data = {
 		"@context": "https://schema.org",
 		"@graph": [
@@ -40,7 +51,14 @@ export function ArticleStructuredData({
 						url: new URL(siteConfig.icon, siteConfig.url).toString(),
 					},
 				},
-				inLanguage: "en",
+				inLanguage,
+				...(translationOf
+					? {
+							translationOfWork: {
+								"@id": `${new URL(translationOf, siteConfig.url).toString()}#article`,
+							},
+						}
+					: {}),
 			},
 			{
 				"@type": "BreadcrumbList",
@@ -48,12 +66,13 @@ export function ArticleStructuredData({
 					{
 						"@type": "ListItem",
 						position: 1,
-						name: "Journal",
+						name: journalName,
 						item: `${siteConfig.url}/blog`,
 					},
 					{ "@type": "ListItem", position: 2, name: title, item: absoluteUrl },
 				],
 			},
+			...(faqPage ? [faqPage] : []),
 		],
 	};
 	return (

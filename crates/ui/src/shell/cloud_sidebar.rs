@@ -133,18 +133,24 @@ impl Shell {
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
         let mut workspaces = state.cloud_sidebar_workspaces();
+        // Snoozed and settled cloud workspaces leave the sidebar; they keep
+        // running and stay reachable from search and links.
+        let now = Utc::now();
+        workspaces.retain(|row| {
+            row["workspaceId"].as_str().is_none_or(|id| {
+                !zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
+            })
+        });
         // New chats still being created show at once, like a local chat
         // does, until the account's list has them.
+        let quiet = |id: &str| {
+            zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
+        };
         let now = Utc::now().timestamp_millis();
         for launch in self.composer.read(cx).cloud_launch_summaries() {
-            if launch.workspace.as_ref().is_some_and(|id| {
-                workspaces
-                    .iter()
-                    .any(|row| row["workspaceId"].as_str() == Some(id.as_str()))
-            }) {
-                continue;
+            if launch_takes_a_row(&launch, &workspaces, quiet) {
+                workspaces.push(pending_launch_row(&launch, now));
             }
-            workspaces.push(pending_launch_row(&launch, now));
         }
         let filter_key = self
             .settings
@@ -221,6 +227,11 @@ impl Shell {
         };
         if let Some(key) = workspace.strip_prefix(PENDING_LAUNCH_PREFIX) {
             self.select_cloud_launch(key, cx);
+            return;
+        }
+        self.sync_cloud_tab_scope(cx);
+        if let Some(index) = self.cloud_tabs.preferred_chat_tab(workspace, cx) {
+            self.select_cloud_tab(index, cx);
             return;
         }
         let row = self
@@ -419,6 +430,7 @@ impl Shell {
             self.settings.sidebar_show_project_icon && !project_group,
             project_group,
             None,
+            None,
             theme,
             cx,
         );
@@ -488,6 +500,25 @@ impl Shell {
     }
 }
 
+/// Whether a new chat still being created gets its own row: not once the
+/// account's list has its workspace, and not while it starts for a workspace
+/// the user snoozed or settled (it stays parked with it). A failed launch
+/// stays listed either way, as a failed launch rather than the workspace, so
+/// its Retry and Delete remain one click away.
+fn launch_takes_a_row(
+    launch: &crate::composer::cloud::CloudLaunchSummary,
+    listed: &[Value],
+    quiet: impl Fn(&str) -> bool,
+) -> bool {
+    let Some(id) = launch.workspace.as_deref() else {
+        return true;
+    };
+    !listed
+        .iter()
+        .any(|row| row["workspaceId"].as_str() == Some(id))
+        && (launch.failed || !quiet(id))
+}
+
 /// Sidebar ids of new chats still being created: `cloud:launch:<draft key>`.
 pub(super) const PENDING_LAUNCH_PREFIX: &str = "launch:";
 /// The sidebar row of a new chat before the server lists it: its first
@@ -514,6 +545,46 @@ mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
     use serde_json::json;
+
+    /// A launch for a snoozed or settled workspace never brings the workspace
+    /// back as a starting row; only its failure stays listed, for Retry and
+    /// Delete.
+    #[test]
+    fn launches_of_quiet_workspaces_stay_parked_unless_they_failed() {
+        let launch =
+            |workspace: Option<&str>, failed: bool| crate::composer::cloud::CloudLaunchSummary {
+                key: "k".into(),
+                project_id: "p".into(),
+                first_message: "Hi".into(),
+                harness: None,
+                workspace: workspace.map(str::to_owned),
+                failed,
+                started_at: None,
+            };
+        let listed = [json!({"workspaceId": "listed"})];
+        let quiet = |id: &str| id == "parked";
+        assert!(
+            launch_takes_a_row(&launch(None, false), &listed, quiet),
+            "not accepted yet"
+        );
+        assert!(launch_takes_a_row(
+            &launch(Some("fresh"), false),
+            &listed,
+            quiet
+        ));
+        assert!(
+            !launch_takes_a_row(&launch(Some("listed"), false), &listed, quiet),
+            "its own row took over"
+        );
+        assert!(
+            !launch_takes_a_row(&launch(Some("parked"), false), &listed, quiet),
+            "accepted, quiet, starting"
+        );
+        assert!(
+            launch_takes_a_row(&launch(Some("parked"), true), &listed, quiet),
+            "failed: Retry/Delete stay reachable"
+        );
+    }
 
     struct Pending;
     #[async_trait::async_trait]

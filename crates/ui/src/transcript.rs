@@ -8809,20 +8809,18 @@ impl Transcript {
         let frame = match self.visuals.get(row_id) {
             Some(frame) => frame.clone(),
             None => {
-                let state = self.state.read(cx);
-                let engine = state.engine().cloned();
-                // Relay-forward only for a genuinely remote owner.
-                let target =
-                    (state.local_device_id.as_deref() != Some(owner)).then(|| owner.to_owned());
+                // The publisher first, then the devices a generated image
+                // also falls back to. The frame reads through whatever
+                // connection the chat has when it's there (a cloud chat's
+                // history paints before its computer connects).
+                let source = crate::visuals::VisualSource {
+                    state: self.state.clone(),
+                    path: path.to_owned(),
+                    publisher: owner.to_owned(),
+                    fallbacks: self.attachment_device_ids(cx),
+                };
                 let frame = cx.new(|cx| {
-                    crate::visuals::VisualFrame::new(
-                        row_id.clone(),
-                        title.to_owned(),
-                        path.to_owned(),
-                        engine,
-                        target,
-                        cx,
-                    )
+                    crate::visuals::VisualFrame::new(row_id.clone(), title.to_owned(), source, cx)
                 });
                 // A visual whose tree changes shape (a tab switch, a load)
                 // resizes its row, like a diagram finishing.
@@ -10864,7 +10862,9 @@ impl Transcript {
             .as_deref()
             .and_then(|id| self.state.read(cx).chats.iter().find(|chat| chat.id == id))
             .and_then(|chat| chat.config.as_ref())
-            .map(|config| crate::pickers::harness_brand_icon(config.harness));
+            .map(|config| {
+                crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+            });
         let toggle_id = row_id.clone();
         // A quiet summary sits above the activity rail. No disclosure arrow:
         // the whole row is the toggle, and it brightens on hover.
@@ -18396,6 +18396,9 @@ mod tests {
                     this.rail_enabled = false;
                     this.state.update(cx, |state, _| {
                         state.sessions.push(zuse_protocol::Session {
+                            last_completed_turn_automatic: false,
+                            last_completed_turn_at: None,
+                            last_urgent_at: None,
                             last_completed_turn: None,
                             running_subagents: 0,
                             awaiting_input: None,

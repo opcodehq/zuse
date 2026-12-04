@@ -43,10 +43,11 @@ pub const LIST_MODELS: &str = "ListModels";
 pub const LIST_PROVIDER_MODELS: &str = "ListProviderModels";
 /// `{harness, prefs: ProviderModelPrefs}` → `[ProviderModel]`.
 pub const SET_PROVIDER_MODELS: &str = "SetProviderModels";
-/// `{}` → `ClaudeConnection` (checks the proxy's health when one is set).
+/// `{}` → `ClaudeConnection`: the saved CLIProxyAPI, else one running here,
+/// with its health checked.
 pub const GET_CLAUDE_CONNECTION: &str = "GetClaudeConnection";
-/// `{mode, baseUrl?, apiKey?, fallback?}` → `ClaudeConnection`. Choosing the
-/// proxy without an address looks for a local one first.
+/// `{baseUrl?, apiKey?, enabled?, forget?}` → `ClaudeConnection`. An address
+/// is checked before it is saved.
 pub const SET_CLAUDE_CONNECTION: &str = "SetClaudeConnection";
 /// `{}` → `[ModelApiKey]`: the Zuse agent's built-in API-key connections.
 pub const GET_MODEL_API_KEYS: &str = "GetModelApiKeys";
@@ -196,6 +197,7 @@ pub const WARM_WORKSPACE_SEARCH: &str = "WarmWorkspaceSearch";
 pub const SEARCH_WORKSPACE_CONTENT: &str = "SearchWorkspaceContent";
 pub const READ_WORKSPACE_IMAGE: &str = "ReadWorkspaceImage";
 pub const READ_WORKSPACE_FILE: &str = "ReadWorkspaceFile";
+pub const READ_WORKSPACE_FILE_CHUNK: &str = "ReadWorkspaceFileChunk";
 pub const MOVE_WORKSPACE_ENTRY: &str = "MoveWorkspaceEntry";
 pub const DELETE_WORKSPACE_ENTRY: &str = "DeleteWorkspaceEntry";
 pub const WRITE_WORKSPACE_FILE: &str = "WriteWorkspaceFile";
@@ -433,6 +435,7 @@ pub fn retryable_read(method: &str, params: &serde_json::Value) -> bool {
         | WORKSPACE_SYNC_SNAPSHOT
         | LIST_WORKSPACE_DIRECTORY
         | READ_WORKSPACE_FILE
+        | READ_WORKSPACE_FILE_CHUNK
         | READ_ATTACHMENT_CHUNK
         | GET_CHECKOUT_DIFF
         | GET_CHECKOUT_FILE_DIFF_TEXT

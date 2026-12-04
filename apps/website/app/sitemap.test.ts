@@ -25,12 +25,13 @@ afterAll(() => {
 });
 
 describe("public sitemap", () => {
-	it("discovers articles from the content collection and includes pricing and the guided review demo", () => {
+	it("discovers articles from the content collection and includes pricing, the directory, and the guided review demo", () => {
 		const paths = sitemap().map((entry) => new URL(entry.url).pathname);
 		expect(paths).toEqual(
 			expect.arrayContaining([
 				"/blog",
 				"/pricing",
+				"/cloud-coding-agents",
 				"/demo/guided-review",
 				"/blog/first-article",
 				"/blog/new-article",
@@ -40,10 +41,18 @@ describe("public sitemap", () => {
 	});
 
 	it("does not manufacture modification dates for published content", () => {
-		const dated = sitemap().filter((entry) => entry.lastModified);
-		expect(dated).toHaveLength(1);
-		expect(dated[0].url).toContain("/blog/new-article");
-		expect(dated[0].lastModified).toEqual(new Date("2026-09-24"));
+		const entries = sitemap();
+		const blogDates = Object.fromEntries(
+			entries
+				.filter((entry) => new URL(entry.url).pathname.startsWith("/blog/"))
+				.map((entry) => [new URL(entry.url).pathname, entry.lastModified]),
+		);
+		expect(blogDates["/blog/first-article"]).toBeUndefined();
+		expect(blogDates["/blog/new-article"]).toEqual(new Date("2026-09-24"));
+		const directory = entries.find((entry) =>
+			entry.url.endsWith("/cloud-coding-agents"),
+		);
+		expect(directory?.lastModified).toEqual(new Date("2026-12-02"));
 	});
 
 	it("lists every URL on the canonical www host", () => {

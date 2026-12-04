@@ -557,7 +557,8 @@ impl Shell {
         self.settings.pull_request_pane_width = sample.width;
         self.pane_resize_dragging = Some(PaneResizeKind::PullRequests);
         if sample.starts_bounce {
-            self.pull_request_pane.edge_bounce = sample.edge.map(motion::ResizeEdgeBounce::new);
+            self.pull_request_pane.edge_bounce =
+                sample.edge.map(|edge| self.resize_edge_bounce(edge));
         } else if sample.edge.is_none() {
             self.pull_request_pane.edge_bounce = None;
         }

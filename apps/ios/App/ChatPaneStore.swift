@@ -20,7 +20,9 @@ import ZuseCore
     archive = ChatPaneArchive.decode(defaults.data(forKey: key))
     #if DEBUG
       // Screenshots start from the same panes every launch.
-      if ProcessInfo.processInfo.arguments.contains("--panes-preview") {
+      if ProcessInfo.processInfo.arguments.contains("--panes-preview")
+        || ProcessInfo.processInfo.arguments.contains("--file-preview-fixture")
+      {
         archive = ChatPaneArchive()
       }
     #endif
@@ -72,7 +74,11 @@ import ZuseCore
     archive.update(chat, change)
     guard archive != before else { return }
     #if DEBUG
-      if ProcessInfo.processInfo.arguments.contains("--panes-preview") { return }
+      if ProcessInfo.processInfo.arguments.contains("--panes-preview")
+        || ProcessInfo.processInfo.arguments.contains("--file-preview-fixture")
+      {
+        return
+      }
     #endif
     if let data = try? JSONEncoder().encode(archive) { defaults.set(data, forKey: key) }
   }

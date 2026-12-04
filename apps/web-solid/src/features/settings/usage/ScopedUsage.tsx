@@ -26,6 +26,7 @@ type Report = {
 
 type Scope = {
   chatId?: string;
+  threadId?: string;
   machineId?: string;
   targetDeviceId?: string;
   zapperId?: string;
@@ -41,9 +42,9 @@ const amount = (value: number | null) => value === null ? "Cost unavailable"
 
 export const conversationUsage = (chatId: string, deviceId: string): Scope => {
   const cloud = readCloudTarget();
-  if (cloud) return { cloud: true, machineId: cloud.workspaceId, chatId };
-  if (deviceId.startsWith("cloud:")) return { cloud: true, machineId: deviceId.slice(6), chatId };
-  return { chatId, targetDeviceId: deviceId };
+  if (cloud) return { cloud: true, machineId: cloud.workspaceId };
+  if (deviceId.startsWith("cloud:")) return { cloud: true, machineId: deviceId.slice(6) };
+  return { threadId: state.chats[chatId]?.threadId ?? chatId, targetDeviceId: deviceId };
 };
 
 function usageOwner() {

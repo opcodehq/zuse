@@ -17,6 +17,7 @@ mod load;
 pub(super) use load::{MachineLoad, machine_load};
 
 pub(super) enum CloudConversationEvent {
+    Sleep,
     Desktop,
     Terminal,
     Files,
@@ -244,7 +245,7 @@ impl CloudConversation {
                 ComposerEvent::CloudForegroundAdmitted => this.foreground_admitted(cx),
                 ComposerEvent::CloudStatusRetry => this.retry_failed_computer(cx),
                 ComposerEvent::CloudStatusDelete => this.delete_failed_computer(cx),
-                ComposerEvent::CloudSleepRequested => this.sleep(cx),
+                ComposerEvent::CloudSleepRequested => cx.emit(CloudConversationEvent::Sleep),
                 ComposerEvent::CloudWakeRequested => this.wake_for_upload(cx),
                 ComposerEvent::CloudComputerRecreating { recreation } => {
                     this.computer_recreation_started(recreation.clone(), cx)
@@ -842,21 +843,70 @@ impl CloudConversation {
     /// model from: this conversation's own.
     pub(super) fn template_chat(&self, cx: &App) -> Value {
         let state = self.state.read(cx);
-        state
+        let mut chat = state
             .chats
             .iter()
             .chain(&self.registered)
             .find(|chat| chat.id == self.target.initial_session)
             .and_then(|chat| serde_json::to_value(chat).ok())
-            .unwrap_or_else(|| json!({}))
+            .unwrap_or_else(|| json!({}));
+        // What the picker shows now, not the settings the chat started with.
+        if let Some(choice) = self.current_choice(cx)
+            && chat.is_object()
+        {
+            chat["config"] = serde_json::to_value(choice).unwrap_or(Value::Null);
+        }
+        chat
     }
-    /// The computer record for another conversation on this computer: this
-    /// one's, without this conversation's title.
-    pub(super) fn sibling_row(&self) -> Value {
+    /// The agent settings this conversation's picker shows.
+    fn current_choice(&self, cx: &App) -> Option<zuse_protocol::ChatConfig> {
+        let composer = self.composer.read(cx);
+        composer
+            .pickers()
+            .read(cx)
+            .cloud_task_choice()?
+            .chat_config()
+    }
+    /// The computer record for `session`, another conversation on this
+    /// computer: this one's, without this conversation's title, on
+    /// `session`'s own agent settings. A conversation added with "+" copied
+    /// this one's current pick into its template; an older one keeps what
+    /// the server recorded for it. Unknown settings are left out, so its
+    /// own history seeds its picker rather than this conversation's.
+    pub(super) fn sibling_row(&self, session: &str, cx: &App) -> Value {
         let mut row = self.config.clone();
+        // The server's record follows every message; the computer's copy
+        // is the one the chat was created with.
+        let config = self
+            .registered
+            .iter()
+            .chain(&self.state.read(cx).chats)
+            .find(|chat| chat.id == session)
+            .and_then(|chat| chat.config.clone());
         if let Some(row) = row.as_object_mut() {
             row.remove("title");
             row.remove("firstMessage");
+            match config {
+                Some(config) => {
+                    row.insert(
+                        "agent".into(),
+                        serde_json::to_value(config.harness).unwrap_or_default(),
+                    );
+                    row.insert("model".into(), json!(config.model));
+                    row.insert(
+                        "reasoning".into(),
+                        serde_json::to_value(config.reasoning).unwrap_or_default(),
+                    );
+                    row.insert("modelOptions".into(), json!(config.model_options));
+                    row.insert(
+                        "sandbox".into(),
+                        serde_json::to_value(config.sandbox).unwrap_or_default(),
+                    );
+                }
+                None => {
+                    row.remove("model");
+                }
+            }
         }
         row
     }
@@ -1238,7 +1288,26 @@ impl CloudConversation {
         }
         self.first_message = None;
         self.error = None;
-        if let Some(config) = &head.chat.config {
+        let registered = serde_json::from_value::<Vec<zuse_protocol::Chat>>(
+            value["registeredConversations"].clone(),
+        )
+        .ok();
+        // The computer keeps the settings the chat was created with; the
+        // server's record follows every message, so a switched model stays.
+        let saved = registered
+            .iter()
+            .flatten()
+            .find(|chat| chat.id == self.target.initial_session)
+            .and_then(|chat| chat.config.as_ref())
+            .filter(|config| {
+                config
+                    .model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+            })
+            .or(head.chat.config.as_ref())
+            .cloned();
+        if let Some(config) = &saved {
             self.config["agent"] = serde_json::to_value(config.harness).unwrap_or_default();
             self.config["model"] = json!(config.model);
             self.config["reasoning"] = serde_json::to_value(config.reasoning).unwrap_or_default();
@@ -1252,9 +1321,7 @@ impl CloudConversation {
             self.learn_harness(cx);
         }
         self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
-        if let Ok(registered) = serde_json::from_value::<Vec<zuse_protocol::Chat>>(
-            value["registeredConversations"].clone(),
-        ) {
+        if let Some(registered) = registered {
             self.registered = registered;
         }
         // Registered here but not yet on the computer: keep its row while
@@ -1889,6 +1956,30 @@ impl Shell {
             .map(|view| view.read(cx).state.clone())
             .unwrap_or_else(|| self.state.clone())
     }
+    fn sleep_cloud_computer(&mut self, view: Entity<CloudConversation>, cx: &mut Context<Self>) {
+        let workspace = view.read(cx).target.workspace.clone();
+        let drafted = self
+            .cloud_conversation
+            .iter()
+            .chain(self.cloud_tabs.conversations())
+            .map(|tab| tab.read(cx))
+            .find(|tab| {
+                tab.target.workspace == workspace
+                    && tab.composer.read(cx).unsent_input_key(cx).is_some()
+            })
+            .map(|tab| tab.tab_title(cx));
+        if let Some(title) = drafted {
+            crate::toast::error(
+                cx,
+                format!(
+                    "\"{title}\" has an unsent draft. Send or clear it before putting this computer to sleep."
+                ),
+            );
+            return;
+        }
+        view.update(cx, |view, cx| view.sleep(cx));
+    }
+
     pub(super) fn subscribe_cloud_conversation(
         &mut self,
         view: &Entity<CloudConversation>,
@@ -1918,8 +2009,12 @@ impl Shell {
                     this.on_transcript_event(transcript, event, cx);
                 }
             }));
+        let conversation = view.clone();
         self.cloud_conversation_events =
             Some(cx.subscribe(view, move |this, _, event, cx| match event {
+                CloudConversationEvent::Sleep => {
+                    this.sleep_cloud_computer(conversation.clone(), cx)
+                }
                 CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
                 CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
                 CloudConversationEvent::Skills => this.open_skills_page(cx),
@@ -1998,6 +2093,7 @@ impl Shell {
         self.subscribe_cloud_conversation(&view, cx);
         self.cloud_conversation = Some(view);
         self.active_chat = session;
+        self.restore_thread_panels(cx);
         self.state
             .update(cx, |state, cx| state.select_chat(None, cx));
         self.set_route(Route::Chat, cx);
@@ -2601,6 +2697,107 @@ mod tests {
                 _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
             }
         }
+    }
+    struct SilentCloud;
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for SilentCloud {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+    /// The computer's saved head still names the model the chat was created
+    /// with; the server's record names the one its latest message ran with.
+    /// Reopening the chat shows the latest, and a conversation added with
+    /// "+" starts on what the picker shows.
+    #[gpui::test]
+    fn reopened_chat_shows_the_model_its_latest_message_ran_with(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(SilentCloud),
+        ));
+        let directory = tempfile::tempdir().unwrap();
+        // An account row names the agent, never the model.
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "session".into(),
+                },
+                json!({"workspaceId":"task","chatId":"chat","agent":"codex","state":"paused"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        let chat = |id: &str, config: Value| json!({"id":id,"threadId":"chat","deviceId":"cloud:task","title":null,"archived":false,"cwd":".","branch":"task","createdAt":"2026-10-31T00:00:00Z","config":config});
+        let created = json!({"harness":"codex","model":"gpt-6.1-sol","sandbox":"workspace-write","modelOptions":{}});
+        let latest = json!({"harness":"claude-code","model":"opus-5.5","reasoning":"high","sandbox":"workspace-write","modelOptions":{}});
+        let mut history = retained_history(false);
+        history["head"]["chat"]["config"] = created.clone();
+        history["registeredConversations"] =
+            json!([chat("session", latest), chat("older", created.clone())]);
+        let shown = |view: &Entity<CloudConversation>, cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let choice = view
+                    .composer
+                    .read(cx)
+                    .pickers()
+                    .read(cx)
+                    .cloud_task_choice()
+                    .expect("a seeded choice");
+                (choice.harness, choice.model)
+            })
+        };
+        view.update(cx, |view, cx| view.apply_history(history.clone(), cx));
+        assert_eq!(
+            shown(&view, cx),
+            (
+                Some(zuse_protocol::HarnessId::ClaudeCode),
+                Some("opus-5.5".into())
+            )
+        );
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.config["model"], "opus-5.5");
+            assert_eq!(
+                view.learned_harness,
+                Some(zuse_protocol::HarnessId::ClaudeCode)
+            );
+        });
+        // A later read (a turn ended) never moves the picker.
+        history["head"]["cursor"]["version"] = json!(2);
+        view.update(cx, |view, cx| view.apply_history(history.clone(), cx));
+        assert_eq!(
+            shown(&view, cx),
+            (
+                Some(zuse_protocol::HarnessId::ClaudeCode),
+                Some("opus-5.5".into())
+            )
+        );
+        view.read_with(cx, |view, cx| {
+            // "+" copies the current pick; an older conversation reopens on
+            // its own settings, an unknown one on its own history.
+            assert_eq!(view.template_chat(cx)["config"]["model"], "opus-5.5");
+            assert_eq!(view.sibling_row("older", cx)["model"], "gpt-6.1-sol");
+            assert_eq!(view.sibling_row("older", cx)["agent"], "codex");
+            assert!(view.sibling_row("unknown", cx).get("model").is_none());
+        });
     }
     #[gpui::test]
     fn paused_history_and_retired_transport_send_reopens_passively_without_losing_native_canvas(
@@ -4810,6 +5007,158 @@ mod tests {
         });
     }
 
+    struct SleepController(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for SleepController {
+        async fn handle(
+            &self,
+            method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            self.0.lock().unwrap().push(method.to_owned());
+            if method == methods::CLOUD_PAUSE {
+                return Ok(zuse_rpc::RpcReply::Value(
+                    json!({"workspace":{"workspaceId":"task","state":"paused"}}),
+                ));
+            }
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+    fn a_draft_in_any_tab_keeps_its_cloud_computer_awake(from_menu: bool, cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(SleepController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                account(&mut state);
+                state.connection = ConnectionStatus::Ready;
+                state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                state
+            });
+            let mut shell = Shell::new(state, boot(directory.path()), cx);
+            for session in ["first", "second"] {
+                shell.open_cloud_conversation(
+                    CloudTarget {
+                        controller: controller.clone(),
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: session.into(),
+                    },
+                    json!({"workspaceId":"task","initialSessionId":session}),
+                    json!({"firstMessage":"Accepted task","agent":"codex","model":"fixture"}),
+                    cx,
+                );
+            }
+            for view in shell.cloud_tabs.conversations().to_vec() {
+                view.update(cx, |view, cx| {
+                    view.authorized = true;
+                    view.status = json!({"state": "ready"});
+                    view.state.update(cx, |state, _| {
+                        state.set_test_engine(controller.clone());
+                        state.connection = ConnectionStatus::Ready
+                    });
+                });
+            }
+            shell
+        });
+        let (first, second) = shell.read_with(cx, |shell, cx| {
+            let tabs = shell.cloud_tabs.conversations();
+            assert_eq!(tabs.len(), 2);
+            let composer = |index: usize| tabs[index].read(cx).composer.clone();
+            (composer(0), composer(1))
+        });
+        let pauses = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(10)));
+            }
+            service
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|method| *method == methods::CLOUD_PAUSE)
+                .count()
+        };
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let point = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("Missing {selector}"))
+                .center();
+            cx.simulate_click(point, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let sleep = |cx: &mut gpui::VisualTestContext| {
+            if from_menu {
+                cx.update(|window, cx| window.draw(cx).clear());
+                if cx.debug_bounds("native-cloud-lifecycle").is_none() {
+                    if cx.debug_bounds("computer-more").is_none() {
+                        click("native-cloud-computer", cx);
+                    }
+                    click("computer-more", cx);
+                }
+                click("native-cloud-lifecycle", cx);
+            } else {
+                click("toggle-session-info", cx);
+                click("cloud-session-info-sleep", cx);
+            }
+        };
+
+        first.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("Unsent note", cx))
+        });
+        sleep(cx);
+        assert_eq!(pauses(cx), 0);
+        assert!(
+            cx.update(|_, cx| crate::toast::messages(cx))
+                .last()
+                .is_some_and(|toast| toast.contains("unsent draft"))
+        );
+
+        first.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("", cx))
+        });
+        sleep(cx);
+        assert_eq!(pauses(cx), 1);
+    }
+    #[gpui::test]
+    fn the_computer_menu_keeps_a_cloud_computer_with_a_draft_awake(cx: &mut TestAppContext) {
+        a_draft_in_any_tab_keeps_its_cloud_computer_awake(true, cx);
+    }
+    #[gpui::test]
+    fn session_info_keeps_a_cloud_computer_with_a_draft_awake(cx: &mut TestAppContext) {
+        a_draft_in_any_tab_keeps_its_cloud_computer_awake(false, cx);
+    }
     struct ConversationHost {
         shell: Entity<Shell>,
         _directory: tempfile::TempDir,

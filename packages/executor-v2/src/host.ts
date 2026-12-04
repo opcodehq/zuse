@@ -1,13 +1,14 @@
 /** Private process boundary. The public Rust API authenticates every caller. */
-import { createServer } from "node:http";
+
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-	createHash,
-	randomBytes,
 	createCipheriv,
 	createDecipheriv,
+	createHash,
+	randomBytes,
 	timingSafeEqual,
 } from "node:crypto";
+import { createServer } from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import {
@@ -15,6 +16,7 @@ import {
 	ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { createPluginEngine } from "../vendor/runtime.mjs";
+import { pluginErrorCode } from "./errors.ts";
 import { PLUGIN_MCP_TOOLS as tools } from "./tools.ts";
 import type {
 	EngineConnection,
@@ -382,18 +384,7 @@ const server = createServer(async (req, res) => {
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(output);
 	} catch (error: any) {
-		const allowed = [
-			"client_registration_unsupported",
-			"auth_unsupported",
-			"unreachable",
-		];
-		// Never serialize provider errors, SQL errors, credentials, URLs or stacks.
-		const code =
-			error?._tag === "OAuthReconnectRequired"
-				? "needs_auth"
-				: allowed.includes(error?.code)
-					? error.code
-					: "operation_failed";
+		const code = pluginErrorCode(error);
 		console.error(
 			JSON.stringify({
 				event: "executor_operation_failed",

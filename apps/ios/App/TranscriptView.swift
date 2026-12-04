@@ -20,14 +20,27 @@ import ZuseCore
     var respond: ((ChatMessage, String) async throws -> Void)?
     /// Opens the computer's working changes from a turn's changes card.
     var openChanges: (() -> Void)?
+    var openFile: OpenChatFile?
 
+    /// How many of the newest messages to render. A long chat opens on its tail and projects only
+    /// that window, so opening is fast; "Show earlier" reveals more from what's already loaded.
+    @State private var window = Self.initialWindow
+    private static let initialWindow = 80
+    private static let windowStep = 160
     var body: some View {
+      let total = messages.count
+      let windowed = total > window ? Array(messages.suffix(window)) : messages
       TranscriptScroll(
-        sessionID: sessionID, items: ChatTimeline.project(messages, running: running), rpc: rpc,
-        bottomInset: bottomInset, respond: respond, openChanges: openChanges
+        sessionID: sessionID, items: ChatTimeline.project(windowed, running: running),
+        hasEarlier: total > window,
+        showEarlier: { window = min(total, window + Self.windowStep) },
+        rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
+        openFile: openFile
       )
       // Each chat keeps its own scroll state and opens at its latest message.
       .id(sessionID)
+      // Reopen each chat on its tail rather than wherever the last one was expanded to.
+      .task(id: sessionID) { window = Self.initialWindow }
     }
   }
 
@@ -38,15 +51,17 @@ import ZuseCore
     let rpc: RPCClient?
     let respond: ((ChatMessage, String) async throws -> Void)?
     let openChanges: (() -> Void)?
+    let openFile: OpenChatFile?
     static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.item == rhs.item && lhs.rpc === rhs.rpc
         && (lhs.respond == nil) == (rhs.respond == nil)
         && (lhs.openChanges == nil) == (rhs.openChanges == nil)
+        && (lhs.openFile == nil) == (rhs.openFile == nil)
     }
     var body: some View {
       TimelineItemView(
         item: item, rpc: rpc, respond: respond, resize: TranscriptScroll.resizeInPlace,
-        openChanges: openChanges)
+        openChanges: openChanges, openFile: openFile)
     }
   }
 
@@ -91,10 +106,14 @@ import ZuseCore
   private struct TranscriptScroll: View {
     let sessionID: String
     let items: [TimelineItem]
+    /// More messages are loaded above the window and can be revealed.
+    var hasEarlier = false
+    var showEarlier: () -> Void = {}
     let rpc: RPCClient?
     let bottomInset: CGFloat
     let respond: ((ChatMessage, String) async throws -> Void)?
     let openChanges: (() -> Void)?
+    let openFile: OpenChatFile?
     @State private var position = ScrollPosition(
       edge: TranscriptPreviewFlags.startAtTop ? .top : .bottom)
     /// Whether new content scrolls into view: true at the latest message, false once the reader
@@ -105,13 +124,28 @@ import ZuseCore
     /// Whether the latest message was in view when the reader's last scroll came to rest; away
     /// from it, a button brings it back.
     @State private var atLatest = true
+    /// The row at the top when "Show earlier" was tapped, so the revealed messages land above it
+    /// and the reader keeps their place instead of snapping to the latest.
+    @State private var earlierAnchor: String?
 
     var body: some View {
       ScrollView {
         LazyVStack(spacing: 0) {
+          if hasEarlier {
+            Button {
+              earlierAnchor = items.first?.id
+              showEarlier()
+            } label: {
+              Text("Show earlier messages").font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("show-earlier-messages")
+          }
           ForEach(items) { item in
-            TranscriptRow(item: item, rpc: rpc, respond: respond, openChanges: openChanges)
-              .equatable()
+            TranscriptRow(
+              item: item, rpc: rpc, respond: respond, openChanges: openChanges, openFile: openFile
+            )
+            .equatable()
           }
         }
         .scrollTargetLayout()
@@ -156,11 +190,24 @@ import ZuseCore
       .onChange(of: items.count) { old, new in
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
-        // A chat whose history arrives after it opened (from the computer, or a reconnect's
-        // catch-up) lands on its latest message once the new rows have measured.
-        if old == 0 || new - old > 3 { settleAtEnd() }
+        if let anchor = earlierAnchor, new > old {
+          // "Show earlier" revealed older rows above: hold the previously-top row in place
+          // rather than settling to the latest.
+          earlierAnchor = nil
+          var quiet = Transaction()
+          quiet.disablesAnimations = true
+          withTransaction(quiet) { position.scrollTo(id: anchor, anchor: .top) }
+          return
+        }
+        // Any new rows — the next turn after one finishes, a queued message, or history
+        // catching up — land on the latest message once they have measured, over several
+        // passes. Re-pinning on every growth (not only large jumps) stops an estimate that
+        // shrinks from leaving the list resting past the end showing a blank screen.
+        if new > old { settleAtEnd() }
       }
-      .onChange(of: bottomInset) { followLatest() }
+      // The composer and keyboard resize over a short animation; settle across it so opening the
+      // composer re-pins to the latest message instead of resting past the end on a blank screen.
+      .onChange(of: bottomInset) { settleAtEnd() }
       .accessibilityIdentifier("chat-transcript")
       .overlay(alignment: .bottom) {
         // Only once the reader has scrolled away: while following, a growing reply can be
@@ -243,13 +290,14 @@ import ZuseCore
     var bottomInset: CGFloat = 0
     var respond: ((ChatMessage, String) async throws -> Void)?
     var openChanges: (() -> Void)?
+    var openFile: OpenChatFile?
     func makeNSViewController(context: Context) -> MacTranscriptController {
       MacTranscriptController()
     }
     func updateNSViewController(_ controller: MacTranscriptController, context: Context) {
       controller.update(
         ChatTimeline.project(messages, running: running), sessionID: sessionID, rpc: rpc,
-        respond: respond, openChanges: openChanges)
+        respond: respond, openChanges: openChanges, openFile: openFile)
     }
   }
 
@@ -267,6 +315,7 @@ import ZuseCore
     private var rpc: RPCClient?
     private var respond: ((ChatMessage, String) async throws -> Void)?
     private var openChanges: (() -> Void)?
+    private var openFile: OpenChatFile?
     override func loadView() {
       view = NSView()
       let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
@@ -332,7 +381,7 @@ import ZuseCore
           resize: { [weak self] change in
             change()
             DispatchQueue.main.async { self?.measure(item.id) }
-          }, openChanges: openChanges))
+          }, openChanges: openChanges, openFile: openFile))
       DispatchQueue.main.async { [weak self] in self?.measure(item.id) }
       return cell
     }
@@ -351,11 +400,14 @@ import ZuseCore
     func update(
       _ incoming: [TimelineItem], sessionID: String, rpc: RPCClient?,
       respond: ((ChatMessage, String) async throws -> Void)?,
-      openChanges: (() -> Void)? = nil
+      openChanges: (() -> Void)? = nil, openFile: OpenChatFile? = nil
     ) {
       _ = view
-      let actionChanged = (self.openChanges == nil) != (openChanges == nil)
+      let actionChanged =
+        (self.openChanges == nil) != (openChanges == nil)
+        || (self.openFile == nil) != (openFile == nil)
       self.openChanges = openChanges
+      self.openFile = openFile
       let switched = self.sessionID != sessionID
       let follow = switched || atBottom
       let visible = table.rows(in: scroll.documentVisibleRect)

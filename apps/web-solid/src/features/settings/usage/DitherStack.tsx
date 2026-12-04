@@ -2,7 +2,7 @@
 // each densest at its leading edge, over the meters' sparse dotted track (cloud/Dither.tsx).
 import { createEffect, createSignal, onSettled } from "solid-js";
 import { resolvedTheme } from "@/shell/theme";
-import { CELL, litColumns, meterCell } from "@/features/plugins-cloud/cloud/ditherCells";
+import { CELL, meterCell, stackSpans } from "@/features/plugins-cloud/cloud/ditherCells";
 
 export type Segment = { fraction: number; color: string };
 
@@ -31,9 +31,11 @@ export function DitherStack(props: { segments: Segment[]; height?: number; label
     const columns = Math.floor(w / CELL);
     const rows = Math.floor(h / CELL);
     let start = 0;
-    for (const segment of props.segments) {
-      const span = litColumns(segment.fraction, columns);
-      if (start + span > columns) break;
+    const spans = stackSpans(props.segments.map(segment => segment.fraction), columns);
+    for (const [index, segment] of props.segments.entries()) {
+      const { start: at, span } = spans[index]!;
+      start = at + span;
+      if (span === 0) continue;
       // A one-cell gap separates runs; tiny segments still show a single column.
       const run = Math.max(1, span - 1);
       ctx.fillStyle = resolve(segment.color);
@@ -41,9 +43,8 @@ export function DitherStack(props: { segments: Segment[]; height?: number; label
         const kind = meterCell(x, y, run);
         if (kind === "empty" || kind === "track") continue;
         ctx.globalAlpha = kind === "on" ? 1 : 0.25;
-        ctx.fillRect((start + x) * CELL, y * CELL, CELL, CELL);
+        ctx.fillRect((at + x) * CELL, y * CELL, CELL, CELL);
       }
-      start += span;
     }
     ctx.fillStyle = resolve("var(--text-muted)");
     for (let y = 0; y < rows; y++) for (let x = start; x < columns; x++) {

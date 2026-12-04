@@ -93,6 +93,8 @@ mod cloud_sidebar;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudLiveActivity, ProjectLabels};
+#[cfg(test)]
+mod attention_tests;
 mod remote_connection;
 pub use account_connection::{AccountTarget, RemoteTarget};
 
@@ -180,6 +182,28 @@ trait EngineBackend: Send + Sync {
     }
     /// Graceful teardown (drains runs / flushes docs for the in-process engine).
     async fn shutdown(&self);
+}
+
+#[cfg(test)]
+struct TestComputer(
+    Arc<dyn EngineBackend>,
+    tokio::sync::watch::Sender<remote_connection::Status>,
+);
+#[cfg(test)]
+#[async_trait]
+impl EngineBackend for TestComputer {
+    fn client(&self) -> &RpcClient {
+        self.0.client()
+    }
+    fn mode(&self) -> EngineMode {
+        self.0.mode()
+    }
+    fn remote_status(&self) -> Option<tokio::sync::watch::Receiver<remote_connection::Status>> {
+        Some(self.1.subscribe())
+    }
+    async fn shutdown(&self) {
+        self.0.shutdown().await
+    }
 }
 
 /// Embedded engine: owns the [`EngineCore`] and an in-memory RPC loop.
@@ -675,6 +699,20 @@ impl EngineHandle {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
+        self.engine_info.capabilities = capabilities.iter().map(|value| (*value).into()).collect();
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_computer(client: RpcClient) -> Self {
+        let mut handle = Self::from_test_client(client);
+        let (status, _) = tokio::sync::watch::channel(remote_connection::Status::Ready);
+        handle.inner = Arc::new(TestComputer(handle.inner.clone(), status));
+        handle
+    }
+
     pub(crate) fn retry_connection(&self) -> bool {
         self.inner.retry_connection()
     }
@@ -703,6 +741,9 @@ impl EngineHandle {
     }
     pub fn mode(&self) -> EngineMode {
         self.inner.mode()
+    }
+    pub(crate) fn on_this_machine(&self) -> bool {
+        self.inner.remote_status().is_none()
     }
 
     pub async fn media_client(&self) -> Result<RpcClient, RpcError> {
@@ -978,6 +1019,8 @@ pub struct AppState {
     /// may hide `zapper-` conversations.
     zappers_watching_since: Option<std::time::Instant>,
     pub connection: ConnectionStatus,
+    /// An attached remote workspace remains readable during transport recovery.
+    pub(crate) remote_reconnecting: bool,
     /// Fixed data boundary of the attached engine. Authentication may change
     /// in place, but changing this scope requires assembling a new runtime.
     pub workspace_scope: Option<WorkspaceScope>,
@@ -1030,6 +1073,16 @@ pub struct AppState {
     /// Synced user/org sidebar pin state. Local workspaces deliberately ignore
     /// this and continue reading their device-local settings entry.
     pub sidebar_preferences: SidebarPreferencesState,
+    /// Optimistic attention writes awaiting engine confirmation, keyed by
+    /// target. Each is shown at once, overlaid on [`Self::sidebar_preferences`],
+    /// and cleared when the engine confirms it, rejects it, or its base moves.
+    attention_overlay: std::collections::HashMap<zuse_protocol::AttentionTarget, PendingAttention>,
+    /// Watch entries with the overlay applied: what every attention query reads.
+    attention_entries: Vec<zuse_protocol::AttentionEntry>,
+    /// The engine delivered attention state for this scope at least once.
+    /// Until then alerts stay silent (baselines still advance) so a quiet
+    /// thread can't chime in the gap after connecting.
+    attention_ready: bool,
     session_presentation: Option<Vec<Session>>,
     /// The project the new-session canvas mints into. Healed by
     /// [`Self::apply_spaces`] when the row vanishes; selecting a chat implies
@@ -1073,6 +1126,7 @@ pub struct AppState {
     /// prunes against the doc (open tabs, the sidebar space filter) must not
     /// judge by the empty pre-sync lists.
     pub chats_synced: bool,
+    pub(crate) vanished_chats: HashSet<String>,
     pub spaces_synced: bool,
     pending_deep_link: Option<crate::links::ConversationDeepLink>,
     cloud_deep_link: Option<String>,
@@ -1256,6 +1310,7 @@ impl AppState {
             zappers_loaded: HashSet::new(),
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
+            remote_reconnecting: false,
             workspace_scope: None,
             auth: None,
             cloud_account: None,
@@ -1281,6 +1336,9 @@ impl AppState {
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
+            attention_overlay: std::collections::HashMap::new(),
+            attention_entries: Vec::new(),
+            attention_ready: false,
             session_presentation: None,
             selected_space: None,
             no_project: false,
@@ -1342,6 +1400,7 @@ impl AppState {
             sub_watch_tasks: HashMap::new(),
             auto_selected: false,
             chats_synced: false,
+            vanished_chats: HashSet::new(),
             spaces_synced: false,
             pending_deep_link: None,
             cloud_deep_link: None,
@@ -1553,6 +1612,13 @@ impl AppState {
         self.review_comments.remove(key).unwrap_or_default()
     }
 
+    pub(crate) fn draft_item_keys(&self) -> impl Iterator<Item = &str> {
+        self.review_comments
+            .keys()
+            .chain(self.context_items.keys())
+            .map(String::as_str)
+    }
+
     pub fn context_items(&self, key: &str) -> &[crate::context_items::ContextItem] {
         self.context_items
             .get(key)
@@ -1612,11 +1678,198 @@ impl AppState {
     // ---- reducers (pure) ----
 
     pub(crate) fn apply_sidebar_preferences(&mut self, value: SidebarPreferencesState) -> bool {
-        if value.revision < self.sidebar_preferences.revision || value == self.sidebar_preferences {
+        let first = !self.attention_ready;
+        self.attention_ready = true;
+        if value.revision < self.sidebar_preferences.revision {
             return false;
         }
+        let changed = value != self.sidebar_preferences || first;
         self.sidebar_preferences = value;
-        true
+        let reconciled = self.reconcile_attention_overlay();
+        self.refresh_attention_entries();
+        changed || reconciled
+    }
+
+    // ---- attention (Snooze/Settle) ----
+
+    /// Forget pins and attention when the runtime (account/organization
+    /// scope) is replaced: nothing carries across, and alerts stay silent
+    /// until the new scope's state arrives.
+    fn clear_sidebar_preferences(&mut self) {
+        self.sidebar_preferences = SidebarPreferencesState::default();
+        self.attention_overlay.clear();
+        self.attention_entries.clear();
+        self.attention_ready = false;
+    }
+
+    fn refresh_attention_entries(&mut self) {
+        let mut entries = self.sidebar_preferences.attention.clone();
+        for (target, pending) in &self.attention_overlay {
+            match entries.iter_mut().find(|e| &e.target == target) {
+                Some(entry) => entry.policy = pending.policy.clone(),
+                None => entries.push(zuse_protocol::AttentionEntry {
+                    target: target.clone(),
+                    policy: pending.policy.clone(),
+                }),
+            }
+        }
+        self.attention_entries = entries;
+    }
+
+    /// Drop optimistic writes the engine has settled: an entry survives only
+    /// while the stored policy still matches the base it was written against
+    /// (so a confirmed write, a rejection learned from a snapshot, or a change
+    /// from another device all clear it). Returns whether anything changed.
+    fn reconcile_attention_overlay(&mut self) -> bool {
+        let stored = &self.sidebar_preferences.attention;
+        let before = self.attention_overlay.len();
+        self.attention_overlay.retain(|target, pending| {
+            zuse_protocol::attention::policy_for(stored, target).map(|p| p.change_id().to_owned())
+                == pending.expected
+        });
+        self.attention_overlay.len() != before
+    }
+
+    /// Show a new choice at once and return the conditional change to send.
+    /// It is written against the engine's stored base, so a reply or a later
+    /// snapshot can always settle it.
+    pub(crate) fn begin_attention_change(
+        &mut self,
+        target: &zuse_protocol::AttentionTarget,
+        policy: zuse_protocol::AttentionPolicy,
+    ) -> zuse_protocol::AttentionChange {
+        let expected =
+            zuse_protocol::attention::policy_for(&self.sidebar_preferences.attention, target)
+                .map(|p| p.change_id().to_owned());
+        self.attention_overlay.insert(
+            target.clone(),
+            PendingAttention {
+                change_id: policy.change_id().to_owned(),
+                expected: expected.clone(),
+                policy: policy.clone(),
+            },
+        );
+        self.refresh_attention_entries();
+        zuse_protocol::AttentionChange {
+            target: target.clone(),
+            policy,
+            expected_change_id: expected,
+        }
+    }
+
+    /// Record the engine's answer to an optimistic change. `keep` holds the
+    /// overlay (an unknown outcome that may still land); otherwise it clears,
+    /// reverting to whatever the engine shows. A confirmed reply's snapshot is
+    /// applied here.
+    pub(crate) fn resolve_attention_change(
+        &mut self,
+        change_id: &str,
+        keep: bool,
+        reply: Option<SidebarPreferencesState>,
+    ) {
+        if let Some(value) = reply {
+            self.apply_sidebar_preferences(value);
+        }
+        if !keep {
+            self.attention_overlay
+                .retain(|_, pending| pending.change_id != change_id);
+        }
+        self.refresh_attention_entries();
+    }
+
+    /// Whether an optimistic change for this target is still in flight.
+    pub(crate) fn attention_change_pending(&self, target: &zuse_protocol::AttentionTarget) -> bool {
+        self.attention_overlay.contains_key(target)
+    }
+
+    /// Whether this exact optimistic change is still in flight. Matching the
+    /// change id (not just the target) avoids a stale timer reporting a newer
+    /// change for the same target as unconfirmed.
+    pub(crate) fn attention_change_is_pending(
+        &self,
+        target: &zuse_protocol::AttentionTarget,
+        change_id: &str,
+    ) -> bool {
+        self.attention_overlay
+            .get(target)
+            .is_some_and(|pending| pending.change_id == change_id)
+    }
+
+    /// This scope's attention state arrived; writes are based on it.
+    pub fn attention_ready(&self) -> bool {
+        self.attention_ready
+    }
+
+    /// The stored (engine-confirmed) policies, without pending choices.
+    pub fn stored_attention(&self) -> &[zuse_protocol::AttentionEntry] {
+        &self.sidebar_preferences.attention
+    }
+
+    /// The stored policy for a target as this client currently shows it.
+    pub fn attention_policy(
+        &self,
+        target: &zuse_protocol::AttentionTarget,
+    ) -> Option<&zuse_protocol::AttentionPolicy> {
+        zuse_protocol::attention::policy_for(&self.attention_entries, target)
+    }
+
+    pub fn attention_entries(&self) -> &[zuse_protocol::AttentionEntry] {
+        &self.attention_entries
+    }
+
+    /// Whether the connected engine stores attention choices.
+    pub fn attention_supported(&self) -> bool {
+        self.engine().is_some_and(|engine| {
+            engine
+                .engine_info()
+                .supports(zuse_protocol::capabilities::THREAD_ATTENTION_V1)
+        })
+    }
+
+    pub fn attention_view(&self) -> zuse_protocol::AttentionView<'_> {
+        zuse_protocol::AttentionView {
+            chats: &self.chats,
+            zappers: &self.zappers,
+            entries: &self.attention_entries,
+            bindings: &self.sidebar_preferences.zapper_bindings,
+            sessions: &self.sessions,
+        }
+    }
+
+    /// An explicit choice (own, captain's or parent's) silences this chat.
+    pub fn attention_quiet(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
+        self.attention_view().quiet(chat_id, now)
+    }
+
+    /// The stable target a chat's Snooze/Settle/Reopen acts on.
+    pub fn attention_target(&self, chat_id: &str) -> Option<zuse_protocol::AttentionTarget> {
+        self.attention_view().target(chat_id)
+    }
+
+    /// The one human-alert gate (sounds, banners, badges), with the
+    /// fingerprint notification baselines reseed on. Silent until this
+    /// scope's attention state arrived.
+    pub fn attention_alert_gate(
+        &self,
+        chat_id: &str,
+        now: DateTime<Utc>,
+    ) -> zuse_protocol::notifications::AlertGate {
+        let mut gate = self.attention_view().alert_gate(chat_id, now);
+        if !self.attention_ready && self.attention_supported() {
+            gate.allowed = false;
+        }
+        gate
+    }
+
+    pub fn attention_alerts(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
+        self.attention_alert_gate(chat_id, now).allowed
+    }
+
+    /// The quiet label a chat shows in its header and in search, if any.
+    pub fn attention_label(&self, chat_id: &str, now: DateTime<Utc>) -> Option<String> {
+        let source = self.attention_view().quiet_source(chat_id, now)?;
+        let policy = self.attention_policy(&source)?;
+        Some(attention_label(policy.state(now), now))
     }
 
     /// Apply intent synchronously. One worker per chat serializes rapid toggles;
@@ -1763,6 +2016,10 @@ impl AppState {
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
+            self.vanished_chats
+                .extend(self.chats.iter().map(|chat| chat.id.clone()));
+            self.vanished_chats
+                .retain(|id| !chats.iter().any(|chat| &chat.id == id));
             self.chats = chats;
             self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
             self.chats_synced = true;
@@ -3217,8 +3474,12 @@ impl AppState {
     /// on any device — idle included — in pure recency order (status drives
     /// the dot, never the position; see [`sort_active`]).
     pub fn overview_chats(&self, now: DateTime<Utc>) -> Vec<(ChatIndicator, &Chat)> {
+        let attention = self.attention_view();
         let mut rows: Vec<(ChatIndicator, &Chat)> = self
             .visible_chats()
+            // Snoozed and settled threads leave every sidebar route (pins,
+            // sections, projects, jump slots) and keep their placement.
+            .filter(|c| attention.sidebar_row(&c.id, now))
             .filter(|c| match c.space_id.as_deref() {
                 // Project-less sessions are first-class rows.
                 None => true,
@@ -3267,6 +3528,56 @@ impl AppState {
                         .get(chat.id.as_str())
                         .copied()
                         .unwrap_or(status),
+                    chat,
+                )
+            })
+            .collect()
+    }
+
+    /// Regular thread roots, including quiet entries, with rolled-up row status.
+    /// Zapper captains and workers retain their own sidebar section.
+    pub fn activity_entries(
+        &self,
+        now: DateTime<Utc>,
+        space_filter: Option<&str>,
+    ) -> Vec<(ChatIndicator, &Chat)> {
+        let in_filter = self.project_filter(space_filter);
+        let attention = self.attention_view();
+        let mut thread_status: HashMap<&str, ChatIndicator> = HashMap::new();
+        for chat in self.visible_chats() {
+            let status = self.display_status_for(chat, now);
+            let status = if chat.thread_id.is_some() && status == ChatIndicator::Completed {
+                ChatIndicator::Idle
+            } else {
+                status
+            };
+            thread_status
+                .entry(chat.thread_id())
+                .and_modify(|rolled| *rolled = louder_indicator(*rolled, status))
+                .or_insert(status);
+        }
+        self.visible_chats()
+            .filter(|chat| chat.thread_id.is_none())
+            .filter(|chat| {
+                let live_space = chat
+                    .space_id
+                    .as_deref()
+                    .is_none_or(|id| self.space_row(id).is_some());
+                // A coordinator stays with its Zapper until Standard releases it
+                // (`zapper_hides_chat`); a true orphan is then a regular root.
+                live_space
+                    && in_filter(chat)
+                    && !(zuse_protocol::attention::coordinator_shaped(&chat.id)
+                        && self.zapper_hides_chat(chat))
+                    && attention.captain_target(&chat.id).is_none()
+                    && !attention.is_worker(&chat.id)
+            })
+            .map(|chat| {
+                (
+                    thread_status
+                        .get(chat.id.as_str())
+                        .copied()
+                        .unwrap_or_else(|| self.display_status_for(chat, now)),
                     chat,
                 )
             })
@@ -3556,7 +3867,12 @@ impl AppState {
     }
 
     pub fn gate(&self) -> GatePhase {
-        gate_phase(&self.connection, self.workspace_scope, self.auth.as_ref())
+        let connection = if self.remote_reconnecting {
+            &ConnectionStatus::Ready
+        } else {
+            &self.connection
+        };
+        gate_phase(connection, self.workspace_scope, self.auth.as_ref())
     }
 
     /// No local collector: the active engine owns identity, consent and delivery.
@@ -3802,6 +4118,7 @@ impl AppState {
         self.diff_stat_tasks.clear();
         self.change_requests = ChangeRequestClientState::default();
         self.connection = ConnectionStatus::Connecting;
+        self.remote_reconnecting = false;
         self.workspace_scope = None;
         self.auth = None;
         self.devices.clear();
@@ -3815,7 +4132,7 @@ impl AppState {
         self.unsaved_side_chat = false;
         self.sessions.clear();
         self.background_settled.clear();
-        self.sidebar_preferences = SidebarPreferencesState::default();
+        self.clear_sidebar_preferences();
         self.session_presentation = None;
         self.selected_space = None;
         self.no_project = false;
@@ -3969,6 +4286,7 @@ impl AppState {
         let data_dir = config.data_dir.clone();
         state.update(cx, |s, cx| {
             s.connection = ConnectionStatus::Connecting;
+            s.remote_reconnecting = false;
             s.workspace_scope = None;
             s.auth = None;
             s.data_dir = Some(data_dir);
@@ -4020,6 +4338,8 @@ impl AppState {
             self.connectivity_observed = false;
             self.reset_configuration_transport();
         }
+        self.remote_reconnecting = matches!(status, remote_connection::Status::Reconnecting)
+            && matches!(self.gate(), GatePhase::Ready);
         self.connection=match status {
             remote_connection::Status::Ready=>ConnectionStatus::Ready,
             remote_connection::Status::Reconnecting=>ConnectionStatus::Failed("Reconnecting to the selected computer… Local edits are preserved; actions are not resent.".into()),
@@ -4035,6 +4355,7 @@ impl AppState {
     /// account-owned conversation, transcript, queue or current selection.
     pub(crate) fn detach_cloud_conversation_execution(&mut self, cx: &mut Context<Self>) {
         self.engine = None;
+        self.remote_reconnecting = false;
         self.watch_tasks.clear();
         self.transcript_task = None;
         self.change_request_tasks.clear();
@@ -4062,6 +4383,7 @@ impl AppState {
     /// Methods the engine doesn't serve yet (chats/devices/auth land with the
     /// workspace doc in M4) fail their subscribe and are skipped gracefully.
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        self.remote_reconnecting = false;
         self.project_creation_watches.clear();
         self.project_creations.clear();
         self.reset_configuration_transport();
@@ -5372,6 +5694,38 @@ fn spawn_subagent_watch(
     })
 }
 
+/// An optimistic attention write awaiting the engine's confirmation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingAttention {
+    /// The change id this write carries.
+    pub change_id: String,
+    /// The stored change id it was written against (`None` for a first write),
+    /// used to tell a still-pending write from one the engine has settled.
+    pub expected: Option<String>,
+    /// The policy shown while the write is in flight.
+    pub policy: zuse_protocol::AttentionPolicy,
+}
+
+/// "Settled", or "Snoozed until …" in the user's local time.
+pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>) -> String {
+    match state {
+        zuse_protocol::AttentionState::Active => String::new(),
+        zuse_protocol::AttentionState::Settled => "Settled".into(),
+        zuse_protocol::AttentionState::Snoozed { until } => {
+            let local = until.with_timezone(&chrono::Local);
+            let today = now.with_timezone(&chrono::Local).date_naive();
+            let when = if local.date_naive() == today {
+                local.format("%-I:%M %p").to_string()
+            } else if local.date_naive() == today.succ_opt().unwrap_or(today) {
+                format!("tomorrow {}", local.format("%-I:%M %p"))
+            } else {
+                local.format("%a %b %-d, %-I:%M %p").to_string()
+            };
+            format!("Snoozed until {when}")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6018,6 +6372,9 @@ mod tests {
         now: DateTime<Utc>,
     ) -> Session {
         Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -6429,6 +6786,9 @@ mod tests {
         let mut state = AppState::new();
         let now = Utc::now();
         let mut row = Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,
@@ -6464,6 +6824,9 @@ mod tests {
         let mut state = AppState::new();
         let now = Utc::now();
         state.sessions = vec![Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
             last_completed_turn: None,
             running_subagents: 0,
             awaiting_input: None,

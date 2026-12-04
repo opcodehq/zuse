@@ -214,8 +214,7 @@ fun ComposerFrame(
                     modifier =
                         Modifier.fillMaxWidth()
                             .then(
-                                if (focusRequester != null)
-                                    Modifier.focusRequester(focusRequester)
+                                if (focusRequester != null) Modifier.focusRequester(focusRequester)
                                 else Modifier
                             )
                             .onFocusChanged { onFocus(it.isFocused) }
@@ -266,17 +265,18 @@ fun ComposerFrame(
 fun ComposerSend(
     enabled: Boolean,
     stopping: Boolean = false,
-    round: Boolean = false,
+    round: Boolean = true,
     label: String = if (stopping) "Stop response" else "Send message",
     onClick: () -> Unit,
 ) {
     IconButton(onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
         Box(
-            Modifier.size(30.dp)
+            Modifier.size(32.dp)
                 .clip(RoundedCornerShape(if (round) 15.dp else 8.dp))
                 .background(
                     if (stopping) MaterialTheme.colorScheme.surfaceContainerHigh
-                    else brandFill.copy(alpha = if (enabled) 1f else .45f)
+                    else if (enabled) sendFill
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -284,7 +284,9 @@ fun ComposerSend(
                 if (stopping) Icons.Outlined.Stop else Icons.Outlined.ArrowUpward,
                 label,
                 Modifier.size(if (stopping) 12.dp else 14.dp),
-                tint = if (stopping) MaterialTheme.colorScheme.onSurface else Color.White,
+                tint =
+                    if (stopping || !enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                    else Color.White,
             )
         }
     }

@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["vendor/zkit"]
 members = [
+    "crates/handoff",
     "crates/analytics",
     "crates/i18n",
     "crates/simulator",
@@ -57,7 +58,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.27.13"
+version = "0.27.15"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false

@@ -3,7 +3,6 @@ package sh.zuse.android
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,7 +78,7 @@ fun ZuseMenu(
             transition.animateFloat({ tween(if (targetState) 140 else 90) }, label = "alpha") {
                 if (it) 1f else 0f
             }
-        val dark = isSystemInDarkTheme()
+        val dark = isZuseDarkTheme()
         Surface(
             shape = menuShape,
             color = if (dark) Color(0xFF232323) else Color.White,

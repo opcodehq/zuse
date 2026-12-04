@@ -63,6 +63,11 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub attention: Vec<crate::attention::AttentionEntry>,
+    /// Trusted conversation→Zapper links (see [`crate::attention::ZapperBinding`]).
+    #[serde(default)]
+    pub zapper_bindings: Vec<crate::attention::ZapperBinding>,
 }
 
 impl SidebarPreferencesState {
@@ -358,11 +363,26 @@ impl AwaitingInputKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    /// Engine-recorded provenance; automatic coordinator completions do not alert.
+    #[serde(default)]
+    pub last_completed_turn_automatic: bool,
+    /// When `last_completed_turn` completed (host clock), advanced with it.
+    /// Clients compare it with their attention barriers so a completion that
+    /// happened while quiet never cues, however late its frame arrives;
+    /// `updated_at` can't serve, heartbeats refresh it.
+    #[serde(default)]
+    pub last_completed_turn_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Last successfully completed assistant turn. Retained while the next turn
     /// runs so coalesced status watches do not lose normal queue completions.
     /// Interrupts, failures and liveness expiry never advance this marker.
     #[serde(default)]
     pub last_completed_turn: Option<String>,
+    /// When the session last entered AwaitingInput or Errored (host clock).
+    /// Kept until the next such entry, so a snooze chosen before it can be
+    /// woken by it (and one chosen after it can't). Heartbeats and other
+    /// transitions never move it. Absent from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_urgent_at: Option<chrono::DateTime<chrono::Utc>>,
     pub chat_id: String,
     pub device_id: String,
     pub status: SessionStatus,
@@ -788,6 +808,34 @@ pub struct ReadWorkspaceFileRequest {
     #[serde(flatten)]
     pub target: WorkspaceTarget,
     pub path: String,
+}
+
+/// General host previews use small chunks that fit encrypted relay frames.
+pub const MAX_WORKSPACE_FILE_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
+pub const WORKSPACE_FILE_CHUNK_BYTES: usize = 45 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadWorkspaceFileChunkRequest {
+    #[serde(flatten)]
+    pub target: WorkspaceTarget,
+    pub path: String,
+    pub offset: usize,
+    pub expected_checkout_id: Option<String>,
+    pub expected_content_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileChunk {
+    pub checkout_id: String,
+    pub content_hash: String,
+    pub name: String,
+    pub mime_type: String,
+    pub data: String,
+    pub next_offset: usize,
+    pub size: usize,
+    pub done: bool,
 }
 
 /// Workspace images travel in bounded relay frames, independently of text reads.

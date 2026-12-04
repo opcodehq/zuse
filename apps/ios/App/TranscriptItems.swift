@@ -37,12 +37,14 @@ struct TimelineItemView: View {
   var resize: RowResize?
   /// Opens the computer's working changes, when a chat can show them.
   var openChanges: (() -> Void)?
+  var openFile: OpenChatFile?
   var body: some View {
     content
       .padding(.horizontal, gutter)
       .frame(maxWidth: columnWidth, alignment: .leading).frame(maxWidth: .infinity)
       // Cells are hosted outside the window's SwiftUI tree, so they route PR links themselves.
       .pullRequestLinks()
+      .environment(\.openChatFile, openFile)
   }
   @ViewBuilder private var content: some View {
     switch item {

@@ -136,7 +136,7 @@ impl Shell {
             review_open,
             menu,
         );
-        if settings::cloud_desktop_enabled(cx) {
+        if self.cloud_conversation.is_some() && settings::cloud_desktop_enabled(cx) {
             choices.insert(1, PanelChoice::Desktop);
         }
         choices

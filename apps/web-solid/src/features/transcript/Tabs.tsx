@@ -3,6 +3,7 @@
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
 import { openChat } from "@/core/view";
+import { chatProvider, harnessTint } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -72,7 +73,7 @@ function History(props: { chats: Chat[] }) {
             <For each={props.chats}>
               {(chat) => (
                 <DropdownMenu.Item class="menu-item t-history-row" onSelect={() => restoreConversation(chat.id)}>
-                  <Icon name={chat.config?.harness ? harnessIcon(chat.config.harness) : "chat-round-line"} size={14} />
+                  <Icon name={harnessIcon(chatProvider(chat.config), "chat-round-line")} size={14} style={{ color: harnessTint(chatProvider(chat.config)) }} />
                   <span class="t-history-title">{fallbackTitle(chat, "Untitled chat")}</span>
                   <span class="t-history-time">{timeAgo(chat.lastMessageAt ?? chat.createdAt)}</span>
                   <Icon name="restore" size={13} />
@@ -118,7 +119,7 @@ function Tab(props: { chat: Chat; title: string; active: boolean; closable: bool
         if (e.button === 1 && props.closable) closeConversation(props.chat.id);
       }}
     >
-      <Show when={working()} fallback={<Icon name={props.chat.config?.harness ? harnessIcon(props.chat.config.harness) : "chat-round-line"} size={14} />}>
+      <Show when={working()} fallback={<Icon name={harnessIcon(chatProvider(props.chat.config), "chat-round-line")} size={14} style={{ color: harnessTint(chatProvider(props.chat.config)) }} />}>
         <GlyphSpinner label="Working" cell={2} box={14} />
       </Show>
       <span class="t-tab-title">{props.title}</span>

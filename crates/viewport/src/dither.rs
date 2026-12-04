@@ -158,6 +158,22 @@ pub const SHARE_COLORS: [u32; 9] = [
 /// A stacked share bar: one dithered run per `(fraction, colour)` segment,
 /// each densest at its leading edge with a one-cell gap after it, then the
 /// sparse `off` track. Fills its positioned parent, like [`meter`].
+/// Where each segment of a [`stack`] starts and how many columns it covers.
+/// Each segment rounds up so a small share stays visible, but a segment never
+/// runs past the bar: the last ones are trimmed to what's left, never dropped.
+pub fn stack_spans(fractions: &[f32], columns: usize) -> Vec<(usize, usize)> {
+    let mut start = 0;
+    fractions
+        .iter()
+        .map(|fraction| {
+            let span = lit_columns(*fraction, columns).min(columns - start);
+            let at = start;
+            start += span;
+            (at, span)
+        })
+        .collect()
+}
+
 pub fn stack(segments: Vec<(f32, Hsla)>, off: Hsla) -> impl IntoElement {
     const CELL: f32 = 2.0;
     gpui::canvas(
@@ -175,23 +191,24 @@ pub fn stack(segments: Vec<(f32, Hsla)>, off: Hsla) -> impl IntoElement {
                     color,
                 ));
             };
+            let fractions: Vec<f32> = segments.iter().map(|(fraction, _)| *fraction).collect();
             let mut start = 0;
-            for (fraction, on) in &segments {
-                let span = lit_columns(*fraction, columns);
-                if span == 0 || start + span > columns {
+            for ((at, span), (_, on)) in stack_spans(&fractions, columns).into_iter().zip(&segments)
+            {
+                start = at + span;
+                if span == 0 {
                     continue;
                 }
                 let run = span.saturating_sub(1).max(1);
                 for y in 0..rows {
                     for x in 0..run {
                         match meter_cell(x, y, run) {
-                            MeterCell::On => paint(start + x, y, *on),
-                            MeterCell::Faint => paint(start + x, y, on.opacity(0.25)),
+                            MeterCell::On => paint(at + x, y, *on),
+                            MeterCell::Faint => paint(at + x, y, on.opacity(0.25)),
                             _ => {}
                         }
                     }
                 }
-                start += span;
             }
             for y in 0..rows {
                 for x in start..columns {
@@ -1022,6 +1039,22 @@ pub fn raster_canvas(
 
 #[cfg(test)]
 mod tests {
+    use super::stack_spans;
+
+    #[test]
+    fn stack_segments_fill_the_bar_without_dropping_the_last_one() {
+        // $45.28 and $23.74 of $69.02: both round up and used to overflow by
+        // one column, which dropped the second segment entirely.
+        let spans = stack_spans(&[0.656, 0.344], 171);
+        assert_eq!(spans, vec![(0, 113), (113, 58)]);
+        assert_eq!(spans.iter().map(|(_, span)| span).sum::<usize>(), 171);
+        // A tiny share is still visible, and nothing runs past the bar.
+        let spans = stack_spans(&[0.995, 0.004, 0.001], 100);
+        assert!(spans.iter().all(|(at, span)| at + span <= 100));
+        assert_eq!(spans[0], (0, 100));
+        assert_eq!(stack_spans(&[0.0, 1.0], 10), vec![(0, 0), (0, 10)]);
+    }
+
     use super::*;
 
     #[test]

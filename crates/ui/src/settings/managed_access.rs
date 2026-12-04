@@ -16,6 +16,10 @@ pub(crate) struct ComputerRemoved {
 }
 impl EventEmitter<ComputerRemoved> for ManagedAccessCard {}
 
+#[derive(Clone)]
+pub(crate) struct RemoveAccountComputer(pub ComputerRemoved);
+impl EventEmitter<RemoveAccountComputer> for ManagedAccessCard {}
+
 pub struct AccessChanged;
 impl EventEmitter<AccessChanged> for ManagedAccessCard {}
 
@@ -260,6 +264,16 @@ impl ManagedAccessCard {
             });
         }));
     }
+    pub(crate) fn remove_computer(&mut self, computer: &ComputerRemoved, cx: &mut Context<Self>) {
+        self.request(
+            methods::REMOVE_ACCOUNT_COMPUTER,
+            json!({
+                "environmentId": computer.environment,
+                "expectedSubject": computer.subject,
+            }),
+            cx,
+        );
+    }
     fn request(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -476,6 +490,7 @@ impl ManagedAccessCard {
                 let compatible = zuse_protocol::managed_connection::supports_record(computer);
                 let forget_id = environment.clone();
                 let forget_subject = subject.clone();
+                let remove_selector = format!("account-computer-remove-{label}");
                 let description = if compatible {
                     computer["serviceState"]
                         .as_str()
@@ -525,17 +540,14 @@ impl ManagedAccessCard {
                             widgets::ActionTone::Quiet,
                             ("forget-account-computer", index),
                         )
+                        .debug_selector(move || remove_selector)
                         .child("Remove")
                         .when(self.busy, |v| v.opacity(0.5).cursor_default())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.request(
-                                methods::REMOVE_ACCOUNT_COMPUTER,
-                                json!({
-                                    "environmentId": forget_id,
-                                    "expectedSubject": forget_subject,
-                                }),
-                                cx,
-                            );
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(RemoveAccountComputer(ComputerRemoved {
+                                environment: forget_id.clone(),
+                                subject: forget_subject.clone(),
+                            }));
                         })),
                     )
                     .into_any_element()

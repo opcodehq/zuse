@@ -4,6 +4,7 @@ import { state } from "@/core/store";
 import { navigate, openChat, view } from "@/core/view";
 import { Entry, type EntryContext } from "@/features/transcript/Entry";
 import "@/features/transcript/transcript.css";
+import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { Button, IconButton, Spinner } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -341,7 +342,7 @@ function ArchiveTranscript(props: { chatId: string; messages: SessionMessageEntr
   const ctxFor = (message: SessionMessageEntry): EntryContext => ({
     chatId: props.chatId,
     device: () => chat()?.deviceId ?? null,
-    harness: () => chat()?.config?.harness,
+    harness: () => chatProvider(chat()?.config) ?? undefined,
     last: () => props.messages[props.messages.length - 1]?.id === message.id,
   });
   return (

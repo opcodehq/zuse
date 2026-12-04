@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+// @ts-expect-error The build-only asset loader is JavaScript.
+import { nativeIconsPlugin } from "./scripts/native-assets.mjs";
 import solid from "@solidjs/vite-plugin";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -8,7 +10,7 @@ const repo = fileURLToPath(new URL("../..", import.meta.url));
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8").match(/^version = "([^"]+)"/m)?.[1] ?? "unknown") },
   base: process.env.ZUSE_WEB_BASE ?? "/",
-  plugins: [solid({ dev: process.env.ZUSE_SOLID_DEV === "1" ? true : undefined })],
+  plugins: [nativeIconsPlugin(), solid({ dev: process.env.ZUSE_SOLID_DEV === "1" ? true : undefined })],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)), "@repo": repo } },
   // Desktop fonts and icons are read straight from crates/ui/assets.
   server: { fs: { allow: [repo] } },

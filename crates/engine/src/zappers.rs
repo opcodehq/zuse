@@ -42,6 +42,8 @@ struct Inner {
     token: String,
     grants: Mutex<std::collections::HashMap<String, String>>,
     admission: Mutex<()>,
+    /// Weak leases exist only for admitted runs/steers; dead leases are swept on pruning.
+    turn_leases: Mutex<Vec<std::sync::Weak<str>>>,
     peers: Mutex<Option<Arc<zuse_rpc::LinkCache>>>,
 }
 
@@ -354,6 +356,7 @@ impl Zappers {
                 token,
                 grants: Mutex::new(Default::default()),
                 admission: Mutex::new(()),
+                turn_leases: Mutex::new(Vec::new()),
                 peers: Mutex::new(None),
             }),
         })
@@ -466,6 +469,38 @@ impl Zappers {
             .list()?
             .into_iter()
             .find(|z| z.coordinator_chat_id == chat))
+    }
+
+    /// Trusted conversation→captain links this engine can vouch for: the
+    /// captains it hosts (coordinators, workers, issue threads) and the
+    /// revision-checked bindings its own worker threads were handed. Projected
+    /// into the synced registry so every client resolves captain inheritance
+    /// even when the captain's home is offline.
+    pub fn attention_bindings(&self) -> Result<Vec<zuse_protocol::ZapperBinding>> {
+        let mut bindings =
+            zuse_protocol::attention::home_bindings(&self.list()?, &self.inner.device);
+        let db = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        let mut stmt = db.prepare("SELECT chat,home,zapper FROM zapper_worker_context")?;
+        let hosted = stmt
+            .query_map([], |r| {
+                Ok(zuse_protocol::ZapperBinding {
+                    chat_id: r.get(0)?,
+                    home_device_id: r.get(1)?,
+                    zapper_id: r.get(2)?,
+                    role: zuse_protocol::ZapperRole::Worker,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for binding in hosted {
+            if binding.valid() && !bindings.iter().any(|b| b.chat_id == binding.chat_id) {
+                bindings.push(binding);
+            }
+        }
+        Ok(bindings)
     }
 
     pub fn worker_home(&self, chat: &str) -> Result<Option<(String, String)>> {
@@ -626,6 +661,17 @@ impl Zappers {
         actor: Option<&str>,
         coordinator: bool,
     ) -> Result<Option<Zapper>> {
+        let input = serde_json::to_string(&command)?;
+        self.command_received(&input, command, actor, coordinator)
+    }
+
+    pub(crate) fn command_received(
+        &self,
+        input: &str,
+        command: ZapperCommand,
+        actor: Option<&str>,
+        coordinator: bool,
+    ) -> Result<Option<Zapper>> {
         let _admission = self
             .inner
             .admission
@@ -633,7 +679,6 @@ impl Zappers {
             .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
         valid_id(&command.zapper_id)?;
         valid_id(&command.command_id)?;
-        let input = serde_json::to_string(&command)?;
         let mut db = self
             .inner
             .db
@@ -1682,7 +1727,7 @@ fn worker_brief(id: &str, home: &str, name: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[test]
     fn remote_worker_claims_are_exclusive_and_late_claims_cannot_undo_release() {
@@ -2179,7 +2224,7 @@ mod tests {
         );
         auto("after-quick-turn").unwrap();
     }
-    pub(super) fn config() -> ZapperConfig {
+    pub(crate) fn config() -> ZapperConfig {
         ZapperConfig {
             name: "Release".into(),
             purpose: "Coordinate the release".into(),
@@ -2191,6 +2236,7 @@ mod tests {
             coordinator_model: ZapperModel {
                 harness: "mock".into(),
                 model: None,
+                model_options: Default::default(),
             },
             worker_device_id: "local".into(),
             max_concurrent_workers: 4,
@@ -2199,7 +2245,7 @@ mod tests {
             avatar_image: None,
         }
     }
-    pub(super) fn command(zapper: &str, id: &str, action: ZapperAction) -> ZapperCommand {
+    pub(crate) fn command(zapper: &str, id: &str, action: ZapperAction) -> ZapperCommand {
         ZapperCommand {
             command_id: id.into(),
             zapper_id: zapper.into(),
@@ -2207,7 +2253,7 @@ mod tests {
             action,
         }
     }
-    pub(super) fn create(store: &Zappers, id: &str) {
+    pub(crate) fn create(store: &Zappers, id: &str) {
         store
             .command(command(
                 id,

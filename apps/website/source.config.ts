@@ -11,7 +11,12 @@ const blogMetadataSchema = pageSchema.extend({
 	authorRole: z.string(),
 	authorAvatar: z.string(),
 	previewImage: z.string().optional(),
+	related: z.array(z.string()).max(3).optional(),
 	labels: z.array(z.object({ name: z.string(), hex: z.string() })).optional(),
+	faq: z
+		.array(z.object({ q: z.string().min(1), a: z.string().min(1) }))
+		.max(12)
+		.optional(),
 });
 
 export type BlogMetadata = z.infer<typeof blogMetadataSchema>;
@@ -19,6 +24,19 @@ export type BlogMetadata = z.infer<typeof blogMetadataSchema>;
 export const blogPosts = defineCollections({
 	type: "doc",
 	dir: "content/blog",
+	schema: blogMetadataSchema,
+});
+
+/** Chinese translations of selected posts; same slugs and schema as content/blog. */
+export const blogPostsZhHans = defineCollections({
+	type: "doc",
+	dir: "content/blog-zh-Hans",
+	schema: blogMetadataSchema,
+});
+
+export const blogPostsZhHant = defineCollections({
+	type: "doc",
+	dir: "content/blog-zh-Hant",
 	schema: blogMetadataSchema,
 });
 

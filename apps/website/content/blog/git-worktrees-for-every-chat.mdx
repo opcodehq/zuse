@@ -2,6 +2,7 @@
 title: "Git worktrees for every chat"
 description: "Each chat gets an isolated working tree, so parallel agents never clobber each other's changes."
 date: "2026-05-28"
+updated: "2026-12-03"
 category: "Guide"
 timeToRead: "5 min read"
 authorName: "Zuse (Beta) team"
@@ -16,13 +17,13 @@ labels:
 
 Running two agents against the same checkout is a recipe for conflicts. One edits a file while the other reads a stale version, builds collide, and you end up untangling changes that were never meant to mix.
 
-Zuse (Beta) gives every chat its own git worktree. The branch is isolated, the working directory is isolated, and the agent in that chat sees only its own changes.
+Zuse (Beta) can give every chat its own git worktree. Choose **Worktree** before the first message and that chat gets an isolated branch and working directory; the agents in that chat see only its changes. Conversation tabs inside one chat share its checkout, which is useful when a second agent should review the same files. Choose **Local** instead to work in the project folder itself.
 
 ---
 
 ## Why worktrees
 
-A worktree is a real, native git feature: a second checkout of the same repository on its own branch, sharing one object store. Zuse (Beta) creates one per chat automatically, so you get isolation without cloning the repo or copying files.
+A worktree is a real, native git feature: a second checkout of the same repository on its own branch, sharing one object store. Zuse (Beta) can create one per chat for you, so you get isolation without cloning the repo or copying files.
 
 - Run several agents on the same project at once.
 - Keep an experimental refactor separate from a quick fix.
@@ -93,3 +94,5 @@ The point of worktrees is not to make the UI look organized. It is to make paral
 That changes how you can use the tool. You can let a long task run while starting a short one. You can compare providers on the same issue. You can ask for a conservative fix and a more ambitious refactor, then choose. You can preserve your main checkout as the stable place you return to, instead of letting every agent experiment accumulate there.
 
 Zuse (Beta) makes this the default because the workflow should protect you before you remember to protect yourself. Agents are most useful when they let you explore more options. Git worktrees make that exploration reviewable, reversible, and compatible with the version-control habits developers already have.
+
+When a chat's work is merged, archive it and Zuse removes the worktree it created. For the plain-Git commands and the pitfalls, see [clean up coding agent worktrees after you merge](/blog/clean-up-agent-worktrees).

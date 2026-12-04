@@ -92,6 +92,7 @@ extension ChatPaneKind {
     case .pullRequest: return "Pull request"
     case .file: return "File"
     case .document: return "Document"
+    case .filePreview: return "Preview"
     }
   }
 
@@ -105,7 +106,7 @@ extension ChatPaneKind {
     case .docs, .document: return "doc.richtext"
     case .overview: return AppIcon.zapper
     case .changes: return "plusminus"
-    case .file: return "doc.text"
+    case .file, .filePreview: return "doc.text"
     }
   }
 }
@@ -377,6 +378,11 @@ struct ChatPaneContent: View {
         FileContentsView(
           rpc: context.rpc, session: context.session, path: path, embedded: true,
           previewText: context.preview ? Self.sampleFile : nil)
+      }
+    case .filePreview:
+      if let target = ChatFilePreviewTarget.decode(pane.target) {
+        ChatFilePreviewPane(
+          target: target, name: pane.title, chatID: context.chatID, rpc: context.rpc)
       }
     case .document:
       if let zapper = context.zapper, let path = pane.target {

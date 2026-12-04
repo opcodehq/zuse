@@ -495,6 +495,37 @@ async fn interrupt_escalates_to_sigterm_and_ends_with_interrupted_done() {
 
 #[tokio::test]
 async fn error_codes_map_to_readable_messages() {
+    let mut proxied = request("scenario:error");
+    proxied
+        .model_options
+        .insert("zuseClaudeConnection".into(), "proxy-0123".into());
+    let (proxy_controls, _steer, _token) = controls("A");
+    let events = run_to_end(&harness(), proxied, proxy_controls).await;
+    let refused = |problem: &str| {
+        format!(
+            "{problem}: CLIProxyAPI refused this chat. Check CLIProxyAPI in Settings > Providers."
+        )
+    };
+    let proxy_errors: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Error { message } => Some(message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        proxy_errors,
+        [
+            "Usage limit reached",
+            "Authentication failed",
+            "Billing error",
+            "Organization not allowed",
+            "Usage limit reached"
+        ]
+        .map(refused),
+        "a proxy chat's account errors point to CLIProxyAPI"
+    );
+
     let (controls, _steer, _token) = controls("A");
     let events = run_to_end(&harness(), request("scenario:error"), controls).await;
 
@@ -515,6 +546,16 @@ async fn error_codes_map_to_readable_messages() {
         ),
         "rejected rate_limit_event not mapped: {errors:?}"
     );
+    for wording in [
+        "Authentication failed — sign in to Claude again.",
+        "Billing error — check your Claude plan or payment method.",
+        "This organization isn't allowed to use Claude here.",
+    ] {
+        assert!(
+            errors.contains(&wording),
+            "the CLI's own login keeps its account wording: {errors:?}"
+        );
+    }
 
     // Empty `errors` array on the result falls back to subtype wording.
     assert_eq!(

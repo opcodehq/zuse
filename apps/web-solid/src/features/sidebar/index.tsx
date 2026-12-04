@@ -3,13 +3,12 @@
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
 import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
-import { setSidebarVisible, view } from "@/core/view";
+import { navigate, setSidebarVisible, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { signedIn } from "./account";
 import { newChat, newProject, openPlugins } from "./actions";
 import { Dialogs } from "./Dialogs";
 import { Footer } from "./Footer";
@@ -17,7 +16,7 @@ import { List } from "./List";
 import { EntriesMenu, viewEntries } from "./menus";
 import { projectKey, projectList, projectOffline, projectRemotes, representative, spaceName } from "./model";
 import { query, searchOpen, setQuery, setSearchOpen } from "./overlay";
-import { option, organization, setOption } from "./prefs";
+import { option, organization, setOption, sidebarLayout } from "./prefs";
 import { ProjectAvatar } from "./Row";
 import "./sidebar.css";
 import { now } from "./util";
@@ -48,9 +47,10 @@ function Nav() {
   );
   return (
     <nav class="sb-nav" aria-label="Main">
-      {row("New chat", "dither-chat", () => newChat())}
+      {row("New thread", "dither-chat", () => newChat())}
       {row("New project", "dither-folder", newProject, () => view.route.kind === "newProject")}
-      <Show when={signedIn()}>{row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}</Show>
+      {row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}
+      {row("Pull requests", "pull-request", () => navigate({ kind: "pullRequests" }), () => view.route.kind === "pullRequests")}
     </nav>
   );
 }
@@ -159,7 +159,8 @@ function FilterMenu(props: { trigger: (triggerProps: Record<string, unknown>) =>
 
 function Heading() {
   const org = () => organization();
-  const label = () => (org() === "projects" ? "Projects" : org() === "threads" ? "Threads" : "Devices");
+  const activity = () => sidebarLayout() === "activity";
+  const label = () => (activity() ? "Activity" : org() === "projects" ? "Projects" : org() === "threads" ? "Threads" : "Devices");
   const toggleSearch = () => {
     const next = !searchOpen();
     setSearchOpen(next);
@@ -169,7 +170,7 @@ function Heading() {
     <div class="sb-heading">
       <span class="sb-heading-label" id="sb-heading-label">{label()}</span>
       <HeadButton label="Search threads" icon="magnifer" active={searchOpen()} onClick={toggleSearch} />
-      <Show when={org() === "threads" && option("showProjectFilter")}>
+      <Show when={(activity() || org() === "threads") && option("showProjectFilter")}>
         <FilterMenu
           placement="bottom-end"
           trigger={(p) => (
@@ -188,7 +189,7 @@ function Heading() {
           </button>
         )}
       />
-      <Show when={org() === "projects"}>
+      <Show when={!activity() && org() === "projects"}>
         <HeadButton label="New project" icon="folder-with-files" onClick={newProject} />
       </Show>
       <HeadButton label="New chat" icon="plus" onClick={() => newChat()} />
@@ -280,6 +281,7 @@ function Search() {
 function TitleStrip() {
   return (
     <div class="sb-title">
+      <Icon name="zuse-logo" size={16} />
       <span class="sb-title-text">Zuse (Beta)</span>
       <Tooltip content={`Hide projects panel · ${formatKeys("mod+b")}`}>
         <button type="button" class="sb-fbtn" aria-label="Hide projects panel" onClick={() => setSidebarVisible(false)}>

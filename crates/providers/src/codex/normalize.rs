@@ -124,7 +124,7 @@ pub(crate) fn turn_error_message(params: &Value) -> Option<String> {
 
 /// The message of a Codex `error` notification: nested (`params.error.message`,
 /// 0.146.x) or flat (`params.message`, older builds).
-fn error_notification_message(params: &Value) -> Option<&str> {
+pub(crate) fn error_notification_message(params: &Value) -> Option<&str> {
     params
         .pointer("/error/message")
         .and_then(Value::as_str)

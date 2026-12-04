@@ -726,6 +726,7 @@ pub struct PullRequestDetailPage {
     /// The last merge or ready-for-review outcome, kept until the next one.
     update_notice: Option<String>,
     feedback_collapsed: bool,
+    feedback_expanded: std::collections::HashMap<(String, bool), bool>,
     diff: Option<Arc<ParsedDiff>>,
     review: CodeReview,
     diff_error: Option<String>,
@@ -775,7 +776,18 @@ pub struct PullRequestDetailPage {
     image_failed: Option<String>,
 }
 
+#[cfg(test)]
 impl PullRequestDetailPage {
+    pub(crate) fn comment_input_for_test(&self) -> Entity<crate::composer::ComposerInput> {
+        self.comment_input.clone()
+    }
+}
+
+impl PullRequestDetailPage {
+    pub(crate) fn has_unsent_edits(&self, cx: &App) -> bool {
+        self.edit_mode.is_some() || !self.comment_input.read(cx).is_empty()
+    }
+
     pub(crate) fn new(
         state: Entity<AppState>,
         url: String,
@@ -837,6 +849,7 @@ impl PullRequestDetailPage {
             description_expanded: false,
             update_notice: None,
             feedback_collapsed: false,
+            feedback_expanded: Default::default(),
             diff: None,
             review: CodeReview::default(),
             diff_error: None,

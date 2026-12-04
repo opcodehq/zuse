@@ -1546,6 +1546,13 @@ async fn workspace_file_surface_proxies_over_the_relay() {
     let hash = read["contentHash"].as_str().expect("content hash");
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#;
     std::fs::write(repo_b.join("remote-image.svg"), svg).unwrap();
+    let preview = client.call(methods::READ_WORKSPACE_FILE_CHUNK, serde_json::json!({
+        "chatId": "chat-files", "path": "src/remote.rs", "offset": 0, "targetDeviceId": "device-b"
+    })).await.expect("remote file preview");
+    assert_eq!(preview["checkoutId"], read["checkoutId"]);
+    assert_eq!(preview["contentHash"], read["contentHash"]);
+    assert_eq!(preview["done"], true);
+
     let image = client
         .call(
             methods::READ_WORKSPACE_IMAGE,

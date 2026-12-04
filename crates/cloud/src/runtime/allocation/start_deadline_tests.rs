@@ -46,6 +46,7 @@ struct Fake {
     create: Mutex<Create>,
     find: Mutex<Find>,
     creates: AtomicUsize,
+    launches: AtomicUsize,
     machine: Mutex<Option<Machine>>,
 }
 impl Fake {
@@ -54,6 +55,7 @@ impl Fake {
             create: Mutex::new(create),
             find: Mutex::new(find),
             creates: AtomicUsize::new(0),
+            launches: AtomicUsize::new(0),
             machine: Mutex::new(None),
         }
     }
@@ -109,6 +111,7 @@ impl AllocationProvider for Fake {
         }
     }
     async fn launch(&self, _: &str, _: &RuntimeLaunch) -> Result<(), ProviderError> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -643,6 +646,92 @@ async fn archive_or_delete_cancels_a_stuck_first_start() {
     }
 }
 
+/// The 2026-12-02 stuck chat: storage enrolled, the fast start's early agent
+/// online, the checkout failed, the allocation still `launching` and held.
+/// Archive used to be refused until the start deadline; it must settle the
+/// allocation and sleep the computer at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn archive_settles_a_failed_setup_and_sleeps_its_computer_at_once() {
+    let f = Fixture::new(false).await;
+    let fake = Fake::new(Create::Ok, Find::Works);
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+        .execute(&f.pool).await.unwrap();
+    let disk: String = sqlx::query_scalar("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE operation_id=$1 RETURNING storage_incarnation_id")
+        .bind(&f.op).fetch_one(&f.pool).await.unwrap();
+    let config = json!({
+        "runtimeGeneration":1,"gatewayEpoch":1,
+        "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+        "rustPreparationVersion":1,"rustAllocationOperationId":f.op,
+        "rustFastStartVersion":1,"rustAgentPreparationReady":true,
+        "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+        "runtimeBootstrapReceipt":{"workspaceId":f.id,"generation":1,"gatewayEpoch":1},
+        "rustRuntimeStorage":{"storageIncarnationId":disk},
+        "rustStorageEnrollment":{"phase":"committed","generation":1,"sourceSandboxId":"machine-1",
+            "storageIncarnationId":disk,"credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key",
+            "capabilities":[zuse_protocol::cloud_lifecycle::CAPABILITY]},
+        "rustPreparationIngress":{"version":1,"operationId":f.op,"generation":1,
+            "sourceMachineId":"machine-1","storageIncarnationId":disk},
+        "preparation":{"repository":{"state":"failed","operationId":f.op,
+            "errorCode":"repository_network_unavailable","updatedAt":clock_ms()}}
+    });
+    sqlx::query("UPDATE api_cloud_workspaces SET state='setup',runtime_state='online',status_code='repository_network_unavailable',provider_sandbox_id='machine-1',runtime_credential_hash='enrolled',request_config=$2 WHERE workspace_id=$1")
+        .bind(&f.id).bind(config).execute(&f.pool).await.unwrap();
+    // The preparation hold keeps rechecking it.
+    assert!(f.attempt(&fake).await.unwrap());
+    assert_eq!(f.job_state().await, "pending");
+    let body = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Archive,
+            Some("archive-stuck-setup"),
+            clock_ms(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("archive refused: {}", e.code));
+    assert_eq!(body["state"], "archiving");
+    let row = f.row().await;
+    assert_eq!(row["desired_state"], "archived");
+    let operation = row["request_config"]["rustLifecycleOperation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Slept without waiting on the failed guest: the pause starts quiesced
+    // and its lifecycle job is queued.
+    let phase: String = sqlx::query_scalar("SELECT phase FROM zuse_rust_lifecycle_operations WHERE operation_id=$1 AND action='archive' AND source_machine_id='machine-1'")
+        .bind(&operation).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(phase, "quiesced");
+    let lifecycle: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2 AND state='pending'",
+    )
+    .bind(&f.id)
+    .bind(super::super::lifecycle::JOB_KIND)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(lifecycle, 1);
+    // The allocation is settled: nothing claims it again, nothing is created.
+    assert_eq!(f.job_state().await, "failed");
+    assert!(!f.attempt(&fake).await.unwrap());
+    assert_eq!(fake.creates(), 0);
+    // A replay returns the same archive.
+    let replay = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Archive,
+            Some("archive-stuck-setup"),
+            clock_ms(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay["state"], "archiving");
+    f.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_started_machine_that_never_enrolls_stops_visibly_and_retry_restarts_it() {
@@ -734,4 +823,87 @@ async fn relaunches_that_never_enroll_still_reach_the_start_deadline() {
         "deadline"
     );
     f.close().await;
+}
+
+/// workspace_6686af51 (2026-12-02): the runtime took longer than the two
+/// second readiness poll to enroll, so every following attempt uploaded the
+/// boot grant and ran the launch command again. The later runtime's
+/// enrollment fenced the first one in the middle of credential preparation.
+/// A launch that succeeded is never repeated while its runtime may still be
+/// coming online, and never once it enrolled.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_slow_to_enroll_runtime_is_launched_once() {
+    let f = Fixture::new(false).await;
+    let fake = Fake::new(Create::Ok, Find::Works);
+    let machine = Machine {
+        id: "machine-1".into(),
+        name: sqlx::query_scalar(
+            "SELECT machine_name FROM zuse_rust_allocations WHERE operation_id=$1",
+        )
+        .bind(&f.op)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        state: MachineState::Running,
+        vcpu: None,
+        memory_bytes: None,
+    };
+    *fake.machine.lock().unwrap() = Some(machine);
+    f.exec("UPDATE zuse_rust_allocations SET phase='allocated',machine_id='machine-1' WHERE workspace_id=$1 AND operation_id=$2").await;
+    f.exec("UPDATE api_cloud_workspaces SET state='provisioning',provider_sandbox_id='machine-1' WHERE workspace_id=$1").await;
+    let launches = || fake.launches.load(Ordering::SeqCst);
+    assert!(f.attempt(&fake).await.unwrap());
+    assert_eq!(launches(), 1, "the first attempt launches");
+    // The runtime has not enrolled yet: later polls wait for it.
+    for pass in 0..5 {
+        assert!(f.attempt(&fake).await.unwrap());
+        assert_eq!(
+            launches(),
+            1,
+            "pass {pass} relaunched a runtime coming online"
+        );
+        assert_eq!(f.job_state().await, "pending");
+    }
+    // Once it enrolls its credential is live: no relaunch, however long
+    // setup takes (the start deadline still applies).
+    f.exec("UPDATE api_cloud_workspaces SET runtime_state='connecting',runtime_credential_hash='live',request_config=request_config||'{\"runtimeBootstrapReceipt\":{\"generation\":1}}'::jsonb WHERE workspace_id=$1").await;
+    f.exec(&format!("UPDATE zuse_rust_jobs SET payload=jsonb_set(payload,'{{launchedAt}}',to_jsonb({}::bigint)) WHERE resource_id=$1 AND kind='{JOB_KIND}'", clock_ms() - 5 * MIN)).await;
+    for _ in 0..3 {
+        assert!(f.attempt(&fake).await.unwrap());
+    }
+    assert_eq!(launches(), 1, "an enrolled runtime was relaunched");
+    // A launch whose runtime never enrolled within the window is presumed
+    // dead and is repeated once per window, not on every poll.
+    f.exec("UPDATE api_cloud_workspaces SET runtime_state='offline',runtime_credential_hash=NULL,request_config=request_config-'runtimeBootstrapReceipt' WHERE workspace_id=$1").await;
+    assert!(f.attempt(&fake).await.unwrap());
+    assert_eq!(launches(), 2);
+    for _ in 0..3 {
+        assert!(f.attempt(&fake).await.unwrap());
+    }
+    assert_eq!(launches(), 2);
+    f.close().await;
+}
+
+#[test]
+fn relaunch_needs_a_dead_launch() {
+    let fresh = json!({"request_config":{}});
+    let now = 1_000_000;
+    // Never launched, or the launch command failed: launch now.
+    assert!(relaunch_allowed(&fresh, &json!({}), 1, now));
+    // Launched and still inside the enrollment window: wait.
+    let job = json!({"launchedAt": now - 2_000});
+    assert!(!relaunch_allowed(&fresh, &job, 1, now));
+    let old = json!({"launchedAt": now - RELAUNCH_AFTER_MS});
+    assert!(relaunch_allowed(&fresh, &old, 1, now));
+    // Enrolled: never, whatever the age.
+    for enrolled in [
+        json!({"runtime_credential_hash":"h","request_config":{}}),
+        json!({"request_config":{"runtimeBootstrapReceipt":{"generation":1}}}),
+    ] {
+        assert!(!relaunch_allowed(&enrolled, &old, 1, now));
+    }
+    // A receipt from an older generation is not this runtime's.
+    let stale = json!({"request_config":{"runtimeBootstrapReceipt":{"generation":0}}});
+    assert!(relaunch_allowed(&stale, &old, 1, now));
 }

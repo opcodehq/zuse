@@ -55,6 +55,7 @@ PINNED = {
     'manifestSha256': ('/opt/zuse/preparation/status/manifest.json', 1048576, True),
     'runtimeUpdateHelperSha256': ('/usr/local/libexec/zuse/runtime-update.py', 131072, False),
 }
+RUNTIME = PINNED['runtimeSha256'][0]
 REQUIRED_PINS = {'runtimeSha256', 'supervisorSha256', 'serviceSha256', 'helperSha256', 'manifestSha256'}
 # Agent logins and Git/cloud credentials: the same set fresh boot refuses.
 CREDENTIALS = (
@@ -364,10 +365,25 @@ def setup_start(layout, host, seconds):
     return {'version': VERSION, 'state': 'running'}
 
 
+def resolver_fallback(runtime=RUNTIME):
+    """Keep provider DNS first with public fallbacks before setup downloads.
+
+    Provider DNS can answer a share of lookups with SERVFAIL. Runtimes from
+    before the `cloud-dns` command exit nonzero, and the build goes on.
+    """
+    try:
+        return subprocess.run([runtime, 'cloud-dns', 'apply'], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def setup_run(layout, seconds):
     """Runs detached as root: the script runs as `zuse`, output to the log."""
     journal = layout.journal
     (journal / 'runner.pid').write_text(str(os.getpid()))
+    resolver_fallback()
     environment = ['HOME=' + HOME, 'USER=' + USER, 'LOGNAME=' + USER, 'SHELL=/bin/bash',
                    'PATH=/home/zuse/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                    'LANG=C.UTF-8', 'DEBIAN_FRONTEND=noninteractive', 'CI=1']

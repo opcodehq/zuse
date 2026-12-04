@@ -1,0 +1,26 @@
+XTerm*faceName: DejaVu Sans Mono
+XTerm*faceSize: 11
+XTerm*background: #17202b
+XTerm*foreground: #e2e9f2
+XTerm*cursorColor: #a8c7fa
+XTerm*cursorBlink: false
+XTerm*scrollBar: false
+XTerm*saveLines: 10000
+XTerm*utf8: 1
+XTerm*internalBorder: 18
+XTerm*color0: #253143
+XTerm*color1: #e99aa4
+XTerm*color2: #adc9a1
+XTerm*color3: #e0c28c
+XTerm*color4: #9dbcf4
+XTerm*color5: #c5adf1
+XTerm*color6: #9cd3dd
+XTerm*color7: #d5dfec
+XTerm*color8: #788ba4
+XTerm*color9: #f3a9b1
+XTerm*color10: #bdd9b1
+XTerm*color11: #ecd49d
+XTerm*color12: #b3cbf6
+XTerm*color13: #d6bff8
+XTerm*color14: #b1e1e7
+XTerm*color15: #f3f6fb

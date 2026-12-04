@@ -93,6 +93,16 @@ enum Command {
     Mcp,
     /// Capture or restore a fenced workspace using its scoped archive capability.
     Recover,
+    /// Keep provider DNS first with public fallbacks in /etc/resolv.conf
+    /// (`apply`), or resolve a host repeatedly with zero failures (`certify`).
+    CloudDns {
+        #[arg(value_parser=["apply","certify"])]
+        operation: String,
+        #[arg(long, default_value = "github.com")]
+        host: String,
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        count: u32,
+    },
 }
 fn main() -> Result<()> {
     if std::env::args_os().count() == 2
@@ -273,11 +283,28 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(Command::CloudDns {
+        operation,
+        host,
+        count,
+    }) = &args.command
+    {
+        let count = count.to_string();
+        let arguments: Vec<&str> = match operation.as_str() {
+            "apply" => vec!["apply"],
+            _ => vec!["certify", "--host", host, "--count", &count],
+        };
+        let (code, result) = zuse_cloud_runtime::cloud_dns::run_helper(&arguments)?;
+        println!("{result}");
+        ensure!(code == 0, "cloud_dns_{operation}_failed");
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     if let Some(Command::NativeSockets { operation }) = &args.command {
         return zuse_cloud_runtime::native_sockets::run_cli(operation);
     }
     if let Some(Command::PrepareImage { plan }) = &args.command {
+        zuse_cloud_runtime::cloud_dns::ensure();
         let plan: zuse_cloud_runtime::image::ImagePlan =
             serde_json::from_slice(&std::fs::read(plan)?)?;
         let result = zuse_cloud_runtime::image::prepare(&plan)
@@ -293,6 +320,7 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if let Some(Command::PrepareProjectCache { plan }) = &args.command {
+        zuse_cloud_runtime::cloud_dns::ensure();
         let receipt = zuse_cloud_runtime::project_cache::prepare_cli(plan)
             .await
             .map_err(|_| anyhow::anyhow!("project_cache_preparation_failed"))?;
@@ -374,6 +402,10 @@ async fn run() -> Result<()> {
     let workspace = args
         .workspace_id
         .ok_or_else(|| anyhow::anyhow!("workspace_id_required"))?;
+    // Enrollment, repository setup and every model call need DNS: repair the
+    // resolver before any of them, then keep it repaired.
+    tokio::task::spawn_blocking(zuse_cloud_runtime::cloud_dns::ensure).await?;
+    tokio::spawn(zuse_cloud_runtime::cloud_dns::maintain());
     let authority = Authority::new(
         &args
             .api_url
