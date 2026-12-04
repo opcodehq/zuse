@@ -3797,6 +3797,7 @@ impl EngineRpc {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?;
                 let failure = |e: anyhow::Error| RpcError::Failed(e.to_string());
+                let flag = |name: &str| params.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
                 match method {
                     zuse_protocol::control::ZAPPER_FILES
                         if let Some(path) = params.get("path").and_then(|v| v.as_str()) =>
@@ -3814,13 +3815,28 @@ impl EngineRpc {
                             )
                             .map_err(failure)?,
                     ),
+                    // Every event unless `pending` asks for only the ones
+                    // still to acknowledge; callers from before it get all.
                     zuse_protocol::control::ZAPPER_EVENTS => {
-                        RpcReply::value(&zappers.events(id).map_err(failure)?)
+                        let events = serde_json::to_value(zappers.events(id).map_err(failure)?)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        let pending = flag("pending");
+                        RpcReply::value(&zuse_protocol::zappers::pending_events(events, !pending))
                     }
                     zuse_protocol::control::ZAPPER_ISSUE => {
-                        // Without an issue, the whole board as a coordinator's
-                        // first turn shows it; later turns carry only deltas.
+                        // Without an issue: the compact list when `list` asks
+                        // for it (open issues, closed ones too with `closed`),
+                        // else the whole board as callers from before it read.
                         let Some(issue) = params.get("issueId").and_then(|v| v.as_str()) else {
+                            if flag("list") {
+                                let zapper =
+                                    serde_json::to_value(zappers.get(id).map_err(failure)?)
+                                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                                return RpcReply::value(&zuse_protocol::zappers::board_list(
+                                    &zapper,
+                                    flag("closed"),
+                                ));
+                            }
                             return RpcReply::value(
                                 &zappers.coordinator_state(id).map_err(failure)?,
                             );

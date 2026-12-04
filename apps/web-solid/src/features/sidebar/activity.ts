@@ -36,9 +36,9 @@ export const activitySignalsSnapshot = createMemo(() => {
 });
 
 /** Record every candidate's already-classified signal (filtered or not), forgetting the rest. */
-export function observeAll(roots: Chat[], signals: ReadonlyMap<string, Signal>, at: number, ready: boolean): Map<string, Observation> {
+export function observeAll(roots: Chat[], signals: ReadonlyMap<string, Signal>, at: number, ready: boolean, prune = true): Map<string, Observation> {
   epoch();
-  return tracker.observeAll(ready ? roots.map((root) => root.id) : null, signals, at);
+  return tracker.observeAll(ready ? roots.map((root) => root.id) : null, signals, at, prune);
 }
 
 /** The nearest grace end: the one time a finished thread must leave Working without new data. */

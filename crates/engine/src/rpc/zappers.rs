@@ -519,6 +519,95 @@ mod tests {
         core.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn issue_lists_and_pending_events_are_opt_in_for_old_callers() {
+        use zuse_protocol::control::{ZAPPER_EVENTS, ZAPPER_ISSUE};
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        value(&service, "ZapperCommand", serde_json::json!({"commandId":"create","zapperId":"release","expectedRevision":null,"action":{"type":"create","config":{"name":"Release","purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}})).await;
+        for (id, status) in [("open", "todo"), ("shipped", "done")] {
+            value(&service,"ZapperCommand",serde_json::json!({"commandId":format!("create-{id}"),"zapperId":"release","expectedRevision":null,"action":{"type":"createIssue","issueId":id,"details":{"title":id,"description":"x".repeat(3000),"status":status,"dueDate":null}}})).await;
+        }
+        for id in ["handled", "new"] {
+            core.zappers
+                .record_event(&ZapperEvent {
+                    id: id.into(),
+                    zapper_id: "release".into(),
+                    worker_chat_id: "w".into(),
+                    kind: "settled".into(),
+                    summary: "Status: done".into(),
+                    acknowledged: false,
+                })
+                .unwrap();
+        }
+        core.zappers
+            .acknowledge("release", &["handled".into()])
+            .unwrap();
+
+        // Callers from before the flags read what they always did.
+        let board = value(
+            &service,
+            ZAPPER_ISSUE,
+            serde_json::json!({"zapperId":"release"}),
+        )
+        .await;
+        assert!(board["config"].is_object());
+        assert_eq!(board["issues"].as_array().unwrap().len(), 2);
+        let all = value(
+            &service,
+            ZAPPER_EVENTS,
+            serde_json::json!({"zapperId":"release"}),
+        )
+        .await;
+        assert_eq!(all.as_array().unwrap().len(), 2);
+
+        let list = value(
+            &service,
+            ZAPPER_ISSUE,
+            serde_json::json!({"zapperId":"release","list":true}),
+        )
+        .await;
+        let issues = list["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["code"], "ZAP-1");
+        assert_eq!(issues[0]["status"], "todo");
+        assert_eq!(issues[0]["pullRequests"], 0);
+        assert_eq!(list["closedIssues"], 1);
+        assert!(list.to_string().len() < 1000, "{list}");
+        let with_closed = value(
+            &service,
+            ZAPPER_ISSUE,
+            serde_json::json!({"zapperId":"release","list":true,"closed":true}),
+        )
+        .await;
+        assert_eq!(with_closed["issues"].as_array().unwrap().len(), 2);
+        let one = value(
+            &service,
+            ZAPPER_ISSUE,
+            serde_json::json!({"zapperId":"release","issueId":"ZAP-2","list":true}),
+        )
+        .await;
+        assert_eq!(one["details"]["description"].as_str().unwrap().len(), 3000);
+
+        let pending = value(
+            &service,
+            ZAPPER_EVENTS,
+            serde_json::json!({"zapperId":"release","pending":true}),
+        )
+        .await;
+        let pending = pending.as_array().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["id"], "new");
+        core.shutdown().await;
+    }
+
     async fn value(
         service: &EngineRpc,
         method: &str,

@@ -8,6 +8,7 @@ use zuse_protocol::presentation::zapper_panel::ZapperPage;
 
 pub(super) struct ChatPullRequest {
     pub(super) url: String,
+    chat_id: String,
     pub(super) page: Entity<PullRequestDetailPage>,
     _subscription: Subscription,
 }
@@ -72,6 +73,7 @@ impl Shell {
                     id,
                     ChatPullRequest {
                         url,
+                        chat_id: self.active_chat.clone(),
                         page,
                         _subscription: subscription,
                     },
@@ -82,6 +84,22 @@ impl Shell {
             }
         };
         self.show_right_surface(surface, cx);
+    }
+
+    pub(super) fn rebind_cloud_pr_tabs(
+        &mut self,
+        chat: &str,
+        state: &Entity<AppState>,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in self
+            .chat_pull_requests
+            .values()
+            .filter(|tab| tab.chat_id == chat)
+        {
+            tab.page
+                .update(cx, |page, cx| page.rebind_state(state.clone(), cx));
+        }
     }
 
     /// The device a chat's pull request is read from: the one named, else

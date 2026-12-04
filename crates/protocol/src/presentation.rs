@@ -12,6 +12,7 @@ pub mod motion;
 pub mod zapper_files;
 pub mod zapper_mascots;
 pub mod zapper_panel;
+pub mod zapper_threads;
 pub use model_config::RememberedModelConfig;
 mod queue;
 pub use effort::{EffortSetting, EffortStop, ModelEffort, model_effort, model_effort_option};

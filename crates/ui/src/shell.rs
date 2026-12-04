@@ -130,6 +130,8 @@ mod workspace_layout;
 mod workspace_storage;
 mod zapper_avatar;
 mod zapper_forms;
+#[cfg(test)]
+mod zapper_sidebar_tests;
 mod zappers;
 use side_chats::SideChatTab;
 mod cloud_activity;
@@ -3962,12 +3964,8 @@ impl Shell {
         // owner can validate the saved filter against its own spaces.
         if self.sidebar_owner.is_none()
             && state.read(cx).spaces_synced
-            && self
-                .computer_sources(cx)
-                .iter()
-                .all(|source| source.state.read(cx).spaces_synced)
             && let Some(filter) = self.settings.space_filter.clone()
-            && self.sidebar_filter_space(&filter, cx).is_none()
+            && self.sidebar_filter_is_missing(&filter, cx)
         {
             self.settings.space_filter = None;
             self.schedule_save(cx);

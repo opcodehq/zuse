@@ -1995,6 +1995,7 @@ impl Shell {
             )
         };
         self.rebind_cloud_file_tabs(&session, &state, cx);
+        self.rebind_cloud_pr_tabs(&session, &state, cx);
         // Spawn chips and workflow rows open their agents in the right pane,
         // fed by this conversation's state: its engine reaches the computer.
         // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
@@ -3950,11 +3951,54 @@ mod tests {
             cx.notify();
         });
         execution_rpc.settle(cx, &runtime, |_| !requests.lock().unwrap().is_empty());
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].0, "execution");
-        assert_eq!(requests[0].1["chatId"], "session");
-        assert!(requests[0].1["targetDeviceId"].is_null());
+        let observed = requests.lock().unwrap();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].0, "execution");
+        assert_eq!(observed[0].1["chatId"], "session");
+        assert!(observed[0].1["targetDeviceId"].is_null());
+        drop(observed);
+        let original = shell.read_with(cx, |shell, cx| {
+            shell
+                .cloud_conversation
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .target
+                .clone()
+        });
+        shell.update(cx, |shell, cx| {
+            let mut other = original.clone();
+            other.workspace = "other".into();
+            other.initial_session = "other-session".into();
+            shell.open_cloud_conversation(
+                other,
+                json!({"workspaceId":"other","initialSessionId":"other-session"}),
+                Value::Null,
+                cx,
+            );
+            shell.open_cloud_conversation(
+                original,
+                json!({"workspaceId":"task","initialSessionId":"session"}),
+                Value::Null,
+                cx,
+            );
+        });
+        let reopened = shell.read_with(cx, |shell, cx| shell.conversation_state(cx));
+        assert_ne!(reopened, state);
+        // Clear earlier reads only after reopening has replaced the old controls.
+        requests.lock().unwrap().clear();
+        reopened.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                execution_rpc.client(),
+            ));
+            cx.notify();
+        });
+        execution_rpc.settle(cx, &runtime, |_| !requests.lock().unwrap().is_empty());
+        assert_eq!(
+            requests.lock().unwrap()[0].0,
+            "execution",
+            "Reopened PR controls must use the new conversation state"
+        );
     }
 
     #[gpui::test]

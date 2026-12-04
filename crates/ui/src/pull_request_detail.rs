@@ -685,6 +685,7 @@ const REOPEN_REFRESH: Duration = Duration::from_secs(30);
 pub struct PullRequestDetailPage {
     state: Entity<AppState>,
     watch_control: Option<Entity<crate::pr_watch::PrWatchControl>>,
+    watch_chat: Option<String>,
     /// Shown when the page is opened from a chat: whether this pull request
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
@@ -799,6 +800,7 @@ impl PullRequestDetailPage {
     ) -> Self {
         let mut page = Self {
             watch_control: None,
+            watch_chat: None,
             link_control: None,
             state,
             url,
@@ -1047,6 +1049,7 @@ impl PullRequestDetailPage {
     }
 
     pub(crate) fn watch_in_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.watch_chat = Some(chat_id.clone());
         self.link_control = Some(cx.new(|cx| {
             crate::pull_request_link::PullRequestLinkControl::new(
                 self.state.clone(),
@@ -1067,6 +1070,29 @@ impl PullRequestDetailPage {
                 cx,
             )
         }));
+    }
+
+    /// Reopened cloud conversations receive a fresh state; keep drafts and the page,
+    /// but move reads and chat controls to the new computer connection.
+    pub(crate) fn rebind_state(&mut self, state: Entity<AppState>, cx: &mut Context<Self>) {
+        if self.state == state {
+            return;
+        }
+        self.state = state;
+        self.task = None;
+        self.diff_task = None;
+        self.loading = false;
+        self._poll = None;
+        self.watch_engine = None;
+        self.connection_subscription = Some(cx.observe(&self.state, |page, _, cx| {
+            page.ensure_watch(cx);
+            cx.notify();
+        }));
+        if let Some(chat) = self.watch_chat.clone() {
+            self.watch_in_chat(chat, cx);
+        }
+        self.ensure_watch(cx);
+        cx.notify();
     }
 
     /// Hand the chat's link control the pull request's head branch, so it

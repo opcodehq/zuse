@@ -72,6 +72,7 @@ impl Shell {
     pub(super) fn sidebar_working_count(&self, cx: &App) -> usize {
         // A child's state observer runs while that child is leased. Only the sidebar owner
         // aggregates connections; reading back through its parent would re-enter the child.
+        let restrict_device = self.sidebar_owner.is_some() || !self.remote_workspaces.is_empty();
         let states = if self.sidebar_owner.is_some() {
             vec![self.state.clone()]
         } else {
@@ -89,10 +90,11 @@ impl Shell {
                     .into_iter()
                     .filter(|(status, chat)| {
                         *status == zuse_protocol::ChatIndicator::Working
-                            && state
-                                .local_device_id
-                                .as_deref()
-                                .is_none_or(|id| id == chat.device_id)
+                            && (!restrict_device
+                                || state
+                                    .local_device_id
+                                    .as_deref()
+                                    .is_none_or(|id| id == chat.device_id))
                     })
                     .count()
             })

@@ -332,8 +332,8 @@ pub fn ordered_zapper_threads<'a>(
     threads
 }
 
-/// One thing in the Overview's "Needs you" card: something that really waits
-/// on the user. Coordinator events (thread reports, linked pull requests,
+/// One thing in the browser Threads page's "Needs you" list: something that
+/// really waits on the user. Coordinator events (thread reports, linked pull requests,
 /// interruptions) are the Zapper's inbox and never appear here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeedsYouItem {

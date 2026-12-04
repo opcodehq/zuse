@@ -383,7 +383,7 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.
   const signals = activitySignalsSnapshot();
-  const observed = observeAll(candidates, signals, at, state.workspaceSynced);
+  const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.zappersReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
   const status = new Map<string, Indicator>();

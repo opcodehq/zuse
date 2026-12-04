@@ -1,4 +1,5 @@
 import { panelFor, showPage } from "./panel";
+import { threadLabel, threadMark, type ThreadMark, type ThreadStatus } from "./thread-model";
 import { createSignal, createStore, reconcile } from "solid-js";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -212,6 +213,15 @@ export const threadTitle = (id: string, fallback = "Conversation") => {
   const title = state.chats[id]?.title?.trim();
   return title && !/^\[Message from (?:Zapper|Zapper) /.test(title) ? title : fallback;
 };
+/** A thread's shared name (`CODE · issue title`, else its title, else its objective). */
+export const workerLabel = (zapper: Pick<Zapper, "workers" | "issues">, id: string) => threadLabel(zapper, id, threadTitle(id, ""));
+/** A thread's shared mark: the start queue, then its session, then whether a turn ran. */
+export const workerMark = (zapper: Pick<Zapper, "workers">, id: string): ThreadMark =>
+  threadMark(
+    zapper.workers.some(w => w.chatId === id && w.queuePosition !== undefined),
+    (state.sessions[id]?.status ?? (state.chats[id] ? "idle" : "none")) as ThreadStatus,
+    threadStarted(id),
+  );
 export const workerVisible = (id: string) => !state.chats[id]?.archived;
 export const threadStarted = (id: string) =>
   !!(state.chats[id]?.lastMessageAt || state.sessions[id]?.startedAt);

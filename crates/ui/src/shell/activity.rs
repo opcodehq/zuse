@@ -325,7 +325,7 @@ impl Shell {
             .collect();
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let profile_key = self.active_sidebar_pin_profile_key(cx);
-        let filter = self.computer_project_filter(self.settings.space_filter.as_deref(), cx);
+        let filter = self.settings.space_filter.clone();
         let visible_pins = std::sync::Arc::new(self.active_sidebar_pins(cx));
         let mut rendered: Vec<SidebarKeyedRow> = Vec::new();
         let mut lower: Vec<SidebarKeyedRow> = Vec::new();

@@ -3591,6 +3591,15 @@ impl Shell {
             self.cancel_pinned_session_drag(cx);
         }
         self.settings.space_filter = filter.clone();
+        if filter.is_some()
+            && self.state.read(cx).selected_chat.is_none()
+            && filter
+                .as_deref()
+                .and_then(|id| self.sidebar_filter_space(id, cx))
+                .is_some()
+        {
+            self.state.update(cx, |state, _| state.no_project = false);
+        }
         if let Some(space_id) = self.computer_project_filter(filter.as_deref(), cx)
             && self.state.read(cx).space_row(&space_id).is_some()
             && self.state.read(cx).selected_chat.is_none()

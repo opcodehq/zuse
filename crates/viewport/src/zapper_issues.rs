@@ -7,6 +7,8 @@ use crate::{assets::icon, input::TextInput, palette::rgb};
 use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::presentation::zapper_panel::{ThreadRank, ordered_zapper_threads};
+pub use zuse_protocol::presentation::zapper_threads::{ThreadGlyph, ThreadMark};
+use zuse_protocol::presentation::zapper_threads::{thread_label, thread_mark};
 use zuse_protocol::zappers::*;
 
 const TEXT: u32 = 0xe5e5e5;
@@ -31,6 +33,10 @@ pub enum IssueEvent {
 pub enum ThreadState {
     Working,
     NeedsYou,
+    Failed,
+    /// Its chat exists, but no turn has run yet.
+    NotStarted,
+    /// Settled after running: done.
     Idle,
     /// Archived threads leave the overview.
     Archived,
@@ -123,7 +129,7 @@ impl IssuePanel {
         if self.zapper != zapper || self.overview != overview || self.pending != pending {
             // Tab switches reset the page through `show_list`; only a
             // different Zapper drops the open issue here, so "Answer" in
-            // the overview can open an issue on the Issues page.
+            // the Threads page's Needs you list can open an issue.
             if self.zapper.id != zapper.id {
                 self.selected = None;
                 self.editor = None;
@@ -222,26 +228,14 @@ impl IssuePanel {
     fn avatar(&self) -> ZapperFace {
         ZapperFace::of(&self.zapper)
     }
+    /// A thread's name, the same everywhere: `CODE · issue title`, else its
+    /// conversation's title, else its objective.
     fn thread_title(&self, id: &str) -> String {
-        self.thread_titles
-            .get(id)
-            .cloned()
-            .or_else(|| {
-                self.zapper
-                    .workers
-                    .iter()
-                    .find(|w| w.chat_id == id)
-                    .map(|w| {
-                        w.objective
-                            .lines()
-                            .next()
-                            .unwrap_or("Worker thread")
-                            .chars()
-                            .take(80)
-                            .collect()
-                    })
-            })
-            .unwrap_or_else(|| "Earlier thread".into())
+        thread_label(
+            &self.zapper,
+            id,
+            self.thread_titles.get(id).map(String::as_str),
+        )
     }
     pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {
         self.error = Some(message);
@@ -512,6 +506,10 @@ impl IssuePanel {
         let queued = self.zapper.issue_queued_worker(issue).is_some();
         row()
             .id(SharedString::from(format!("issue-row-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("issue-row-{id}")
+            })
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
                 "{} {}",
@@ -819,16 +817,7 @@ impl IssuePanel {
     /// The overview: open work first, then live threads, pull requests and
     /// documents. Empty blocks are left out instead of showing a zero.
     fn overview_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open: Vec<&ZapperIssue> = ZapperIssueStatus::BOARD
-            .iter()
-            .filter(|s| !s.terminal())
-            .flat_map(|s| {
-                self.zapper
-                    .issues
-                    .iter()
-                    .filter(move |i| i.details.status == *s)
-            })
-            .collect();
+        let open = open_issues(&self.zapper.issues);
         let finished = self.zapper.issues.len() - open.len();
         let threads = ordered_zapper_threads(
             self.zapper
@@ -837,8 +826,10 @@ impl IssuePanel {
                 .filter(|w| self.thread_state(&w.chat_id) != ThreadState::Archived),
             |w| match self.thread_state(&w.chat_id) {
                 ThreadState::Working => ThreadRank::Working,
-                ThreadState::NeedsYou => ThreadRank::NeedsYou,
-                ThreadState::Idle | ThreadState::Archived => ThreadRank::Idle,
+                ThreadState::NeedsYou | ThreadState::Failed => ThreadRank::NeedsYou,
+                ThreadState::NotStarted | ThreadState::Idle | ThreadState::Archived => {
+                    ThreadRank::Idle
+                }
             },
         );
         let prs: Vec<_> = self
@@ -917,11 +908,8 @@ impl IssuePanel {
                     .map(ZapperIssue::code)
                     .collect::<Vec<_>>()
                     .join(", ");
-                let (dot, label) = match state {
-                    ThreadState::Working => (0x00b80a, "Working"),
-                    ThreadState::NeedsYou => (0xd9bf60, "Needs you"),
-                    _ => (0x4a4a4a, "Idle"),
-                };
+                let mark = thread_dot(&self.zapper, &id, state);
+                let label = mark.label();
                 list = list.child(
                     row()
                         .id(SharedString::from(format!("overview-thread-{id}")))
@@ -931,15 +919,7 @@ impl IssuePanel {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(HOVER)))
-                        .child(
-                            div()
-                                .size(px(12.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().size(px(7.)).rounded_full().bg(rgb(dot))),
-                        )
+                        .child(thread_mark_icon(format!("overview-thread-mark-{id}"), mark))
                         .child(
                             div()
                                 .flex_1()
@@ -960,7 +940,7 @@ impl IssuePanel {
                             div()
                                 .flex_none()
                                 .text_size(px(11.5))
-                                .text_color(rgb(if state == ThreadState::Idle {
+                                .text_color(rgb(if mark == ThreadMark::Done {
                                     FAINT
                                 } else {
                                     MUTED
@@ -1051,16 +1031,18 @@ impl IssuePanel {
         body.into_any_element()
     }
     fn detail(&self, issue: &ZapperIssue, cx: &mut Context<Self>) -> AnyElement {
+        // Nothing floats above the title: linked threads live in the Thread row.
         let mut body = column()
+            .debug_selector(|| "issue-detail".into())
             .gap(px(8.))
-            .pt(px(10.))
-            .child(self.threads_control(issue, cx));
+            .pt(px(10.));
         let edit = issue.id.clone();
         // Click the title to edit it in place.
         let title = match self.editing(&issue.id, Field::Title) {
             Some(input) => inline_field(input, true, false, cx).into_any_element(),
             None => div()
                 .id("issue-title")
+                .debug_selector(|| "issue-title".into())
                 .role(Role::Button)
                 .aria_label("Edit title")
                 .mx(px(-6.))
@@ -1374,7 +1356,14 @@ impl IssuePanel {
                                         row()
                                             .min_w_0()
                                             .gap(px(6.))
-                                            .child(icon("chat-round-line").size(px(12.)))
+                                            .child(thread_mark_icon(
+                                                format!("issue-thread-dot-{id}"),
+                                                thread_dot(
+                                                    &self.zapper,
+                                                    &id,
+                                                    self.thread_state(&id),
+                                                ),
+                                            ))
                                             .child(div().truncate().child(name)),
                                     )
                                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -2014,111 +2003,6 @@ impl IssuePanel {
                 .child(div().min_w_0().child(text)),
         )
     }
-    /// "Threads N": the Zapper and each linked thread, the owner marked,
-    /// each one opening its conversation.
-    fn threads_control(&self, issue: &ZapperIssue, cx: &mut Context<Self>) -> AnyElement {
-        let owner = match issue.details.current_owner() {
-            Some(ZapperIssueOwner::Thread { chat_id }) => Some(chat_id),
-            Some(ZapperIssueOwner::Zapper) => Some(self.zapper.coordinator_chat_id.clone()),
-            _ => None,
-        };
-        let chats: Vec<String> = std::iter::once(self.zapper.coordinator_chat_id.clone())
-            .chain(issue.threads.iter().cloned())
-            .collect();
-        let open = self.menu == Some("issue-threads");
-        let mut control = row().relative().w_full().justify_end().child(
-            button("issue-threads", "")
-                .aria_label(SharedString::from(format!("Threads, {}", chats.len())))
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(5.))
-                .border_1()
-                .border_color(rgb(0x2a2a2a))
-                .rounded(px(8.))
-                .text_size(px(12.5))
-                .child(pixel_glyph(GLYPH_DOTS, 0xd9bf60))
-                .child("Threads")
-                .child(div().text_color(rgb(MUTED)).child(chats.len().to_string()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = if this.menu == Some("issue-threads") {
-                        None
-                    } else {
-                        Some("issue-threads")
-                    };
-                    cx.notify();
-                })),
-        );
-        if open {
-            let mut menu = menu_card("issue-threads-menu", 300.)
-                .top(px(34.))
-                .left_auto()
-                .right_0()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    cx.notify();
-                }));
-            for (index, chat) in chats.iter().enumerate() {
-                let coordinator = index == 0;
-                let state = match self.run_states.get(chat) {
-                    Some(RunState::Running) => "Working",
-                    Some(RunState::AwaitingInput) => "Needs input",
-                    Some(RunState::Failed) => "Failed",
-                    Some(RunState::Unconfirmed) => "Not confirmed",
-                    None if !coordinator
-                        && !self.zapper.workers.iter().any(|w| w.chat_id == *chat) =>
-                    {
-                        "Left the Zapper"
-                    }
-                    None => "",
-                };
-                let role = match (coordinator, owner.as_deref() == Some(chat.as_str())) {
-                    (true, true) => "Coordinator · owner".to_owned(),
-                    (true, false) => "Coordinator".to_owned(),
-                    (false, true) => "Owner".to_owned(),
-                    (false, false) => "Linked".to_owned(),
-                };
-                let lead = if coordinator {
-                    zapper_face(&self.avatar(), 18.).into_any_element()
-                } else {
-                    pixel_glyph(GLYPH_DOTS, 0x8a8a8a).into_any_element()
-                };
-                let target = chat.clone();
-                menu = menu.child(
-                    button(format!("issue-threads-{index}"), "")
-                        .aria_label(SharedString::from(format!("Open {}", self.name_of(chat))))
-                        .w_full()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .child(lead)
-                        .child(
-                            column()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .child(self.name_of(chat)),
-                                )
-                                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                                    if state.is_empty() {
-                                        role
-                                    } else {
-                                        format!("{role} · {state}")
-                                    },
-                                )),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            cx.emit(IssueEvent::OpenThread(target.clone()));
-                        })),
-                );
-            }
-            control = control.child(deferred(menu).priority(3));
-        }
-        control.into_any_element()
-    }
     /// A comment or worker report, its replies, and an inline reply box.
     #[allow(clippy::too_many_arguments)]
     fn activity_card(
@@ -2430,11 +2314,10 @@ impl IssuePanel {
         );
         body.into_any_element()
     }
-    /// Visual fixtures: open the threads menu (`threads`), every folded
-    /// event group (`events`), or show a failed write (`error`).
+    /// Visual fixtures: open every folded event group (`events`), or show a
+    /// failed write (`error`).
     pub fn fixture_show(&mut self, what: &str, cx: &mut Context<Self>) {
         match what {
-            "threads" => self.menu = Some("issue-threads"),
             "events" => {
                 if let Some(issue) = self.selected.as_ref().and_then(|id| self.zapper.issues.iter().find(|i| i.id == *id)) {
                     for item in timeline::timeline(&issue.activity) {
@@ -2492,6 +2375,71 @@ impl Render for IssuePanel {
             })
     }
 }
+/// The mark for `chat`, from the shared mapping: a thread waiting in the
+/// start queue has no chat yet, so the queue decides first; otherwise the
+/// host's live state.
+pub fn thread_dot(zapper: &Zapper, chat: &str, state: ThreadState) -> ThreadMark {
+    use zuse_protocol::ChatIndicator as C;
+    let queued = zapper
+        .workers
+        .iter()
+        .any(|w| w.chat_id == chat && w.queued());
+    let (indicator, started) = match state {
+        ThreadState::Working => (Some(C::Working), true),
+        ThreadState::NeedsYou => (Some(C::AwaitingInput), true),
+        ThreadState::Failed => (Some(C::Errored), true),
+        ThreadState::NotStarted => (None, false),
+        ThreadState::Idle | ThreadState::Archived => (Some(C::Idle), true),
+    };
+    thread_mark(queued, indicator, started)
+}
+/// A thread's mark in a 12px slot, drawn the same on every surface: a dot
+/// in the matching issue status's colour, the clock while queued, the Done
+/// check, or a hollow ring before the first turn.
+pub fn thread_mark_icon(selector: String, mark: ThreadMark) -> Div {
+    let selector = format!("{selector}-{}", mark.key());
+    let slot = div()
+        .debug_selector(move || selector.clone())
+        .size(px(12.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center();
+    let tone = mark.tone().map(status_color);
+    match mark.glyph() {
+        ThreadGlyph::Dot => slot.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(tone.unwrap_or(MUTED))),
+        ),
+        ThreadGlyph::Clock => slot.child(icon("clock-circle").size(px(12.)).text_color(rgb(MUTED))),
+        ThreadGlyph::Check => slot.child(
+            icon("check")
+                .size(px(11.))
+                .text_color(rgb(tone.unwrap_or(FAINT))),
+        ),
+        ThreadGlyph::Ring => slot.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(FAINT)),
+        ),
+    }
+}
+
+/// The Overview's Open issues, in board order: issues waiting on the user
+/// (Needs you) first, then live work, then queued. Needs you is a status
+/// like any other, so those issues are ordinary rows and count here.
+pub fn open_issues(issues: &[ZapperIssue]) -> Vec<&ZapperIssue> {
+    ZapperIssueStatus::BOARD
+        .iter()
+        .filter(|s| !s.terminal())
+        .flat_map(|s| issues.iter().filter(move |i| i.details.status == *s))
+        .collect()
+}
+
 fn row() -> Div {
     div().flex().items_center()
 }
@@ -2633,17 +2581,31 @@ fn input_box(input: Entity<TextInput>, height: f32) -> Div {
         .border_color(rgb(BORDER))
         .child(input)
 }
-/// The Needs-you amber, shared by its status, question cards and badges.
+/// The Needs you orange, shared by its status, question cards and badges.
 pub const NEEDS_YOU: u32 = 0xf2a14a;
+/// Every issue status's glyph colour, as `(dark, light)`: one entry per
+/// status, each distinct, so a glyph's colour alone tells the statuses
+/// apart. The greys are palette tokens, so a custom theme's muted and
+/// faint ink replace them.
+pub const STATUS_COLORS: [(ZapperIssueStatus, u32, u32); 8] = [
+    (ZapperIssueStatus::Backlog, 0x6b716a, 0x6b716a),
+    (ZapperIssueStatus::Todo, 0xa4a8a3, 0xa4a8a3),
+    (ZapperIssueStatus::InProgress, 0xe2c541, 0xa8870a),
+    (ZapperIssueStatus::NeedsYou, NEEDS_YOU, 0xc8680e),
+    (ZapperIssueStatus::Blocked, 0xe5534b, 0xc0362f),
+    (ZapperIssueStatus::InReview, 0xa78bfa, 0x7c4ddb),
+    (ZapperIssueStatus::Done, 0x3fb950, 0x1f8a35),
+    (ZapperIssueStatus::Canceled, 0xb07a86, 0x9a5a68),
+];
+/// The status's glyph colour for the current theme. Pass it to `rgb`, which
+/// maps the grey tokens to the light palette or a custom theme.
 pub fn status_color(status: ZapperIssueStatus) -> u32 {
-    match status {
-        ZapperIssueStatus::NeedsYou => NEEDS_YOU,
-        ZapperIssueStatus::InProgress | ZapperIssueStatus::InReview | ZapperIssueStatus::Done => {
-            0x00b80a
-        }
-        ZapperIssueStatus::Blocked => 0xd9bf60,
-        _ => MUTED,
-    }
+    let light = crate::palette::is_light();
+    STATUS_COLORS
+        .iter()
+        .find(|(s, _, _)| *s == status)
+        .map(|&(_, dark, day)| if light { day } else { dark })
+        .unwrap_or(MUTED)
 }
 pub fn status_icon(status: ZapperIssueStatus) -> Div {
     let color = status_color(status);
@@ -3005,5 +2967,129 @@ fn relative_time(millis: i64) -> String {
         format!("{}h ago", seconds / 3600)
     } else {
         format!("{}d ago", seconds / 86400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STATUS_COLORS, ZapperIssue, ZapperIssueDetails, ZapperIssueStatus, open_issues};
+
+    fn issue(n: u32, status: ZapperIssueStatus) -> ZapperIssue {
+        ZapperIssue {
+            id: format!("issue-{n}"),
+            number: n,
+            details: ZapperIssueDetails {
+                title: format!("Issue {n}"),
+                status,
+                ..Default::default()
+            },
+            created_at: 0,
+            updated_at: 0,
+            threads: vec![],
+            pull_requests: vec![],
+            activity: vec![],
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_overview_lists_needs_you_issues_first_and_counts_them() {
+        use ZapperIssueStatus as S;
+        let issues = [
+            issue(1, S::Todo),
+            issue(2, S::InProgress),
+            issue(3, S::Done),
+            issue(4, S::NeedsYou),
+            issue(5, S::Blocked),
+            issue(6, S::NeedsYou),
+            issue(7, S::Canceled),
+        ];
+        let open: Vec<_> = open_issues(&issues).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            open,
+            ["issue-4", "issue-6", "issue-2", "issue-5", "issue-1"]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_issue_status_colours_are_distinct_in_both_themes() {
+        // One colour per status, covering all of them.
+        for status in ZapperIssueStatus::ALL {
+            assert_eq!(
+                STATUS_COLORS
+                    .iter()
+                    .filter(|(s, _, _)| *s == status)
+                    .count(),
+                1,
+                "{status:?}"
+            );
+        }
+        for light in [false, true] {
+            crate::palette::set_light(light);
+            let shown: Vec<_> = STATUS_COLORS
+                .iter()
+                .map(|(s, _, _)| crate::palette::rgb(super::status_color(*s)))
+                .collect();
+            for (i, a) in shown.iter().enumerate() {
+                for (j, b) in shown.iter().enumerate().skip(i + 1) {
+                    assert_ne!(
+                        a, b,
+                        "{:?} and {:?} share a colour (light: {light})",
+                        STATUS_COLORS[i].0, STATUS_COLORS[j].0
+                    );
+                }
+            }
+        }
+        crate::palette::set_light(false);
+    }
+
+    #[::core::prelude::v1::test]
+    fn zapper_issue_thread_row_marks_follow_the_queue_then_live_state() {
+        use super::{ThreadMark as ThreadDot, ThreadState, thread_dot};
+        let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
+            "id": "z", "revision": 1, "status": "active",
+            "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
+            "decisions": [],
+            "workers": [
+                { "chatId": "queued", "deviceId": "d", "spaceId": "s", "objective": "o", "followups": 0, "queuePosition": 1 },
+                { "chatId": "started", "deviceId": "d", "spaceId": "s", "objective": "o", "followups": 0 },
+            ],
+            "config": {
+                "name": "Z", "purpose": "", "homeDeviceId": "d", "repositories": [],
+                "workerDeviceId": "d", "coordinatorModel": { "harness": "codex", "model": null },
+                "maxConcurrentWorkers": 1, "maxFollowups": 0
+            }
+        }))
+        .unwrap();
+        // Waiting for a slot wins over whatever the host reports.
+        assert_eq!(
+            thread_dot(&zapper, "queued", ThreadState::Working),
+            ThreadDot::Queued
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Working),
+            ThreadDot::Working
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::NeedsYou),
+            ThreadDot::NeedsYou
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Idle),
+            ThreadDot::Done
+        );
+        // A thread that left the Zapper has finished.
+        assert_eq!(
+            thread_dot(&zapper, "gone", ThreadState::Archived),
+            ThreadDot::Done
+        );
+        // Failed and not-started threads keep their own marks.
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::Failed),
+            ThreadDot::Failed
+        );
+        assert_eq!(
+            thread_dot(&zapper, "started", ThreadState::NotStarted),
+            ThreadDot::NotStarted
+        );
     }
 }
