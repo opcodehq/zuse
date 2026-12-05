@@ -164,8 +164,14 @@ impl Source {
 }
 #[async_trait]
 impl super::remote_connection::Source for Source {
+    /// A computer that is asleep, going to sleep, archived or deleted
+    /// cannot be reconnected by retrying: the loop stops and the chat's own
+    /// environment watch takes over. An archived thread used to retry every
+    /// few seconds for as long as its tab stayed open.
     fn blocked_error(&self, error: &RpcError) -> bool {
-        matches!(error,RpcError::Failed(message) if message==zuse_engine::cloud::environment::PAUSED_MESSAGE || message==zuse_engine::cloud::environment::PAUSING_MESSAGE)
+        use zuse_engine::cloud::environment::{ARCHIVED_MESSAGE, PAUSED_MESSAGE, PAUSING_MESSAGE};
+        matches!(error, RpcError::Failed(message)
+            if [PAUSED_MESSAGE, PAUSING_MESSAGE, ARCHIVED_MESSAGE].contains(&message.as_str()))
     }
     fn cancellation(&self) -> CancellationToken {
         self.closed.clone()
