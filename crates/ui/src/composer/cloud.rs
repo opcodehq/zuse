@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use zuse_i18n::messages as msg;
 mod launch_upload;
 mod outbox;
+mod pre_upload;
 mod refused;
 mod reupload;
 mod runtime_update;
@@ -73,6 +74,9 @@ pub(super) struct Launch {
     /// The files of the message being sent, while they upload (see
     /// [`send_upload`]).
     send_upload: Option<send_upload::Upload>,
+    /// The draft's files uploading as soon as they were attached (see
+    /// [`pre_upload`]).
+    pre_upload: pre_upload::State,
     /// A conversation just added beside the computer's others is still being
     /// recorded by the server (a few tens of milliseconds, no computer work):
     /// a send waits for it, so it never reaches the server unregistered.
@@ -258,6 +262,8 @@ impl Composer {
             ),
         });
         self.cloud.cached = None;
+        // The draft's files go up now (or again, for a different computer).
+        self.reconcile_pre_uploads(cx);
         cx.notify();
     }
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
@@ -314,6 +320,8 @@ impl Composer {
         if !registering {
             // Its notices (held send, retried attempt) are resolved now.
             self.failure = None;
+            // Files attached meanwhile go up now.
+            self.reconcile_pre_uploads(cx);
         }
         cx.notify();
     }
@@ -382,6 +390,7 @@ impl Composer {
         let Some(task) = &self.cloud.native else {
             return false;
         };
+        let target = task.target.clone();
         if queue
             && task.queue_selection_version
                 != zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION
@@ -420,6 +429,7 @@ impl Composer {
         if earlier && !retry {
             if let Some(request) = self.new_cloud_request(&text, queue, steer, cx) {
                 let staged = self.staged().to_vec();
+                self.claim_pre_uploads(&target, &staged, cx);
                 self.show_new_cloud_request(&request, &text, &staged, cx);
                 self.cloud.outbox.later.push_back(runtime_update::Held {
                     request,
@@ -435,6 +445,7 @@ impl Composer {
                 return true;
             };
             let staged = self.staged().to_vec();
+            self.claim_pre_uploads(&target, &staged, cx);
             self.cloud.pending_native = Some(request.clone());
             self.cloud.pending_native_text = Some(text.clone());
             self.cloud.native_staged = staged.clone();
@@ -447,7 +458,7 @@ impl Composer {
             )
         {
             // Retry: the same message identity rejoins the conversation now.
-            let session = task.target.initial_session.clone();
+            let session = target.initial_session.clone();
             self.show_native_send(&session, message, &text, cx);
         } else if let Some(request) = self
             .cloud
@@ -457,7 +468,7 @@ impl Composer {
         {
             // Retry of a queued message: its row is sending again.
             if let Some(id) = request["commandId"].as_str() {
-                let session = task.target.initial_session.clone();
+                let session = target.initial_session.clone();
                 self.state.update(cx, |state, cx| {
                     state.set_optimistic_queued(
                         &session,
