@@ -1353,6 +1353,7 @@ impl Shell {
                 }
                 shell.pull_settings(cx);
                 shell.settings.sidebar_layout = layout;
+                shell.settings.sidebar_show_working = self.settings.sidebar_show_working;
                 if self.sidebar_activity() {
                     shell.settings.sidebar_collapsed_shelves =
                         self.settings.sidebar_collapsed_shelves.clone();
@@ -1428,13 +1429,21 @@ impl Shell {
         });
         self.computer_navigation.clear();
         let mut visible = HashSet::new();
+        let mut settled = 0;
         for (index, entry) in &entries {
+            if entry.shelf == zuse_protocol::activity::ActivityShelf::Settled {
+                settled += 1;
+            }
             let selected = if let Some(index) = index {
                 entry.selected(self.remote_workspaces[*index].shell.read(cx), cx)
             } else {
                 entry.selected(self, cx)
             };
-            if !self.shelf_collapsed(entry.shelf) || selected {
+            if selected
+                || (!self.shelf_collapsed(entry.shelf)
+                    && (entry.shelf != zuse_protocol::activity::ActivityShelf::Settled
+                        || settled <= self.activity_settled_limit))
+            {
                 visible.insert((*index, entry.id.clone()));
                 self.computer_navigation.push(ComputerChat {
                     computer: index.map_or_else(
@@ -4536,6 +4545,47 @@ mod tests {
         assert_eq!(workspace_keys(&root, cx).len(), 2, "Server was removed");
         composer.update(cx, |composer, _| composer.attachments.clear());
         removing_server_succeeds(&root, cx);
+    }
+
+    #[gpui::test]
+    fn activity_lower_shelves_stay_inside_the_shared_scroll_viewport(cx: &mut TestAppContext) {
+        let (_dir, root, _server, cx) = composer_menu_fixture(cx);
+        root.update(cx, |root, cx| {
+            root.set_sidebar_layout(zuse_protocol::activity::SidebarLayout::Activity, cx)
+        });
+        for _ in 0..4 {
+            menu_redraw(cx);
+            cx.run_until_parked();
+        }
+        let settled = cx
+            .debug_bounds("activity-shelf-settled")
+            .expect("Settled remains visible");
+        root.read_with(cx, |root, _| {
+            let viewport = root.sidebar_scroll.bounds();
+            assert!(settled.top() >= viewport.top());
+            assert!(
+                settled.bottom() <= viewport.bottom(),
+                "The heading above Activity must not push Settled below the scroll viewport"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn sidebar_undo_restores_a_cleared_composer_draft(cx: &mut TestAppContext) {
+        let (_dir, root, _server, cx) = composer_menu_fixture(cx);
+        assert_eq!(prompt(&root, cx), "Carry this prompt");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(prompt(&root, cx), "");
+        root.read_with(cx, |root, _| assert!(root.sidebar_undo.is_some()));
+        cx.simulate_keystrokes(&settings::platform_combo("mod-z"));
+        cx.run_until_parked();
+        assert_eq!(prompt(&root, cx), "Carry this prompt");
+        root.update(cx, |root, cx| assert!(!root.undo_sidebar_change(cx)));
     }
 
     #[gpui::test]

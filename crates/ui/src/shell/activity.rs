@@ -52,8 +52,7 @@ impl Shell {
 
     pub(super) fn shelf_collapsed(&self, shelf: ActivityShelf) -> bool {
         match shelf {
-            ActivityShelf::Pinned => !self.pinned_open,
-            ActivityShelf::Active => false,
+            ActivityShelf::Pinned | ActivityShelf::Active => false,
             _ => self
                 .settings
                 .sidebar_collapsed_shelves
@@ -119,6 +118,7 @@ impl Shell {
         let mut tracker = std::mem::take(&mut self.activity_tracker);
         if self.activity_generation != self.state.read(cx).runtime_generation {
             tracker.reset();
+            self.activity_settled_limit = 10;
             self.activity_generation = self.state.read(cx).runtime_generation;
         }
         let entries = self.project_activity_entries(&mut tracker, filter, cx);
@@ -197,7 +197,11 @@ impl Shell {
                 let seen = tracker.observe(&chat.id, signal, now);
                 let own = attention.own_state(&chat.id, now);
                 let pin = pins.iter().position(|id| id == &chat.id);
-                let shelf = shelf_for(own, pin.is_some(), seen.working);
+                let shelf = shelf_for(
+                    own,
+                    pin.is_some(),
+                    seen.working && self.settings.sidebar_show_working,
+                );
                 let activity = chat.last_message_at.unwrap_or(chat.created_at);
                 let rank = match (shelf, own) {
                     (ActivityShelf::Pinned, _) => -(pin.unwrap_or(0) as i64),
@@ -246,7 +250,11 @@ impl Shell {
                 .attention_policy(&target)
                 .map_or(AttentionState::Active, |policy| policy.state(now));
             let pin = pins.iter().position(|pin| pin == &id);
-            let shelf = shelf_for(own, pin.is_some(), seen.working);
+            let shelf = shelf_for(
+                own,
+                pin.is_some(),
+                seen.working && self.settings.sidebar_show_working,
+            );
             let at = row["updatedAt"]
                 .as_i64()
                 .or_else(|| row["createdAt"].as_i64())
@@ -284,13 +292,22 @@ impl Shell {
     }
 
     pub(super) fn activity_visible_order(&self, cx: &Context<Self>) -> Vec<String> {
+        let mut settled = 0;
         self.project_activity_entries(
             &mut self.activity_tracker.clone(),
             self.settings.space_filter.as_deref(),
             cx,
         )
         .into_iter()
-        .filter(|entry| !self.shelf_collapsed(entry.shelf) || entry.selected(self, cx))
+        .filter(|entry| {
+            if entry.shelf == ActivityShelf::Settled {
+                settled += 1;
+            }
+            entry.selected(self, cx)
+                || (!self.shelf_collapsed(entry.shelf)
+                    && (entry.shelf != ActivityShelf::Settled
+                        || settled <= self.activity_settled_limit))
+        })
         .map(|entry| entry.id)
         .collect()
     }
@@ -404,12 +421,12 @@ impl Shell {
         self.cancel_sidebar_session_transfer(cx);
         let now = Utc::now();
         let target = self.attention_target_for_row(chat_id, cx);
-        let quiet = self
-            .state
-            .read(cx)
-            .attention_view()
-            .own_state(chat_id, now)
-            .quiet();
+        let state = self.state.read(cx);
+        let quiet = target
+            .as_ref()
+            .and_then(|target| state.attention_policy(target))
+            .is_some_and(|policy| policy.quiet(now))
+            || state.attention_view().own_state(chat_id, now).quiet();
         match shelf {
             ActivityShelf::Settled => {
                 if let Some(target) = target {
@@ -585,9 +602,18 @@ impl Shell {
     ) -> SidebarSessionRows {
         let entries = self.activity_entries(cx);
         self.schedule_activity_wake(cx);
+        let mut settled = 0;
         let visible_order: Vec<String> = entries
             .iter()
-            .filter(|entry| !self.shelf_collapsed(entry.shelf) || entry.selected(self, cx))
+            .filter(|entry| {
+                if entry.shelf == ActivityShelf::Settled {
+                    settled += 1;
+                }
+                entry.selected(self, cx)
+                    || (!self.shelf_collapsed(entry.shelf)
+                        && (entry.shelf != ActivityShelf::Settled
+                            || settled <= self.activity_settled_limit))
+            })
             .map(|entry| entry.id.clone())
             .collect();
         let rows = entries
@@ -614,12 +640,15 @@ impl Shell {
                 .iter()
                 .filter(|(entry, _, _)| entry.shelf == shelf)
                 .count();
-            if shelf == ActivityShelf::Pinned
-                && member_count == 0
-                && self.sidebar_session_transfer.is_none()
+            let dragging = self.sidebar_session_transfer.is_some();
+            if member_count == 0
+                && (matches!(shelf, ActivityShelf::Working | ActivityShelf::Snoozed)
+                    || (shelf == ActivityShelf::Pinned && !dragging))
             {
                 continue;
             }
+            let show_header =
+                !matches!(shelf, ActivityShelf::Pinned | ActivityShelf::Active) || dragging;
             let collapsed = self.shelf_collapsed(shelf);
             let compact = matches!(shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
             let row_height = sidebar_row_height(compact, true, false);
@@ -650,6 +679,29 @@ impl Shell {
                         .into_any_element(),
                 );
             }
+            let more = shelf == ActivityShelf::Settled
+                && !collapsed
+                && member_count > self.activity_settled_limit;
+            if more {
+                body.push(
+                    div()
+                        .id("activity-settled-more")
+                        .debug_selector(|| "activity-settled-more".into())
+                        .role(gpui::Role::Button)
+                        .tab_index(0)
+                        .h(px(28.0))
+                        .px(px(Theme::SPACE_SM))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .child("Show more")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.activity_settled_limit += 25;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
             let body_rows = body.len();
             let body_height = if body_rows == 0 {
                 0.0
@@ -657,7 +709,8 @@ impl Shell {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET + 28.0
             } else {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET
-                    + row_height * body_rows as f32
+                    + row_height * (body_rows - usize::from(more)) as f32
+                    + if more { 28.0 } else { 0.0 }
                     + SIDEBAR_LIST_GAP * body_rows.saturating_sub(1) as f32
             };
             let gap = if rendered.is_empty() && shelf != ActivityShelf::Working {
@@ -665,7 +718,7 @@ impl Shell {
             } else {
                 12.0
             };
-            let collapsible = shelf != ActivityShelf::Active;
+            let collapsible = shelf.quiet();
             let chevron = if collapsible {
                 self.sidebar_disclosure_chevron(
                     &format!("shelf:{}", shelf.key()),
@@ -708,13 +761,34 @@ impl Shell {
                     this.toggle_activity_shelf(shelf, cx);
                 }))
             });
+            let first = rendered.is_empty() && lower.is_empty();
+            let scroll = self.sidebar_scroll.clone();
+            let shell = cx.weak_entity();
+            let probe = gpui::canvas(
+                move |bounds, window, cx| {
+                    let inset = f32::from(bounds.top() - scroll.bounds().top() - scroll.offset().y)
+                        .max(0.0);
+                    window.defer(cx, move |_, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            if (shell.activity_list_inset - inset).abs() > 0.5 {
+                                shell.activity_list_inset = inset;
+                                cx.notify();
+                            }
+                        });
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .w_full()
+            .h_0();
             let element = div()
                 .id(SharedString::from(format!("activity-{}", shelf.key())))
                 .w_full()
                 .flex()
                 .flex_col()
                 .pt(px(gap))
-                .child(header)
+                .when(first, |el| el.child(probe))
+                .when(show_header, |el| el.child(header))
                 .child(
                     div()
                         .w_full()
@@ -735,7 +809,12 @@ impl Shell {
                     },
                 ))
                 .into_any_element();
-            let height = gap + spaces::SIDEBAR_DISCLOSURE_HEADER_HEIGHT + body_height;
+            let height =
+                gap + if show_header {
+                    spaces::SIDEBAR_DISCLOSURE_HEADER_HEIGHT
+                } else {
+                    0.0
+                } + body_height;
             let keyed = (format!("shelf:{}", shelf.key()), height, element);
             if shelf.quiet() {
                 lower.push(keyed);
@@ -753,7 +832,7 @@ impl Shell {
             + SIDEBAR_LIST_GAP * (rendered.len() + lower.len()) as f32
             + Theme::SPACE_SM;
         let viewport = f32::from(self.sidebar_scroll.bounds().size.height);
-        let fill = (viewport - used - 8.0).max(0.0);
+        let fill = (viewport - self.activity_list_inset - used - 8.0).max(0.0);
         if fill > 0.0 {
             rendered.push((
                 "activity-spacer".into(),

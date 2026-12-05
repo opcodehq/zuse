@@ -35,7 +35,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let pinned = self.active_sidebar_pins(cx).iter().any(|pin| pin == id);
         let actions = [
+            ("pin", if pinned { "Unpin" } else { "Pin" }, icons::PIN),
             ("share", "Share", icons::BROWSER_LINK),
             ("new-tab", "Open in new tab", icons::ARROW_UP_RIGHT),
             ("rename", "Rename", icons::PEN),
@@ -76,6 +78,7 @@ impl Shell {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
                         match action {
+                            "pin" => this.set_chat_pinned(id.clone(), !pinned, cx),
                             "share" => this.copy_zuse_conversation_link(&id, cx),
                             "new-tab" => this.open_sidebar_thread_tab(id.clone(), cx),
                             "rename" => {

@@ -17,6 +17,11 @@ mod load;
 pub(super) use load::{MachineLoad, machine_load};
 
 pub(super) enum CloudConversationEvent {
+    DraftCleared {
+        key: String,
+        text: String,
+        revision: u64,
+    },
     Sleep,
     Desktop,
     Terminal,
@@ -241,6 +246,15 @@ impl CloudConversation {
                 }
             }),
             cx.subscribe(&composer, |this: &mut Self, _, event, cx| match event {
+                ComposerEvent::DraftCleared {
+                    key,
+                    text,
+                    revision,
+                } => cx.emit(CloudConversationEvent::DraftCleared {
+                    key: key.clone(),
+                    text: text.clone(),
+                    revision: *revision,
+                }),
                 ComposerEvent::CloudLaunchChanged => this.refresh_history(cx),
                 ComposerEvent::CloudForegroundAdmitted => this.foreground_admitted(cx),
                 ComposerEvent::CloudStatusRetry => this.retry_failed_computer(cx),
@@ -2026,38 +2040,55 @@ impl Shell {
             }));
         let conversation = view.clone();
         self.cloud_conversation_events =
-            Some(cx.subscribe(view, move |this, _, event, cx| match event {
-                CloudConversationEvent::Sleep => {
-                    this.sleep_cloud_computer(conversation.clone(), cx)
-                }
-                CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
-                CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
-                CloudConversationEvent::Skills => this.open_skills_page(cx),
-                CloudConversationEvent::Files => {
-                    this.pending_workspace_command = Some(crate::composer::WorkspaceCommand::Files);
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.clone());
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenPathIn(target, path) => {
-                    this.open_path_in(target.clone(), path.clone(), cx);
-                }
-                CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
-                CloudConversationEvent::OpenSubagent {
-                    chat_id,
-                    doc_id,
-                    title,
-                } => this.add_subagent_surface_in(
-                    state.clone(),
-                    chat_id.clone(),
-                    doc_id.clone(),
-                    title.clone(),
-                    false,
-                    cx,
-                ),
-            }));
+            Some(
+                cx.subscribe(view, move |this, view, event, cx| match event {
+                    CloudConversationEvent::DraftCleared {
+                        key,
+                        text,
+                        revision,
+                    } => this.remember_sidebar_change(
+                        super::sidebar_undo::Change::Draft {
+                            composer: view.read(cx).composer.downgrade(),
+                            key: key.clone(),
+                            text: text.clone(),
+                            revision: *revision,
+                        },
+                        "Draft cleared",
+                        cx,
+                    ),
+                    CloudConversationEvent::Sleep => {
+                        this.sleep_cloud_computer(conversation.clone(), cx)
+                    }
+                    CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
+                    CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
+                    CloudConversationEvent::Skills => this.open_skills_page(cx),
+                    CloudConversationEvent::Files => {
+                        this.pending_workspace_command =
+                            Some(crate::composer::WorkspaceCommand::Files);
+                        cx.notify();
+                    }
+                    CloudConversationEvent::OpenFile(path) => {
+                        this.pending_chip_file = Some(path.clone());
+                        cx.notify();
+                    }
+                    CloudConversationEvent::OpenPathIn(target, path) => {
+                        this.open_path_in(target.clone(), path.clone(), cx);
+                    }
+                    CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
+                    CloudConversationEvent::OpenSubagent {
+                        chat_id,
+                        doc_id,
+                        title,
+                    } => this.add_subagent_surface_in(
+                        state.clone(),
+                        chat_id.clone(),
+                        doc_id.clone(),
+                        title.clone(),
+                        false,
+                        cx,
+                    ),
+                }),
+            );
     }
     pub(super) fn open_cloud_conversation(
         &mut self,

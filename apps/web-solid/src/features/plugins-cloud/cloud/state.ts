@@ -1,4 +1,6 @@
-import { createEffect, createRoot } from "solid-js";
+import { toast } from "@/ui/primitives";
+import { rememberSidebarUndo } from "@/features/sidebar/undo";
+import { createEffect, createRoot, snapshot } from "solid-js";
 import { createStore, reconcile } from "solid-js";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -72,6 +74,8 @@ interface Workspaces {
 }
 export interface Launch {
   key: string;
+  createdAt?: number;
+  projectId?: string;
   text: string;
   repository: string;
   state: "sending" | "accepted" | "failed" | "uncertain";
@@ -127,6 +131,8 @@ const [cloud, setCloud] = createStore(initial());
 export { cloud };
 
 let generation = 0;
+// Keep confirmed workspace actions ahead of catalog reads that started before them.
+const workspaceWrites = new Map<string, { row: Workspace; until: number }>();
 // A refresh must not overwrite a cap the user is still editing.
 let capEdited = false;
 const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -140,6 +146,7 @@ const later = (ms: number, run: () => void) => {
 
 function reset() {
   generation++;
+  workspaceWrites.clear();
   capEdited = false;
   for (const timer of timers) clearTimeout(timer);
   timers.clear();
@@ -352,7 +359,17 @@ export async function loadWorkspaces() {
   }
   // Titles arrive with saved history; keep ones already read when the list omits them.
   const titles = new Map(cloud.workspaces.rows.map((row) => [row.workspaceId, row.title]));
-  const rows = reply.workspaces.map((row) => (row.title == null && titles.get(row.workspaceId) ? { ...row, title: titles.get(row.workspaceId) } : row));
+  const rows = reply.workspaces.map(raw => {
+    const saved = workspaceWrites.get(raw.workspaceId);
+    const agrees = saved && raw.revision >= saved.row.revision && isArchived(raw) === isArchived(saved.row);
+    const newer = saved && raw.revision > saved.row.revision;
+    if (saved && (newer || saved.until <= Date.now())) workspaceWrites.delete(raw.workspaceId);
+    const row = saved && !newer && !agrees && saved.until > Date.now() ? saved.row : raw;
+    return row.title == null && titles.get(row.workspaceId) ? { ...row, title: titles.get(row.workspaceId) } : row;
+  });
+  for (const [id, saved] of workspaceWrites) {
+    if (saved.until > Date.now() && !isArchived(saved.row) && !rows.some(row => row.workspaceId === id)) rows.push(saved.row);
+  }
   setCloud(draft => {
     (() => { (() => { const next = rows; if (draft["workspaces"]["rows"] == null) draft["workspaces"]["rows"] = next; else reconcile(next, "workspaceId")(draft["workspaces"]["rows"]); })(); })();
     // An accepted first message leaves the queue once its workspace has started; the chats list carries it from there.
@@ -380,12 +397,12 @@ function updateRow(row: Workspace) {
 
 // One command id per workspace action, kept until it resolves, so a retry repeats the same request.
 const commands = new Map<string, string>();
-export type WorkspaceAction = "restore" | "delete" | "cleanup" | "pause";
+export type WorkspaceAction = "archive" | "restore" | "delete" | "cleanup" | "pause";
 export const workspaceBusy = () => Object.values(cloud.workspaces.pending).some(Boolean);
 async function workspaceAction(id: string, action: WorkspaceAction) {
   const who = owner();
   if (!who || cloud.workspaces.pending[id]) return;
-  const method = { restore: M.CLOUD_UNARCHIVE, delete: M.CLOUD_DELETE, cleanup: M.CLOUD_CLEANUP_MIRROR, pause: M.CLOUD_PAUSE }[action];
+  const method = { archive: M.CLOUD_ARCHIVE, restore: M.CLOUD_UNARCHIVE, delete: M.CLOUD_DELETE, cleanup: M.CLOUD_CLEANUP_MIRROR, pause: M.CLOUD_PAUSE }[action];
   const commandKey = `${action}:${id}`;
   let command = commands.get(commandKey);
   if (!command) commands.set(commandKey, (command = newId()));
@@ -393,15 +410,35 @@ async function workspaceAction(id: string, action: WorkspaceAction) {
   setCloud(draft => { draft["workspaces"]["pending"][id] = action; });
   const params = action === "cleanup" ? { workspaceId: id } : { workspaceId: id, commandId: command };
   const result = await call<{ workspace?: Workspace }>(method, params, who, false);
-  if (!result) return;
+  if (!result) return false;
   // Store setters merge objects, so a removed key must be cleared explicitly.
   setCloud(draft => { draft["workspaces"]["pending"][id] = undefined; });
-  if ("error" in result) return setCloud(draft => { draft["workspaces"]["rowError"] = { id, message: result.error }; });
-  commands.delete(commandKey);
+  if ("error" in result) { setCloud(draft => { draft["workspaces"]["rowError"] = { id, message: result.error }; }); return false; }
   const workspace = (result.value as { workspace?: Workspace } | null)?.workspace;
-  if (workspace && typeof workspace.workspaceId === "string") updateRow(workspace);
+  if ((action === "archive" || action === "restore") && (!boundReply(result.value, who) || workspace?.workspaceId !== id)) {
+    setCloud(draft => { draft.workspaces.rowError = { id, message: "The workspace change could not be verified. Refresh to check its state." }; });
+    return false;
+  }
+  commands.delete(commandKey);
+  if (workspace && typeof workspace.workspaceId === "string") {
+    if (action === "archive" || action === "restore") workspaceWrites.set(id, { row: structuredClone(snapshot(workspace)), until: Date.now() + 60_000 });
+    updateRow(workspace);
+  }
   if (action === "restore" && cloud.history.workspaceId === id) closeHistory();
   void loadWorkspaces();
+  return true;
+}
+
+export function archiveWorkspace(id: string) {
+  const who = owner();
+  if (!who || who.organizationId || cloud.workspaces.pending[id]) return;
+  const mine = generation;
+  const valid = () => generation === mine && ownerKey(owner()) === ownerKey(who);
+  const pending = workspaceAction(id, "archive");
+  void pending.then(applied => { if (!applied && valid()) toast(cloud.workspaces.rowError?.message ?? "Could not archive this cloud chat", "danger"); });
+  rememberSidebarUndo("Cloud chat archived", () => {
+    void pending.then(applied => { if (applied && valid()) void workspaceAction(id, "restore").then(restored => { if (!restored && valid()) toast(cloud.workspaces.rowError?.message ?? "Could not restore this cloud chat", "danger"); }); });
+  }, valid);
 }
 
 export const restoreWorkspace = (id: string) => workspaceAction(id, "restore");
@@ -492,7 +529,7 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
       firstMessage: draft.text,
     });
     setCloud(storeDraft => { storeDraft["launches"] = ((list) => [
-      { key: key!, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", state: "sending", message: "Accepting first message…", workspaceId: null },
+      { key: key!, createdAt: Date.now(), projectId: project.projectId, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", state: "sending", message: "Accepting first message…", workspaceId: null },
       ...list,
     ])(storeDraft["launches"]); });
   } else {
@@ -522,8 +559,19 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
 }
 
 export function dismissLaunch(key: string) {
+  const row = cloud.launches.find(row => row.key === key);
+  if (!row || row.state === "sending") return;
+  const saved = structuredClone(snapshot(row));
+  const body = drafts.get(key);
+  const mine = generation;
   drafts.delete(key);
-  setCloud(draft => { draft["launches"] = ((list) => list.filter((row) => row.key !== key))(draft["launches"]); });
+  setCloud(draft => { draft.launches = draft.launches.filter(row => row.key !== key); });
+  // eslint-disable-next-line solid/reactivity -- Undo restores this snapshot only when the user invokes it.
+  rememberSidebarUndo("Draft dismissed", () => {
+    if (cloud.launches.some(row => row.key === key)) return;
+    if (body) drafts.set(key, body);
+    setCloud(draft => { draft.launches = [saved, ...draft.launches]; });
+  }, () => generation === mine);
 }
 
 // Repositories and image -------------------------------------------------------------------------

@@ -6,6 +6,16 @@ const WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(super) enum Change {
+    Draft {
+        composer: gpui::WeakEntity<Composer>,
+        key: String,
+        text: String,
+        revision: u64,
+    },
+    CloudArchive {
+        target: crate::state::CloudTarget,
+        outcome: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    },
     Archive {
         chat: String,
         before: bool,
@@ -32,6 +42,15 @@ pub(super) struct Undo {
 }
 
 impl Shell {
+    pub(super) fn capture_sidebar_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undo_sidebar_change(cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
+    }
+
     pub(super) fn remember_sidebar_change(
         &mut self,
         change: Change,
@@ -112,6 +131,63 @@ impl Shell {
                 }
                 source.sidebar_undoing = true;
                 match undo.change {
+                    Change::Draft {
+                        composer,
+                        key,
+                        text,
+                        revision,
+                    } => {
+                        let _ = composer.update(cx, |composer, cx| {
+                            composer.restore_cleared_draft(&key, text, revision, cx)
+                        });
+                    }
+                    Change::CloudArchive { target, outcome } => {
+                        cx.spawn(async move |this, cx| {
+                            use std::sync::atomic::Ordering;
+                            for _ in 0..400 {
+                                if outcome.load(Ordering::Acquire) != 0 {
+                                    break;
+                                }
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(50))
+                                    .await;
+                            }
+                            let valid = this
+                                .update(cx, |source, cx| {
+                                    source.state.read(cx).runtime_generation == undo.generation
+                                        && source.state.read(cx).cloud_user_id()
+                                            == Some(target.subject.as_str())
+                                        && source.state.read(cx).cloud_organization_id()
+                                            == target.organization.as_deref()
+                                })
+                                .unwrap_or(false);
+                            if !valid || outcome.load(Ordering::Acquire) != 1 {
+                                return;
+                            }
+                            let result = target.unarchive(&uuid::Uuid::new_v4().to_string()).await;
+                            let _ = this.update(cx, |source, cx| {
+                                if source.state.read(cx).runtime_generation != undo.generation {
+                                    return;
+                                }
+                                match result {
+                                    Ok(_) => {
+                                        source.state.update(cx, |state, cx| {
+                                            state.fail_cloud_sidebar_archive(&target.workspace);
+                                            state.retry_cloud_sidebar(cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                    Err(error) => source.show_notice(
+                                        crate::toast::ToastKind::Error,
+                                        format!("Couldn’t restore this cloud chat. {error}"),
+                                        cx,
+                                    ),
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
                     Change::Archive {
                         chat,
                         before,

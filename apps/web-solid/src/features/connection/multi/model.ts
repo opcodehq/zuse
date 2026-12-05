@@ -1,12 +1,16 @@
 // Public computer recipes and cached sidebar metadata. Pairing capabilities stay in the existing vault.
+import type { CloudActivityEntry } from "@/features/sidebar/cloud-activity";
 import type { Shelf } from "@/core/activity-model";
 import { SHELVES } from "@/core/activity-model";
 import { createSignal } from "solid-js";
 import type { Chat, Space, Session } from "@/core/protocol";
 export type Recipe = { kind: "owner" } | { kind: "paired"; pairId: string } | { kind: "account"; target: { environmentId: string; expectedSubject: string; label: string }; controller: Recipe };
-export interface ActivityRow { id: string; shelf: Shelf; rank: number; status: string }
+export interface ActivityRow { id: string; shelf: Shelf; rank: number; status: string; until?: number }
 export interface Snapshot {
   activity?: ActivityRow[];
+  cloudActivity?: CloudActivityEntry[];
+  rowMetadata?: Record<string, { provider?: string; pullRequest?: { number: number; url: string; state: string }; additions?: number; deletions?: number }>;
+  scope?: string;
   activityWakeAt?: number | null;
   undoExpires?: number;
   deviceId: string | null;
@@ -142,15 +146,35 @@ export function nextThread(order: ThreadTarget[], current: ThreadTarget | null, 
 }
 
 /** One ordered Activity projection; equal chat ids stay scoped to their owning computer. */
-export function activityThreads(values: Computer[], query = "") {
+export function activityThreads(values: Computer[], query = "", filter: string | null = null) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return values.flatMap(computer => (Array.isArray(computer.snapshot?.activity) ? computer.snapshot.activity : []).flatMap(row => {
+  const local = values.flatMap(computer => (Array.isArray(computer.snapshot?.activity) ? computer.snapshot.activity : []).flatMap(row => {
     if (!row || !SHELVES.includes(row.shelf) || !Number.isFinite(row.rank)) return [];
     const chat = computer.snapshot?.chats.find(chat => chat.id === row.id);
     if (!chat || chat.archived || (computer.snapshot?.deviceId && chat.deviceId !== computer.snapshot.deviceId)) return [];
     const space = computer.snapshot?.spaces.find(space => space.id === chat.spaceId);
     const project = space?.name || space?.path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || "No project";
+    if (filter && (!space || projectKey(space, computer.id) !== filter)) return [];
     if (!terms.every(term => `${chat.title ?? "New session"} ${project} ${chat.branch ?? ""} ${computer.label}`.toLowerCase().includes(term))) return [];
-    return [{ ...row, shelf: !computer.snapshot?.connected && row.shelf === "working" ? "active" as const : row.shelf, status: !computer.snapshot?.connected && row.status === "working" ? "idle" : row.status, chat, computer: computer.id, project, connected: computer.snapshot?.connected ?? false }];
-  })).sort((a, b) => SHELVES.indexOf(a.shelf) - SHELVES.indexOf(b.shelf) || b.rank - a.rank || a.id.localeCompare(b.id) || a.computer.localeCompare(b.computer));
+    return [{ ...row, shelf: !computer.snapshot?.connected && row.shelf === "working" ? "active" as const : row.shelf, status: !computer.snapshot?.connected && row.status === "working" ? "idle" : row.status, chat: chat as Chat | undefined, title: chat.title || "New session", branch: (chat.sourceContext as { branch?: string } | null)?.branch ?? chat.branch ?? "", at: Date.parse(chat.lastMessageAt ?? chat.createdAt), metadata: computer.snapshot?.rowMetadata?.[row.id], cloud: undefined as CloudActivityEntry | undefined, projectKey: space ? projectKey(space, computer.id) : "", remotes: [space?.remoteRepository, space?.repositoryId], computer: computer.id, project, connected: computer.snapshot?.connected ?? false }];
+  }));
+  const clouds = new Map<string, typeof local[number]>();
+  for (const computer of values) for (const row of computer.snapshot?.cloudActivity ?? []) {
+    if (!row || !row.owner || typeof row.owner.accountId !== "string" || typeof row.workspaceId !== "string" || !SHELVES.includes(row.shelf) || !Number.isFinite(row.rank) || (filter && row.projectKey !== filter)) continue;
+    if (!terms.every(term => `${row.title} ${row.project} ${row.branch}`.toLowerCase().includes(term))) continue;
+    const key = JSON.stringify([row.owner.accountId, row.owner.organizationId, row.workspaceId]);
+    const prior = clouds.get(key);
+    if (prior && (prior.connected || !computer.snapshot?.connected)) continue;
+    clouds.set(key, { ...row, shelf: !computer.snapshot?.connected && row.shelf === "working" ? "active" : row.shelf, status: !computer.snapshot?.connected && row.status === "working" ? "idle" : row.status, chat: undefined as Chat | undefined, cloud: row, metadata: computer.snapshot?.rowMetadata?.[row.id], remotes: [row.repository], computer: computer.id, connected: computer.snapshot?.connected ?? false });
+  }
+  return [...local, ...clouds.values()].sort((a, b) => SHELVES.indexOf(a.shelf) - SHELVES.indexOf(b.shelf) || b.rank - a.rank || a.id.localeCompare(b.id) || a.computer.localeCompare(b.computer));
+}
+
+export function activityProjects(values: Computer[]) {
+  const projects = new Map<string, string>();
+  for (const computer of values) {
+    for (const space of computer.snapshot?.spaces ?? []) projects.set(projectKey(space, computer.id), space.name || space.path.split(/[/\\]/).pop() || "Project");
+    for (const row of computer.snapshot?.cloudActivity ?? []) projects.set(row.projectKey, row.project);
+  }
+  return [...projects].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name));
 }

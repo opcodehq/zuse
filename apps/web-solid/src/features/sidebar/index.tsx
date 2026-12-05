@@ -64,7 +64,7 @@ function FilterMenu(props: { trigger: (triggerProps: Record<string, unknown>) =>
   const filterKey = () => {
     const id = filter();
     const space = id ? state.spaces[id] : undefined;
-    return space ? projectKey(space) : null;
+    return space ? projectKey(space) : id;
   };
   const rows = createMemo(() => {
     const needle = text().trim().toLowerCase();
@@ -198,6 +198,7 @@ function Heading() {
 }
 
 function FilterChip() {
+  const label = () => projectList().find(project => project.spaceId === option("spaceFilter"))?.name ?? "All projects";
   const space = () => {
     const id = option("spaceFilter");
     return id ? state.spaces[id] : undefined;
@@ -213,12 +214,12 @@ function FilterChip() {
           <FilterMenu
             placement="bottom-start"
             trigger={(p) => (
-              <button type="button" {...p} class="sb-chip-open" aria-label={`Project filter: ${space() ? spaceName(representative(space()!)) : "All projects"}`}>
+              <button type="button" {...p} class="sb-chip-open" aria-label={`Project filter: ${space() ? spaceName(representative(space()!)) : label()}`}>
                 <Show when={space()} fallback={<Icon name="folder" size={14} />}>
                   {(s) => <ProjectAvatar name={spaceName(representative(s()))} remotes={projectRemotes(s())} />}
                 </Show>
                 <span style={{ "min-width": 0, overflow: "hidden", "white-space": "nowrap", "text-overflow": "ellipsis" }}>
-                  {space() ? spaceName(representative(space()!)) : "All projects"}
+                  {space() ? spaceName(representative(space()!)) : label()}
                 </span>
                 <Show when={offline()}>
                   <span style={{ color: "color-mix(in srgb, var(--warning) 80%, transparent)", display: "inline-flex" }} title="No host is reachable">

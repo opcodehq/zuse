@@ -61,3 +61,23 @@ test("Activity merges shelves and recency across computers without losing collid
   b.snapshot!.chats[0]!.archived = true;
   assert.equal(activityThreads([a, b]).length, 1);
 });
+
+
+test("cloud catalogs deduplicate within their owner and share repository filters with engine chats", async () => {
+  const { activityThreads, activityProjects } = await import("./model");
+  const a = computer("laptop", "Local thread"), b = computer("server", "Remote thread");
+  a.snapshot!.activity = [{ id: "same-chat-id", shelf: "active", rank: 1, status: "idle" }];
+  const cloud = { id: "cloud:workspace", workspaceId: "workspace", owner: { accountId: "account", organizationId: null }, title: "Cloud thread", project: "Project", projectKey: "repo:commit:shared", repository: "commit:shared", branch: "feature", provider: "", at: 3, shelf: "active" as const, rank: 3, status: "idle" as const };
+  a.snapshot!.cloudActivity = [cloud]; b.snapshot!.cloudActivity = [cloud];
+  assert.equal(activityThreads([a, b]).length, 2);
+  assert.equal(activityThreads([a, b])[0]!.cloud?.workspaceId, "workspace");
+  assert.equal(activityThreads([a, b])[0]!.chat, undefined);
+  assert.equal(activityThreads([a, b], "", "repo:commit:shared").length, 2);
+  assert.equal(activityThreads([a, b], "", "repo:other").length, 0);
+  assert.equal(activityProjects([a, b]).length, 1);
+  b.snapshot!.cloudActivity = [{ ...cloud, owner: { accountId: "another-account", organizationId: null } }];
+  assert.equal(activityThreads([a, b]).length, 3, "different owners retain their own cloud target");
+  a.snapshot!.connected = false;
+  b.snapshot!.cloudActivity = [cloud];
+  assert.equal(activityThreads([a, b])[0]!.computer, "server", "an online catalog owns cloud actions");
+});

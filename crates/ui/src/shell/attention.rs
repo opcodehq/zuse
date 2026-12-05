@@ -330,6 +330,16 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.render_attention_choices(id, false, theme, cx)
+    }
+
+    pub(super) fn render_attention_choices(
+        &self,
+        id: &str,
+        snooze_only: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let state = self.state.read(cx);
         if !state.attention_supported() {
             return Vec::new();
@@ -349,7 +359,7 @@ impl Shell {
                 .map(|_| target.clone())
         });
         let mut items: Vec<(&'static str, &'static str, &'static str)> = Vec::new();
-        if reopen_target.is_some() {
+        if reopen_target.is_some() && !snooze_only {
             items.push(("reopen", "Reopen", icons::ARROW_UP_RIGHT));
         }
         items.extend([
@@ -363,8 +373,13 @@ impl Shell {
             ("settle", "Settle", icons::CHECK_CIRCLE),
         ]);
         let mut rows = Vec::with_capacity(items.len() + 1);
-        rows.push(popover::menu_separator().into_any_element());
+        if !snooze_only {
+            rows.push(popover::menu_separator().into_any_element());
+        }
         for (action, label, glyph) in items {
+            if snooze_only && action == "settle" {
+                continue;
+            }
             let key = SharedString::from(format!("chat-menu-{action}"));
             let target = target.clone();
             let reopen_target = reopen_target.clone();

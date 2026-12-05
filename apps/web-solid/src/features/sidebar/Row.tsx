@@ -1,3 +1,7 @@
+import { ActivityRowActions } from "./ActivityRowActions";
+import { EntriesMenu } from "./menus";
+import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog } from "./attention";
+import { ownedPullRequests, workspace } from "@/features/workspace/store";
 import { compactDeadline } from "@/core/attention-model";
 // One session row (crates/ui shell.rs render_chat_row, sidebar branch): one line under a project
 // heading, or the two-line card with avatar, title, age, location and diff size.
@@ -174,6 +178,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   const showAvatar = () => !nested() && option("showProjectIcon") && !!space();
   const harness = () => (option("showHarness") ? harnessOf(props.chat) : null);
   const diff = () => diffFor(props.chat);
+  const pullRequest = () => ownedPullRequests(id())[0] ?? workspace.changeRequests[id()]?.changeRequest;
   const avatarBadge = () => !nested() && working() && showAvatar();
   const attentionBadge = () => twoLine() && !working() && !unseenDone() && !!label() && showAvatar();
   const age = () => {
@@ -282,6 +287,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
               <Show when={leadsTitle()}>
                 <StatusMark chatId={id()} status={status()} />
               </Show>
+              <Show when={props.item.shelf === "pinned"}><span class="sb-pin-mark" role="img" aria-label="Pinned"><Icon name="pin" size={11} /></span></Show>
               <Show when={renaming() === id()} fallback={<span class="sb-row-title">{name()}</span>}>
                 <RenameField chat={props.chat} />
               </Show>
@@ -296,6 +302,8 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                   {locationLabel(props.chat)}
                   <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
                 </span>
+                <Show when={harness()}>{provider => <span title={provider()} style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
+                <Show when={pullRequest()}>{pr => <span title={`${pr().state} pull request`}>#{pr().number}</span>}</Show>
                 <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
               </span>
             </Show>
@@ -312,7 +320,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
               )}
             </Match>
           </Switch>
-          <button
+          <Show when={props.item.shelf && !archived() && attentionSupported()} fallback={<button
             type="button"
             class="sb-row-archive"
             aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`}
@@ -323,7 +331,13 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
             }}
           >
             <Icon name={archived() ? "archive-up-minimalistic" : "archive-minimalistic"} size={13} />
-          </button>
+          </button>}>
+            <ActivityRowActions quiet={props.item.shelf === "snoozed" || props.item.shelf === "settled"}
+              onAttention={request => { const target = chatTarget(id()); if (target) void changeAttention(target, request); }}
+              onCustomSnooze={() => { const target = chatTarget(id()); if (target) openSnoozeDialog(target); }}
+              more={<EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} />}
+            />
+          </Show>
         </span>
       </ContextMenu.Trigger>
       <ContextMenu.Portal>

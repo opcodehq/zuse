@@ -288,7 +288,8 @@ impl Shell {
             return;
         };
         motion::set_hover(&format!("chat-{id}-hover"), false, true);
-        if self.cloud_archiving.contains(workspace) {
+        let generation = self.state.read(cx).runtime_generation;
+        if self.cloud_archiving.get(workspace) == Some(&generation) {
             return;
         }
         let row = self
@@ -311,7 +312,7 @@ impl Shell {
             return;
         }
         let workspace = workspace.to_owned();
-        self.cloud_archiving.insert(workspace.clone());
+        self.cloud_archiving.insert(workspace.clone(), generation);
         // The row leaves at once and stays out of every list, including one
         // read before the server records the archive, until it is confirmed.
         self.state.update(cx, |state, cx| {
@@ -320,21 +321,37 @@ impl Shell {
             }
         });
         let command = uuid::Uuid::new_v4().to_string();
+        let outcome = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        self.remember_sidebar_change(
+            super::sidebar_undo::Change::CloudArchive {
+                target: target.clone(),
+                outcome: outcome.clone(),
+            },
+            "Cloud chat archived",
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let result = target.archive(&command).await;
+            outcome.store(
+                if result.is_ok() { 1 } else { 2 },
+                std::sync::atomic::Ordering::Release,
+            );
             let _ = this.update(cx, |this, cx| {
-                this.cloud_archiving.remove(&workspace);
+                if this.cloud_archiving.get(&workspace) == Some(&generation) {
+                    this.cloud_archiving.remove(&workspace);
+                }
+                if this.state.read(cx).runtime_generation != generation
+                    || this.state.read(cx).cloud_user_id() != Some(target.subject.as_str())
+                    || this.state.read(cx).cloud_organization_id() != target.organization.as_deref()
+                {
+                    return;
+                }
                 match result {
                     Ok(_) => {
                         this.state.update(cx, |state, cx| {
                             state.acknowledge_cloud_sidebar_archive(&workspace, cx);
                             cx.notify();
                         });
-                        this.show_notice(
-                            crate::toast::ToastKind::Success,
-                            "Archived. Its cloud computer sleeps now and is deleted after 7 days; restore the chat from Settings → Archived.",
-                            cx,
-                        );
                     }
                     Err(error) => {
                         this.state.update(cx, |state, cx| {
@@ -1037,6 +1054,18 @@ mod tests {
         ] {
             assert!(cx.debug_bounds(id).is_some(), "Missing Activity row {id}");
         }
+        for selector in [
+            "activity-shelf-pinned",
+            "activity-shelf-active",
+            "activity-shelf-working",
+            "activity-shelf-snoozed",
+        ] {
+            assert!(
+                cx.debug_bounds(selector).is_none(),
+                "Unexpected shelf header {selector}"
+            );
+        }
+        assert!(cx.debug_bounds("activity-shelf-settled").is_some());
         assert!(
             cx.debug_bounds("chat-setup-mark-cloud:workspace_6d270d98")
                 .is_some(),
@@ -1263,6 +1292,12 @@ mod tests {
             method: &str,
             params: Value,
         ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if method == zuse_rpc::methods::CLOUD_UNARCHIVE {
+                self.calls.lock().unwrap().push(params.clone());
+                return zuse_rpc::RpcReply::value(
+                    &json!({ "accountId":"owner", "organizationId":null, "workspace": { "workspaceId": params["workspaceId"], "state":"paused", "desiredState":"paused" } }),
+                );
+            }
             if method == zuse_rpc::methods::CLOUD_ARCHIVE {
                 self.calls.lock().unwrap().push(params.clone());
                 if self.fail {
@@ -1491,6 +1526,22 @@ mod tests {
                 shell.cloud_conversation.is_none(),
                 "archiving does not open the task"
             );
+        });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.undo_sidebar_change(cx));
+        });
+        settle(&runtime, &archiver, 3, cx);
+        let calls = archiver.calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            3,
+            "Undo sends a restore after the archive finishes"
+        );
+        assert_eq!(calls[2]["workspaceId"], "task-2");
+        assert_eq!(calls[2]["expectedAccountId"], "owner");
+        drop(calls);
+        shell.read_with(cx, |shell, cx| {
+            assert_eq!(shell.state.read(cx).cloud_sidebar_workspaces().len(), 1)
         });
     }
     #[gpui::test]

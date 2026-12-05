@@ -5969,6 +5969,11 @@ impl Render for ComposerInput {
 /// Events the shell listens for.
 #[derive(Debug, Clone)]
 pub enum ComposerEvent {
+    DraftCleared {
+        key: String,
+        text: String,
+        revision: u64,
+    },
     CloudLaunchChanged,
     /// The Background work row asked to open a running subagent's transcript.
     OpenSubagent {
@@ -11867,12 +11872,39 @@ impl Composer {
         }
         self.cleared_drafts.push(editing::RecallEntry {
             at: chrono::Utc::now().timestamp_millis(),
-            text,
+            text: text.clone(),
         });
         self.recall.reset();
         self.input
             .update(cx, |input, cx| input.clear_undoable(window, cx));
         self.clear_flash(cx);
+        cx.emit(ComposerEvent::DraftCleared {
+            key: self.current_key.clone(),
+            text,
+            revision: self.input.read(cx).edit_revision,
+        });
+    }
+
+    pub(crate) fn restore_cleared_draft(
+        &mut self,
+        key: &str,
+        text: String,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_key == key
+            && self.input.read(cx).edit_revision == revision
+            && self.input.read(cx).text().is_empty()
+        {
+            self.input.update(cx, |input, cx| input.set_text(text, cx));
+            self.on_state_changed(cx);
+            cx.notify();
+        } else if self.current_key != key
+            && self.drafts.get(key).is_none_or(|draft| draft.is_empty())
+        {
+            self.drafts.insert(key.to_owned(), text);
+            cx.notify();
+        }
     }
 
     fn stashed_prompts(cx: &App) -> Vec<StashedPrompt> {

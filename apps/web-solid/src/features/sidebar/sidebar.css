@@ -220,3 +220,7 @@
 .sb-dialog-error { margin: 6px 0 0; color: var(--danger); font-size: var(--text-xs, 12px); }
 .sb-error { color: var(--danger); font-size: var(--text-sm); margin-top: 8px; }
 .sb-sep { border: 0; }
+
+.sb-activity-actions{display:flex;align-items:center;gap:2px}.sb-activity-actions>button{display:flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:4px;background:none;color:var(--text-muted);cursor:pointer}.sb-activity-actions>button:hover{background:var(--hover)}.sb-row .sb-activity-actions{display:none}.sb-row:hover .sb-activity-actions,.sb-row:focus-within .sb-activity-actions{display:flex}.sb-row:has(.sb-activity-actions):hover .sb-row-time,.sb-row:has(.sb-activity-actions):focus-within .sb-row-time{display:none}
+
+.sb-pin-mark{display:inline-flex;flex:none;align-items:center;vertical-align:middle;margin-right:3px;color:var(--text-faint)}

@@ -8,6 +8,8 @@ import type { Zone } from "./model";
 import { dragging, setDragging } from "./overlay";
 import { changePins, changeSection, pinnedIds, placePin, sections } from "./pins";
 import { pinDropReopens, type Shelf } from "@/core/activity-model";
+import { changeAttention, policyFor } from "./attention";
+import { stateOf } from "@/core/attention-model";
 import { chatAttentionState, reopenChat, setChatAttention } from "./attention";
 
 const MIME = "application/x-zuse-chat";
@@ -99,10 +101,11 @@ export function dropHandlers(target: () => DropTarget) {
 
 /** Activity drops: intent, not placement. Section membership is left alone for Standard. */
 function dropOnShelf(chatId: string, shelf: Shelf) {
-  const quiet = chatAttentionState(chatId).mode !== "active";
-  if (shelf === "settled") return setChatAttention(chatId, { mode: "settled" });
+  const cloudTarget = chatId.startsWith("cloud:") ? { kind: "cloudWorkspace" as const, workspaceId: chatId.slice(6) } : null;
+  const quiet = cloudTarget ? stateOf(policyFor(cloudTarget), Date.now()).mode !== "active" : chatAttentionState(chatId).mode !== "active";
+  if (shelf === "settled") return cloudTarget ? changeAttention(cloudTarget, { mode: "settled" }) : setChatAttention(chatId, { mode: "settled" });
   if (shelf === "active" && pinnedIds().includes(chatId)) changePins({ action: "unpin", sessionId: chatId });
-  if (quiet) reopenChat(chatId);
+  if (quiet) { if (cloudTarget) void changeAttention(cloudTarget, { mode: "active" }); else reopenChat(chatId); }
 }
 
 function drop(chatId: string, target: DropTarget, where: Position) {
@@ -111,8 +114,10 @@ function drop(chatId: string, target: DropTarget, where: Position) {
   if (shelf) return dropOnShelf(chatId, shelf);
   // Pinning from a quiet Activity shelf also wakes the thread; reordering an existing pin doesn't.
   const intoPinned = target.kind === "pinned" || (target.kind === "row" && target.zone.kind === "pinned");
-  if (intoPinned && pinDropReopens(pins, chatId, chatAttentionState(chatId).mode !== "active"))
-    reopenChat(chatId);
+  if (intoPinned) {
+    if (chatId.startsWith("cloud:")) { const target = { kind: "cloudWorkspace" as const, workspaceId: chatId.slice(6) }; if (stateOf(policyFor(target), Date.now()).mode !== "active") void changeAttention(target, { mode: "active" }); }
+    else if (pinDropReopens(pins, chatId, chatAttentionState(chatId).mode !== "active")) reopenChat(chatId);
+  }
   const section = sections().find((s) => s.sessionIds.includes(chatId));
   if (target.kind === "pinned") return placePin(chatId, null, pins.find((id) => id !== chatId) ?? null);
   if (target.kind === "section") {
