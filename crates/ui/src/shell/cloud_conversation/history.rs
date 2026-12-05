@@ -332,7 +332,12 @@ impl CloudConversation {
         cx.notify();
     }
     pub(super) fn project_saved_history(&mut self, head: &Head, cx: &mut Context<Self>) {
-        if self.state.read(cx).engine().is_some() {
+        // Only a flowing live transcript outranks saved history. An attached
+        // connection that is reconnecting (after a sleep, a lost network)
+        // delivers nothing, and holding saved history back left finished
+        // steps showing as running for as long as it stayed down. When it
+        // returns, its opening frame replaces these rows again.
+        if self.live_connected(cx) {
             return;
         }
         self.state.update(cx, |state, cx| {

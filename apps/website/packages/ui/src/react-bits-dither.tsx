@@ -1,92 +1,73 @@
 "use client";
 
-import {
-	Component,
-	lazy,
-	type ReactNode,
-	Suspense,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
+import { useEffect, useRef } from "react";
+import { attachDither, type DitherColors } from "./shared-dither";
 
-const Dither = lazy(() => import("./react-bits/Dither.jsx"));
+const DARK: DitherColors = {
+	wave: [0.42, 0.52, 0.26],
+	background: [0.025, 0.03, 0.025],
+};
+const LIGHT: DitherColors = {
+	wave: [0.45, 0.55, 0.3],
+	background: [0.98, 0.98, 0.97],
+};
 
-class DitherBoundary extends Component<
-	{ children: ReactNode },
-	{ failed: boolean }
-> {
-	state = { failed: false };
-	static getDerivedStateFromError() {
-		return { failed: true };
-	}
-	render() {
-		return this.state.failed ? null : this.props.children;
-	}
-}
-
-/** React Bits Dither, unchanged. Only its lifecycle is managed here: load the
- * WebGL bundle when visible and release it when offscreen or the tab is hidden. */
+/** React Bits' Dither look, painted by one shared WebGL renderer (see
+ * ./shared-dither.ts). It only animates while on screen and the tab is
+ * visible, and holds a still frame under reduced motion. */
 export function ReactBitsDither({ className = "" }: { className?: string }) {
-	const root = useRef<HTMLDivElement>(null);
-	const [visible, setVisible] = useState(false);
-	const [reducedMotion, setReducedMotion] = useState(false);
-	const [dark, setDark] = useState(true);
+	const canvasRef = useRef<HTMLCanvasElement>(null);
 	useEffect(() => {
-		const element = root.current;
-		if (!element) return;
-		let inViewport = false;
+		const canvas = canvasRef.current;
+		if (!canvas) return;
 		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 		const themeRoot =
-			element.closest("[data-theme]") ?? document.documentElement;
-		const updateVisibility = () => setVisible(inViewport && !document.hidden);
-		const updateMotion = () => setReducedMotion(motion.matches);
-		const updateTheme = () =>
-			setDark(
-				themeRoot.getAttribute("data-theme") === "dark" ||
-					(themeRoot.getAttribute("data-theme") !== "light" &&
-						document.documentElement.classList.contains("dark")),
-			);
-		const viewport = new IntersectionObserver(([entry]) => {
-			inViewport = entry?.isIntersecting ?? false;
-			updateVisibility();
+			canvas.closest("[data-theme]") ?? document.documentElement;
+		const colors = () =>
+			themeRoot.getAttribute("data-theme") === "dark" ||
+			(themeRoot.getAttribute("data-theme") !== "light" &&
+				document.documentElement.classList.contains("dark"))
+				? DARK
+				: LIGHT;
+		const handle = attachDither(canvas, {
+			colors: colors(),
+			animate: !motion.matches,
 		});
-		const theme = new MutationObserver(updateTheme);
-		viewport.observe(element);
+		if (!handle) return;
+		const viewport = new IntersectionObserver(([entry]) =>
+			handle.update({ visible: entry?.isIntersecting ?? false }),
+		);
+		const resize = new ResizeObserver(() => handle.invalidate());
+		const theme = new MutationObserver(() =>
+			handle.update({ colors: colors() }),
+		);
+		const updateMotion = () => handle.update({ animate: !motion.matches });
+		viewport.observe(canvas);
+		resize.observe(canvas);
 		theme.observe(themeRoot, {
 			attributes: true,
 			attributeFilter: ["class", "data-theme"],
 		});
 		motion.addEventListener("change", updateMotion);
-		document.addEventListener("visibilitychange", updateVisibility);
-		updateMotion();
-		updateTheme();
 		return () => {
 			viewport.disconnect();
+			resize.disconnect();
 			theme.disconnect();
 			motion.removeEventListener("change", updateMotion);
-			document.removeEventListener("visibilitychange", updateVisibility);
+			handle.dispose();
 		};
 	}, []);
 	return (
 		<div
-			ref={root}
 			aria-hidden="true"
 			className={className}
 			style={{ pointerEvents: "none", overflow: "hidden" }}
 		>
-			{visible && (
-				<DitherBoundary>
-					<Suspense fallback={null}>
-						<Dither
-							waveColor={dark ? [0.42, 0.52, 0.26] : [0.45, 0.55, 0.3]}
-							backgroundColor={dark ? [0.025, 0.03, 0.025] : [0.98, 0.98, 0.97]}
-							disableAnimation={reducedMotion}
-							enableMouseInteraction={false}
-						/>
-					</Suspense>
-				</DitherBoundary>
-			)}
+			<canvas
+				ref={canvasRef}
+				data-dither
+				style={{ display: "block", width: "100%", height: "100%" }}
+			/>
 		</div>
 	);
 }

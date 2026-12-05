@@ -513,3 +513,10 @@
 .ws-terminal-seam { position: absolute; z-index: 5; top: -5px; left: 0; right: 0; height: 10px; cursor: row-resize; touch-action: none; }
 .ws-terminal-seam::after { content: ""; position: absolute; top: 4px; left: 0; right: 0; height: 2px; background: transparent; }
 .ws-terminal-seam:hover::after, .ws-terminal-seam:focus-visible::after { background: var(--border); }
+
+.ws-pdf-preview { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ws-pdf-toolbar { display: flex; flex: none; align-items: center; justify-content: center; gap: 12px; padding: 8px; color: var(--text-muted); }
+.ws-pdf-page { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+.ws-pdf-page canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+
+.ws-download-error { color: var(--danger); font-size: 12px; max-width: 250px; overflow-wrap: anywhere; }

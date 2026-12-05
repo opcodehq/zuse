@@ -11189,6 +11189,7 @@ impl Transcript {
                             continuation_reveal,
                             base_row_height,
                             theme,
+                            cx,
                         ))
                     })
                     .child(card.when(collapses && content_reveal < 1.0, |card| {
@@ -12077,7 +12078,7 @@ fn tool_icon_path(call: &ToolCall) -> &'static str {
         call if is_agent_call(call) => crate::icons::TOOL_AGENT,
         ToolCall::Unknown { name, .. } if name == "Wait for agents" => crate::icons::TOOL_AGENT,
         call if zuse_protocol::view::is_zapper_call(call) => crate::icons::TOOL_ZAPPER,
-        call if computer_command(call).is_some() => crate::icons::DITHER_TERMINAL,
+        call if computer_command(call).is_some() => crate::icons::LAPTOP,
         ToolCall::Mcp { .. } => crate::icons::WIDGET,
         ToolCall::Unknown { .. } => crate::icons::TOOL_GENERIC,
     }
@@ -12987,6 +12988,7 @@ fn activity_rail(
     continuation_reveal: f32,
     row_height: f32,
     theme: &Theme,
+    cx: &gpui::App,
 ) -> gpui::Div {
     let tint = if tool.is_error {
         theme.danger
@@ -13020,7 +13022,9 @@ fn activity_rail(
             None => crate::icons::icon(match tool.kind {
                 ToolItemKind::Thought => crate::icons::BRAIN,
                 ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => tool_icon_path(&tool.call),
+                ToolItemKind::Call => computer_command(&tool.call)
+                    .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+                    .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
             })
             .absolute()
             .left(px(ACTIVITY_ICON_LEFT))
@@ -13034,7 +13038,7 @@ fn activity_rail(
 }
 
 /// A command an agent ran on one of the owner's computers: what it ran,
-/// and the computer it named (none means the chat's own computer).
+/// and its computer selector (an ID or name; none means the primary).
 pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String>)> {
     let (name, input) = match call {
         ToolCall::Mcp { tool, input, .. } => (tool.as_str(), input.as_ref()),
@@ -13050,7 +13054,15 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| "Computer task".to_owned());
-    Some((command, input["device_id"].as_str().map(str::to_owned)))
+    let computer = input["device_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            input["computer"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+        });
+    Some((command, computer.map(str::to_owned)))
 }
 
 /// The name and icon of a command's computer, from the account's computers.
@@ -13172,6 +13184,7 @@ fn tool_chip(
                 continuation_reveal,
                 row_height,
                 theme,
+                cx,
             ))
         })
         .child(
@@ -13807,7 +13820,31 @@ mod tests {
             computer_command(&call("list_attached_computers", serde_json::json!({}))),
             None
         );
-        assert_eq!(tool_icon_path(&own), crate::icons::DITHER_TERMINAL);
+        let named = call(
+            "run_on_computer",
+            serde_json::json!({"command":"make","computer":"Build box"}),
+        );
+        assert_eq!(
+            computer_command(&named),
+            Some(("make".into(), Some("Build box".into())))
+        );
+        let by_id = call(
+            "run_on_computer",
+            serde_json::json!({"command":"make","device_id":"box","computer":"Alex's MacBook Pro"}),
+        );
+        assert_eq!(computer_command(&by_id), computer_command(&other));
+        let blank_id = call(
+            "run_on_computer",
+            serde_json::json!({"command":"make","device_id":" ","computer":"Build box"}),
+        );
+        assert_eq!(computer_command(&blank_id), computer_command(&named));
+        let saved = zuse_doc::sanitize_tool_call(&named);
+        assert_eq!(
+            computer_command(&saved),
+            Some(("Computer task".into(), Some("Build box".into())))
+        );
+        assert_eq!(tool_icon_path(&saved), crate::icons::LAPTOP);
+        assert_eq!(tool_icon_path(&own), crate::icons::LAPTOP);
         cx.update(|cx| {
             assert_eq!(
                 computer_label(None, cx),
@@ -13817,6 +13854,11 @@ mod tests {
                 computer_label(Some("box"), cx),
                 Some(("Build box".to_owned(), crate::icons::MONITOR))
             );
+            assert_eq!(
+                computer_label(Some(" build BOX "), cx),
+                Some(("Build box".to_owned(), crate::icons::MONITOR))
+            );
+            assert_eq!(computer_label(Some("missing"), cx), None);
         });
     }
 

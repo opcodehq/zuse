@@ -132,7 +132,15 @@ impl Shell {
     }
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
-        let mut workspaces = state.cloud_sidebar_workspaces();
+        let shared_catalog = self
+            .sidebar_cloud_catalog_owner
+            .as_ref()
+            .is_some_and(|scope| state.cloud_sidebar_catalog_scope().as_ref() == Some(scope));
+        let mut workspaces = if shared_catalog {
+            Vec::new()
+        } else {
+            state.cloud_sidebar_workspaces()
+        };
         // Snoozed and settled cloud workspaces leave the sidebar; they keep
         // running and stay reachable from search and links.
         let now = Utc::now();

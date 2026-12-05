@@ -9,6 +9,8 @@ export type ReleaseAsset = {
 	browser_download_url: string;
 };
 
+export type DownloadArchitecture = "aarch64" | "x86_64";
+
 const isMobileUserAgent = (userAgent: string) =>
 	/android|iphone|ipad|ipod|mobile/i.test(userAgent);
 
@@ -44,6 +46,47 @@ export const resolveDownloadTarget = ({
 	return null;
 };
 
+const architectureFromHint = (
+	hint: string | null,
+): DownloadArchitecture | null => {
+	if (!hint) return null;
+	if (/(?:^|[^a-z0-9])(?:aarch64|arm64|armv8l?|arm)(?:$|[^a-z0-9])/i.test(hint)) {
+		return "aarch64";
+	}
+	if (/(?:^|[^a-z0-9])(?:x86_64|amd64|x64|x86)(?:$|[^a-z0-9])/i.test(hint)) {
+		return "x86_64";
+	}
+	return null;
+};
+
+export const resolveDownloadArchitecture = ({
+	target,
+	requestedArchitecture,
+	clientArchitecture,
+	userAgent,
+}: {
+	target: DownloadTarget;
+	requestedArchitecture: string | null;
+	clientArchitecture: string | null;
+	userAgent: string | null;
+}): DownloadArchitecture => {
+	const explicitArchitecture = architectureFromHint(requestedArchitecture);
+	if (explicitArchitecture) return explicitArchitecture;
+
+	const hintedArchitecture = architectureFromHint(clientArchitecture);
+	if (hintedArchitecture) return hintedArchitecture;
+
+	// macOS freezes its user-agent architecture token, including on newer CPUs.
+	// Only trust an ARM token from a legacy user agent; otherwise prefer the
+	// native build used by current Macs. x86 callers can request
+	// `arch=x86_64`, while supporting browsers send Sec-CH-UA-Arch.
+	const userAgentArchitecture = architectureFromHint(userAgent);
+	if (userAgentArchitecture === "aarch64") return "aarch64";
+	if (target === "macos") return "aarch64";
+
+	return userAgentArchitecture ?? "x86_64";
+};
+
 const extensionForTarget: Record<Exclude<DownloadTarget, "windows">, string> = {
 	macos: ".dmg",
 	"linux-appimage": ".appimage",
@@ -71,7 +114,7 @@ const asReleaseAsset = (asset: unknown): ReleaseAsset | null => {
 export const selectReleaseAsset = (
 	assets: unknown[],
 	target: DownloadTarget,
-	architecture: "aarch64" | "x86_64" = "x86_64",
+	architecture: DownloadArchitecture = "x86_64",
 ): ReleaseAsset | null => {
 	if (target === "windows") {
 		for (const asset of assets) {

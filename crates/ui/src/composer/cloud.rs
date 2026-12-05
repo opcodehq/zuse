@@ -1740,6 +1740,30 @@ impl Composer {
         // on it even after the user moves to another tab or chat.
         let key = self.current_key.clone();
         self.cloud.task = Some(cx.spawn(async move |this, cx| {
+            let mut request = request;
+            let mut staged = staged;
+            // Images bigger than any model looks at go scaled down (off the
+            // UI thread), and the files declared up front are those bytes. A
+            // retry keeps them: shrinking an already shrunk file is a no-op.
+            if accepted.is_none() && hold {
+                let files = staged.clone();
+                staged = cx
+                    .background_executor()
+                    .spawn(async move { attachments::shrink_for_cloud(files) })
+                    .await;
+                if let Some(pending) = launch_upload::pending_attachments(&staged) {
+                    request["pendingAttachments"] = json!(pending);
+                }
+                let (files, declared) = (staged.clone(), request["pendingAttachments"].clone());
+                let _ = this.update(cx, |this, cx| {
+                    this.on_launch(&key, cx, |this, _| {
+                        this.cloud.staged = files;
+                        if let Some(request) = this.cloud.request.as_mut() {
+                            request["pendingAttachments"] = declared;
+                        }
+                    })
+                });
+            }
             if accepted.is_none() && !hold {
                 for attachment in &staged {
                     if let Err(error) = attachments::upload_attachment(

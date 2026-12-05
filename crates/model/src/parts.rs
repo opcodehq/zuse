@@ -736,8 +736,9 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 ///
 /// Keeps: command / path / pattern / url / query / todo items / server+tool names,
 /// and a subagent spawn's model/type (see [`spawn_badge`] — a couple of short
-/// identifiers the chip names the child by).
-/// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, Mcp/Unknown input.
+/// identifiers the chip names the child by), plus a computer command's target.
+/// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, and
+/// Mcp/Unknown input beyond the short identifiers above.
 /// Full inputs remain only in the host's local run journal. Idempotent.
 pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     match call {
@@ -757,7 +758,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         ToolCall::Mcp { server, tool, .. } => ToolCall::Mcp {
             server: server.clone(),
             tool: tool.clone(),
-            input: spawn_badge(call),
+            input: computer_badge(call).or_else(|| spawn_badge(call)),
         },
         ToolCall::Unknown { name, .. } if call.is_workflow_run() => ToolCall::Unknown {
             name: name.clone(),
@@ -765,10 +766,36 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         },
         ToolCall::Unknown { name, .. } => ToolCall::Unknown {
             name: name.clone(),
-            input: spawn_badge(call),
+            input: computer_badge(call).or_else(|| spawn_badge(call)),
         },
         other => other.clone(),
     }
+}
+
+/// Keep only the computer selector for transcript labels, never the command
+/// body or other arguments. Reject oversized selectors instead of changing
+/// which computer their text identifies.
+fn computer_badge(call: &ToolCall) -> Option<serde_json::Value> {
+    let (name, input) = match call {
+        ToolCall::Mcp { tool, input, .. } => (tool.as_str(), input.as_ref()?),
+        ToolCall::Unknown { name, input } => (name.as_str(), input.as_ref()?),
+        _ => return None,
+    };
+    if !matches!(
+        name.rsplit("__").next()?,
+        "run_on_computer" | "run_computer_task"
+    ) {
+        return None;
+    }
+    let kept: serde_json::Map<String, serde_json::Value> = ["device_id", "computer"]
+        .into_iter()
+        .filter_map(|key| {
+            let value = input.get(key)?.as_str()?.trim();
+            (!value.is_empty() && value.len() <= 256)
+                .then(|| (key.to_owned(), serde_json::Value::from(value)))
+        })
+        .collect();
+    (!kept.is_empty()).then(|| serde_json::Value::Object(kept))
 }
 
 /// Char cap for each preview a workflow snapshot carries into the doc. The
@@ -1207,6 +1234,69 @@ mod tests {
         );
         assert_eq!(clean.subagent_model(), Some("haiku"));
         assert_eq!(sanitize_tool_call(&clean), clean);
+    }
+
+    #[test]
+    fn computer_labels_survive_sanitizing_without_retaining_commands() {
+        let input = serde_json::json!({
+            "device_id": " mac ", "computer": " Alex's Mac ",
+            "command": "private command body", "cwd": "/private", "timeout_seconds": 600
+        });
+        for call in [
+            ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "run_on_computer".into(),
+                input: Some(input.clone()),
+            },
+            ToolCall::Unknown {
+                name: "mcp__zuse__run_on_computer".into(),
+                input: Some(input.clone()),
+            },
+            ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "run_computer_task".into(),
+                input: Some(input),
+            },
+        ] {
+            let clean = sanitize_tool_call(&call);
+            let kept = match &clean {
+                ToolCall::Mcp { input, .. } | ToolCall::Unknown { input, .. } => input.as_ref(),
+                _ => None,
+            };
+            assert_eq!(
+                kept,
+                Some(&serde_json::json!({"device_id":"mac","computer":"Alex's Mac"}))
+            );
+            assert_eq!(sanitize_tool_call(&clean), clean);
+        }
+    }
+
+    #[test]
+    fn computer_label_allowlist_does_not_keep_unrelated_or_unbounded_input() {
+        for (tool, input) in [
+            (
+                "other_tool",
+                serde_json::json!({"computer":"private","device_id":"mac"}),
+            ),
+            (
+                "run_on_computer",
+                serde_json::json!({"computer":"x".repeat(257),"device_id":" "}),
+            ),
+            (
+                "run_on_computer",
+                serde_json::json!({"computer":true,"device_id":42,"command":"private"}),
+            ),
+        ] {
+            let call = ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: tool.into(),
+                input: Some(input),
+            };
+            assert!(matches!(
+                sanitize_tool_call(&call),
+                ToolCall::Mcp { input: None, .. }
+            ));
+        }
     }
 
     /// An ordinary tool's input still goes, even when it happens to carry a

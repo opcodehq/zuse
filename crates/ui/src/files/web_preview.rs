@@ -41,7 +41,6 @@ pub(super) fn supported(path: &str) -> bool {
             | "m4a"
             | "aac"
             | "flac"
-            | "pdf"
             | "zip"
     )
 }

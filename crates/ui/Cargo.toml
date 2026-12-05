@@ -156,6 +156,7 @@ zuse-doc.workspace = true
 zuse-engine.workspace = true
 zuse-providers.workspace = true
 zuse-rpc.workspace = true
+zuse-sync.workspace = true
 zuse-update.workspace = true
 zuse-syntax.workspace = true
 zuse-theme.workspace = true

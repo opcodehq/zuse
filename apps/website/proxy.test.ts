@@ -45,6 +45,12 @@ describe("proxy", () => {
 		expect(response.headers.get("vary")).toBe("Accept, Accept-Encoding");
 		expect(response.headers.get("cache-control") ?? "").not.toContain("private");
 		expect(response.headers.get("vary") ?? "").not.toContain("Accept-Language");
+		expect(response.headers.get("accept-ch")).toBe("Sec-CH-UA-Arch");
+	});
+
+	it("requests the architecture hint on localized landing pages", () => {
+		const response = proxy(makeRequest("/fr", "text/html"));
+		expect(response.headers.get("accept-ch")).toBe("Sec-CH-UA-Arch");
 	});
 
 	it("returns a structured 406 for unsupported homepage media types", async () => {

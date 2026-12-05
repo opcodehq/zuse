@@ -2299,6 +2299,9 @@ pub struct Shell {
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
+    /// Another connection already contributes this account's cloud catalog
+    /// to the shared sidebar. Keep its stale copies out of rows and navigation.
+    sidebar_cloud_catalog_owner: Option<crate::state::CloudSidebarScope>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -2958,10 +2961,12 @@ impl Shell {
                 } => {
                     // The tab's pending row goes with the launch: the sidebar
                     // lists the created chat from here on, without a gap.
-                    this.state.update(cx, |state, cx| {
-                        state.note_created_cloud_workspace(workspace, launch, cx);
-                        cx.notify();
-                    });
+                    let current_account = this.state.read(cx).cloud_user_id()
+                        == Some(account.as_str())
+                        && this.state.read(cx).cloud_organization_id() == organization.as_deref();
+                    if current_account {
+                        this.note_admitted_cloud_workspace(workspace, launch, cx);
+                    }
                     let controller = this
                         .state
                         .read(cx)
@@ -3376,6 +3381,7 @@ impl Shell {
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
+            sidebar_cloud_catalog_owner: None,
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,

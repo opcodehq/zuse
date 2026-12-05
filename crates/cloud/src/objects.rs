@@ -32,6 +32,24 @@ pub trait Objects: Send + Sync {
     async fn put_archive(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
         self.put(key, bytes).await
     }
+    /// A short-lived signed link for one request on a workspace object, so
+    /// its bytes move between object storage and the app or computer without
+    /// passing through this server.
+    fn presign(&self, _request: Presign, _key: &str, _now_ms: i64) -> Result<String, ApiError> {
+        Err(ApiError::unavailable("cloud_object_links_unsupported"))
+    }
+    /// An object's size without its body; `None` when it doesn't exist.
+    async fn size(&self, key: &str) -> Result<Option<u64>, ApiError> {
+        Ok(self.get_archive(key).await?.map(|bytes| bytes.len() as u64))
+    }
+}
+/// What a signed object link allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presign {
+    /// Read the object.
+    Get,
+    /// Create the object once (`If-None-Match: *`) with exactly this many bytes.
+    Put { length: usize },
 }
 pub struct R2 {
     http: reqwest::Client,
@@ -263,12 +281,46 @@ fn presign_get_query(
     date: &str,
     expires_secs: u32,
 ) -> String {
+    presign_query(
+        access,
+        secret,
+        region,
+        host,
+        path,
+        date,
+        expires_secs,
+        Presign::Get,
+    )
+}
+/// SigV4 query-string signature. A `Put` also signs `content-length` and
+/// `if-none-match: *`, so the link creates the object once, at exactly that
+/// size, and can never overwrite it.
+#[allow(clippy::too_many_arguments)]
+fn presign_query(
+    access: &str,
+    secret: &str,
+    region: &str,
+    host: &str,
+    path: &str,
+    date: &str,
+    expires_secs: u32,
+    request: Presign,
+) -> String {
+    let (method, headers, signed) = match request {
+        Presign::Get => ("GET", format!("host:{host}\n"), "host"),
+        Presign::Put { length } => (
+            "PUT",
+            format!("content-length:{length}\nhost:{host}\nif-none-match:*\n"),
+            "content-length;host;if-none-match",
+        ),
+    };
     let scope = format!("{}/{region}/s3/aws4_request", &date[..8]);
     let query = format!(
-        "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={date}&X-Amz-Expires={expires_secs}&X-Amz-SignedHeaders=host",
-        encode(&format!("{access}/{scope}"), false)
+        "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={date}&X-Amz-Expires={expires_secs}&X-Amz-SignedHeaders={}",
+        encode(&format!("{access}/{scope}"), false),
+        encode(signed, false)
     );
-    let canonical = format!("GET\n{path}\n{query}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD");
+    let canonical = format!("{method}\n{path}\n{query}\n{headers}\n{signed}\nUNSIGNED-PAYLOAD");
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{date}\n{scope}\n{}",
         hex(&Sha256::digest(canonical.as_bytes()))
@@ -478,6 +530,59 @@ impl Objects for R2 {
             return Err(failed());
         }
         Ok(())
+    }
+    fn presign(&self, request: Presign, key: &str, now_ms: i64) -> Result<String, ApiError> {
+        if !key.starts_with("workspaces/")
+            || key.ends_with('/')
+            || key.len() > 1024
+            || key
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == "..")
+        {
+            return Err(ApiError::unavailable("cloud_object_link_scope_invalid"));
+        }
+        let date = chrono::DateTime::from_timestamp_millis(now_ms)
+            .ok_or_else(failed)?
+            .format("%Y%m%dT%H%M%SZ")
+            .to_string();
+        let path = format!("/{}/{}", self.bucket, encode(key, true));
+        let host = match self.endpoint.port() {
+            Some(port) => format!("{}:{port}", self.endpoint.host_str().ok_or_else(failed)?),
+            None => self.endpoint.host_str().ok_or_else(failed)?.into(),
+        };
+        let query = presign_query(
+            &self.access,
+            &self.secret,
+            "auto",
+            &host,
+            &path,
+            &date,
+            zuse_protocol::cloud_assets::LINK_EXPIRES_SECS,
+            request,
+        );
+        let mut url = self.endpoint.clone();
+        url.set_path(&path);
+        url.set_query(Some(&query));
+        if url.path() != path {
+            return Err(failed());
+        }
+        Ok(url.to_string())
+    }
+    async fn size(&self, key: &str) -> Result<Option<u64>, ApiError> {
+        let response = self.request(reqwest::Method::HEAD, key, None, 0).await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(failed());
+        }
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .map(Some)
+            .ok_or_else(failed)
     }
     async fn get_asset(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
         let response = self

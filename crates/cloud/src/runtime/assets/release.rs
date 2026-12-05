@@ -16,8 +16,8 @@ use super::*;
 
 /// An attachment that no computer received is deleted this long after upload.
 pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
-/// Encrypted chunk bytes stay in PostgreSQL only until their object write is
-/// confirmed. An unconfirmed chunk older than this is an abandoned upload.
+/// Unconfirmed chunk receipts (left by servers that staged chunk bytes in
+/// PostgreSQL; none do now) older than this are abandoned uploads.
 pub const STALE_CHUNK_CIPHERTEXT_MS: i64 = 86_400_000;
 const SWEEP_BATCH: i64 = 16;
 /// A command that may still fetch its files: admitted but not yet running.
@@ -164,7 +164,7 @@ impl RuntimeControl {
 
     /// One bounded pass: expire undelivered assets, release delivered assets
     /// whose last other holder went away, retry pending deletes, and drop
-    /// abandoned chunk ciphertext. True when any work was found.
+    /// abandoned chunk receipts. True when any work was found.
     pub async fn sweep_asset_releases_once(&self, now: i64) -> Result<bool, ApiError> {
         let mut worked = false;
         let chunks: bool = crate::db::schema::present(

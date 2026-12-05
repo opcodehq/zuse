@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import { resolveDownloadTarget, selectReleaseAsset } from "./download";
+import {
+	resolveDownloadArchitecture,
+	resolveDownloadTarget,
+	selectReleaseAsset,
+} from "./download";
 
 describe("resolveDownloadTarget", () => {
 	test("selects the macOS installer for a desktop Mac browser", () => {
@@ -62,6 +66,50 @@ describe("resolveDownloadTarget", () => {
 				userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10)",
 			}),
 		).toBeNull();
+	});
+});
+
+describe("resolveDownloadArchitecture", () => {
+	const resolveMac = (overrides: {
+		requestedArchitecture?: string | null;
+		clientArchitecture?: string | null;
+		userAgent?: string | null;
+	} = {}) =>
+		resolveDownloadArchitecture({
+			target: "macos",
+			requestedArchitecture: null,
+			clientArchitecture: null,
+			userAgent: null,
+			...overrides,
+		});
+
+	test("defaults macOS to arm64 when its frozen user agent says x86", () => {
+		expect(
+			resolveMac({
+				userAgent:
+					"Mozilla/5.0 (Macintosh; x86_64 Mac OS X 10_15_7) AppleWebKit/605.1.15",
+			}),
+		).toBe("aarch64");
+	});
+
+	test("honors an explicit x86 download", () => {
+		expect(resolveMac({ requestedArchitecture: "x86_64" })).toBe("x86_64");
+	});
+
+	test("uses a browser architecture hint before the macOS default", () => {
+		expect(resolveMac({ clientArchitecture: '"x86"' })).toBe("x86_64");
+		expect(resolveMac({ clientArchitecture: '"arm"' })).toBe("aarch64");
+	});
+
+	test("keeps x64 as the fallback for Linux", () => {
+		expect(
+			resolveDownloadArchitecture({
+				target: "linux-deb",
+				requestedArchitecture: null,
+				clientArchitecture: null,
+				userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
+			}),
+		).toBe("x86_64");
 	});
 });
 

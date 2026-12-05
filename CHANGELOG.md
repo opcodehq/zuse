@@ -4,6 +4,8 @@
 
 ### Added
 
+- PDF previews in desktop and web Files panes, including documents on connected and cloud computers. Read pages with Previous and Next, zoom in the desktop viewer, and retry a failed preview without relying on an installed browser PDF plugin.
+- Download files from cloud and connected computers to this computer from the Files pane. Desktop opens a local Save dialog; web uses the browser download manager, with progress, cancellation and retry. Transfers currently support files up to 32 MiB.
 - Add opt-in Slack cloud tasks with threaded status/results, sender/channel attribution, and a workspace/repository connection flow in Cloud settings. Server credentials stay encrypted; enablement requires the Slack migration and a rebuilt compatible runtime image.
 - Link a chat or a Zapper to a Slack channel from its right-click menu. Finished replies post into a Slack thread, your replies in that thread come back to the chat, and Zappers post under their own name and avatar. Their worker threads get their own threads in the same channel. Requires the new Slack migration and re-authorizing the Slack app for its added scopes.
 - Devin Fusion's sidekick shows up as a subagent: each handoff gets a Sidekick chip you can open to watch its commands and edits, instead of its work mixing into the lead's.

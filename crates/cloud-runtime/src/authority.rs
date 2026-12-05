@@ -116,6 +116,10 @@ impl Authority {
                 "attachments",
                 &expected.asset_id,
             ]);
+        // Directly uploaded files come back as signed links: their bytes come
+        // from object storage, never through the API.
+        url.query_pairs_mut()
+            .append_pair(zuse_protocol::cloud_assets::LINKS_QUERY, "1");
         let mut response = self
             .client
             .get(url)
@@ -150,15 +154,59 @@ impl Authority {
                 && expected.size_bytes <= zuse_protocol::cloud_assets::MAX_BYTES,
             "runtime_asset_identity_mismatch"
         );
-        let bytes = URL_SAFE_NO_PAD
-            .decode(&download.bytes)
-            .map_err(|_| anyhow::anyhow!("runtime_asset_invalid"))?;
+        let bytes = match &download.links {
+            Some(links) => self.linked_asset(&download.asset, links).await?,
+            None => URL_SAFE_NO_PAD
+                .decode(&download.bytes)
+                .map_err(|_| anyhow::anyhow!("runtime_asset_invalid"))?,
+        };
         ensure!(
             bytes.len() == expected.size_bytes
                 && URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes)) == download.asset.sha256,
             "runtime_asset_integrity_failed"
         );
         Ok((download.asset, bytes))
+    }
+    /// A directly uploaded file: every sealed part fetched from object storage
+    /// (several at once) and opened under the file's key. The caller checks
+    /// the whole file's size and SHA-256.
+    async fn linked_asset(
+        &self,
+        asset: &zuse_protocol::cloud_assets::Asset,
+        links: &zuse_protocol::cloud_assets::Links,
+    ) -> Result<Vec<u8>> {
+        use futures::{StreamExt as _, TryStreamExt as _};
+        use zuse_protocol::cloud_assets::{self as wire, cipher};
+        let size = asset.size_bytes;
+        ensure!(
+            size > 0
+                && size <= wire::MAX_BYTES
+                && links.parts.len() == wire::part_count(size)
+                && links.parts.iter().enumerate().all(|(i, l)| l.seq == i),
+            "runtime_asset_invalid"
+        );
+        let key = zeroize::Zeroizing::new(
+            cipher::key(&links.key).ok_or_else(|| anyhow::anyhow!("runtime_asset_invalid"))?,
+        );
+        let fetches: Vec<_> = links
+            .parts
+            .iter()
+            .map(|link| {
+                fetch_part(
+                    self.client.clone(),
+                    link.url.clone(),
+                    *key,
+                    asset.asset_id.clone(),
+                    link.seq,
+                    size,
+                )
+            })
+            .collect();
+        let parts: Vec<Vec<u8>> = futures::stream::iter(fetches)
+            .buffered(8)
+            .try_collect()
+            .await?;
+        Ok(parts.concat())
     }
     pub async fn lifecycle(
         &self,
@@ -705,6 +753,55 @@ impl Authority {
             },
         })
     }
+}
+
+/// One sealed part of a directly uploaded file, fetched from its signed link
+/// and opened. HTTPS only (plain HTTP just for a loopback test service).
+async fn fetch_part(
+    client: reqwest::Client,
+    link: String,
+    key: [u8; 32],
+    asset: String,
+    seq: usize,
+    size: usize,
+) -> Result<Vec<u8>> {
+    use zuse_protocol::cloud_assets::{self as wire, cipher};
+    let key = zeroize::Zeroizing::new(key);
+    let url = reqwest::Url::parse(&link)
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https"
+                || (url.scheme() == "http"
+                    && url.host_str().is_some_and(|h| {
+                        h == "localhost"
+                            || h.parse::<std::net::IpAddr>()
+                                .is_ok_and(|ip| ip.is_loopback())
+                    }))
+        })
+        .ok_or_else(|| anyhow::anyhow!("runtime_asset_invalid"))?;
+    let limit = wire::PART_BYTES + wire::PART_TAG_BYTES;
+    let mut response = client
+        .get(url)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?;
+    ensure!(response.status().is_success(), "runtime_asset_unavailable");
+    let mut sealed = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?
+    {
+        ensure!(
+            sealed.len() + chunk.len() <= limit,
+            "runtime_asset_response_too_large"
+        );
+        sealed.extend_from_slice(&chunk);
+    }
+    cipher::open(&key, &asset, seq, size, &sealed)
+        .filter(|plain| plain.len() == wire::part_len(size, seq))
+        .ok_or_else(|| anyhow::anyhow!("runtime_asset_integrity_failed"))
 }
 
 /// The authority returns safe codes, but an intermediary can return arbitrary bodies.

@@ -38,7 +38,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 uuid.workspace = true
 zeroize = "1"
 zstd = { version = "0.13", default-features = false }
-zuse-protocol.workspace = true
+zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-rpc.workspace = true
 
 [dev-dependencies]

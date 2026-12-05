@@ -25,6 +25,7 @@ pub(crate) mod computer_wake;
 mod context_menu;
 mod create;
 pub mod document;
+mod download;
 mod drag;
 pub mod editor;
 pub mod editor_adapter;

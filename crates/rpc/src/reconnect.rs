@@ -46,6 +46,9 @@ impl State {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.is_cancelled()
+    }
     pub(super) fn close(&self) {
         self.stopped.cancel();
     }
@@ -204,6 +207,11 @@ mod tests {
             .unwrap();
         assert_eq!(read.await.unwrap().unwrap(), "fresh");
         control.close();
+        // A stopped client never says it is reconnecting: nothing will.
+        assert!(matches!(
+            client.call("Read", json!({})).await,
+            Err(RpcError::Closed)
+        ));
     }
     #[tokio::test]
     async fn stalled_old_subscription_cannot_block_retirement_or_leak_buffered_frames() {
