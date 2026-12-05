@@ -12,7 +12,7 @@ import { toast } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { accountError, accountLoaded, accountSession, login, owner, ownerKey, signedIn, signIn } from "../account";
-import { usd } from "./money";
+import { CLOUD_TRIAL_OFFER, count, dollars } from "./money";
 import { finishOnboarding, setupLoaded, STEPS, type StepId } from "./onboarding";
 import { OnboardingArt } from "./OnboardingArt";
 import {
@@ -213,16 +213,26 @@ function PlanStep(props: Nav) {
   const plans = createMemo(() => (cloud.billing.catalog?.plans ?? []).filter(plan => plan.available));
   const [offer, setOffer] = createSignal("");
   const [waiting, setWaiting] = createSignal(false);
-  const chosen = () => plans().find(plan => plan.offerId === offer()) ?? plans()[0] ?? null;
+  const chosen = () => plans().find(plan => plan.offerId === offer()) ?? plans().find(plan => plan.planId === "cloud") ?? plans()[0] ?? null;
+  // Eligible accounts start Cloud with the paid trial; the server says when that is allowed.
+  const trial = () => (cloud.billing.catalog?.trialAvailable ? cloud.billing.catalog : null);
+  const trialFor = (plan: { planId: string } | null) => (plan?.planId === "cloud" ? trial() : null);
+  const days = (count: number) => (count === 7 ? "the first week" : `the first ${count} days`);
   // Checkout finishes in another tab; look again on return and every few seconds meanwhile.
   const check = () => void loadSubscription();
   window.addEventListener("focus", check);
   const timer = setInterval(() => { if (waiting()) check(); }, 4000);
   onCleanup(() => { window.removeEventListener("focus", check); clearInterval(timer); });
+  const start = () => {
+    const plan = chosen();
+    if (!plan) return;
+    setWaiting(true);
+    void checkout(trialFor(plan) ? CLOUD_TRIAL_OFFER : plan.offerId);
+  };
   return (
     <Step
       title="Choose a cloud plan"
-      sub="Agents run on private cloud computers that keep working after you close this tab."
+      sub={trial() ? `Start Cloud for ${dollars(trial()!.trialPriceMicros)}. Agents run on private cloud computers that keep working after you close this tab.` : "Agents run on private cloud computers that keep working after you close this tab."}
       footer={<Footer skip={props.skip} />}
     >
       <div class="ob-list" role="radiogroup" aria-label="Cloud plans">
@@ -231,17 +241,22 @@ function PlanStep(props: Nav) {
             <button type="button" class="ob-row ob-choice" role="radio" aria-checked={chosen()?.offerId === plan.offerId ? "true" : "false"} onClick={() => setOffer(plan.offerId)}>
               <span class="ob-radio" aria-hidden="true" />
               <span class="ob-row-text">
-                <span class="ob-row-title">{plan.name}</span>
+                <span class="ob-row-title">
+                  {plan.name}
+                  <Show when={trialFor(plan)}>{offer => <span class="ob-tag">{dollars(offer().trialPriceMicros)} for {days(offer().trialDays)}</span>}</Show>
+                </span>
                 <span class="ob-row-sub">{planDetail(plan)}</span>
               </span>
-              <span class="ob-row-meta">{usd(plan.priceMicros)}<small>/mo</small></span>
+              <Show
+                when={trialFor(plan)}
+                fallback={<span class="ob-row-meta">{dollars(plan.priceMicros)}<small>/mo</small></span>}
+              >
+                {offer => <span class="ob-row-meta ob-price"><span>{dollars(offer().trialPriceMicros)}</span><small>then {dollars(plan.priceMicros)}/mo</small></span>}
+              </Show>
             </button>
           )}
         </For>
       </div>
-      <Show when={cloud.billing.catalog?.trialAvailable}>
-        <p class="ob-note">New accounts start with a {cloud.billing.catalog!.trialDays}-day trial.</p>
-      </Show>
       <Show
         when={!waiting()}
         fallback={
@@ -252,9 +267,12 @@ function PlanStep(props: Nav) {
           </div>
         }
       >
-        <Primary disabled={!chosen()} busy={!!cloud.billing.checkoutBusy} onClick={() => { const plan = chosen(); if (plan) { setWaiting(true); void checkout(plan.offerId); } }}>
-          Continue to checkout
+        <Primary disabled={!chosen()} busy={!!cloud.billing.checkoutBusy} onClick={start}>
+          {trialFor(chosen()) ? `Start for ${dollars(trial()!.trialPriceMicros)}` : "Continue to checkout"}
         </Primary>
+      </Show>
+      <Show when={trialFor(chosen())}>
+        {offer => <p class="ob-note">{count(offer().trialMachineMinutes)} machine minutes for {days(offer().trialDays)}, then Cloud renews at {dollars(chosen()!.priceMicros)}/month. Once per card and account.</p>}
       </Show>
       <ErrorLine message={cloud.billing.error} />
     </Step>

@@ -65,7 +65,17 @@ sockets.on("connection", socket => {
     else if (["WatchChats", "WatchSessions", "WatchSpaces", "WatchDevices", "ListRepos", "ListHarnesses", "WatchZappers", "WatchZots"].includes(frame.method)) send([]);
     else if (frame.method === "CloudContext") send({ accountId: user?.id, projects: fixture.repos ? [contextProject()] : [], agentCatalog: { providers: catalogAgents } });
     else if (frame.method === "CloudWorkspaces") fixture.tasksFail ? fail("Cloud tasks are temporarily unavailable.") : send({ accountId: user?.id, workspaces: workspaces() });
-    else if (frame.method === "CloudBillingEntitlements") send(bound({ entitlements: fixture.subscribed ? [{ offerId: "cloud-starter-v1", status: "active" }] : [] }));
+    else if (frame.method === "CloudBillingEntitlements") send(bound({
+      // A $1 trial is a Cloud subscription; the server reports it as active Cloud.
+      entitlements: fixture.subscribed ? [{ offerId: "cloud-starter-v1", status: "active" }] : [],
+      catalog: {
+        plans: [
+          { offerId: "cloud-starter-v1", planId: "cloud", name: "Cloud", priceMicros: 20000000, includedMachineMinutes: 33600, maxVcpus: 4, maxMemoryMib: 16384, payAsYouGo: true, available: true },
+          { offerId: "cloud-pro-v1", planId: "cloud-max", name: "Cloud Max", priceMicros: 50000000, includedMachineMinutes: 84000, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
+        ],
+        trialAvailable: !fixture.subscribed, trialDays: 7, trialPriceMicros: 1000000, trialMachineMinutes: 8400,
+      },
+    }));
     else if (frame.method === "CloudBillingCheckout") send(bound({ checkoutUrl: "https://pay.example.test/checkout" }));
     else if (frame.method === "CloudBillingSummary") fixture.subscribed ? send(bound({ currency: "usd", status: "active", periodStart: now - 864000000, periodEnd: now + 1728000000, basePriceMicros: 40000000, includedProviderCostMicros: 35000000, providerCostMicros: 0, storageCostMicros: 0, includedUsedMicros: 0, includedRemainingMicros: 35000000, overageProviderCostMicros: 0, overageChargeMicros: 0, overageCapMicros: 50000000, markupBasisPoints: 500, currentInvoiceEstimateMicros: 40000000, usageProvisional: true })) : fail("An active cloud billing period is required.");
     else if (frame.method === "CloudBillingUsage") send(bound({ items: [], nextCursor: null }));
@@ -147,8 +157,12 @@ try {
   // Plan: checkout finishes in another tab and the flow notices by itself.
   await page.waitFor(`${title} === "Choose a cloud plan"`);
   assert.equal(await page.eval('!!document.querySelector(".ww-nav, .cmp-root")'), false, "setup takes the whole window");
+  await page.waitFor('document.querySelector(".ob-primary")?.textContent.trim() === "Start for $1"');
+  assert.ok(await page.eval('document.querySelector(".ob-choice[aria-checked=true]").textContent.includes("$1 for the first week")'), "Cloud leads with the $1 trial");
   await shot("02-plan");
   await page.click(".ob-primary");
+  await page.waitFor('window.__opened?.length');
+  assert.equal(requests.find(req => req.method === "CloudBillingCheckout")?.params.offerId, "cloud-starter-trial-v1", "starting Cloud checks out the trial");
   await page.waitFor('window.__opened?.some(target => target.startsWith("https://pay.example.test"))');
   await page.waitFor('document.querySelector(".ob-wait")');
   assert.equal(await page.eval(title), "Choose a cloud plan", "opening checkout does not complete the step");
