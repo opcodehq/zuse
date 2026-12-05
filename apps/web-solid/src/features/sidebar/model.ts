@@ -15,6 +15,10 @@ import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf 
 import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
 import { view as uiView } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
+import { cloudAvailable } from "@/features/composer/cloud";
+import { cloud, isArchived as cloudArchived, isDeleting as cloudDeleting, workspaceLabel } from "@/features/plugins-cloud/cloud/state";
+import type { Workspace } from "@/features/plugins-cloud/cloud/types";
+import { cloudAttention, cloudQuiet } from "./attention";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
 
@@ -188,7 +192,8 @@ export type Item =
   | (Placed & { kind: "spacer" })
   | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; open: boolean; count: number })
   | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf })
-  | (Placed & { kind: "note"; text: string; zone: Zone | null });
+  | (Placed & { kind: "note"; text: string; zone: Zone | null })
+  | (Placed & { kind: "cloud"; workspaceId: string; title: string; indicator: Indicator; label: string | null; nested: boolean; pending: boolean });
 
 export type RowItem = Extract<Item, { kind: "row" }>;
 
@@ -279,8 +284,10 @@ export function layout(input: LayoutInput): Layout {
       .sort((a, b) => b.score - a.score || activityAt(b.chat) - activityAt(a.chat))
       .slice(0, 100);
     scored.forEach(({ chat }, index) => row(chat, index ? LIST_GAP : 0, true, false, { kind: "regular" }));
-    if (!scored.length) items.push({ kind: "note", key: "empty", top: 0, size: 40, text: "No matching threads", zone: null });
-    return { items, working, mode: "search", total: scored.length };
+    const clouds = filter ? [] : cloudMatches(terms, kind, at).slice(0, 100);
+    clouds.forEach((entry, index) => items.push(cloudItem(entry, index || scored.length ? LIST_GAP : 0, false)));
+    if (!scored.length && !clouds.length) items.push({ kind: "note", key: "empty", top: 0, size: 40, text: "No matching threads", zone: null });
+    return { items, working, mode: "search", total: scored.length + clouds.length };
   }
 
   if (sidebarLayout() === "activity") return { ...activityLayout(input), working };
@@ -358,6 +365,8 @@ export function layout(input: LayoutInput): Layout {
     }
   }
 
+  appendCloud(items, org, at);
+
   if (!items.length) {
     const text = !state.workspaceSynced ? "Loading threads…"
       : filter ? "No threads in this project"
@@ -365,6 +374,89 @@ export function layout(input: LayoutInput): Layout {
     items.push({ kind: "note", key: "empty", top: 0, size: 40, text, zone: null });
   }
   return { items, working, mode: "list", total: shown.length };
+}
+
+// ---- Cloud chats (crates/ui shell/cloud_sidebar.rs) ----
+
+/** A cloud chat's row: the account's workspace, never a synthetic local chat. */
+function cloudRow(state: string): { indicator: Indicator; label: string | null } {
+  if (["starting", "provisioning", "creating"].includes(state)) return { indicator: "working", label: "Starting" };
+  if (state === "pausing") return { indicator: "working", label: "Pausing" };
+  if (state === "failed" || state === "blocked") return { indicator: "errored", label: state === "failed" ? "Failed" : "Blocked" };
+  if (state === "paused") return { indicator: "idle", label: "Paused" };
+  return { indicator: "idle", label: null };
+}
+
+interface CloudEntry { id: string; projectId: string | undefined; title: string; indicator: Indicator; label: string | null; pending: boolean; row: Workspace | null }
+
+const excerpt = (text: string) => {
+  const line = text.split("\n")[0]?.trim() ?? "";
+  return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
+};
+
+/** The account's cloud chats, then new chats from this tab still being created, as desktop shows a pending
+ *  launch until the account's list has it. `all` keeps quiet and archived chats, for search. */
+function cloudEntries(at: number, all = false): CloudEntry[] {
+  if (!cloudAvailable()) return [];
+  const rows = cloud.workspaces.rows.filter(row => row.state !== "deleted" && (all || (!cloudArchived(row) && !cloudDeleting(row) && !cloudQuiet(row.workspaceId, at))));
+  const entries: CloudEntry[] = rows.map(row => ({ id: row.workspaceId, projectId: row.projectId, title: workspaceLabel(row), pending: false, row, ...cloudRow(row.state) }));
+  for (const launch of cloud.launches) {
+    if (launch.workspaceId && cloud.workspaces.rows.some(row => row.workspaceId === launch.workspaceId)) continue;
+    const failed = launch.state === "failed" || launch.state === "uncertain";
+    entries.push({ id: launch.workspaceId ?? `launch:${launch.key}`, projectId: launch.projectId, title: excerpt(launch.text), indicator: failed ? "errored" : "working", label: failed ? "Didn't start" : "Starting", pending: !launch.workspaceId, row: null });
+  }
+  return entries;
+}
+
+const cloudItem = (entry: CloudEntry, top: number, nested: boolean): Item =>
+  ({ kind: "cloud", key: `w:${entry.id}`, top, size: top + ROW_ONE, workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, nested, pending: entry.pending });
+
+const cloudProjectName = (projectId: string | undefined) => {
+  const known = cloud.context.projects.find(p => p.projectId === projectId) ?? cloud.repos.projects.find(p => p.projectId === projectId);
+  return known?.displayName ?? (known as { name?: string } | undefined)?.name ?? "Cloud";
+};
+
+/** Cloud chats share the project headings local checkouts use: one heading per repository in Projects, a Cloud
+ *  heading in Devices, flat in Threads. A local project filter hides them, as it hides other projects. */
+function appendCloud(items: Item[], org: string, at: number) {
+  if (option("spaceFilter")) return;
+  const entries = cloudEntries(at);
+  if (!entries.length) return;
+  if (org === "threads") {
+    entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : items.length ? THREADS_GAP : 0, false)));
+    return;
+  }
+  const groups: { key: string; label: string; entries: CloudEntry[] }[] = [];
+  for (const entry of entries) {
+    const key = org === "projects" ? `cloud:${entry.projectId ?? "unknown"}` : "cloud";
+    const existing = groups.find(group => group.key === key);
+    if (existing) existing.entries.push(entry);
+    else groups.push({ key, label: org === "projects" ? cloudProjectName(entry.projectId) : "Cloud", entries: [entry] });
+  }
+  const project = org === "projects";
+  for (const group of groups) {
+    const open = !isCollapsed(group.key);
+    const gap = project ? PROJECT_GAP : SECTION_GAP;
+    items.push({ kind: "group", key: `g:${group.key}`, top: gap, size: gap + HEADER, groupKey: group.key, label: group.label, project, spaceId: null, open, count: group.entries.length });
+    if (open) group.entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : BODY_INSET, project)));
+  }
+}
+
+/** Search matches cloud chat titles and repositories too; `is:` filters read their attention state. */
+function cloudMatches(terms: string[], kind: ReturnType<typeof takeSearchFilter>["filter"], at: number): CloudEntry[] {
+  return cloudEntries(at, true).filter(entry => {
+    const haystack = `${entry.title} ${cloudProjectName(entry.projectId)}`.toLowerCase();
+    if (!terms.every(term => haystack.includes(term))) return false;
+    return !kind || matchesFilter(kind, cloudAttention(entry.id, at), !!entry.row && (cloudArchived(entry.row) || cloudDeleting(entry.row)));
+  });
+}
+
+/** Activity shelves for cloud chats: snoozed and settled ones park, starting ones work, the rest are active. */
+function cloudShelf(entry: CloudEntry, at: number): Shelf {
+  const attention = entry.pending ? { mode: "active" } : cloudAttention(entry.id, at);
+  if (attention.mode === "snoozed") return "snoozed";
+  if (attention.mode === "settled") return "settled";
+  return entry.indicator === "working" ? "working" : "active";
 }
 
 // ---- Activity layout (crates/ui shell/activity.rs, crates/protocol activity.rs) ----
@@ -409,6 +501,8 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     buckets[shelf].push({ chat, rank });
   }
   for (const list of Object.values(buckets)) list.sort((a, b) => b.rank - a.rank || (a.chat.id < b.chat.id ? -1 : 1));
+  const clouds: Record<Shelf, CloudEntry[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
+  if (!filter) for (const entry of cloudEntries(at, true)) if (!entry.row || (!cloudArchived(entry.row) && !cloudDeleting(entry.row))) clouds[cloudShelf(entry, at)].push(entry);
 
   const items: Item[] = [];
   const selected = uiView.selectedChatId;
@@ -427,7 +521,8 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     const collapsible = shelf === "pinned" || quietShelf(shelf);
     const open = shelf === "pinned" ? option("pinnedOpen") : !(collapsible && shelfCollapsed(shelf));
     const gap = items.length ? SECTION_GAP : 0;
-    items.push({ kind: "shelf", key: `shelf:${shelf}`, top: gap, size: gap + HEADER, shelf, open, collapsible, count: members.length });
+    const cloudMembers = clouds[shelf];
+    items.push({ kind: "shelf", key: `shelf:${shelf}`, top: gap, size: gap + HEADER, shelf, open, collapsible, count: members.length + cloudMembers.length });
     const zone: Zone = shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf };
     // Pinned, Active and Working are cards; parked Snoozed and Settled rows are compact.
     const twoLine = shelf !== "snoozed" && shelf !== "settled";
@@ -437,11 +532,12 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
       if (current) row(current.chat, BODY_INSET, twoLine, zone, shelf === "snoozed");
       continue;
     }
-    if (!members.length) {
+    if (!members.length && !cloudMembers.length) {
       items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + 28, text: SHELF_EMPTY[shelf], zone });
       continue;
     }
     members.forEach(({ chat }, index) => row(chat, index ? LIST_GAP : BODY_INSET, twoLine, zone, shelf === "snoozed"));
+    cloudMembers.forEach((entry, index) => items.push(cloudItem(entry, index || members.length ? LIST_GAP : BODY_INSET, false)));
   }
   return { items, mode: "activity", total: listed.length };
 }

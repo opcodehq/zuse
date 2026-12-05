@@ -1,5 +1,4 @@
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
-import { hostedBrowser } from "@/core/auth";
 // The window frame: sidebar, main pane and optional right panel, matching desktop's layout.
 import { narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
@@ -29,7 +28,7 @@ const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
-const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
+const CloudTask = lazy(() => loadPlugins().then(m => ({ default: m.CloudTask })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
 const NewProject = lazy(() => loadProjects().then((m) => ({ default: m.NewProject })));
 const ProjectArchive = lazy(() => loadProjects().then((m) => ({ default: m.ProjectArchive })));
@@ -286,7 +285,7 @@ function Frame() {
         <main class="app-pane">
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
-              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper"].includes(view.route.kind)}><CloudHome /></Match>
+              <Match when={!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
               <Match when={view.route.kind === "zappers"}><Zappers /></Match>
               <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
