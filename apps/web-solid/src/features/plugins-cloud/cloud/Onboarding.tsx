@@ -2,6 +2,8 @@
 // Sign in → plan → GitHub → repositories → agents → environment, then the workspace opens.
 import { state } from "@/core/store";
 import { BrandMark } from "@/features/composer/assets";
+import { addComputer } from "@/features/connection/add";
+import { setWebMode, webMode } from "@/features/connection/computers";
 import { signOutOfAccount } from "@/features/connection/signin";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
@@ -65,7 +67,7 @@ export function Onboarding() {
         </header>
         <div class="ob-column">
           <Switch fallback={<Loading />}>
-            <Match when={!signedIn()}><SignInStep /></Match>
+            <Match when={!signedIn()}><Entry /></Match>
             <Match when={step() === "plan"}><PlanStep {...nav} /></Match>
             <Match when={step() === "github"}><GithubStep {...nav} /></Match>
             <Match when={step() === "repositories"}><RepositoriesStep {...nav} /></Match>
@@ -125,17 +127,84 @@ function Loading() {
   return <div class="ob-loading" role="status"><GlyphSpinner box={16} cell={1.75} decorative /><span>Loading your account…</span></div>;
 }
 
-function SignInStep() {
+/** Before an account: use Zuse Cloud, or reach Zuse already running on your own computer. */
+function Entry() {
+  const [path, setPath] = createSignal<"choose" | "cloud" | "computer">(webMode() === "cloud" ? "cloud" : "choose");
+  const [choice, setChoice] = createSignal<"cloud" | "computer">("cloud");
+  return (
+    <Switch>
+      <Match when={path() === "choose"}>
+        <Step title="How do you want to use Zuse?" sub="You can switch later.">
+          <div class="ob-list" role="radiogroup" aria-label="Where agents run">
+            <For each={[
+              { id: "cloud" as const, icon: "dither-cloud", title: "Zuse Cloud", sub: "Agents run on cloud computers. Nothing to install." },
+              { id: "computer" as const, icon: "monitor", title: "Your computer", sub: "Connect to Zuse on your desktop. Agents use your own files and tools." },
+            ]}>
+              {option => (
+                <button type="button" class="ob-row ob-choice ob-option" role="radio" aria-checked={choice() === option.id ? "true" : "false"} onClick={() => setChoice(option.id)} onDblClick={() => { setChoice(option.id); setPath(option.id); }}>
+                  <span class="ob-mark"><Icon name={option.icon} size={16} /></span>
+                  <span class="ob-row-text"><span class="ob-row-title">{option.title}</span><span class="ob-row-sub">{option.sub}</span></span>
+                  <span class="ob-radio" aria-hidden="true" />
+                </button>
+              )}
+            </For>
+          </div>
+          <Primary onClick={() => setPath(choice())}>Continue</Primary>
+        </Step>
+      </Match>
+      <Match when={path() === "cloud"}><SignInStep back={() => setPath("choose")} /></Match>
+      <Match when={path() === "computer"}><ComputerStep back={() => setPath("choose")} /></Match>
+    </Switch>
+  );
+}
+
+function SignInStep(props: { back: () => void }) {
   const busy = () => accountSession.busy || !accountLoaded() || state.connection.kind !== "connected";
   return (
-    <Step title="Sign in to Zuse" sub="Run coding agents on your repositories from any browser.">
+    <Step title="Sign in to Zuse" sub="Run coding agents on your repositories from any browser." footer={<Footer back={props.back} />}>
       <Show when={login()?.userCode}>
         {code => <div class="ob-code" role="status"><span>Confirm this code on the sign-in page</span><strong>{code()}</strong></div>}
       </Show>
-      <Primary busy={busy()} onClick={() => void signIn()}>
+      <Primary busy={busy()} onClick={() => { setWebMode("cloud"); void signIn(); }}>
         {accountSession.busy ? "Signing in…" : !accountLoaded() || state.connection.kind !== "connected" ? "Loading…" : login() ? "Continue sign-in" : "Continue with Zuse"}
       </Primary>
       <ErrorLine message={accountError()} />
+    </Step>
+  );
+}
+
+/** Pairs this browser with the desktop app through the private link it shows under Remote access. */
+function ComputerStep(props: { back: () => void }) {
+  const [link, setLink] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const connect = async () => {
+    if (busy() || !link().trim()) return;
+    setBusy(true);
+    setError(null);
+    setWebMode("computer");
+    try {
+      await addComputer(link());
+    } catch (failure) {
+      setWebMode(null);
+      setError(failure instanceof Error ? failure.message : "Paste the private connection link from your computer.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Step title="Connect your computer" sub="Use Zuse on your desktop from this browser, wherever you are." footer={<Footer back={props.back} />}>
+      <div class="ob-steps">
+        <Numbered n={1} label="Open Zuse on your computer">
+          <button type="button" class="ob-chip" onClick={() => window.open("https://zuse.sh/download", "_blank", "noopener")}>Download<Icon name="arrow-up-right" size={12} /></button>
+        </Numbered>
+        <Numbered n={2} label="In Settings → Remote access, add a device and copy its private connection link" />
+        <Numbered n={3} label="Paste the link here" />
+      </div>
+      <input class="ob-input" type="url" aria-label="Private connection link" placeholder="https://…#pair=…" autocomplete="off" spellcheck="false" value={link()} onInput={e => { setLink(e.currentTarget.value); setError(null); }} onKeyDown={e => { if (e.key === "Enter") void connect(); }} />
+      <Primary disabled={!link().trim()} busy={busy()} onClick={() => void connect()}>Connect</Primary>
+      <ErrorLine message={error()} />
+      <p class="ob-note">Running <code>zuse serve</code> instead? Paste the link it prints.</p>
     </Step>
   );
 }

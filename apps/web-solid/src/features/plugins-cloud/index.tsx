@@ -9,6 +9,7 @@ import { openDetail } from "./plugins/state";
 import { CloudSettings, selectCloudTab, type CloudTab } from "./cloud";
 import { Archives } from "./cloud/Archives";
 import { CloudLanding } from "./cloud/CloudLanding";
+export { CloudTask } from "./cloud/CloudTask";
 import "./plugins-cloud.css";
 
 const settingsSection = () => (view.route.kind === "settings" ? view.route.section ?? null : null);

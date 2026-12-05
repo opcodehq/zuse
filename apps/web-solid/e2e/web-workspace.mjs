@@ -13,6 +13,7 @@ const sockets = new WebSocketServer({ noServer: true });
 const accounts = new Map();
 const requests = [];
 let user = null;
+let sessionChecks = 0;
 // What the account has set up so far. Approvals happen "in another tab": the test flips them.
 const fixture = { subscribed: false, github: false, githubApproved: false, repos: false, agents: false, agentApproved: false, image: "not-built", phase: null, tasks: false, tasksFail: false };
 const now = Date.now();
@@ -93,6 +94,7 @@ const server = await createServer({
   plugins: [{ name: "hosted-controller-fixture", configureServer(vite) {
     vite.middlewares.use((req, res, next) => {
       if (req.url !== "/api/session/check") return next();
+      sessionChecks++;
       res.writeHead(200, { "content-type": "application/json" });
       res.end('{"controllerReady":true}');
     });
@@ -117,6 +119,23 @@ try {
   await page.call("Page.addScriptToEvaluateOnNewDocument", { source: "window.open = (target) => { (window.__opened ||= []).push(String(target)); return null; };" });
   await page.eval('localStorage.setItem("zuse.computer-workspaces.v1", JSON.stringify([{ id: "primary", label: "Old computer", recipe: { kind: "paired", pairId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }])); sessionStorage.removeItem("zuse.computer-workspaces.v1.pending")');
   await page.goto(url);
+
+  // First question: the cloud, or Zuse on your own computer.
+  await page.waitFor(`${title} === "How do you want to use Zuse?"`);
+  await shot("00-choose");
+  await page.eval('[...document.querySelectorAll(".ob-option")].find(row => row.textContent.includes("Your computer")).click()');
+  await page.click(".ob-primary");
+  await page.waitFor(`${title} === "Connect your computer"`);
+  await page.eval('(() => { const input = document.querySelector(".ob-input"); input.value = "not a link"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
+  await page.click(".ob-primary");
+  await page.waitFor('document.querySelector(".ob-error")');
+  assert.equal(await page.eval('localStorage.getItem("zuse.web.mode.v1")'), null, "a link that fails to connect doesn't switch this browser to a computer");
+  await page.eval('(() => { const input = document.querySelector(".ob-input"); input.value = ""; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
+  await shot("00-computer");
+  await clickText("Back");
+  await page.waitFor(`${title} === "How do you want to use Zuse?"`);
+  await page.eval('[...document.querySelectorAll(".ob-option")].find(row => row.textContent.includes("Zuse Cloud")).click()');
+  await page.click(".ob-primary");
 
   // Sign in
   await page.waitFor(`${title} === "Sign in to Zuse" && !document.querySelector(".ob-primary").disabled`);
@@ -173,23 +192,34 @@ try {
   await shot("06-environment");
   await clickText("Continue while it builds");
 
-  // The workspace opens; the build finishing offers a first task.
+  // The workspace opens; once the build finishes, starters fill the composer.
   await page.waitFor('document.querySelector(".cmp-heading")');
   fixture.image = "ready"; fixture.phase = null;
-  await page.waitFor('document.querySelector(".ft")', 20000);
+  await page.waitFor('document.querySelectorAll(".cl-starter").length === 6', 20000);
+  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "true"');
   await shot("07-first-task");
-  await page.eval('[...document.querySelectorAll(".ft-card")].find(card => card.textContent.includes("Fix a real bug")).click()');
-  await page.click(".ft-start");
-  await page.waitFor('!document.querySelector(".ft")');
+  await page.eval('[...document.querySelectorAll(".cl-starter")].find(row => row.textContent.includes("Fix a real bug")).click()');
+  await page.waitFor('document.querySelector(".cmp-input").value.startsWith("Find one real bug") && !document.querySelector(".cl-starters")');
+  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
+  await page.click(".cmp-send");
+
+  // The accepted task opens in place: its live conversation beside the sidebar.
+  await page.waitFor('document.querySelector(".ct-title")?.textContent === "Fix a real bug"', 20000);
   const create = requests.find(req => req.method === "CloudCreate");
   assert.ok(create?.params.firstMessage.startsWith("Find one real bug"), "the starter becomes the task's first message");
-  await page.waitFor('[...document.querySelectorAll(".sb-cloud-list .sb-row-title")].some(row => row.textContent === "Fix a real bug")');
-  await shot("08-task-started");
+  await page.waitFor('document.querySelector(".ct-message")?.textContent.startsWith("Find one real bug") && document.querySelector(".ct-progress")');
+  await shot("08-task-starting");
+  created.state = "running";
+  await page.waitFor('document.querySelector(".ct-frame")?.src.includes("computer-frame=task-ws-new") && document.querySelector(".ct-frame").src.includes("#cloud=")', 20000);
+  await page.waitFor('document.querySelector(".sb-task[data-selected=true] .sb-row-title")?.textContent === "Fix a real bug"');
+  assert.equal(await page.eval('JSON.parse(sessionStorage.getItem("zuse.web.tab.v1:computer:task-ws-new")).selectedChatId'), "c-new", "the frame opens on the task's conversation");
+  await clickText("New task");
+  await page.waitFor('document.querySelector(".cmp-heading") && !document.querySelector(".cl-launch")');
 
   // Setup and the first-task offer are saved per account.
   await page.goto(url);
   await page.waitFor('document.querySelector(".cmp-heading")');
-  assert.equal(await page.eval('!!document.querySelector(".ob, .ft")'), false, "finished setup stays finished");
+  assert.equal(await page.eval('!!document.querySelector(".ob")'), false, "finished setup stays finished");
 
   // Existing tasks and a failed refresh.
   Object.assign(fixture, { tasks: true });
@@ -241,6 +271,26 @@ try {
   await shot("09-mobile-signin");
   await page.eval('document.documentElement.dataset.theme = "light"');
   assert.equal(await page.eval('getComputedStyle(document.querySelector(".ob-primary")).boxShadow'), "none");
+  await desktop();
+
+  assert.deepEqual(page.errors, [], "the cloud walkthrough logs no errors");
+
+  // A browser that chose its own computer reaches it on the next visit instead of the cloud.
+  // The fixture has no computer behind the link, so that attempt's connection errors are expected.
+  const checksBefore = sessionChecks;
+  await page.eval(`(() => {
+    const wire = btoa(JSON.stringify({ v: 1, id: "b".repeat(32) })).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+    localStorage.setItem("zuse.paired-computers.v1", JSON.stringify([location.origin + "/#pair=" + wire]));
+    localStorage.setItem("zuse.web.mode.v1", "computer");
+  })()`);
+  await page.goto(url);
+  await page.waitFor('window.__zuse?.state.connection.kind !== "connecting" && !document.querySelector(".ob")');
+  assert.equal(sessionChecks, checksBefore, "the computer path never asks the cloud controller for a session");
+  await page.eval('localStorage.removeItem("zuse.web.mode.v1"); localStorage.removeItem("zuse.paired-computers.v1"); sessionStorage.clear()');
+  await page.goto(url);
+  await page.waitFor(`${title} === "How do you want to use Zuse?"`);
+  page.errors.length = 0;
+  await page.waitFor(`${title} === "How do you want to use Zuse?"`);
   assert.deepEqual(page.errors, []);
   console.log("web workspace ok: sign-in, plan, GitHub, repositories, agents, environment, first task, tasks, per-account setup and mobile layout");
 } catch (error) {

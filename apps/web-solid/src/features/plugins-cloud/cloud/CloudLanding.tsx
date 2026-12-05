@@ -1,6 +1,6 @@
 // The hosted browser's new-task screen: the desktop landing and composer card, sending to a cloud workspace.
 // Repositories, the environment and the plan live in Settings → Cloud workspaces; the tray only says what's missing.
-import { view } from "@/core/view";
+import { navigate, view } from "@/core/view";
 import { ACCESS } from "@/features/composer/Controls";
 import { SendKey } from "@/features/composer/Controls";
 import { BrandMark, Glyph } from "@/features/composer/assets";
@@ -8,14 +8,13 @@ import { focusComposer } from "@/features/composer/drafts";
 import { SearchPicker } from "@/features/composer/Targets";
 import { TrayPill } from "@/features/composer/Tray";
 import "@/features/composer/composer.css";
-import { openCloudWorkspace } from "@/features/connection/cloud";
+import "./cloud-landing.css";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { openCloud } from "../index";
-import { closeFirstTask, FirstTask, firstTaskClosed } from "./FirstTask";
+import { STARTERS, type Starter } from "./starters";
 import { owner, ownerKey } from "../account";
 import { cloud, dismissLaunch, launch, loadContext, loadWorkspaces, openHistory, type Launch, type LaunchDraft } from "./state";
 import type { CloudContextProject } from "./types";
@@ -27,6 +26,8 @@ const MODES: { value: Mode; access: keyof typeof ACCESS }[] = [
   { value: "full-access", access: "danger-full-access" },
 ];
 const prepared = (project: CloudContextProject) => project.prepared !== false;
+// Launches already opened, kept across visits to this page so returning here never reopens one.
+const opened = new Set<string>();
 const projectName = (project: CloudContextProject) => project.displayName ?? project.name ?? project.projectId;
 
 export function CloudLanding() {
@@ -97,29 +98,28 @@ export function CloudLanding() {
     queueMicrotask(resize);
   };
 
-  // After setup, an account with a prepared repository and no tasks yet is offered a starter task.
-  const offerFirstTask = () => !firstTaskClosed() && !blocked() && cloud.workspaces.loaded && !cloud.workspaces.loading && cloud.workspaces.rows.length === 0 && cloud.launches.length === 0;
+  // A task the cloud accepted from here opens right away, once; it is listed in the sidebar from then on.
+  createEffect(() => cloud.launches.find(item => item.state === "accepted" && item.workspaceId && !opened.has(item.key)) ?? null, accepted => {
+    if (!accepted?.workspaceId) return;
+    opened.add(accepted.key);
+    navigate({ kind: "cloudTask", workspaceId: accepted.workspaceId });
+  });
+  const pending = () => cloud.launches.filter(item => item.state !== "accepted");
+  // Until the account has run a task, starters sit under the composer and fill it in.
+  const showStarters = () => !loading() && !!project() && !text().trim() && cloud.workspaces.loaded && cloud.workspaces.rows.length === 0 && cloud.launches.length === 0;
+  const useStarter = (starter: Starter) => {
+    setText(starter.prompt);
+    queueMicrotask(() => { resize(); input?.focus(); input?.setSelectionRange(0, 0); input?.scrollTo({ top: 0 }); });
+  };
   return (
     <div class="cmp-root" data-landing="true">
-      <Show when={offerFirstTask() ? project() : null}>
-        {chosen => (
-          <FirstTask
-            repository={projectName(chosen())}
-            onStart={starter => {
-              const picked = model();
-              if (!picked) return closeFirstTask();
-              void launch({ project: chosen(), agent: picked.agent, model: picked.model, branch: "", runtimeMode: mode(), text: starter.prompt });
-            }}
-          />
-        )}
-      </Show>
       <div class="cmp-landing">
         <h1 class="cmp-heading">{project() ? `What should we build in ${projectName(project()!)}?` : "What should we build today?"}</h1>
       </div>
       <div class="cmp-column">
         <div class="cmp-context">
           <div class="cmp-tray-rows">
-            <For each={cloud.launches}>{item => <LaunchPill launch={item} />}</For>
+            <For each={pending()}>{item => <LaunchPill launch={item} />}</For>
             <Show when={blocker()}>
               {item => (
                 <TrayPill tone={item().tone} icon="cloud" iconElement={item().busy ? <GlyphSpinner box={14} cell={1.5} decorative /> : undefined} title={item().title} subtitle={item().subtitle} role={item().tone ? "alert" : "status"}>
@@ -234,36 +234,50 @@ export function CloudLanding() {
             </div>
           </div>
         </div>
+        <Show when={showStarters()}>
+          <section class="cl-starters" aria-label="Starter tasks">
+            <span class="cl-starters-label">Start with</span>
+            <div class="cl-starters-list">
+              <For each={STARTERS}>
+                {starter => (
+                  <button type="button" class="cl-starter" onClick={() => useStarter(starter)}>
+                    <Icon name={starter.icon} size={14} />
+                    <span class="cl-starter-text">
+                      <span class="cl-starter-title">{starter.title}</span>
+                      <span class="cl-starter-sub">{starter.description}</span>
+                    </span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </section>
+        </Show>
       </div>
     </div>
   );
 }
 
-/** A first message stays above the composer until the cloud accepts it, then offers to open the task. */
+/** A first message stays above the composer while the cloud accepts it; an accepted task opens on its own. */
 function LaunchPill(props: { launch: Launch }) {
   const busy = () => props.launch.state === "sending";
-  const failed = () => props.launch.state === "failed" || props.launch.state === "uncertain";
-  const open = () => {
-    const account = owner();
-    const id = props.launch.workspaceId;
-    if (!account || !id) return;
-    // Browsers can block the new tab; say so instead of doing nothing.
-    try { openCloudWorkspace({ workspaceId: id, accountId: account.accountId, organizationId: account.organizationId }); }
-    catch (error) { toast(error instanceof Error ? error.message : "Could not open this cloud workspace.", "danger"); }
+  const excerpt = () => {
+    const line = props.launch.text.split("\n")[0]?.trim() ?? "";
+    return line.length > 64 ? `${line.slice(0, 63).trimEnd()}…` : line;
   };
   return (
-    <TrayPill
-      tone={failed() ? "warning" : undefined}
-      icon={failed() ? "danger-triangle" : "check"}
-      iconElement={busy() ? <GlyphSpinner box={14} cell={1.5} decorative /> : undefined}
-      title={props.launch.text.split("\n")[0] ?? ""}
-      subtitle={props.launch.message ?? (busy() ? `Starting a cloud computer for ${props.launch.repository}…` : props.launch.repository)}
-      role={failed() ? "alert" : "status"}
-    >
-      <Show when={props.launch.state === "accepted" && props.launch.workspaceId}><button type="button" class="cmp-text-action" onClick={open}>Open</button></Show>
-      <Show when={props.launch.state !== "accepted" ? props.launch.workspaceId : null}>{id => <button type="button" class="cmp-text-action" onClick={() => void openHistory(id())}>History</button>}</Show>
-      <Show when={failed()}><button type="button" class="cmp-text-action" onClick={() => void launch(null, props.launch.key)}>Retry</button></Show>
-      <Show when={!busy()}><button type="button" class="cmp-text-action" aria-label="Dismiss" onClick={() => dismissLaunch(props.launch.key)}><Icon name="close" size={12} /></button></Show>
-    </TrayPill>
+    <div class="cl-launch">
+      <TrayPill
+        tone={busy() ? undefined : "warning"}
+        icon="danger-triangle"
+        iconElement={busy() ? <GlyphSpinner box={14} cell={1.5} decorative /> : undefined}
+        title={busy() ? "Starting your task" : "Your task didn't start"}
+        subtitle={busy() ? `${excerpt()} · ${props.launch.repository}` : props.launch.message ?? excerpt()}
+        role={busy() ? "status" : "alert"}
+      >
+        <Show when={props.launch.workspaceId}>{id => <button type="button" class="cmp-text-action" onClick={() => void openHistory(id())}>History</button>}</Show>
+        <Show when={!busy()}><button type="button" class="cmp-text-action" onClick={() => void launch(null, props.launch.key)}>Retry</button></Show>
+        <Show when={!busy()}><button type="button" class="cmp-text-action" aria-label="Dismiss" onClick={() => dismissLaunch(props.launch.key)}><Icon name="close" size={12} /></button></Show>
+      </TrayPill>
+    </div>
   );
 }

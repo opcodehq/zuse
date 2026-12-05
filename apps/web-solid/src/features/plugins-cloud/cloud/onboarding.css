@@ -36,6 +36,14 @@
 .ob-search:focus-within { border-color: var(--text-faint); }
 .ob-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13px; }
 
+/* Entry choice and numbered instructions */
+.ob-option { min-height: 64px; padding: 10px 14px; }
+.ob-option[aria-checked="true"] .ob-radio { border: 4.5px solid var(--text-strong); }
+.ob-steps { display: flex; flex-direction: column; padding: 4px 0; }
+.ob-steps .ob-numbered { align-items: flex-start; min-height: 32px; }
+.ob-steps .ob-numbered-label { padding-top: 2px; line-height: 18px; }
+.ob-note code { font-family: var(--font-mono); font-size: 11px; padding: 1px 4px; border-radius: 4px; background: var(--hover); color: var(--text); }
+
 /* Lists */
 .ob-list { display: flex; flex-direction: column; border: 1px solid var(--card-border); border-radius: 10px; background: var(--card); overflow: hidden; }
 .ob-scroll { max-height: min(328px, 42vh); overflow-y: auto; }
@@ -106,22 +114,5 @@
   .ob-numbered-action { flex-basis: 100%; justify-content: flex-start; padding-left: 32px; }
 }
 
-/* First task */
-.ft { box-sizing: border-box; width: min(660px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 1px solid var(--card-border); border-radius: 14px; background: var(--card); overflow: hidden; }
-.ft-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 20px 4px; }
-.ft-sub { margin: 4px 0 0; font-size: 13px; line-height: 20px; color: var(--text-muted); }
-.ft-repo { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-size: 12px; color: var(--text); }
-.ft-groups { display: flex; flex-direction: column; gap: 14px; padding: 12px 20px 4px; overflow-y: auto; }
-.ft-group h3 { margin: 0 0 8px; font-size: 12px; font-weight: 500; color: var(--text-muted); }
-.ft-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.ft-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 1px solid var(--card-border); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.ft-card:hover { border-color: var(--border-strong); }
-.ft-card[aria-checked="true"] { border-color: var(--text-strong); }
-.ft-card[aria-checked="true"] .ob-check { border-color: var(--solid); background: var(--solid); }
-.ft-card-head { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--text-muted); }
-.ft-card-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--text-strong); }
-.ft-card-text { font-size: 12px; line-height: 17px; color: var(--text-muted); }
-.ft-tag { margin-top: 2px; padding: 1px 6px; border-radius: 5px; background: var(--hover); font-size: 11px; line-height: 16px; color: var(--text-muted); }
-.ft-foot { display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding: 14px 20px 18px; }
-.ft-start { width: auto; height: 34px; padding: 0 16px; }
-@media (max-width: 600px) { .ft-grid { grid-template-columns: minmax(0, 1fr); } }
+.ob-steps .ob-numbered-action { flex: none; }
+.ob-steps .ob-numbered-action .ob-chip { min-width: 0; }

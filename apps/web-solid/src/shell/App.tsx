@@ -30,6 +30,7 @@ const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
 const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
+const CloudTask = lazy(() => loadPlugins().then(m => ({ default: m.CloudTask })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
 const NewProject = lazy(() => loadProjects().then((m) => ({ default: m.NewProject })));
 const ProjectArchive = lazy(() => loadProjects().then((m) => ({ default: m.ProjectArchive })));
@@ -286,6 +287,7 @@ function Frame() {
         <main class="app-pane">
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
+              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
               <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper"].includes(view.route.kind)}>
                 <TopBar />
                 <div class="app-chat"><CloudHome /></div>

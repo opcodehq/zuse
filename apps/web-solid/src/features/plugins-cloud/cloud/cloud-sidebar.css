@@ -6,3 +6,10 @@
 .sb-cloud-note > span { flex: 1; min-width: 0; }
 .sb-cloud-note > button { flex: none; color: var(--text); }
 
+.sb-task .sb-row-meta { gap: 8px; }
+.sb-task-status { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.sb-task-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); }
+.sb-task-status[data-tone="ok"] .sb-task-dot { background: var(--success); }
+.sb-task-status[data-tone="busy"] { color: var(--text-muted); }
+.sb-task-status[data-tone="error"] { color: var(--danger); }
+.sb-task-status[data-tone="error"] .sb-task-dot { background: var(--danger); }

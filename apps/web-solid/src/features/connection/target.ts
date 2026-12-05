@@ -7,7 +7,7 @@ import { checkSession } from "@/core/auth";
 import { ConnectionBlocked, setTransportFactory } from "@/core/connection";
 import { OwnerTransport, type Transport } from "@/core/transport";
 import { AccountTransport, takeAccountTarget } from "./account";
-import { describeLink, latest, publish, selectLink, selectedLink, writeAccountTarget } from "./computers";
+import { computerMode, describeLink, latest, publish, selectLink, selectedLink, writeAccountTarget } from "./computers";
 import { loadLink } from "./link/wasm";
 import { PairedTransport } from "./paired";
 import { setArea, type AccountTarget } from "./status";
@@ -84,6 +84,16 @@ function installRecipe(recipe: Recipe) {
   setTransportFactory(() => computerTransport(recipe), { ownerSession: recipe.kind === "owner" });
 }
 function install() {
+  // A cloud task link names its own workspace, including when the hosted app embeds it in a frame.
+  if (location.hash.startsWith("#cloud=")) {
+    try {
+      const target = readCloudTarget()!;
+      setTransportFactory(() => new CloudTransport(target));
+    } catch {
+      setTransportFactory(() => Promise.reject(new ConnectionBlocked({ kind: "accountRequired", message: "Invalid cloud workspace link. Open it again from Cloud settings." })));
+    }
+    return;
+  }
   if (inComputerFrame()) {
     const recipe = frameRecipe(frameId()!);
     if (recipe) { installRecipe(recipe); return; }
@@ -96,21 +106,22 @@ function install() {
     // until the user returns to the controller. Other saved recipes predate the hosted build and are ignored.
     const saved = savedPrimaryRecipe();
     if (saved?.kind === "account") { installRecipe(saved); notePrimaryRecipe(saved); return; }
-    notePrimaryRecipe({ kind: "owner" });
-    return;
+    // Someone who chose "Your computer" in this browser keeps reaching it; everyone else gets the cloud controller.
+    const computer = selectedLink() ?? (computerMode() ? latest() : null);
+    if (!computer) {
+      notePrimaryRecipe({ kind: "owner" });
+      return;
+    }
+    if (!describeLink(computer)) {
+      setTransportFactory(() => Promise.reject(new ConnectionBlocked({ kind: "pairingRequired", message: "Saved pairing is invalid. Paste a new private connection link." })), { ownerSession: false });
+      return;
+    }
+    if (!selectedLink()) selectLink(computer);
+    return usePaired(computer);
   }
   const saved = savedPrimaryRecipe();
   if (saved && !["#pair=", "#token=", "#computer=", "#cloud="].some(prefix => location.hash.startsWith(prefix))) {
     installRecipe(saved); notePrimaryRecipe(saved); return;
-  }
-  if (location.hash.startsWith("#cloud=")) {
-    try {
-      const target = readCloudTarget()!;
-      setTransportFactory(() => new CloudTransport(target));
-    } catch {
-      setTransportFactory(() => Promise.reject(new ConnectionBlocked({ kind: "accountRequired", message: "Invalid cloud workspace link. Open it again from Cloud settings." })));
-    }
-    return;
   }
   const choice = choose();
   let account: AccountTarget | null = null;
