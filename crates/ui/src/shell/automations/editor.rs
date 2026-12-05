@@ -1661,16 +1661,15 @@ impl Shell {
     }
 }
 
-/// An agent's brand mark for a select row: its own colour, or the popup's
-/// muted ink for the monochrome marks (which otherwise draw invisibly), in a
-/// fixed 16px slot so every label starts at the same edge.
+/// An agent's brand mark for a select row, drawn as the composer's agent
+/// picker draws it (monochrome marks in the popup's muted ink, which
+/// otherwise draw invisibly), in a fixed 16px slot so labels align.
 fn harness_mark(harness: HarnessId, theme: &Theme) -> impl Fn() -> AnyElement + 'static {
     let (mark, tint) = crate::pickers::harness_brand_icon(harness);
     let ink = tint.unwrap_or(theme.for_popup().text_muted);
-    move || {
-        popover::picker_icon_slot(icon(mark).size(px(14.0)).text_color(ink).into_any_element())
-            .into_any_element()
-    }
+    // `brand_icon` is what the composer's agent picker draws: the full-colour
+    // Codex and Oh My Pi artwork, tinted glyphs for the rest.
+    move || popover::picker_icon_slot(crate::icons::brand_icon(mark, 14.0, ink)).into_any_element()
 }
 
 fn slack_only_config(config: &a::AutomationConfig) -> bool {
