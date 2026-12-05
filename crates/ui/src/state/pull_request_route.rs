@@ -14,6 +14,16 @@ struct ThisComputerEngine(Option<EngineHandle>);
 
 impl gpui::Global for ThisComputerEngine {}
 
+/// Call `f` whenever this computer's engine is registered or retired. Its
+/// owner is another state, so a view watching only its own state would miss
+/// a route appearing.
+pub(crate) fn observe_pull_request_routes<T: 'static>(
+    cx: &mut Context<T>,
+    f: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> gpui::Subscription {
+    cx.observe_global::<ThisComputerEngine>(f)
+}
+
 /// The capability a cloud-only controller reports; it serves no GitHub reads.
 const CLOUD_CONTROLLER: &str = "cloud-controller-v1";
 

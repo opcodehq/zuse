@@ -94,7 +94,7 @@ mod pull_request_route;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudLiveActivity, CloudSidebarScope, ProjectLabels};
-pub(crate) use pull_request_route::PullRequestRoute;
+pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 #[cfg(test)]
 mod attention_tests;
 mod remote_connection;

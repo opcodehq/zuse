@@ -719,6 +719,9 @@ pub struct PullRequestDetailPage {
     watch_engine: Option<crate::state::PullRequestRoute>,
     active: bool,
     connection_subscription: Option<Subscription>,
+    /// This computer's engine is registered by another state; a page
+    /// waiting for a route must hear of it directly. Kept across rebinds.
+    route_subscription: Option<Subscription>,
     merge_menu: summary::MergeMenu,
     /// Mermaid fences in the description and comments, drawn off the UI thread.
     diagrams: Rc<RefCell<crate::markdown::mermaid_cache::MermaidCache>>,
@@ -846,6 +849,7 @@ impl PullRequestDetailPage {
             watch_engine: None,
             active: true,
             connection_subscription: None,
+            route_subscription: None,
             merge_menu: summary::MergeMenu::Closed,
             diagrams: Rc::default(),
             diagram_worker: None,
@@ -917,6 +921,15 @@ impl PullRequestDetailPage {
             page.ensure_diff(cx);
             cx.notify();
         }));
+        page.route_subscription = Some(crate::state::observe_pull_request_routes(
+            cx,
+            |page: &mut Self, cx| {
+                page.retry_unrouted(cx);
+                page.ensure_watch(cx);
+                page.ensure_diff(cx);
+                cx.notify();
+            },
+        ));
         cx.on_release(|page: &mut Self, cx| {
             crate::markdown::render::clear_selection_surface(&page.selection_prefix);
             page.close_diagram_zoom(cx);
@@ -5891,5 +5904,32 @@ mod tests {
         page.read_with(cx, |page, _| {
             assert_eq!(page.error.as_deref(), Some(NO_ROUTE))
         });
+    }
+
+    #[gpui::test]
+    fn page_waiting_for_a_route_loads_once_this_computer_registers_its_engine(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let (local, calls) = github_engine("PR 575");
+        let state = cloud_chat_state(None, cx);
+        let (page, cx) = open_page(state, "cloud-computer", cx);
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.error.as_deref(), Some(NO_ROUTE))
+        });
+        // Another state attaches this computer's engine; the page's own
+        // state never notifies.
+        cx.update(|_, cx| {
+            AppState::set_this_computer_engine_for_test(
+                crate::state::EngineHandle::from_test_client(local.client()),
+                cx,
+            )
+        });
+        local.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| page.detail.is_some())
+        });
+        assert_loaded_here(&page, &calls, cx);
     }
 }

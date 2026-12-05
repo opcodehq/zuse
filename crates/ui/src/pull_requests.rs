@@ -356,6 +356,10 @@ pub struct PullRequestsPage {
         Paging,
     )>,
     paging: Paging,
+    /// The route that issued `paging`'s cursor. A cursor carries its
+    /// viewer (`author:@me` resolves on the engine that ran the query), so
+    /// a later page only continues on the same route.
+    paging_route: Option<crate::state::PullRequestRoute>,
     /// The next page, while it loads; `None` when idle.
     more_task: Option<Task<()>>,
     more_error: Option<PullRequestsPageError>,
@@ -613,6 +617,7 @@ impl PullRequestsPage {
             _repository_events: repository_events,
             snapshots: Vec::new(),
             paging: Paging::default(),
+            paging_route: None,
             more_task: None,
             more_error: None,
             refresh_error_shown: false,
@@ -869,6 +874,7 @@ impl PullRequestsPage {
         self.collapsed_groups.clear();
         self.items.clear();
         self.paging = Paging::default();
+        self.paging_route = None;
         self.more_task = None;
         self.more_error = None;
         self.view_items = None;
@@ -895,6 +901,7 @@ impl PullRequestsPage {
             self.items = snapshot.1.clone();
             self.last_loaded_at = Some(snapshot.2);
             self.paging = snapshot.3.clone();
+            self.paging_route = None;
             self.load_state = PullRequestsLoadState::Ready;
             self.snapshots.push(snapshot);
         }
@@ -1753,9 +1760,10 @@ impl PullRequestsPage {
             cx.notify();
             return;
         };
-        let engine = route.engine;
+        let engine = route.engine.clone();
 
-        let target_name = selected_device_name(&self.state.read(cx), self.target_device.as_deref());
+        // Recovery advice names the device actually asked.
+        let target_name = selected_device_name(&self.state.read(cx), route.target.as_deref());
         if let Some(target) = route.target.as_deref()
             && !self.state.read(cx).device_online(target, Utc::now())
         {
@@ -1822,6 +1830,7 @@ impl PullRequestsPage {
                 page.view_items = None;
                 if let Some(paging) = paging {
                     page.paging = paging;
+                    page.paging_route = Some(route);
                 }
                 if succeeded {
                     if let Some(first) = page.items.first()
@@ -1900,8 +1909,18 @@ impl PullRequestsPage {
             cx.notify();
             return;
         };
+        // The route moved since the cursor was issued: its next page could
+        // belong to another viewer, so start the listing over instead.
+        if !self
+            .paging_route
+            .as_ref()
+            .is_some_and(|issued| issued.same(&route))
+        {
+            self.load(false, cx);
+            return;
+        }
         let engine = route.engine;
-        let target_name = selected_device_name(&self.state.read(cx), self.target_device.as_deref());
+        let target_name = selected_device_name(&self.state.read(cx), route.target.as_deref());
         let generation = self.generation;
         let mut params = params_for_target(route.target.as_deref());
         params["repository"] = self.repository.clone().unwrap().into();
@@ -5631,5 +5650,79 @@ mod tests {
             assert_eq!(page.items.len(), 50, "the late Reviewing reply is ignored");
             assert_eq!(page.load_state, PullRequestsLoadState::Ready);
         });
+    }
+
+    #[gpui::test]
+    fn load_more_restarts_the_listing_when_the_route_moved(cx: &mut gpui::TestAppContext) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        type Calls = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>>;
+        let calls: Calls = Default::default();
+        let rpc = {
+            let calls = calls.clone();
+            ScriptedRpc::new(move |method, params| {
+                let calls = calls.clone();
+                async move {
+                    assert_eq!(method.as_str(), methods::LIST_CHANGE_REQUEST_PAGE);
+                    calls.lock().unwrap().push((
+                        params["after"].as_str().map(str::to_owned),
+                        params["targetDeviceId"].as_str().map(str::to_owned),
+                    ));
+                    zuse_rpc::RpcReply::value(&ChangeRequestPage {
+                        items: vec![pull_request("owner/repo", 1, 1, 1, 1)],
+                        next_cursor: Some("Y3Vyc29yOjUw".into()),
+                        total_count: Some(2),
+                        fetched_at: None,
+                    })
+                }
+            })
+        };
+        let client = rpc.client();
+        let seen = |at: DateTime<Utc>, id: &str| Device {
+            last_seen_at: Some(at),
+            ..device(id, "macos")
+        };
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            let state = fixture::state(cx, Some(client));
+            state.update(cx, |state, _| {
+                state.connection = crate::state::ConnectionStatus::Ready;
+                state.local_device_id = Some("this-mac".into());
+                state.devices = vec![seen(Utc::now(), "this-mac"), seen(Utc::now(), "whizzy")];
+            });
+            PullRequestsPage::new(state, cx)
+        });
+        page.update(cx, |page, cx| {
+            page.repository = Some("owner/repo".into());
+            page.target_device = Some("whizzy".into());
+            page.load(true, cx);
+        });
+        settle(
+            cx,
+            &runtime,
+            |page| page.load_state == PullRequestsLoadState::Ready,
+            &page,
+            &rpc,
+        );
+        // The first page came from whizzy; whizzy then goes offline, so the
+        // board reads around it with this computer's own GitHub login.
+        let state = page.read_with(cx, |page, _| page.state.clone());
+        state.update(cx, |state, _| {
+            state.devices[1].last_seen_at = Some(Utc::now() - TimeDelta::hours(3));
+        });
+        page.update(cx, |page, cx| page.load_more(cx));
+        settle(
+            cx,
+            &runtime,
+            |page| page.load_state == PullRequestsLoadState::Ready && page.more_task.is_none(),
+            &page,
+            &rpc,
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [(None, Some("whizzy".to_owned())), (None, None)],
+            "whizzy's cursor is never continued by another viewer"
+        );
     }
 }

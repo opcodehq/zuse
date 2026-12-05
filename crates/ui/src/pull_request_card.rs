@@ -389,7 +389,12 @@ pub struct PullRequestCard {
     fetch: Option<Task<()>>,
     _poll: Option<Task<()>>,
     watch_engine: Option<crate::state::PullRequestRoute>,
+    /// The chat's own engine was attached for the last graph read, which
+    /// needs its checkout. Tracked apart from the PR route, which may stay
+    /// on this computer while that engine comes and goes.
+    checkout_attached: bool,
     connection_subscription: Option<Subscription>,
+    route_subscription: Option<Subscription>,
     update: Option<Task<()>>,
     merging: bool,
     notice: Option<SharedString>,
@@ -431,7 +436,9 @@ impl PullRequestCard {
             fetch: None,
             _poll: None,
             watch_engine: None,
+            checkout_attached: false,
             connection_subscription: None,
+            route_subscription: None,
             update: None,
             merging: false,
             notice: None,
@@ -448,6 +455,10 @@ impl PullRequestCard {
         card.connection_subscription = Some(cx.observe(&card.state, |card, _, cx| {
             card.ensure_watch(cx);
         }));
+        card.route_subscription = Some(crate::state::observe_pull_request_routes(
+            cx,
+            |card: &mut Self, cx| card.ensure_watch(cx),
+        ));
         card.ensure_watch(cx);
         card
     }
@@ -580,6 +591,7 @@ impl PullRequestCard {
             self.watch_engine = None;
             return;
         }
+        self.ensure_graph(cx);
         if match (&self.watch_engine, &route) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -684,6 +696,23 @@ impl PullRequestCard {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         }));
+    }
+
+    /// Read the branch graph a detached checkout left out, once the chat's
+    /// engine attaches. A read already in flight keeps the old answer, so
+    /// wait for it to finish before deciding.
+    fn ensure_graph(&mut self, cx: &mut Context<Self>) {
+        if self.checkout_route(cx).is_none() {
+            self.checkout_attached = false;
+            return;
+        }
+        if self.checkout_attached || self.fetch.is_some() {
+            return;
+        }
+        self.checkout_attached = true;
+        if self.graph.is_none() && self.detail.is_some() {
+            self.refresh(false, cx);
+        }
     }
 
     fn set_graph(&mut self, graph: Option<BranchGraph>) {
@@ -2139,6 +2168,121 @@ mod tests {
             1,
             "polling must keep the in-flight read"
         );
+    }
+
+    #[gpui::test]
+    fn cloud_card_reads_its_graph_once_the_computer_attaches(cx: &mut gpui::TestAppContext) {
+        use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let runtime = fixture::runtime();
+        let _runtime = runtime.enter();
+        fixture::init(cx);
+        // Counts (detail reads, graph reads) an engine served.
+        let engine = || {
+            let counts = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let rpc = ScriptedRpc::new({
+                let counts = counts.clone();
+                move |method, _| {
+                    let counts = counts.clone();
+                    async move {
+                        match method.as_str() {
+                            methods::GET_CHANGE_REQUEST => {
+                                counts.0.fetch_add(1, Ordering::SeqCst);
+                                zuse_rpc::RpcReply::value(&ChangeRequestDetail {
+                                    title: "Read here".into(),
+                                    base_ref_name: "main".into(),
+                                    ..Default::default()
+                                })
+                            }
+                            methods::GET_BRANCH_GRAPH => {
+                                counts.1.fetch_add(1, Ordering::SeqCst);
+                                zuse_rpc::RpcReply::value(&BranchGraph::default())
+                            }
+                            _ => Err(zuse_rpc::RpcError::UnknownMethod(method)),
+                        }
+                    }
+                }
+            });
+            (rpc, counts)
+        };
+        let (local, local_counts) = engine();
+        let (computer, computer_counts) = engine();
+        let state = cx.update(|cx| {
+            AppState::set_this_computer_engine_for_test(
+                crate::state::EngineHandle::from_test_client(local.client()),
+                cx,
+            );
+            let state = fixture::state(cx, None);
+            state.update(cx, |state, _| {
+                state.hosted_on_cloud_computer = true;
+                state.connection = crate::state::ConnectionStatus::Ready;
+                state.selected_chat = Some("chat".into());
+                state.chats.push(zuse_protocol::Chat {
+                    id: "chat".into(),
+                    device_id: "cloud-computer".into(),
+                    title: None,
+                    archived: false,
+                    cwd: Some("/repo".into()),
+                    branch: None,
+                    checkout_id: None,
+                    source_context: None,
+                    config: None,
+                    last_message_preview: None,
+                    last_message_at: None,
+                    created_at: Utc::now(),
+                    harness_session_id: None,
+                    harness_session_cwd: None,
+                    space_id: None,
+                    last_seen_at: None,
+                    room_gen: None,
+                    parent_chat_id: None,
+                    thread_id: None,
+                })
+            });
+            state
+        });
+        let card = cx.update(|cx| {
+            cx.new(|cx| {
+                PullRequestCard::new(
+                    state.clone(),
+                    "chat".into(),
+                    &OpenedPullRequest {
+                        url: Some("https://github.com/acme/app/pull/1".into()),
+                        step: None,
+                    },
+                    cx,
+                )
+            })
+        });
+        local.settle(cx, &runtime, |cx| {
+            card.read_with(cx, |card, _| card.detail.is_some() && card.fetch.is_none())
+        });
+        // The computer sleeps: details come from here, and nothing reads its
+        // checkout.
+        assert_eq!(local_counts.1.load(Ordering::SeqCst), 0);
+        assert!(card.read_with(cx, |card, _| card.graph.is_none()));
+
+        state.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_computer(
+                computer.client(),
+            ));
+            cx.notify();
+        });
+        // The refresh rereads the details here first, then the graph there.
+        local.settle(cx, &runtime, |_| local_counts.0.load(Ordering::SeqCst) == 2);
+        computer.settle(cx, &runtime, |cx| {
+            card.read_with(cx, |card, _| card.graph.is_some())
+        });
+        assert_eq!(
+            computer_counts.0.load(Ordering::SeqCst),
+            0,
+            "details stay here"
+        );
+        assert_eq!(computer_counts.1.load(Ordering::SeqCst), 1);
+        assert_eq!(local_counts.1.load(Ordering::SeqCst), 0);
     }
 
     fn exec(command: &str) -> ToolCall {
