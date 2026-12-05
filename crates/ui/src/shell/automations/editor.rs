@@ -39,6 +39,18 @@ const PERMISSIONS: &[(SandboxLevel, &str)] = &[
 
 const ENDPOINT_TRIGGERS: &[&str] = &["webhook", "security_scan", "snapshot_build"];
 
+/// One agent's model list on one device, as the engine reports it.
+#[derive(Clone)]
+pub(super) enum ModelCatalog {
+    Loading,
+    Ready(Vec<zuse_protocol::Model>),
+    Failed,
+}
+
+/// The automation title's type size and line height in the dialog header.
+const TITLE_TEXT: f32 = 17.0;
+const TITLE_LINE: f32 = 24.0;
+
 /// Which input changed, so its value lands in the right config field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
@@ -310,7 +322,7 @@ fn set_schedule_kind(
 }
 
 fn harness_label(harness: &HarnessId) -> &'static str {
-    crate::pickers::harness_display_name(harness.clone())
+    crate::pickers::harness_display_name(*harness)
 }
 
 fn slack_only(config: &a::AutomationConfig) -> bool {
@@ -382,8 +394,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Entity<ComposerInput> {
         let placeholder: SharedString = placeholder.to_owned().into();
+        // Size each field to its frame: the title leads, the description
+        // and prompt read as body copy, and the compact controls match
+        // their 12px labels instead of the chat composer's 14px.
+        let (size, line_height) = match field {
+            Field::Name => (TITLE_TEXT, TITLE_LINE),
+            Field::Description => (13.0, 18.0),
+            Field::Prompt => (13.0, 20.0),
+            _ => (12.0, 18.0),
+        };
         let input = cx.new(|cx| {
-            let input = ComposerInput::new(placeholder, cx);
+            let input = ComposerInput::new(placeholder, cx).with_text_metrics(size, line_height);
+            let input = if field == Field::Description {
+                input.with_muted_text()
+            } else {
+                input
+            };
             if single_line {
                 input.with_single_line()
             } else {
@@ -881,6 +907,151 @@ impl Shell {
         cx.notify();
     }
 
+    /// Load `harness`'s models on `device` once; the editor re-renders when
+    /// they land.
+    fn ensure_automation_models(
+        &mut self,
+        device: &str,
+        harness: HarnessId,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (device.to_owned(), harness);
+        if self.automations.models.contains_key(&key) {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.automations
+            .models
+            .insert(key.clone(), ModelCatalog::Loading);
+        let params = serde_json::json!({
+            "harness": harness,
+            "force": false,
+            "targetDeviceId": device,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(zuse_rpc::methods::LIST_MODELS, params)
+                .await;
+            let catalog = match result
+                .ok()
+                .and_then(|value| serde_json::from_value::<Vec<zuse_protocol::Model>>(value).ok())
+            {
+                Some(models) if !models.is_empty() => {
+                    ModelCatalog::Ready(crate::pickers::normalize_model_rows(harness, models))
+                }
+                _ => ModelCatalog::Failed,
+            };
+            let _ = this.update(cx, |shell, cx| {
+                shell.automations.models.insert(key, catalog);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The model dropdown: the agent's default first, then its catalog. A
+    /// saved id the catalog no longer lists stays selectable as itself.
+    fn render_model_select(
+        &mut self,
+        theme: &Theme,
+        models: &[zuse_protocol::Model],
+        config: &a::AutomationConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut ids: Vec<Option<String>> = vec![None];
+        let mut options = vec![SelectOption::new(match models.first() {
+            Some(first) => format!("Default ({})", first.label),
+            None => "Default".to_owned(),
+        })];
+        for model in models {
+            ids.push(Some(model.id.clone()));
+            options.push(SelectOption::new(model.label.clone()));
+        }
+        if let Some(saved) = &config.agent.model
+            && !models.iter().any(|m| &m.id == saved)
+        {
+            ids.push(Some(saved.clone()));
+            options.push(SelectOption::new(saved.clone()));
+        }
+        let selected = ids
+            .iter()
+            .position(|id| *id == config.agent.model)
+            .unwrap_or(0);
+        self.editor_select(
+            theme,
+            "model".into(),
+            "Model",
+            options,
+            selected,
+            move |this, index, _, cx| {
+                let Some(id) = ids.get(index).cloned() else {
+                    return;
+                };
+                this.update_editor(cx, |e, cx| {
+                    if e.config.agent.model != id {
+                        e.config.agent.reasoning = None;
+                        e.config.agent.model_options.clear();
+                    }
+                    e.model.update(cx, |input, cx| {
+                        input.set_text(id.clone().unwrap_or_default(), cx)
+                    });
+                    e.config.agent.model = id;
+                })
+            },
+            cx,
+        )
+    }
+
+    /// The reasoning dropdown for the chosen (or default) model's ladder.
+    fn render_reasoning_select(
+        &mut self,
+        theme: &Theme,
+        models: &[zuse_protocol::Model],
+        config: &a::AutomationConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let model = match &config.agent.model {
+            Some(id) => models.iter().find(|m| &m.id == id),
+            None => models.first(),
+        };
+        let ladder: Vec<zuse_protocol::ReasoningLevel> = model
+            .map(|m| m.reasoning_levels.clone())
+            .unwrap_or_default();
+        if ladder.is_empty() {
+            return disabled_select(theme, "Default");
+        }
+        let default = zuse_protocol::default_reasoning(&ladder)
+            .map(|level| format!("Default ({})", crate::pickers::reasoning_label(level)))
+            .unwrap_or_else(|| "Default".to_owned());
+        let mut options = vec![SelectOption::new(default)];
+        options.extend(
+            ladder
+                .iter()
+                .map(|level| SelectOption::new(crate::pickers::reasoning_label(*level))),
+        );
+        let selected = config
+            .agent
+            .reasoning
+            .and_then(|level| ladder.iter().position(|l| *l == level))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        self.editor_select(
+            theme,
+            "reasoning".into(),
+            "Reasoning",
+            options,
+            selected,
+            move |this, index, _, cx| {
+                let level = index.checked_sub(1).and_then(|i| ladder.get(i).copied());
+                this.update_editor(cx, move |e, _| e.config.agent.reasoning = level)
+            },
+            cx,
+        )
+    }
+
     /// A select bound to `self.automations.selects[key]`, 28px and full width.
     fn editor_select(
         &mut self,
@@ -909,6 +1080,7 @@ impl Shell {
         )
         .options(options, selected)
         .menu_width(240.0)
+        .dense()
         .on_select(on_select);
         let Some(state) = self.automations.selects.get(&key) else {
             return div().into_any_element();
@@ -919,6 +1091,25 @@ impl Shell {
             .h(px(28.0))
             .text_size(c::xs())
             .into_any_element()
+    }
+
+    /// Escape closes (asking first when there are edits); ⌘/Ctrl-Enter saves.
+    fn automation_editor_keys(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if keystroke.key == "escape" {
+            cx.stop_propagation();
+            self.close_automation_editor(cx);
+        } else if keystroke.key == "enter"
+            && (keystroke.modifiers.platform || keystroke.modifiers.control)
+        {
+            cx.stop_propagation();
+            self.save_automation(cx);
+        }
     }
 
     pub(super) fn render_automation_editor(
@@ -939,34 +1130,77 @@ impl Shell {
         let description = editor.description.clone();
         let name_error = editor.shown("name");
 
+        // Header: a quiet eyebrow, the title, then the muted description —
+        // three steps of hierarchy that stay put while the form scrolls.
         let header = c::sheet_header()
+            .on_key_down(cx.listener(Self::automation_editor_keys))
+            .items_start()
             .border_b_1()
-            .border_color(theme.border.opacity(0.6))
+            .border_color(theme.hairline(0.08))
             .child(
-                c::sheet_title(
-                    &theme,
-                    if editing {
-                        "Edit automation"
-                    } else {
-                        "New automation"
-                    },
-                )
-                .flex_1(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(c::xxs())
+                            .line_height(px(16.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .child(if editing {
+                                "Edit automation"
+                            } else {
+                                "New automation"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.0))
+                            .h(px(TITLE_LINE))
+                            .w_full()
+                            .overflow_hidden()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .h(px(18.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .child(description),
+                    )
+                    .when_some(name_error, |el, e| {
+                        el.child(c::field_error(&theme, e).mt(px(4.0)))
+                    }),
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(c::xs())
-                    .text_color(theme.text_muted)
-                    .child(if enabled { "On" } else { "Off" })
+                    .child(
+                        div()
+                            .text_size(c::xxs())
+                            .text_color(theme.text_muted)
+                            .child(if enabled { "On" } else { "Off" }),
+                    )
                     .child(
                         c::switch(&theme, "automation-enabled", enabled, "Enabled").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.update_editor(cx, |e, _| e.config.enabled = !e.config.enabled)
                             }),
                         ),
+                    )
+                    .child(
+                        c::icon_btn(&theme, "automation-editor-close", icons::CLOSE, "Close")
+                            .ml(px(4.0))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.close_automation_editor(cx)),
+                            ),
                     ),
             );
 
@@ -974,58 +1208,14 @@ impl Shell {
         let instructions = self.render_editor_instructions(&theme, cx);
         let options = self.render_editor_options(&theme, cx);
         let body = c::sheet_body("automation-editor-body", &scroll)
-            .pt(px(16.0))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                let keystroke = &event.keystroke;
-                if keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.close_automation_editor(cx);
-                } else if keystroke.key == "enter"
-                    && (keystroke.modifiers.platform || keystroke.modifiers.control)
-                {
-                    cx.stop_propagation();
-                    this.save_automation(cx);
-                }
-            }))
+            .pt(px(18.0))
+            .on_key_down(cx.listener(Self::automation_editor_keys))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(24.0))
                     .text_size(c::xs())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .h(px(32.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(16.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(
-                                        div().w_full().h(px(22.0)).overflow_hidden().child(name),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .h(px(24.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(c::xs())
-                                    .text_color(theme.text_muted)
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(18.0))
-                                            .overflow_hidden()
-                                            .child(description),
-                                    ),
-                            )
-                            .when_some(name_error, |el, e| el.child(c::field_error(&theme, e))),
-                    )
                     .child(triggers)
                     .child(instructions)
                     .child(options),
@@ -1137,8 +1327,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// "Instructions": the prompt, then the Runs on / Action / Agent or
-    /// Session / Model / Permissions grid.
+    /// "Instructions" (the prompt), then "Run settings": Project / Runs on,
+    /// Action / Agent or Session, Model / Reasoning, Permissions.
     fn render_editor_instructions(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.automations.editor.as_ref().unwrap();
         let prompt = editor.prompt.clone();
@@ -1155,6 +1345,8 @@ impl Shell {
         let slack_only = slack_only(&config);
 
         let mut cells: Vec<AnyElement> = Vec::new();
+        let project_control = self.render_editor_project(theme, cx);
+        cells.push(c::field(theme, "Project", project_control, None).into_any_element());
         if show_machine {
             let runs_on = self.editor_select(
                 theme,
@@ -1182,17 +1374,21 @@ impl Shell {
                 cx,
             );
             cells.push(c::field(theme, "Runs on", runs_on, None).into_any_element());
-            cells.push(if machine.is_some() {
-                c::field(
-                    theme,
-                    "Cloud project",
-                    c::input_frame(theme, &cloud_project, false),
-                    None,
-                )
-                .into_any_element()
-            } else {
-                div().into_any_element()
-            });
+            if machine.is_some() {
+                cells.push(
+                    c::field(
+                        theme,
+                        "Cloud project",
+                        c::input_frame(theme, &cloud_project, false),
+                        None,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        // Where it runs fills its own rows; what runs starts on a fresh row.
+        if cells.len() % 2 == 1 {
+            cells.push(div().into_any_element());
         }
 
         let action_index = f::ACTIONS
@@ -1272,14 +1468,8 @@ impl Shell {
                 for (_, title, chat_config) in &sessions {
                     let mut option = SelectOption::new(title.clone());
                     if let Some(config) = chat_config {
-                        let (mark, tint) =
-                            crate::pickers::harness_brand_icon(config.harness.clone());
-                        option = option.leading(move || {
-                            icon(mark)
-                                .size(px(14.0))
-                                .when_some(tint, |el, tint| el.text_color(tint))
-                                .into_any_element()
-                        });
+                        let mark = harness_mark(config.harness, theme);
+                        option = option.leading(mark);
                     }
                     options.push(option);
                 }
@@ -1314,7 +1504,7 @@ impl Shell {
         } else {
             let mut harnesses: Vec<HarnessId> = HARNESSES.to_vec();
             if !harnesses.contains(&config.agent.harness) {
-                harnesses.insert(0, config.agent.harness.clone());
+                harnesses.insert(0, config.agent.harness);
             }
             let selected = harnesses
                 .iter()
@@ -1323,13 +1513,8 @@ impl Shell {
             let options = harnesses
                 .iter()
                 .map(|harness| {
-                    let (mark, tint) = crate::pickers::harness_brand_icon(harness.clone());
-                    SelectOption::new(harness_label(harness)).leading(move || {
-                        icon(mark)
-                            .size(px(14.0))
-                            .when_some(tint, |el, tint| el.text_color(tint))
-                            .into_any_element()
-                    })
+                    let mark = harness_mark(*harness, theme);
+                    SelectOption::new(harness_label(harness)).leading(mark)
                 })
                 .collect();
             let agent = self.editor_select(
@@ -1358,12 +1543,46 @@ impl Shell {
             cells.push(c::field(theme, "Agent", agent, None).into_any_element());
         }
 
-        let model = if existing {
-            disabled_select(theme, config.agent.model.as_deref().unwrap_or("Default"))
+        // Model and reasoning come from the agent's own catalog on the host
+        // device, like the composer's picker. A failed or empty catalog
+        // falls back to typing a model id.
+        let catalog = if existing {
+            None
         } else {
-            c::input_frame(theme, &model_input, false).into_any_element()
+            self.ensure_automation_models(&device, config.agent.harness, cx);
+            self.automations
+                .models
+                .get(&(device.clone(), config.agent.harness))
+                .cloned()
+        };
+        let (model, reasoning) = match (existing, catalog) {
+            (true, _) => (
+                disabled_select(theme, config.agent.model.as_deref().unwrap_or("Default")),
+                disabled_select(
+                    theme,
+                    config
+                        .agent
+                        .reasoning
+                        .map(crate::pickers::reasoning_label)
+                        .unwrap_or("Default"),
+                ),
+            ),
+            (false, Some(ModelCatalog::Ready(models))) => {
+                let model = self.render_model_select(theme, &models, &config, cx);
+                let reasoning = self.render_reasoning_select(theme, &models, &config, cx);
+                (model, reasoning)
+            }
+            (false, Some(ModelCatalog::Loading)) => (
+                disabled_select(theme, "Loading models…"),
+                disabled_select(theme, "Default"),
+            ),
+            (false, _) => (
+                c::input_frame(theme, &model_input, false).into_any_element(),
+                disabled_select(theme, "Default"),
+            ),
         };
         cells.push(c::field(theme, "Model", model, None).into_any_element());
+        cells.push(c::field(theme, "Reasoning", reasoning, None).into_any_element());
 
         let permission_index = PERMISSIONS
             .iter()
@@ -1391,7 +1610,7 @@ impl Shell {
         };
         cells.push(c::field(theme, "Permissions", permissions, None).into_any_element());
 
-        let mut grid = div().flex().flex_col().gap(px(10.0)).pt(px(4.0));
+        let mut grid = div().flex().flex_col().gap(px(10.0));
         let mut cells = cells.into_iter();
         while let Some(first) = cells.next() {
             let second = cells.next().unwrap_or_else(|| div().into_any_element());
@@ -1407,7 +1626,7 @@ impl Shell {
         // The prompt only spans its text lines; clicks anywhere in the box
         // should still place focus in it, as a multi-line field does.
         let focus_prompt = prompt.clone();
-        c::section(theme, "Instructions", None)
+        let instructions = c::section(theme, "Instructions", None)
             .child(
                 div()
                     .id("automation-prompt-frame")
@@ -1415,7 +1634,7 @@ impl Shell {
                     .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                         window.focus(&focus_prompt.focus_handle(cx), cx);
                     })
-                    .min_h(px(112.0))
+                    .min_h(px(96.0))
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
@@ -1428,10 +1647,28 @@ impl Shell {
                     })
                     .bg(theme.ink(0.02))
                     .text_size(c::xs())
-                    .child(div().min_h(px(94.0)).child(prompt)),
+                    .child(div().min_h(px(78.0)).child(prompt)),
             )
-            .when_some(prompt_error, |el, e| el.child(c::field_error(theme, e)))
-            .child(grid)
+            .when_some(prompt_error, |el, e| el.child(c::field_error(theme, e)));
+        // What the agent does, then where and with what it runs.
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .child(instructions)
+            .child(c::section(theme, "Run settings", None).child(grid))
+            .into_any_element()
+    }
+}
+
+/// An agent's brand mark for a select row: its own colour, or the popup's
+/// muted ink for the monochrome marks (which otherwise draw invisibly), in a
+/// fixed 16px slot so every label starts at the same edge.
+fn harness_mark(harness: HarnessId, theme: &Theme) -> impl Fn() -> AnyElement + 'static {
+    let (mark, tint) = crate::pickers::harness_brand_icon(harness);
+    let ink = tint.unwrap_or(theme.for_popup().text_muted);
+    move || {
+        popover::picker_icon_slot(icon(mark).size(px(14.0)).text_color(ink).into_any_element())
             .into_any_element()
     }
 }

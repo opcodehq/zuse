@@ -14198,7 +14198,7 @@ impl Shell {
                 });
         }
         if matches!(self.route, Route::Automations) {
-            return self.render_automations_page(cx);
+            return self.render_automations_page(window, cx);
         }
         if matches!(self.route, Route::Plugins) {
             let page = if self.nav.current() == &NavEntry::Skills {
