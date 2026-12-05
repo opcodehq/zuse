@@ -72,4 +72,4 @@ createRoot(() => {
     if (key && connected === "connected") { void loadContext(); void loadWorkspaces(); }
   });
 });
-setInterval(() => { if (owner() && state.connection.kind === "connected") void loadWorkspaces(); }, 15000);
+if (typeof window !== "undefined") setInterval(() => { if (owner() && state.connection.kind === "connected") void loadWorkspaces(); }, 15000);

@@ -118,5 +118,5 @@ if (inComputerFrame()) {
       installComputerBridge();
     },
   } });
-  render(() => <MultiComputerShell><main><button id="archive" onClick={() => setArchived("regular", true)}>Archive regular thread</button><textarea id="editor" aria-label="Draft" value="Keep this draft" /><Show when={showList()}><div style={{ height: "380px", display: "flex" }}><List /></div></Show><Dialogs /><ToastRegion /></main></MultiComputerShell>, document.querySelector("#app")!);
+  render(() => <MultiComputerShell><main><button id="archive" onClick={() => setArchived("regular", true)}>Archive regular thread</button><textarea id="editor" aria-label="Draft" value="Keep this draft" /><Show when={showList()}><div class="sb" style={{ height: "380px", display: "flex" }}><List /></div></Show><Dialogs /><ToastRegion /></main></MultiComputerShell>, document.querySelector("#app")!);
 }

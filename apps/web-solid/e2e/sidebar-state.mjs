@@ -41,6 +41,14 @@ try {
   assert.equal(view.preferences["sidebar.spaceFilter"], null, "Clear the saved filter too");
   assert.equal(option("spaceFilter"), null, "Hiding project filter controls must clear the filter");
   assert.deepEqual(rows(), ["a", "b"]);
+  setOption("compact", false);
+  flush();
+  assert.ok(snapshot().items.filter(item => item.kind === "row").every(item => item.size - item.top === 50), "Detailed cards match the desktop's 50px height");
+  setOrganization("projects");
+  setOption("compact", true);
+  flush();
+  assert.ok(snapshot().items.filter(item => item.kind === "row").every(item => item.size - item.top === 28), "Compact rows match the desktop's 28px height");
+  setOrganization("threads");
   setState(draft => { draft.chats = {}; draft.workspaceSynced = false; });
   flush();
   assert.equal(snapshot().items[0]?.text, "Loading threads…", "Loading must not claim there is no history");

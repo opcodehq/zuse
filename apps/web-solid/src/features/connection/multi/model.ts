@@ -18,6 +18,7 @@ export interface Snapshot {
   connected: boolean;
   synced: boolean;
   selected: string | null;
+  gitOpen?: boolean;
   spaces: Space[];
   chats: Chat[];
   sessions: Record<string, Session>;

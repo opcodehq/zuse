@@ -1,3 +1,4 @@
+import { ActivityRowContent } from "./ActivityRowContent";
 import { ActivityRowActions } from "./ActivityRowActions";
 import { EntriesMenu } from "./menus";
 import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog } from "./attention";
@@ -18,7 +19,7 @@ import { renameChat, selectChat, setArchived } from "./actions";
 import { diffFor } from "./diffs";
 import { dropHandlers, endDrag, startDrag } from "./drag";
 import { chatEntries, MenuEntries } from "./menus";
-import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, locationLabel, projectRemotes, spaceName, type Indicator, type RowItem } from "./model";
+import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type RowItem } from "./model";
 import { dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
 import { option } from "./prefs";
 import { compactCount, githubAvatar, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
@@ -235,7 +236,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
       <ContextMenu.Trigger
         as="div"
         ref={row}
-        class="sb-row"
+        class={["sb-row", { "sb-activity-row": !!props.item.shelf || twoLine() }]}
         style={{ height: `${props.item.size - props.item.top}px` }}
         data-selected={selected() ? "true" : undefined}
         data-two-line={twoLine() ? "true" : undefined}
@@ -249,96 +250,104 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
         onDragEnd={endDrag}
         {...dropHandlers(() => ({ kind: "row", chatId: id(), zone: props.item.zone }))}
       >
-        <button
-          type="button"
-          class="sb-row-open sb-focus"
-          aria-current={selected() ? "page" : undefined}
-          aria-label={`${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}${archived() ? ", archived" : ""}`}
-          aria-keyshortcuts="F2 Shift+F10"
-          onClick={() => selectChat(id())}
-          onDblClick={() => !props.search && setRenaming(id())}
-          onKeyDown={(e) => {
-            if (e.key === "F2") {
-              e.preventDefault();
-              setRenaming(id());
-            } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-              e.preventDefault();
-              openMenu();
-            }
-          }}
-        >
-          <Show when={nested()}>
-            <span class="sb-row-lead">
-              <Show
-                when={statusMark()}
-                fallback={
-                  <span class="sb-branch" title={branchOf(props.chat) || undefined}>
-                    <Icon name="git-state-branch" size={12} />
-                  </span>
+        <Show when={props.item.shelf || twoLine()} fallback={
+          <>
+            <button
+              type="button"
+              class="sb-row-open sb-focus"
+              aria-current={selected() ? "page" : undefined}
+              aria-label={`${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}${archived() ? ", archived" : ""}`}
+              aria-keyshortcuts="F2 Shift+F10"
+              onClick={() => selectChat(id())}
+              onDblClick={() => !props.search && setRenaming(id())}
+              onKeyDown={(e) => {
+                if (e.key === "F2") {
+                  e.preventDefault();
+                  setRenaming(id());
+                } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                  e.preventDefault();
+                  openMenu();
                 }
-              >
-                <StatusMark chatId={id()} status={status()} />
-              </Show>
-            </span>
-          </Show>
-          {avatar()}
-          <span class="sb-row-body">
-            <span class="sb-row-line">
-              <Show when={leadsTitle()}>
-                <StatusMark chatId={id()} status={status()} />
-              </Show>
-              <Show when={props.item.shelf === "pinned"}><span class="sb-pin-mark" role="img" aria-label="Pinned"><Icon name="pin" size={11} /></span></Show>
-              <Show when={renaming() === id()} fallback={<span class="sb-row-title">{name()}</span>}>
-                <RenameField chat={props.chat} />
-              </Show>
-              {/* Search rows: quiet state stays readable however long the title is. */}
-              <Show when={renaming() !== id() && quiet()}>
-                {(state) => <span class="sb-row-quiet" title={fullQuiet() ?? state()} aria-label={fullQuiet() ?? state()}>{compactQuiet()}</span>}
-              </Show>
-            </span>
-            <Show when={twoLine()}>
-              <span class="sb-row-meta">
-                <span class="sb-row-loc">
-                  {locationLabel(props.chat)}
-                  <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
+              }}
+            >
+              <Show when={nested()}>
+                <span class="sb-row-lead">
+                  <Show
+                    when={statusMark()}
+                    fallback={
+                      <span class="sb-branch" title={branchOf(props.chat) || undefined}>
+                        <Icon name="git-state-branch" size={12} />
+                      </span>
+                    }
+                  >
+                    <StatusMark chatId={id()} status={status()} />
+                  </Show>
                 </span>
-                <Show when={harness()}>{provider => <span title={provider()} style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
-                <Show when={pullRequest()}>{pr => <span title={`${pr().state} pull request`}>#{pr().number}</span>}</Show>
-                <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
+              </Show>
+              {avatar()}
+              <span class="sb-row-body">
+                <span class="sb-row-line">
+                  <Show when={leadsTitle()}>
+                    <StatusMark chatId={id()} status={status()} />
+                  </Show>
+                  <Show when={props.item.shelf === "pinned"}><span class="sb-pin-mark" role="img" aria-label="Pinned"><Icon name="pin" size={11} /></span></Show>
+                  <Show when={renaming() === id()} fallback={<span class="sb-row-title">{name()}</span>}>
+                    <RenameField chat={props.chat} />
+                  </Show>
+                  {/* Search rows: quiet state stays readable however long the title is. */}
+                  <Show when={renaming() !== id() && quiet()}>
+                    {(state) => <span class="sb-row-quiet" title={fullQuiet() ?? state()} aria-label={fullQuiet() ?? state()}>{compactQuiet()}</span>}
+                  </Show>
+                </span>
+                <Show when={twoLine()}>
+                  <span class="sb-row-meta">
+                    <span class="sb-row-loc">
+                      {locationLabel(props.chat)}
+                      <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
+                    </span>
+                    <Show when={harness()}>{provider => <span title={provider()} style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
+                    <Show when={pullRequest()}>{pr => <span title={`${pr().state} pull request`}>#{pr().number}</span>}</Show>
+                    <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
+                  </span>
+                </Show>
               </span>
-            </Show>
-          </span>
-        </button>
-        <span class="sb-row-trail">
-          <Switch fallback={<span class="sb-row-time">{age()}</span>}>
-            <Match when={!twoLine() && diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Match>
-            <Match when={twoLine() && attentionBadge() && label()}>
-              {(text) => (
-                <span class="sb-row-attn" style={{ color: status() === "awaitingInput" ? "var(--warning)" : statusColor(status()) }}>
-                  {text() === "Input" ? "Needs input" : text()}
-                </span>
-              )}
-            </Match>
-          </Switch>
-          <Show when={props.item.shelf && !archived() && attentionSupported()} fallback={<button
-            type="button"
-            class="sb-row-archive"
-            aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`}
-            title={archived() ? "Unarchive session" : "Archive session"}
-            onClick={(e) => {
-              e.stopPropagation();
-              setArchived(id(), !archived());
-            }}
-          >
-            <Icon name={archived() ? "archive-up-minimalistic" : "archive-minimalistic"} size={13} />
-          </button>}>
-            <ActivityRowActions quiet={props.item.shelf === "snoozed" || props.item.shelf === "settled"}
-              onAttention={request => { const target = chatTarget(id()); if (target) void changeAttention(target, request); }}
-              onCustomSnooze={() => { const target = chatTarget(id()); if (target) openSnoozeDialog(target); }}
-              more={<EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} />}
-            />
-          </Show>
-        </span>
+            </button>
+            <span class="sb-row-trail">
+              <Switch fallback={<span class="sb-row-time">{age()}</span>}>
+                <Match when={!twoLine() && diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Match>
+                <Match when={twoLine() && attentionBadge() && label()}>
+                  {(text) => (
+                    <span class="sb-row-attn" style={{ color: status() === "awaitingInput" ? "var(--warning)" : statusColor(status()) }}>
+                      {text() === "Input" ? "Needs input" : text()}
+                    </span>
+                  )}
+                </Match>
+              </Switch>
+              <button
+                type="button"
+                class="sb-row-archive"
+                aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`}
+                title={archived() ? "Unarchive session" : "Archive session"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setArchived(id(), !archived());
+                }}
+              >
+                <Icon name={archived() ? "archive-up-minimalistic" : "archive-minimalistic"} size={13} />
+              </button>
+            </span>
+          </>
+        }>
+          <ActivityRowContent title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} /></Show><Show when={renaming() !== id() && quiet()}>{state => <span class="sb-row-quiet" title={fullQuiet() ?? state()}>{compactQuiet()}</span>}</Show></>}
+            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={harnessIcon(h())} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "dither-monitor"} size={12} /></span></>}
+            age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()} ageTitle={fullQuiet() ?? undefined}
+            status={status() !== "idle" ? <StatusMark chatId={id()} status={status()} /> : undefined} pinned={props.item.shelf === "pinned"}
+            button={{ "aria-label": `${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}`, "aria-keyshortcuts": "F2 Shift+F10", "aria-current": selected() ? "page" : undefined, onClick: () => selectChat(id()), onDblClick: () => setRenaming(id()), onKeyDown: (e: KeyboardEvent) => { if (e.key === "F2") { e.preventDefault(); setRenaming(id()); } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); openMenu(); } } }}
+            actions={props.item.shelf && !archived() && attentionSupported() ? <ActivityRowActions quiet={props.item.shelf === "snoozed" || props.item.shelf === "settled"}
+              onAttention={request => { const target = chatTarget(id()); if (target) void changeAttention(target, request); }} onCustomSnooze={() => { const target = chatTarget(id()); if (target) openSnoozeDialog(target); }}
+              more={<EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} />} /> : <span class="sb-activity-actions"><button type="button" aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`} title={archived() ? "Unarchive" : "Archive"} onClick={() => setArchived(id(), !archived())}><Icon name={archived() ? "archive-up-minimalistic" : "archive-minimalistic"} size={13} /></button><EntriesMenu label="More actions" entries={() => chatEntries(id())} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} /></span>}
+          />
+        </Show>
       </ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content

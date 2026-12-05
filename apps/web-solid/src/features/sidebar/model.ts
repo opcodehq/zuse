@@ -199,7 +199,7 @@ export type RowItem = Extract<Item, { kind: "row" }>;
 
 const HEADER = 28;
 const ROW_ONE = 28;
-const ROW_TWO = 44;
+const ROW_TWO = 50;
 const BODY_INSET = 4;
 const LIST_GAP = 2;
 const SECTION_GAP = 12;
