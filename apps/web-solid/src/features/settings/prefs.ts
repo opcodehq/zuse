@@ -5,6 +5,8 @@ import { setView, view } from "@/core/view";
 export const PRESETS = ["chime", "soft", "pop", "bell", "rise", "bloom"] as const;
 export type CompletionPreset = (typeof PRESETS)[number];
 export type ReduceMotion = "system" | "on" | "off";
+/** What a plain Enter does in the composer. "auto" inserts a newline only on a software keyboard. */
+export type EnterKeyMode = "auto" | "send" | "newline";
 
 export interface SettingsPrefs {
   /** Master switch for every session sound (desktop "Session sounds"). */
@@ -19,6 +21,7 @@ export interface SettingsPrefs {
   /** Desktop's `agent_update_notifications`. */
   providerUpdateNotifications: boolean;
   reduceMotion: ReduceMotion;
+  enterKey: EnterKeyMode;
 }
 
 const DEFAULTS: SettingsPrefs = {
@@ -31,11 +34,13 @@ const DEFAULTS: SettingsPrefs = {
   notifyInBackgroundOnly: true,
   providerUpdateNotifications: false,
   reduceMotion: "system",
+  enterKey: "auto",
 };
 
 const CHOICES: Partial<Record<keyof SettingsPrefs, readonly string[]>> = {
   completionPreset: PRESETS,
   reduceMotion: ["system", "on", "off"],
+  enterKey: ["auto", "send", "newline"],
 };
 
 export function pref<K extends keyof SettingsPrefs>(key: K): SettingsPrefs[K] {

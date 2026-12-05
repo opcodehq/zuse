@@ -72,7 +72,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
         <div class="t-user-row">
           <div class="t-bubble">
             <div id={bodyId()} class="t-bubble-text" data-collapsed={collapsible() && !expanded() ? "true" : undefined}>
-              <Markdown text={parsed().text} live={false} />
+              <Markdown text={parsed().text} live={false} breaks />
             </div>
             <Show when={collapsible()}>
               <button type="button" class="t-bubble-toggle" aria-expanded={(expanded()) ? "true" : "false"} aria-controls={bodyId()} onClick={() => toggleOpen(foldKey())}>
