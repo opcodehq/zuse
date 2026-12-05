@@ -289,15 +289,11 @@ async fn native_account_reconnect_preserves_handle_drops_lost_write_and_stops_on
     .unwrap();
     assert!(watch.recv().await.is_none());
     assert!(!engine.retry_connection());
-    assert!(
-        engine
-            .client()
-            .call("Write", json!({}))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("not sent")
-    );
+    // Blocked is final: the call is refused as closed, never sent.
+    assert!(matches!(
+        engine.client().call("Write", json!({})).await,
+        Err(RpcError::Closed)
+    ));
     assert_eq!(host.writes.load(Ordering::SeqCst), 1);
     assert_eq!(controller.grants.load(Ordering::SeqCst), 4);
     engine.shutdown().await;

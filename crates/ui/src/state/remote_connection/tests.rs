@@ -182,3 +182,102 @@ async fn native_paired_reconnect_uses_fresh_encryption_without_replaying_a_write
     stop.cancel();
     bounded(task).await.unwrap().unwrap();
 }
+
+/// A host that can be taken away and given back, without sockets.
+struct Flaky {
+    reachable: std::sync::atomic::AtomicBool,
+    attempts: AtomicUsize,
+    link: std::sync::Mutex<Option<CancellationToken>>,
+    closed: CancellationToken,
+}
+#[async_trait]
+impl Source for Flaky {
+    fn cancellation(&self) -> CancellationToken {
+        self.closed.clone()
+    }
+    fn closed_message(&self) -> &'static str {
+        "closed"
+    }
+    async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if !self.reachable.load(Ordering::SeqCst) {
+            return Err(RpcError::Transport("Could not reach paired engine".into()));
+        }
+        let (outgoing, requests) = tokio::sync::mpsc::channel::<String>(16);
+        let (replies, incoming) = tokio::sync::mpsc::channel::<String>(16);
+        // Echo nothing; the channel only needs to stay open.
+        tokio::spawn(async move {
+            let _keep = replies;
+            let mut requests = requests;
+            while requests.recv().await.is_some() {}
+        });
+        let closed = CancellationToken::new();
+        *self.link.lock().unwrap() = Some(closed.clone());
+        Ok((
+            zuse_rpc::reconnect::Channel {
+                outgoing,
+                incoming,
+                closed,
+                engine_info: Some(json!({"deviceId":"host","workspaceScope":"local"})),
+            },
+            "flaky".into(),
+        ))
+    }
+}
+async fn reached(status: &mut tokio::sync::watch::Receiver<Status>, want: Status) {
+    loop {
+        if *status.borrow_and_update() == want {
+            return;
+        }
+        status.changed().await.unwrap();
+    }
+}
+
+/// After a sleep the host stayed unreachable long enough for the retry to
+/// back off to its longest wait. The network returning must try again at
+/// once, not after that wait, and calls in between say "reconnecting".
+#[tokio::test]
+async fn a_network_change_retries_at_once_after_a_long_backoff() {
+    let source = Arc::new(Flaky {
+        reachable: true.into(),
+        attempts: AtomicUsize::new(0),
+        link: Default::default(),
+        closed: CancellationToken::new(),
+    });
+    let engine = bootstrap(source.clone(), None).await.unwrap();
+    let mut status = engine.inner.remote_status().unwrap();
+    source.reachable.store(false, Ordering::SeqCst);
+    let link = source.link.lock().unwrap().take().unwrap();
+    link.cancel();
+    reached(&mut status, Status::Reconnecting).await;
+    // Fail until the backoff has grown to a 4 s wait (about 4 s of failures).
+    while source.attempts.load(Ordering::SeqCst) < 5 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        engine
+            .client()
+            .call("Read", json!({}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("reconnecting")
+    );
+    // Let the loop settle into its next wait.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    source.reachable.store(true, Ordering::SeqCst);
+    let kicked = tokio::time::Instant::now();
+    zuse_sync::wake::notify_network_changed();
+    reached(&mut status, Status::Ready).await;
+    assert!(
+        kicked.elapsed() < Duration::from_secs(1),
+        "reconnected after {:?}, not at once",
+        kicked.elapsed()
+    );
+    // A stopped connection says so, rather than "reconnecting" forever.
+    engine.shutdown().await;
+    assert!(matches!(
+        engine.client().call("Read", json!({})).await,
+        Err(RpcError::Closed)
+    ));
+}
