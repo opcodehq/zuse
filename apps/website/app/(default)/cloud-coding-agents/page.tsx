@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { AgentsStats } from "@/components/cloud-agents/agents-stats";
 import { AgentsTable } from "@/components/cloud-agents/agents-table";
+import { TABLE_COPY } from "@/components/cloud-agents/table-copy";
 import { AgentsStructuredData } from "@/components/seo/agents-structured-data";
 import {
 	AGENT_ROWS,
@@ -46,35 +48,44 @@ export default function CloudCodingAgentsPage() {
 				title={TITLE}
 				description={DESCRIPTION}
 			/>
-			<header className="journal-masthead">
-				<p className="editorial-label">Directory · {AGENT_ROWS.length} tools</p>
-				<h1 className="mt-5 text-[clamp(2.75rem,6vw,5rem)] leading-none">
-					Cloud coding agents,{" "}
-					<span className="heading-accent text-primary">compared.</span>
-				</h1>
-				<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
-					Every product that runs coding agents for you, in the cloud, on your
-					own machines, or side by side on your laptop. We read each value from
-					the company&apos;s own pricing page, docs, changelog or repository,
-					and we link the source for every row. Where a source did not say, the
-					cell shows “—”, not a guess.
-				</p>
-				<p className="agents-stamp">
-					We checked them on {CHECKED_ON_LABEL}. Wrong row?{" "}
-					<a
-						href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
-					>
-						{CORRECTIONS_EMAIL}
-					</a>{" "}
-					or{" "}
-					<a
-						href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction"
-						rel="noopener"
-					>
-						open an issue
-					</a>
-					.
-				</p>
+			<header className="journal-masthead agents-hero">
+				<div className="agents-hero-copy">
+					<p className="editorial-label">Directory · {AGENT_ROWS.length} tools</p>
+					<h1 className="mt-5 text-[clamp(2.75rem,6vw,5rem)] leading-none">
+						Cloud coding agents,{" "}
+						<span className="heading-accent text-primary">compared.</span>
+					</h1>
+					<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
+						Every product that runs coding agents for you, in the cloud, on your
+						own machines, or side by side on your laptop. We read each value from
+						the company&apos;s own pricing page, docs, changelog or repository,
+						and we link the source for every row. Where a source did not say, the
+						cell shows “—”, not a guess.
+					</p>
+					<p className="agents-stamp">
+						We checked them on {CHECKED_ON_LABEL}. Wrong row?{" "}
+						<a
+							href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
+						>
+							{CORRECTIONS_EMAIL}
+						</a>{" "}
+						or{" "}
+						<a
+							href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction"
+							rel="noopener"
+						>
+							open an issue
+						</a>
+						.
+					</p>
+				</div>
+				<AgentsStats
+					copy={TABLE_COPY.en}
+					tools={AGENT_ROWS.length}
+					hand={handChecked}
+					categories={CATEGORIES.length}
+					checked={CHECKED_ON_LABEL}
+				/>
 			</header>
 
 			<section
