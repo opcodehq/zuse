@@ -3055,9 +3055,13 @@ mod tests {
             "Unsupported engines cannot host Zappers"
         );
         menu_click("new-zapper-computer-server", cx);
-        root.read_with(cx, |root, _| {
+        root.read_with(cx, |root, cx| {
             assert_eq!(root.active_remote_workspace, Some(1));
             assert!(!root.creating_zapper());
+            assert!(
+                root.new_zapper_selected(cx),
+                "Remote creation highlights the shared button"
+            );
         });
         server.read_with(cx, |server, _| assert!(server.creating_zapper()));
         assert!(cx.debug_bounds("new-zapper-computer-server").is_none());
@@ -3087,6 +3091,28 @@ mod tests {
             assert_eq!(root.active_remote_workspace, Some(1))
         });
         assert!(cx.debug_bounds("new-zapper-computer-server").is_none());
+        server.update(cx, |server, _| server.route = Route::Chat);
+        root.update(cx, |root, cx| {
+            assert!(
+                root.creating_zapper(),
+                "The local creation page is retained"
+            );
+            assert!(
+                !root.new_zapper_selected(cx),
+                "A remote conversation must not highlight a retained local creation page"
+            );
+            root.zapper_ui.choosing_computer = true;
+            assert!(
+                root.new_zapper_selected(cx),
+                "The chooser highlights the button independently of the active route"
+            );
+            root.zapper_ui.choosing_computer = false;
+            root.active_remote_workspace = None;
+            assert!(
+                root.new_zapper_selected(cx),
+                "Returning to local creation restores the highlight"
+            );
+        });
     }
 
     #[gpui::test]

@@ -445,6 +445,17 @@ impl Shell {
             })
             .cloned()
     }
+    pub(super) fn new_zapper_selected(&self, cx: &App) -> bool {
+        self.zapper_ui.choosing_computer
+            || self
+                .active_remote_workspace
+                .and_then(|index| self.remote_workspaces.get(index))
+                .map_or_else(
+                    || self.creating_zapper(),
+                    |workspace| workspace.shell.read(cx).creating_zapper(),
+                )
+    }
+
     pub(super) fn zapper_sidebar_heading(
         &self,
         theme: &Theme,
@@ -455,10 +466,7 @@ impl Shell {
                 spaces::sidebar_header_button("new-zapper", icons::PLUS, theme)
                     .debug_selector(|| "new-zapper".into())
                     .aria_label("New Zapper")
-                    .when(
-                        self.zapper_ui.choosing_computer || self.creating_zapper(),
-                        |d| d.bg(theme.bg_selected),
-                    )
+                    .when(self.new_zapper_selected(cx), |d| d.bg(theme.bg_selected))
                     .tip("New Zapper")
                     .on_click(cx.listener(|this, _, _, cx| this.pick_new_zapper_computer(cx))),
             )
