@@ -8,7 +8,6 @@ import { Installed } from "./plugins/Installed";
 import { openDetail } from "./plugins/state";
 import { CloudSettings, selectCloudTab, type CloudTab } from "./cloud";
 import { Archives } from "./cloud/Archives";
-import { CloudLanding } from "./cloud/CloudLanding";
 export { CloudTask } from "./cloud/CloudTask";
 import "./plugins-cloud.css";
 
@@ -58,7 +57,3 @@ export { CloudSettings };
 /** Settings → Archived chats: saved cloud archives. */
 export { Archives as CloudArchives };
 
-/** Hosted controllers start conversations in cloud repositories rather than local folders. */
-export function CloudHome() {
-  return <CloudLanding />;
-}

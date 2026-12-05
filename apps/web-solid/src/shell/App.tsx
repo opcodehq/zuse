@@ -29,7 +29,6 @@ const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
-const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
 const CloudTask = lazy(() => loadPlugins().then(m => ({ default: m.CloudTask })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
 const NewProject = lazy(() => loadProjects().then((m) => ({ default: m.NewProject })));
@@ -288,10 +287,6 @@ function Frame() {
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
               <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
-              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper"].includes(view.route.kind)}>
-                <TopBar />
-                <div class="app-chat"><CloudHome /></div>
-              </Match>
               <Match when={view.route.kind === "zappers"}><Zappers /></Match>
               <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>

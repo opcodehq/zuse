@@ -1,3 +1,4 @@
+import { hostedBrowser } from "@/core/auth";
 // User actions from the sidebar. Each is one engine request; the watches bring the result back.
 import { chatRequest } from "@/core/chat";
 import { rpc } from "@/core/connection";
@@ -50,7 +51,8 @@ export function newChat(projectKey?: string) {
   } else openChat(null);
 }
 
-export const newProject = () => navigate({ kind: "newProject" });
+// The hosted app has no local folders; its projects are the cloud repositories in Settings → Cloud workspaces.
+export const newProject = () => navigate(hostedBrowser() ? { kind: "settings", section: "cloud" } : { kind: "newProject" });
 export const openPlugins = () => navigate({ kind: "plugins" });
 
 export function toggleSettings() {

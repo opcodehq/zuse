@@ -15,6 +15,9 @@ import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf 
 import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
 import { view as uiView } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
+import { hostedBrowser } from "@/core/auth";
+import { cloud, isArchived as cloudArchived, isDeleting as cloudDeleting, workspaceLabel } from "@/features/plugins-cloud/cloud/state";
+import { cloudQuiet } from "./attention";
 
 export type Indicator = "working" | "awaitingInput" | "errored" | "completed" | "idle";
 
@@ -188,7 +191,8 @@ export type Item =
   | (Placed & { kind: "spacer" })
   | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; open: boolean; count: number })
   | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf })
-  | (Placed & { kind: "note"; text: string; zone: Zone | null });
+  | (Placed & { kind: "note"; text: string; zone: Zone | null })
+  | (Placed & { kind: "cloud"; workspaceId: string; title: string; indicator: Indicator; label: string | null; nested: boolean });
 
 export type RowItem = Extract<Item, { kind: "row" }>;
 
@@ -358,6 +362,8 @@ export function layout(input: LayoutInput): Layout {
     }
   }
 
+  appendCloud(items, org, at);
+
   if (!items.length) {
     const text = !state.workspaceSynced ? "Loading threads…"
       : filter ? "No threads in this project"
@@ -365,6 +371,50 @@ export function layout(input: LayoutInput): Layout {
     items.push({ kind: "note", key: "empty", top: 0, size: 40, text, zone: null });
   }
   return { items, working, mode: "list", total: shown.length };
+}
+
+// ---- Cloud chats (crates/ui shell/cloud_sidebar.rs) ----
+
+/** A cloud chat's row: the account's workspace, never a synthetic local chat. */
+function cloudRow(state: string): { indicator: Indicator; label: string | null } {
+  if (["starting", "provisioning", "creating"].includes(state)) return { indicator: "working", label: "Starting" };
+  if (state === "pausing") return { indicator: "working", label: "Pausing" };
+  if (state === "failed" || state === "blocked") return { indicator: "errored", label: state === "failed" ? "Failed" : "Blocked" };
+  if (state === "paused") return { indicator: "idle", label: "Paused" };
+  return { indicator: "idle", label: null };
+}
+
+/** Cloud chats share the project headings local checkouts use: one heading per repository in Projects, a Cloud
+ *  heading in Devices, flat in Threads. The hosted app shows them; snoozed and archived ones leave, as threads do. */
+function appendCloud(items: Item[], org: string, at: number) {
+  if (!hostedBrowser() || location.hash.startsWith("#cloud=")) return;
+  const rows = cloud.workspaces.rows.filter(row => row.state !== "deleted" && !cloudArchived(row) && !cloudDeleting(row) && !cloudQuiet(row.workspaceId, at));
+  if (!rows.length) return;
+  const push = (row: (typeof rows)[number], top: number, nested: boolean) =>
+    items.push({ kind: "cloud", key: `w:${row.workspaceId}`, top, size: top + ROW_ONE, workspaceId: row.workspaceId, title: workspaceLabel(row), nested, ...cloudRow(row.state) });
+  if (org === "threads") {
+    rows.forEach((row, index) => push(row, index ? LIST_GAP : items.length ? THREADS_GAP : 0, false));
+    return;
+  }
+  const name = (projectId: string | undefined) => {
+    const known = cloud.context.projects.find(p => p.projectId === projectId) ?? cloud.repos.projects.find(p => p.projectId === projectId);
+    return known?.displayName ?? (known as { name?: string } | undefined)?.name ?? "Cloud";
+  };
+  const groups: { key: string; label: string; rows: typeof rows }[] = [];
+  for (const row of rows) {
+    const key = org === "projects" ? `cloud:${row.projectId ?? "unknown"}` : "cloud";
+    const label = org === "projects" ? name(row.projectId) : "Cloud";
+    const existing = groups.find(group => group.key === key);
+    if (existing) existing.rows.push(row);
+    else groups.push({ key, label, rows: [row] });
+  }
+  const project = org === "projects";
+  for (const group of groups) {
+    const open = !isCollapsed(group.key);
+    const gap = project ? PROJECT_GAP : SECTION_GAP;
+    items.push({ kind: "group", key: `g:${group.key}`, top: gap, size: gap + HEADER, groupKey: group.key, label: group.label, project, spaceId: null, open, count: group.rows.length });
+    if (open) group.rows.forEach((row, index) => push(row, index ? LIST_GAP : BODY_INSET, project));
+  }
 }
 
 // ---- Activity layout (crates/ui shell/activity.rs, crates/protocol activity.rs) ----

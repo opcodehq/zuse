@@ -1,8 +1,5 @@
 // The left column (crates/ui shell.rs render_chat_sidebar): the title strip, global actions, the list
 // heading, the project filter, search, the session list and the footer.
-import { hostedBrowser } from "@/core/auth";
-import { CloudNav, CloudTasks } from "@/features/plugins-cloud/cloud/CloudSidebar";
-import "@/features/plugins-cloud/cloud/cloud-sidebar.css";
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
 import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
@@ -299,21 +296,12 @@ export function Sidebar() {
   return (
     <div class="sb">
       <TitleStrip />
-      {/* The hosted controller has no local projects or threads; its cloud tasks take their place. */}
-      <Show
-        when={hostedBrowser() && !location.hash.startsWith("#cloud=")}
-        fallback={<>
-          <Nav />
-          <ZapperSidebar />
-          <Heading />
-          <FilterChip />
-          <Search />
-          <List />
-        </>}
-      >
-        <CloudNav />
-        <CloudTasks />
-      </Show>
+      <Nav />
+      <ZapperSidebar />
+      <Heading />
+      <FilterChip />
+      <Search />
+      <List />
       <Footer />
       <Dialogs />
     </div>

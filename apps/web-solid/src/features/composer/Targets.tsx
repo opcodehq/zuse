@@ -10,6 +10,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Glyph } from "./assets";
 import { catalog, deviceOnline, draftSpace, setCatalog, spaceName, targetDeviceId } from "./catalog";
 import { focusComposer } from "./drafts";
+import { CloudComputerChip, CloudProjectChip, cloudTarget } from "./cloud";
 
 export interface PickOption {
   id: string;
@@ -265,9 +266,11 @@ export function ImportChip() {
 export function ContextRow(props: { children?: JSX.Element }) {
   return (
     <div class="cmp-context-row">
-      <ProjectChip />
-      <ComputerChip />
-      <Show when={!view.selectedChatId}>
+      <Show when={cloudTarget()} fallback={<><ProjectChip /><ComputerChip /></>}>
+        <CloudProjectChip />
+        <CloudComputerChip />
+      </Show>
+      <Show when={!view.selectedChatId && !cloudTarget()}>
         <ImportChip />
       </Show>
       <div class="cmp-spacer" />

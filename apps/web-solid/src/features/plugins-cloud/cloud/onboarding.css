@@ -119,3 +119,5 @@
 
 .ob-steps .ob-numbered-action { flex: none; }
 .ob-steps .ob-numbered-action .ob-chip { min-width: 0; }
+.ob-textarea { height: auto; min-height: 104px; padding: 10px 12px; line-height: 19px; resize: vertical; }
+.ob-chips { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -1,5 +1,5 @@
 // Full-page setup for the hosted app: one question per screen, beside the dithered art panel.
-// Sign in → plan → GitHub → repositories → agents → environment, then the workspace opens.
+// Sign in → plan → GitHub → repositories → agents → configure with an agent, then the workspace opens on that chat.
 import { state } from "@/core/store";
 import { BrandMark } from "@/features/composer/assets";
 import { addComputer } from "@/features/connection/add";
@@ -16,16 +16,18 @@ import { CLOUD_TRIAL_OFFER, count, dollars } from "./money";
 import { finishOnboarding, setupLoaded, STEPS, type StepId } from "./onboarding";
 import { OnboardingArt } from "./OnboardingArt";
 import {
-  agentConnected, agentState, buildImage, cancelAgentLogin, checkout, clearAgentError, cloud, configureAgent, connectGithub, connectRepositories,
-  githubAction, loadAgents, loadBilling, loadImage, loadRepositories, loadSubscription, startAgentLogin, type AgentId,
+  agentConnected, agentState, cancelAgentLogin, checkout, clearAgentError, cloud, configureAgent, connectGithub, connectRepositories,
+  githubAction, launch, loadAgents, loadBilling, loadContext, loadRepositories, loadSubscription, loadWorkspaces, startAgentLogin, type AgentId,
 } from "./state";
 import "./onboarding.css";
 
 export function Onboarding() {
   const [index, setIndex] = createSignal<number | null>(null);
   // Account-bound sources reset when the owner changes; load whatever this account hasn't answered yet.
-  createEffect(() => [ownerKey(owner()), cloud.billing.loaded, cloud.repos.loaded, agentState.loaded] as const, ([key, billing, repos, agents]) => {
+  createEffect(() => [ownerKey(owner()), cloud.billing.loaded, cloud.repos.loaded, agentState.loaded, cloud.context.loaded, cloud.workspaces.loaded] as const, ([key, billing, repos, agents, context, workspaces]) => {
     if (!key) return;
+    if (!context) void loadContext();
+    if (!workspaces) void loadWorkspaces();
     if (!billing) void loadBilling();
     if (!repos) void loadRepositories();
     if (!agents) void loadAgents();
@@ -72,7 +74,7 @@ export function Onboarding() {
             <Match when={step() === "github"}><GithubStep {...nav} /></Match>
             <Match when={step() === "repositories"}><RepositoriesStep {...nav} /></Match>
             <Match when={step() === "agents"}><AgentsStep {...nav} /></Match>
-            <Match when={step() === "environment"}><EnvironmentStep {...nav} /></Match>
+            <Match when={step() === "configure"}><ConfigureStep {...nav} /></Match>
           </Switch>
         </div>
         <Show when={signedIn() && index() !== null}>
@@ -510,72 +512,51 @@ function AgentDialog(props: { agent: (typeof AGENTS)[number]; onClose: () => voi
   );
 }
 
-// Build phases, folded into four steps a person can follow.
-const PHASES: [string[], string][] = [
-  [["queued", "allocate"], "Start a build machine"],
-  [["prepare", "building"], "Clone repositories and install agents"],
-  [["capture", "sanitizing"], "Save the snapshot"],
-  [["verify", "cleanup", "promote", "retire-images"], "Verify and publish"],
-];
+// One-click starts for a setup chat (crates/ui shell/settings_cloud.rs SETUP_CHAT_PROMPTS).
+const SETUP_PROMPTS = ["Install Rust and cargo", "Add bun and pnpm", "Add a repository to my image"];
 
-function EnvironmentStep(props: Nav) {
-  const imageState = () => cloud.image.value?.state ?? "unknown";
-  const building = () => cloud.image.building || imageState() === "building";
-  const ready = () => ["ready", "outdated"].includes(imageState());
-  const failed = () => ["failed", "auth-broken"].includes(imageState());
-  const repos = () => cloud.repos.projects.length;
-  // Arriving here with repositories and no environment starts the first build.
-  let started = false;
-  createEffect(() => [imageState(), repos(), cloud.image.loading] as const, ([value, count, loading]) => {
-    if (started || loading || count === 0 || value !== "not-built") return;
-    started = true;
-    void buildImage("update");
-  });
-  const phase = () => {
-    if (ready()) return PHASES.length;
-    const current = cloud.image.value?.progressPhase ?? (cloud.image.building ? "queued" : "prepare");
-    return Math.max(0, PHASES.findIndex(([ids]) => ids.includes(current)));
+/** "Configure with an agent": a setup chat on the first repository, whose agent builds the machine image
+ *  every cloud chat starts from. It tests each change on its own computer and keeps a draft to rebuild. */
+function ConfigureStep(props: Nav) {
+  const [text, setText] = createSignal("");
+  const project = () => cloud.context.projects[0] ?? null;
+  const agent = () => cloud.context.agents[0] ?? null;
+  const starting = () => cloud.launches.some(item => item.state === "sending");
+  const start = () => {
+    const chosen = project();
+    const runner = agent();
+    const model = runner?.defaultModel || runner?.models[0]?.id;
+    if (!chosen || !runner || !model || !text().trim()) return;
+    void launch({ project: chosen, agent: runner.id, model, branch: "", runtimeMode: "auto", text: text().trim(), purpose: "machine-setup" });
+    finishOnboarding();
   };
   return (
     <Step
-      title={ready() ? "Your environment is ready" : failed() ? "The environment build failed" : repos() ? "Preparing your environment" : "Add a repository first"}
-      sub={repos() ? "Zuse installs your repositories and agents once. Every task starts from this snapshot." : "The environment is built from the repositories you choose."}
-      footer={<Footer back={props.back} skip={ready() || building() ? undefined : props.skip} />}
+      title={cloud.repos.projects.length ? "Configure your machine" : "Add a repository first"}
+      sub={cloud.repos.projects.length ? "Describe what your project needs. An agent sets up the computer every cloud chat starts from, tests each change, and keeps a draft for you to rebuild." : "The agent configures a machine for the repositories you choose."}
+      footer={<Footer back={props.back} skip={props.skip} />}
     >
-      <Show when={repos()}>
-        <ol class="ob-phases">
-          <For each={PHASES}>
-            {([, label], i) => {
-              const status = () => (i() < phase() ? "done" : i() === phase() && building() ? "current" : failed() && i() === phase() ? "error" : "pending");
-              return (
-                <li data-state={status()}>
-                  <Switch fallback={<span class="ob-phase-mark" aria-hidden="true" />}>
-                    <Match when={status() === "done"}><Icon name="check" size={13} class="ob-ok" /></Match>
-                    <Match when={status() === "current"}><GlyphSpinner box={13} cell={1.5} decorative /></Match>
-                    <Match when={status() === "error"}><Icon name="close" size={13} class="ob-error-icon" /></Match>
-                  </Switch>
-                  <span>{label}</span>
-                </li>
-              );
-            }}
-          </For>
-        </ol>
-        <p class="ob-note">{cloud.repos.projects.map(p => p.displayName).join(", ")}</p>
+      <Show when={cloud.repos.projects.length} fallback={<Primary onClick={() => props.goto("repositories")}>Choose repositories</Primary>}>
+        <textarea
+          class="ob-input ob-textarea"
+          aria-label="What your project needs"
+          placeholder="Node 22 with pnpm, Postgres for the tests, and run pnpm test before finishing"
+          value={text()}
+          onInput={e => setText(e.currentTarget.value)}
+          onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start(); }}
+        />
+        <div class="ob-chips">
+          <For each={SETUP_PROMPTS}>{prompt => <button type="button" class="ob-chip" onClick={() => setText(text().trim() ? `${text().trim()}\n${prompt}` : prompt)}>{prompt}</button>}</For>
+        </div>
+        <Primary disabled={!text().trim() || !project() || !agent()} busy={starting() || !cloud.context.loaded} onClick={start}>Start setup</Primary>
+        <Show when={cloud.context.loaded && !agent()}><p class="ob-note">Connect an agent first; the setup chat runs on it.</p></Show>
+        <p class="ob-note">Runs on {project() ? cloudName(project()!) : "your first repository"}. You can change the machine later in Settings → Cloud workspaces.</p>
       </Show>
-      <Switch>
-        <Match when={ready()}><Primary onClick={() => { finishOnboarding(); }}>Open Zuse</Primary></Match>
-        <Match when={failed()}>
-          <Primary busy={cloud.image.building} onClick={() => void buildImage("update")}>Try again</Primary>
-          <Show when={cloud.image.value?.errorCode}>{code => <p class="ob-error">{code()}</p>}</Show>
-        </Match>
-        <Match when={building()}><Primary onClick={() => finishOnboarding()}>Continue while it builds</Primary></Match>
-        <Match when={!repos()}><Primary onClick={() => props.goto("repositories")}>Choose repositories</Primary></Match>
-        <Match when={true}><Primary busy={cloud.image.building || cloud.image.loading} onClick={() => void (cloud.image.value ? buildImage("update") : loadImage())}>Prepare environment</Primary></Match>
-      </Switch>
-      <ErrorLine message={cloud.image.error} />
+      <ErrorLine message={cloud.context.error} />
     </Step>
   );
 }
+const cloudName = (project: { displayName?: string; name?: string; projectId: string }) => project.displayName ?? project.name ?? project.projectId;
 
 function Numbered(props: { n: number; label: string; children?: JSX.Element }) {
   return (

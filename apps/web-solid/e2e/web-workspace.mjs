@@ -39,7 +39,7 @@ const workspaces = () => [
     { workspaceId: "ws-3", chatId: "c-3", initialSessionId: "s-3", branch: "zuse/flaky-tests", state: "paused", desiredState: "paused", statusCode: "paused", revision: 1, title: "Investigate flaky checkout tests", projectId: "project-a" },
     { workspaceId: "ws-4", chatId: "c-4", initialSessionId: "s-4", branch: "zuse/upgrade-deps", state: "failed", desiredState: "running", statusCode: "failed", revision: 1, title: "Upgrade the build toolchain", projectId: "project-a" },
   ] : []),
-  ...(requests.some(req => req.method === "CloudCreate") ? [created] : []),
+  ...(requests.some(req => req.method === "CloudCreate") ? [{ workspaceId: "ws-new", chatId: "c-new", initialSessionId: "s-new", branch: "zuse/machine-setup", state: "starting", desiredState: "running", statusCode: "starting", revision: 1, title: "Set up the machine", projectId: "project-a", machineSetup: true }] : []),
 ];
 const agentConnections = () => fixture.agents ? [{ connectionId: "conn-codex", agent: "codex", method: "device-code", state: "connected", accountLabel: "a@example.test", version: 1 }] : [];
 const agentLogin = state => ({ operationId: "agent-op", connectionId: "conn-codex", agent: "codex", state, verificationUrl: "https://auth.example.test/device", verificationCode: "WXYZ-4821", expiresAt: now + 600000 });
@@ -92,7 +92,10 @@ sockets.on("connection", socket => {
     else if (frame.method === "CloudAgentConnections") send(bound({ connections: agentConnections() }));
     else if (frame.method === "CloudAgentLogin") send(bound(agentLogin("authorizing")));
     else if (frame.method === "CloudAgentLoginStatus") { if (fixture.agentApproved) fixture.agents = true; send(bound(agentLogin(fixture.agentApproved ? "connected" : "authorizing"))); }
-    else if (frame.method === "CloudCreate") send({ accountId: user?.id, workspace: created });
+    else if (frame.method === "CloudCreate") {
+      Object.assign(created, p.purpose === "machine-setup" ? { title: "Set up the machine", machineSetup: true } : { workspaceId: "ws-next", chatId: "c-next", title: "Fix the login redirect loop", machineSetup: false });
+      send({ accountId: user?.id, workspace: { ...created } });
+    }
     else if (frame.method === "CloudComputerControl") send([]);
     else if (frame.method.startsWith("Watch") || frame.method.startsWith("List")) send([]);
     else send(bound({}));
@@ -199,58 +202,60 @@ try {
   await page.waitFor('!document.querySelector(".ob-dialog") && [...document.querySelectorAll(".ob-row")].some(row => row.textContent.includes("Connected · a@example.test"))', 20000);
   await page.click(".ob-primary");
 
-  // Environment: the first build starts on arrival.
-  await page.waitFor(`${title} === "Preparing your environment"`);
-  await page.waitFor('document.querySelector(".ob-phases [data-state=current]")');
-  assert.ok(requests.some(req => req.method === "CloudImageBuild"), "arriving with repositories starts the build");
-  await shot("06-environment");
-  await clickText("Continue while it builds");
+  // Configure with an agent: a setup chat on the first repository builds the machine.
+  await page.waitFor(`${title} === "Configure your machine"`);
+  await clickText("Add bun and pnpm");
+  await page.waitFor('document.querySelector(".ob-textarea").value === "Add bun and pnpm"');
+  await shot("06-configure");
+  await page.waitFor('!document.querySelector(".ob-primary").disabled');
+  await page.click(".ob-primary");
 
-  // The workspace opens; once the build finishes, starters fill the composer.
+  // Setup ends in the regular app, opened on the setup chat.
+  await page.waitFor('window.__zuse.view.route.kind === "cloudTask" && document.querySelector(".ct-frame")', 20000);
+  const setup = requests.find(req => req.method === "CloudCreate");
+  assert.equal(setup?.params.purpose, "machine-setup", "configure starts a machine-setup chat");
+  assert.equal(setup?.params.firstMessage, "Add bun and pnpm");
+  assert.ok(await page.eval('document.querySelector(".ct-frame").src.includes("computer-frame=task-ws-new") && document.querySelector(".ct-frame").src.includes("#cloud=")'), "the chat opens in its workspace's regular chat view");
+  assert.equal(await page.eval('JSON.parse(sessionStorage.getItem("zuse.web.tab.v1:computer:task-ws-new")).selectedChatId'), "c-new", "the frame opens on the chat");
+  await page.waitFor('[...document.querySelectorAll(".sb-row[data-selected=true] .sb-row-title")].some(row => row.textContent === "Set up the machine")');
+  assert.ok(await page.eval('[...document.querySelectorAll(".sb-head-label")].some(label => label.textContent === "example/web")'), "cloud chats sit under their repository's project heading");
+  assert.ok(await page.eval('[...document.querySelectorAll(".sb-nav-row")].some(row => row.textContent.trim() === "New thread")'), "the regular sidebar");
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  await shot("07-setup-chat");
+
+  // A new thread is the regular composer with Cloud as its computer.
+  await clickText("New thread");
+  await page.waitFor('document.querySelector(".cmp-heading")?.textContent === "What should we build in example/web?"');
+  assert.ok(await page.eval('[...document.querySelectorAll(".cmp-context-row .cmp-tray-chip")].some(chip => chip.textContent.trim() === "Cloud")'), "Cloud is the computer");
+  await page.waitFor('[...document.querySelectorAll(".cmp-pill-title")].some(title => title.textContent.includes("Build the machine image"))');
+  await shot("08-new-thread-building");
+  fixture.image = "ready";
+  await page.goto(url);
   await page.waitFor('document.querySelector(".cmp-heading")');
-  fixture.image = "ready"; fixture.phase = null;
-  await page.waitFor('document.querySelectorAll(".cl-starter").length === 6', 20000);
-  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "true"');
-  await shot("07-first-task");
-  await page.eval('[...document.querySelectorAll(".cl-starter")].find(row => row.textContent.includes("Fix a real bug")).click()');
-  await page.waitFor('document.querySelector(".cmp-input").value.startsWith("Find one real bug") && !document.querySelector(".cl-starters")');
+  await page.waitFor('![...document.querySelectorAll(".cmp-pill-title")].some(title => title.textContent.includes("machine image"))');
+  await page.eval('(() => { const input = document.querySelector(".cmp-input"); input.value = "Fix the login redirect loop"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
   await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
+  await shot("08-new-thread");
   await page.click(".cmp-send");
+    await page.waitFor('window.__zuse.view.route.kind === "cloudTask"', 20000);
+  assert.equal(requests.filter(req => req.method === "CloudCreate").at(-1)?.params.firstMessage, "Fix the login redirect loop");
+  assert.equal(requests.filter(req => req.method === "CloudCreate").at(-1)?.params.purpose, undefined, "a regular chat has no setup purpose");
 
-  // The accepted task opens in place: its live conversation beside the sidebar.
-  await page.waitFor('document.querySelector(".ct-title")?.textContent === "Fix a real bug"', 20000);
-  const create = requests.find(req => req.method === "CloudCreate");
-  assert.ok(create?.params.firstMessage.startsWith("Find one real bug"), "the starter becomes the task's first message");
-  await page.waitFor('document.querySelector(".ct-message")?.textContent.startsWith("Find one real bug") && document.querySelector(".ct-progress")');
-  await shot("08-task-starting");
-  created.state = "running";
-  await page.waitFor('document.querySelector(".ct-frame")?.src.includes("computer-frame=task-ws-new") && document.querySelector(".ct-frame").src.includes("#cloud=")', 20000);
-  await page.waitFor('document.querySelector(".sb-task[data-selected=true] .sb-row-title")?.textContent === "Fix a real bug"');
-  assert.equal(await page.eval('JSON.parse(sessionStorage.getItem("zuse.web.tab.v1:computer:task-ws-new")).selectedChatId'), "c-new", "the frame opens on the task's conversation");
-  await clickText("New task");
-  await page.waitFor('document.querySelector(".cmp-heading") && !document.querySelector(".cl-launch")');
-
-  // Setup and the first-task offer are saved per account.
+  // Setup is saved per account, and existing chats list in the sidebar.
+  Object.assign(fixture, { tasks: true });
   await page.goto(url);
   await page.waitFor('document.querySelector(".cmp-heading")');
   assert.equal(await page.eval('!!document.querySelector(".ob")'), false, "finished setup stays finished");
-
-  // Existing tasks and a failed refresh.
-  Object.assign(fixture, { tasks: true });
-  await page.goto(url);
-  await page.waitFor('document.querySelectorAll(".sb-cloud-list .sb-row").length === 4');
+  await page.waitFor('document.querySelectorAll(\'.sb-row-open[aria-label$=", cloud"]\').length >= 4');
   await shot("10-tasks");
+  await shot("10-tasks-light", "light");
   await mobile();
   await page.waitFor('document.querySelector(\'button[aria-label="Show sidebar"]\')');
   await page.click('button[aria-label="Show sidebar"]');
-  await page.waitFor('document.querySelector(".sb-cloud-list .sb-row")?.getBoundingClientRect().width > 0');
+  await page.waitFor('document.querySelector(\'.sb-row-open[aria-label$=", cloud"]\')?.getBoundingClientRect().width > 0');
   await fits("tasks");
   await shot("09-mobile-tasks");
   await desktop();
-  fixture.tasksFail = true;
-  await page.goto(url);
-  await page.waitFor('document.querySelector(".sb-cloud-note[role=alert]")?.textContent.includes("temporarily unavailable")');
-  fixture.tasksFail = false;
 
   // A different account gets its own setup; skipping every step lands in the workspace.
   Object.assign(fixture, { subscribed: false, github: false, githubApproved: false, repos: false, agents: false, agentApproved: false, image: "not-built", tasks: false });
@@ -306,7 +311,7 @@ try {
   page.errors.length = 0;
   await page.waitFor(`${title} === "How do you want to use Zuse?"`);
   assert.deepEqual(page.errors, []);
-  console.log("web workspace ok: sign-in, plan, GitHub, repositories, agents, environment, first task, tasks, per-account setup and mobile layout");
+  console.log("web workspace ok: cloud or computer, sign-in, plan, GitHub, repositories, agents, configure with an agent, regular sidebar and composer on Cloud, per-account setup and mobile layout");
 } catch (error) {
   console.error(requests.map(req => req.method), page?.errors, await page?.eval('document.body.innerText'));
   throw error;

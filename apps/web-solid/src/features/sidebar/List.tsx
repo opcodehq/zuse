@@ -15,7 +15,7 @@ import { nextActivityWake } from "./activity";
 import { dragging, query } from "./overlay";
 import { changeSection } from "./pins";
 import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
-import { ProjectAvatar, Row } from "./Row";
+import { CloudRow, ProjectAvatar, Row } from "./Row";
 import { now, refreshClock } from "./util";
 
 type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
@@ -230,6 +230,7 @@ function ItemView(props: { item: Item; search: boolean }) {
         <Match when={props.item.kind === "shelf" && props.item}>{(item) => <ShelfHeader item={item()} />}</Match>
         <Match when={props.item.kind === "pinned" && props.item}>{(item) => <PinnedHeader item={item()} />}</Match>
         <Match when={props.item.kind === "note" && props.item}>{(item) => <Note item={item()} />}</Match>
+        <Match when={props.item.kind === "cloud" && props.item}>{(item) => <CloudRow item={item()} />}</Match>
       </Switch>
     </div>
   );

@@ -4,13 +4,14 @@ import { createSignal } from "solid-js";
 import { owner, ownerKey, signedIn } from "../account";
 import { agentConnected, agentState, cloud } from "./state";
 
-export type StepId = "plan" | "github" | "repositories" | "agents" | "environment";
+export type StepId = "plan" | "github" | "repositories" | "agents" | "configure";
 export const STEPS: { id: StepId; done: () => boolean }[] = [
   { id: "plan", done: () => cloud.billing.subscribed === true },
   { id: "github", done: () => !!cloud.repos.github?.installations.some(install => !install.suspended) },
   { id: "repositories", done: () => cloud.repos.projects.length > 0 },
   { id: "agents", done: () => agentConnected() },
-  { id: "environment", done: () => ["ready", "outdated"].includes(cloud.image.value?.state ?? "") },
+  // Configured once the account has a machine image, or a setup chat is already working on one.
+  { id: "configure", done: () => ["ready", "outdated", "building"].includes(cloud.image.value?.state ?? "") || cloud.workspaces.rows.some(row => row.machineSetup === true) },
 ];
 
 /** Every source a step reads has answered at least once. */

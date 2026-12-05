@@ -479,6 +479,8 @@ export interface LaunchDraft {
   branch: string;
   runtimeMode: "approval-required" | "auto" | "full-access";
   text: string;
+  /** A setup chat configures the account's machine image (crates/protocol machine_setup.rs PURPOSE). */
+  purpose?: "machine-setup";
 }
 const drafts = new Map<string, Record<string, unknown>>();
 
@@ -506,6 +508,7 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
       runtimeMode: draft.runtimeMode,
       idempotencyKey: key,
       firstMessage: draft.text,
+      ...(draft.purpose ? { purpose: draft.purpose } : {}),
     });
     setCloud(storeDraft => { storeDraft["launches"] = ((list) => [
       { key: key!, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", state: "sending", message: "Accepting first message…", workspaceId: null },
