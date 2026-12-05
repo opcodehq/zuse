@@ -16,6 +16,10 @@ import { basename, copyText, decodeBase64Bytes, dirname } from "../util";
 import { createEditor, type EditorHandle } from "./editor";
 import { applyFileChanges, canSave, closeFile, files, loadDirectory, pending, readFile, refreshBaseline, reveal, saveFile, selectPath, setFileDraft, takePending, toggleDirectory, verifyOpenFile, } from "./model";
 
+import { FileDownload } from "./FileDownload";
+import { PdfPreview } from "./PdfPreview";
+import { isPdf } from "./pdf";
+
 const ROW = 27;
 const INDENT = 14;
 
@@ -336,6 +340,7 @@ export function Files(props: { target: Target }) {
               <Show when={file().saving || file().verifying || file().loading}>
                 <Spinner label={file().saving ? "Saving" : file().verifying ? "Verifying" : "Loading"} />
               </Show>
+              <Show when={file().file}>{(snapshot) => <FileDownload target={props.target} file={snapshot()} />}</Show>
               <IconButton icon="copy" label="Copy path" size="sm" iconSize={14} onClick={() => copyText(file().path, "Path copied")} />
               <Button size="sm" variant={dirty() && !file().conflict ? "primary" : "ghost"} icon="floppy-disk" disabled={!dirty() || !canSave(file()) || !!file().conflict} onClick={save} title="Save (Ctrl+S)">
                 {file().saving ? "Saving…" : "Save"}
@@ -382,14 +387,14 @@ export function Files(props: { target: Target }) {
             <Show when={!connected() && dirty()}>
               <Banner tone="warning">Disconnected. Your edits are kept and will be checked against the file when the connection returns.</Banner>
             </Show>
-            <Show when={(file().file?.readOnlyReason || file().file?.truncated) && !(file().file?.readOnlyReason === "binary" && IMAGE.test(file().path))}>
+            <Show when={(file().file?.readOnlyReason || file().file?.truncated) && !(file().file?.readOnlyReason === "binary" && (IMAGE.test(file().path) || isPdf(file().path)))}>
               <Banner>{readOnlyText(file().file?.readOnlyReason ?? (file().file?.truncated ? "tooLarge" : null))}</Banner>
             </Show>
             <Show when={file().file && typeof file().file?.text !== "string" ? file().file : null}>
               {(binary) => (
                 <Show
                   when={IMAGE.test(binary().path)}
-                  fallback={<Empty icon="document" title="No preview" detail={readOnlyText(binary().readOnlyReason ?? null)} />}
+                  fallback={<Show when={isPdf(binary().path)} fallback={<Empty icon="document" title="No preview" detail={readOnlyText(binary().readOnlyReason ?? null)} />}><PdfPreview target={props.target} file={binary()} /></Show>}
                 >
                   <ImagePreview target={props.target} file={binary()} />
                 </Show>
