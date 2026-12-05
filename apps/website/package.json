@@ -12,6 +12,7 @@
 		"test": "node scripts/generate-website-changelog.mjs && vitest run",
 		"test:unit": "node scripts/generate-website-changelog.mjs && vitest run",
 		"test:dither-browser": "node test/dither-editor.browser.mjs",
+		"seo:indexnow": "node scripts/submit-indexnow.mjs",
 		"changelog:generate": "node scripts/generate-website-changelog.mjs",
 		"cf:build": "opennextjs-cloudflare build",
 		"cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview --port 8787",

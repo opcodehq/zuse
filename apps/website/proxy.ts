@@ -27,6 +27,7 @@ const knownPage = (pathname: string) =>
 	pathname === "/" ||
 	isWebsiteLocale(pathname.slice(1)) ||
 	knownLocalizedPage(pathname) ||
+	pathname === "/pricing" ||
 	pathname === "/blog" ||
 	pathname.startsWith("/blog/") ||
 	pathname === "/changelog" ||
