@@ -1,5 +1,6 @@
-//! "More options" (`automation-editor-sections.tsx`): General (project and
-//! notifications), Limits, and Execution, collapsed by default. The PR's MCP
+//! "More options" (`automation-editor-sections.tsx`): Notifications, Limits,
+//! and Execution, collapsed by default. The project picker lives at the top
+//! of the editor's settings grid instead. The PR's MCP
 //! servers, metadata, child-session, run-as and network rows have no
 //! counterpart in this automation contract and are not shown.
 use super::*;
@@ -122,30 +123,17 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_options_general(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The project picker, shown first in the editor's settings grid. Locked
+    /// once saved: an automation belongs to one project.
+    pub(super) fn render_editor_project(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let editor = self.automations.editor.as_ref().unwrap();
         let project = editor.config.project_id.clone();
         let device = editor.device.clone();
         let locked = editor.record.is_some();
-        let notify_open = editor.menu == Some(Menu::Notify);
-        let notifications: Vec<(
-            u64,
-            a::NotificationChannel,
-            Entity<ComposerInput>,
-            Option<String>,
-        )> = editor
-            .notifications
-            .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                (
-                    d.key,
-                    editor.config.notifications[i].channel,
-                    d.input.clone(),
-                    editor.shown(&format!("notification-{i}")),
-                )
-            })
-            .collect();
         let projects: Vec<(String, String)> = self
             .state
             .read(cx)
@@ -165,7 +153,7 @@ impl Shell {
             })
             .collect();
         let selected = projects.iter().position(|(id, _)| *id == project);
-        let project_control = match selected {
+        match selected {
             Some(selected) if !locked && projects.len() > 1 => self.editor_select(
                 theme,
                 "project".into(),
@@ -189,8 +177,30 @@ impl Shell {
             ),
             Some(selected) => disabled_select(theme, &projects[selected].1),
             None => disabled_select(theme, "Unknown project"),
-        };
+        }
+    }
 
+    fn render_options_general(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let editor = self.automations.editor.as_ref().unwrap();
+        let notify_open = editor.menu == Some(Menu::Notify);
+        let notifications: Vec<(
+            u64,
+            a::NotificationChannel,
+            Entity<ComposerInput>,
+            Option<String>,
+        )> = editor
+            .notifications
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                (
+                    d.key,
+                    editor.config.notifications[i].channel,
+                    d.input.clone(),
+                    editor.shown(&format!("notification-{i}")),
+                )
+            })
+            .collect();
         let capabilities = &self.automations.capabilities;
         let email = capabilities["emailNotifications"] == true;
         let slack = capabilities["slackNotifications"] == true;
@@ -270,9 +280,12 @@ impl Shell {
             ));
         }
 
-        let mut out = group(theme, "General")
-            .child(c::row(theme, "Project", None, project_control))
-            .child(c::row(theme, "Notify when a run finishes", None, add));
+        let mut out = group(theme, "Notifications").child(c::row(
+            theme,
+            "Notify when a run finishes",
+            None,
+            add,
+        ));
         for (key, channel, input, error) in notifications {
             let glyph = match channel {
                 a::NotificationChannel::Email => icon(icons::AUTOMATION_MAIL)
