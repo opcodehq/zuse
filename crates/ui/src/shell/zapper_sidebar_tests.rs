@@ -20,7 +20,7 @@ impl Render for SidebarHost {
             div()
                 .w(px(WIDTH))
                 .h(px(400.0))
-                .child(shell.render_zapper_sidebar(&Theme::default(), cx))
+                .child(shell.render_computer_zappers(&Theme::default(), cx))
         })
     }
 }
