@@ -6835,6 +6835,10 @@ pub struct Composer {
     /// under their own chat — a blanket clear-on-switch erased the one
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
+    /// Files a cloud draft left out at its limit: the draft, the quiet note
+    /// its tray shows, and how many files it held then (the note goes once
+    /// that changes).
+    attachment_limit_note: Option<(String, String, usize)>,
     wizard: Option<Wizard>,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
     wizard_focus: FocusHandle,
@@ -7745,6 +7749,7 @@ impl Composer {
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
             failure_key: None,
+            attachment_limit_note: None,
             action_task: None,
             answers_in_flight: HashMap::new(),
             advance_task: None,
@@ -8306,6 +8311,21 @@ impl Composer {
         }
         if key != self.current_key {
             self.attachments.entry(key).or_default().extend(staged);
+            return;
+        }
+        // A cloud message takes so many files: the first that fit join the
+        // draft, and the tray says quietly that the rest stayed out.
+        if let Some(limit) = self.cloud_attachment_limit(cx) {
+            let (kept, refused) = limit.fit(self.staged(), staged);
+            staged = kept;
+            if refused > 0 {
+                let mut after = self.staged().to_vec();
+                after.extend(staged.iter().cloned());
+                self.attachment_limit_note = Some((key.clone(), limit.note(&after), after.len()));
+                cx.notify();
+            }
+        }
+        if staged.is_empty() {
             return;
         }
         let text = self.input.read(cx).text().to_string();

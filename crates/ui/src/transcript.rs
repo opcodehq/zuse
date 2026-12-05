@@ -3781,6 +3781,9 @@ pub struct Transcript {
     /// server stayed unreachable): the line under them says "Not sent" with
     /// Retry instead of any working line.
     external_not_sent: bool,
+    /// A cloud message its computer refused went back to the draft: a faint
+    /// note under the chat says so (see [`Self::set_external_refused`]).
+    external_refused: bool,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -4114,6 +4117,9 @@ pub enum TranscriptEvent {
     /// The not-sent line's Remove: the first message the server never took
     /// leaves the chat and goes back to the draft with its files.
     RemoveNotSent,
+    /// The refused note's click: the draft the message went back to takes
+    /// focus.
+    FocusRefusedDraft,
 }
 
 /// Where a reply's Fork menu sends the copy.
@@ -4477,6 +4483,7 @@ impl Transcript {
             doc_live: doc_override.is_some() && follow,
             external_activity: None,
             external_not_sent: false,
+            external_refused: false,
             last_notice: None,
             doc_override,
             saved_viewports: SavedViewportCache::default(),
@@ -4643,6 +4650,16 @@ impl Transcript {
     pub(crate) fn set_external_not_sent(&mut self, not_sent: bool, cx: &mut Context<Self>) {
         if self.external_not_sent != not_sent {
             self.external_not_sent = not_sent;
+            self.remeasure_last_row();
+            cx.notify();
+        }
+    }
+
+    /// Show (or clear) the note that a refused cloud message went back to
+    /// the draft.
+    pub(crate) fn set_external_refused(&mut self, refused: bool, cx: &mut Context<Self>) {
+        if self.external_refused != refused {
+            self.external_refused = refused;
             self.remeasure_last_row();
             cx.notify();
         }
@@ -9465,6 +9482,37 @@ impl Transcript {
         }
     }
 
+    /// The refused note (see [`Self::set_external_refused`]): one faint
+    /// line at the chat's right edge; its click focuses the draft.
+    fn render_refused_note(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let (faint, muted) = (theme.text_muted.opacity(0.7), theme.text_muted);
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .pt(px(Theme::SPACE_SM))
+            .child(
+                div()
+                    .id("refused-note")
+                    .debug_selector(|| "refused-note".into())
+                    .role(gpui::Role::Button)
+                    .aria_label("Your last message didn't send. Go to your draft")
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(faint)
+                    .hover(move |s| s.text_color(muted))
+                    .child(SharedString::from(
+                        "Your last message didn't send \u{2014} it's back in your draft \u{2193}",
+                    ))
+                    .on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::FocusRefusedDraft)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// The not-sent line (see [`Self::set_external_not_sent`]): its click
     /// asks the owner to send those messages again.
     fn render_not_sent_line(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -9537,6 +9585,11 @@ impl Transcript {
                 // their Retry, never a turn starting for them.
                 if self.external_not_sent {
                     return Some(self.render_not_sent_line(cx));
+                }
+                // A message its computer refused went back to the draft:
+                // a faint note, never a working line for it.
+                if self.external_refused {
+                    return Some(self.render_refused_note(cx));
                 }
                 // Failed-send state first: past the grace window the trailer IS
                 // the retry affordance, whatever the indicator fell back to.
@@ -21143,6 +21196,10 @@ mod tests {
 
 #[cfg(feature = "appshots-fixture")]
 impl Transcript {
+    /// Show the note that a refused cloud message went back to the draft.
+    pub fn fixture_refused_note(&mut self, cx: &mut Context<Self>) {
+        self.set_external_refused(true, cx);
+    }
     pub fn fixture_appshots_start(&mut self, cx: &mut Context<Self>) {
         self.list.scroll_to(gpui::ListOffset::default());
         cx.notify();

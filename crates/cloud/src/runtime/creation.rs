@@ -60,6 +60,15 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if !body.pending_attachments.is_empty() && !valid_pending_attachments(body) {
         return Err(ApiError::bad_request("invalid_launch_attachments"));
     }
+    let held = body
+        .attachments
+        .iter()
+        .map(|a| a.size_bytes)
+        .chain(body.pending_attachments.iter().map(|a| a.size_bytes))
+        .fold(0usize, usize::saturating_add);
+    if held > zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES {
+        return Err(ApiError::bad_request("cloud_task_assets_too_large"));
+    }
     if body
         .purpose
         .as_deref()
@@ -1191,6 +1200,27 @@ impl RuntimeControl {
                 } else {
                     &record["runtime_manifest"]
                 };
+                // The first message runs on the runtime the base boots. One
+                // too old for this many files would refuse it only after the
+                // computer started; refuse it now, while the draft is open.
+                if zuse_protocol::cloud_task_commands::needs_message_attachments_capability(
+                    launch_assets.len(),
+                    launch_assets
+                        .iter()
+                        .fold(0usize, |sum, a| sum.saturating_add(a.size_bytes)),
+                ) && !self
+                    .runtime_takes_many_files(
+                        &mut *tx,
+                        release["manifest"]["commandAdmission"]["runtimeSha256"]
+                            .as_str()
+                            .unwrap_or_default(),
+                    )
+                    .await?
+                {
+                    return Err(ApiError::conflict(
+                        zuse_protocol::cloud_assets::LAUNCH_LIMITED,
+                    ));
+                }
                 let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});
                 plan.initial_task_command = Some(self.prepare_initial_task_command(
                     &initial_row,
