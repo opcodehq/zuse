@@ -268,6 +268,27 @@ pub fn offered_options(
     selections
 }
 
+/// Keep only the picks a cloud computer accepts: option ids and choices the
+/// cloud catalog offers for `model`. This computer's saved account and Claude
+/// connection never apply there (cloud agents run on the account's cloud
+/// connections), and the server refuses anything outside the catalog. With
+/// no catalog model to check against, only the local-only picks are dropped.
+pub(crate) fn cloud_options(
+    model: Option<&Model>,
+    mut selections: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    selections.retain(|id, choice| match model {
+        Some(model) => model.options.iter().any(|option| {
+            option.id == *id
+                && choice
+                    .as_str()
+                    .is_some_and(|choice| option.choices.iter().any(|c| c.id == choice))
+        }),
+        None => id != accounts::OPTION && id != zuse_providers::claude::CONNECTION_OPTION,
+    });
+    selections
+}
+
 // ---------------------------------------------------------------------------
 // Pure: folder-browser navigation (used by the shell's add-space flow)
 // ---------------------------------------------------------------------------
@@ -1719,7 +1740,7 @@ impl Pickers {
             .as_ref()
             .and_then(|binding| binding.choice.as_ref())
         {
-            return choice.model_options.clone();
+            return self.cloud_task_options(choice);
         }
 
         if !self.model_configuration_available(cx) {
@@ -1735,6 +1756,14 @@ impl Pickers {
         let Some(harness) = self.effective_harness(cx) else {
             return Default::default();
         };
+        if self.cloud_models_active(cx) {
+            let remembered = self
+                .effective_model_id(cx)
+                .and_then(|id| self.defaults.model_options_for(harness, id))
+                .cloned()
+                .unwrap_or_default();
+            return cloud_options(self.selected_model(cx), remembered);
+        }
         match self.selected_model(cx) {
             Some(model) => offered_options(
                 model,
@@ -1846,6 +1875,13 @@ impl Pickers {
                 );
             }
             to_wire(harness, &mut resolved.model_options);
+        }
+        if self.cloud_models_active(cx) {
+            // What a cloud launch sends: never a pick the catalog refuses.
+            resolved.model_options = cloud_options(
+                self.selected_model(cx),
+                std::mem::take(&mut resolved.model_options),
+            );
         }
         resolved
     }
