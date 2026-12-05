@@ -66,7 +66,7 @@ export function cloudActivityEntries(at: number, showWorking = option("showWorki
   return entries;
 }
 
-// The Activity catalog follows the signed-in owner even before Settings has been opened.
+// Load the signed-in account's cloud chats without requiring a visit to Settings.
 createRoot(() => {
   createEffect(() => [ownerKey(owner()), state.epoch, state.connection.kind] as const, ([key, , connected]) => {
     if (key && connected === "connected") { void loadContext(); void loadWorkspaces(); }

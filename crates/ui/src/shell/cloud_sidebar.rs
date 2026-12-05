@@ -202,7 +202,7 @@ impl Shell {
             })
             .collect()
     }
-    /// Activity includes parked cloud conversations and pending launches as well as live ones.
+    /// Activity lists active, snoozed and settled cloud chats, plus pending cloud launches.
     pub(super) fn cloud_activity_rows(&self, cx: &App) -> Vec<Value> {
         let mut rows = self.state.read(cx).cloud_sidebar_workspaces();
         let now = Utc::now().timestamp_millis();

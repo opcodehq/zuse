@@ -1,5 +1,5 @@
 //! One live sidebar spans computer connections; each computer retains its execution state.
-//! Activity shelves merge threads across computers, retaining account-local attention and pins.
+//! Activity lists chats across computers. Each account keeps its own attention policies and pins.
 use super::*;
 use std::collections::HashSet;
 mod registry;
@@ -1388,8 +1388,7 @@ impl Shell {
                     .collect::<Vec<_>>()
             }));
         }
-        // Resolve repository identity once in the header's project scope, then apply it
-        // to each owner's checkout rather than comparing unrelated space ids.
+        // Match each checkout by repository identity. Space IDs differ between computers.
         if let Some(filter) = self.settings.space_filter.as_deref() {
             let project = self
                 .sidebar_filter_space(filter, cx)
@@ -1403,8 +1402,8 @@ impl Shell {
                 .then(b.rank.cmp(&a.rank))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        // A catalog can be mirrored by several computers. Keep the active
-        // conversation's owner so selection and its live status remain intact.
+        // Several computers can list the same cloud chat. Use the computer with that chat open
+        // so its selection and status stay accurate.
         let preferred_clouds: std::collections::HashMap<String, Option<usize>> = entries
             .iter()
             .filter_map(|(index, entry)| {

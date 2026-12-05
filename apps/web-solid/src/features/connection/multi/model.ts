@@ -145,7 +145,7 @@ export function nextThread(order: ThreadTarget[], current: ThreadTarget | null, 
   return order[index < 0 ? forward ? 0 : order.length - 1 : (index + (forward ? 1 : -1) + order.length) % order.length];
 }
 
-/** One ordered Activity projection; equal chat ids stay scoped to their owning computer. */
+/** Combine Activity rows in display order. Each computer keeps its own chat IDs. */
 export function activityThreads(values: Computer[], query = "", filter: string | null = null) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const local = values.flatMap(computer => (Array.isArray(computer.snapshot?.activity) ? computer.snapshot.activity : []).flatMap(row => {

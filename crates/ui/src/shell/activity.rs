@@ -533,8 +533,7 @@ impl Shell {
         } else {
             format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now)
         };
-        // Only the first JUMP_SLOTS rows can wear a hint, and none
-        // while hints are hidden.
+        // Show jump hints for the first JUMP_SLOTS rows when hints are enabled.
         let jump_label = jump_hints
             .then(|| {
                 self.computer_jump_slots

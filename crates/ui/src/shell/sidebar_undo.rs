@@ -225,8 +225,8 @@ impl Shell {
                         before,
                         after,
                     } => {
-                        // Wait for the original conditional write before restoring its predecessor.
-                        // A newer choice or a scope switch cancels the inverse.
+                        // Wait for the original write before Undo restores the previous policy.
+                        // Cancel Undo if the policy or account scope changes.
                         cx.spawn(async move |this, cx| {
                             for _ in 0..400 {
                                 let done = this

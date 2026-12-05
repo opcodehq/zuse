@@ -25,7 +25,7 @@ export function rememberSidebarUndo(message: string, run: () => void, valid: () 
 }
 registerShortcut({ keys: "mod+z", label: "Undo sidebar action", inInputs: true, when: () => slot.available(Date.now()), run: undoSidebarAction });
 
-// A live sidebar inverse takes priority over the focused editor's local text history.
+// Undo the sidebar action before text edits while its five-second window is open.
 if (typeof window !== "undefined") window.addEventListener("keydown", event => {
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey;
   const bridged = (window.parent !== window && new URL(location.href).searchParams.has("computer-frame")) || !!document.querySelector('.mc-shell[data-multi="true"]');

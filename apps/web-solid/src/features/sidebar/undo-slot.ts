@@ -1,4 +1,4 @@
-/** The latest reversible sidebar action, available for five seconds. */
+/** Keep the latest sidebar action available for Undo for five seconds. */
 export class UndoSlot {
   private value: { expires: number; run: () => void } | null = null;
   remember(now: number, run: () => void) { this.value = { expires: now + 5000, run }; }

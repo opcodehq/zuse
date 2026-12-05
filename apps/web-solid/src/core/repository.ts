@@ -1,4 +1,4 @@
-/** Canonical repository location, shared by cloud catalogs and checkout remotes. */
+/** Normalize cloud repository identities and checkout remotes. */
 export function repositoryKey(spelling: string | null | undefined): string | null {
   if (!spelling) return null;
   let text = spelling.trim().toLowerCase();

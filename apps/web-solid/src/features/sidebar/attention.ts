@@ -146,7 +146,7 @@ export function changeAttention(target: AttentionTarget, request: AttentionReque
     if (error) { toast(error, "danger"); return; }
   }
   const current = policyFor(target);
-  // Confirmed preferences reconcile in place; retain a value snapshot for the inverse.
+  // Preference updates mutate the stored object. Copy it so Undo can restore its old value.
   const previous = current ? { ...current } : undefined;
   const token = preferencesToken();
   const expected = policyIn(storedEntries(), target)?.changeId ?? null;
@@ -156,7 +156,7 @@ export function changeAttention(target: AttentionTarget, request: AttentionReque
   const pending = send({ target, policy, expectedChangeId: expected }, request);
   if (undoable) rememberSidebarUndo(confirmation(request, Date.now()), () => {
     void pending.then(async () => {
-      // Preference store writes commit after the reply callback's microtask.
+      // Wait for the preference store to apply the reply before checking the current policy.
       await new Promise(resolve => setTimeout(resolve, 0));
       if (token !== preferencesToken() || policyFor(target)?.changeId !== policy.changeId) return;
       const prior = previous?.mode === "snoozed" && Date.parse(previous.until) <= Date.now() ? { mode: "active" as const } : previous ?? { mode: "active" as const };

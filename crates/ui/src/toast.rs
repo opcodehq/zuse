@@ -250,7 +250,7 @@ pub fn error_with_action(
     );
 }
 
-/// A short-lived inverse for a sidebar action.
+/// Offer five seconds of Undo for a sidebar action.
 pub fn undo_with_action(
     cx: &mut App,
     message: impl Into<SharedString>,

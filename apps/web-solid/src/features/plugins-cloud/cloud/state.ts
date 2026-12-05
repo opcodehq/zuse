@@ -131,7 +131,7 @@ const [cloud, setCloud] = createStore(initial());
 export { cloud };
 
 let generation = 0;
-// Keep confirmed workspace actions ahead of catalog reads that started before them.
+// Ignore catalog rows older than a confirmed workspace change.
 const workspaceWrites = new Map<string, { row: Workspace; until: number }>();
 // A refresh must not overwrite a cap the user is still editing.
 let capEdited = false;
