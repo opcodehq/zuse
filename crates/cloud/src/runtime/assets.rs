@@ -1,5 +1,7 @@
 //! Encrypted prelaunch assets share the future workspace's purge namespace.
 mod direct;
+#[cfg(test)]
+mod launch_limit_tests;
 mod release;
 mod workspace;
 use super::*;
@@ -10,6 +12,9 @@ pub use release::{STALE_CHUNK_CIPHERTEXT_MS, UNDELIVERED_ASSET_TTL_MS};
 use zuse_protocol::cloud_assets::{self as wire, Asset, Chunk, Commit, Download};
 pub const MIGRATION: &str = include_str!("../../migrations/0008_launch_assets.sql");
 pub const RELEASE_MIGRATION: &str = include_str!("../../migrations/0035_launch_asset_release.sql");
+/// Whether a registered runtime release lists a capability; no row when the
+/// release is unknown.
+const RUNTIME_CAPABLE: &str = "SELECT COALESCE(bootstrap_capabilities,'[]'::jsonb) @> jsonb_build_array($2::text) FROM zuse_rust_runtime_releases WHERE sha256=$1";
 fn invalid() -> ApiError {
     ApiError::bad_request("invalid_launch_asset")
 }
@@ -338,6 +343,57 @@ impl RuntimeControl {
         let ready = self.launch_attachment_hold_ready(&mut tx).await?;
         tx.rollback().await?;
         Ok(ready)
+    }
+    /// Whether the runtime release `sha256` (the one a managed base boots)
+    /// takes a message with more than eight files (or more than 20 MB of
+    /// server-held files): a new computer runs its first message on its
+    /// base's runtime, before any update. An unknown release doesn't.
+    pub(in crate::runtime) async fn runtime_takes_many_files(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        sha256: &str,
+    ) -> Result<bool, ApiError> {
+        if sha256.is_empty() || !Self::base_runtime_schema(&mut *conn).await? {
+            return Ok(false);
+        }
+        let capable: Option<bool> = sqlx::query_scalar(RUNTIME_CAPABLE)
+            .bind(sha256)
+            .bind(zuse_protocol::cloud_task_commands::MESSAGE_ATTACHMENTS_CAPABILITY)
+            .fetch_optional(&mut *conn)
+            .await?;
+        Ok(capable == Some(true))
+    }
+    /// The most files a new chat's first message may carry: twenty once the
+    /// newest base of every provider boots a runtime that takes them, else
+    /// eight. Creation checks the exact base it picks again.
+    pub async fn launch_attachment_limit(&self) -> Result<usize, ApiError> {
+        use zuse_protocol::cloud_assets::{LEGACY_MAX_ASSETS, MAX_ASSETS};
+        let mut conn = self.pool.acquire().await?;
+        if !Self::base_runtime_schema(&mut conn).await? {
+            return Ok(LEGACY_MAX_ASSETS);
+        }
+        let runtimes: Vec<Option<String>> = sqlx::query_scalar("SELECT DISTINCT ON(provider) runtime_manifest#>>'{manifest,commandAdmission,runtimeSha256}' FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY provider,created_at DESC,release_id DESC")
+            .fetch_all(&mut *conn)
+            .await?;
+        if runtimes.is_empty() {
+            return Ok(LEGACY_MAX_ASSETS);
+        }
+        for sha in runtimes {
+            if !self
+                .runtime_takes_many_files(&mut conn, sha.as_deref().unwrap_or_default())
+                .await?
+            {
+                return Ok(LEGACY_MAX_ASSETS);
+            }
+        }
+        Ok(MAX_ASSETS)
+    }
+    async fn base_runtime_schema(conn: &mut sqlx::PgConnection) -> Result<bool, ApiError> {
+        Ok(crate::db::schema::present_in(
+            &mut *conn,
+            "SELECT to_regclass('cloud_managed_bases') IS NOT NULL AND to_regclass('zuse_rust_runtime_releases') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest') AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_runtime_releases' AND column_name='bootstrap_capabilities')",
+        )
+        .await?)
     }
     /// Record a new chat's first-message files before their bytes arrive, so
     /// its launch command can hold them. Their uploads fill these rows.
