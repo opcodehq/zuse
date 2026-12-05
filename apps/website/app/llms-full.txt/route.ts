@@ -54,13 +54,13 @@ ${plans}
 
 ## Cloud coding agents directory
 
-${directoryMetaDescription(AGENT_ROWS.length)} Full table: [Compare cloud coding agents](${siteConfig.url}/cloud-coding-agents) (checked ${CHECKED_ON_LABEL}).
+${directoryMetaDescription(AGENT_ROWS.length)} Full table: [Compare cloud coding agents](${siteConfig.url}/cloud-coding-agents) (updated ${CHECKED_ON_LABEL}).
 
-Hand-checked rows:
+Products with fuller pricing and feature detail:
 
 ${directory}
 
-GitHub-sourced rows on that page are included in the table; this file lists the hand-checked products only so claims stay tied to sources we opened.
+The comparison table also includes products listed from public GitHub data.
 
 ## Journal
 

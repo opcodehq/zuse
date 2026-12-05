@@ -493,3 +493,11 @@ The retained source archive and checksum are in
 `packages/executor-v2/vendor/provenance.json`. Generated bundles retain inline
 third-party legal comments; build dependencies and their patches are pinned in
 `packages/executor-v2/toolchain`.
+
+## Cloud screenshot encoding
+
+Images sent to a cloud computer are scaled with fast_image_resize
+(https://github.com/Cykooz/fast_image_resize, MIT OR Apache-2.0) and encoded
+with jpeg-encoder (https://github.com/vstroebel/jpeg-encoder, MIT OR
+Apache-2.0, with parts under the IJG license). This software is based in part
+on the work of the Independent JPEG Group.

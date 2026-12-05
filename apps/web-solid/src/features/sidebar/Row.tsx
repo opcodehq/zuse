@@ -9,7 +9,7 @@ import { compactDeadline } from "@/core/attention-model";
 import type { Chat } from "@/core/protocol";
 import { chatAttentionState, quietLabel } from "./attention";
 import { state } from "@/core/store";
-import { view } from "@/core/view";
+import { navigate, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { ContextMenu } from "@kobalte/core/context-menu";
@@ -19,7 +19,7 @@ import { renameChat, selectChat, setArchived } from "./actions";
 import { diffFor } from "./diffs";
 import { dropHandlers, endDrag, startDrag } from "./drag";
 import { chatEntries, MenuEntries } from "./menus";
-import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type RowItem } from "./model";
+import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type Item, type RowItem } from "./model";
 import { dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
 import { option } from "./prefs";
 import { compactCount, githubAvatar, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
@@ -370,5 +370,39 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu>
+  );
+}
+
+/** A cloud chat's row, in the same shape as a local thread's: it opens the chat's workspace in place. */
+export function CloudRow(props: { item: Extract<Item, { kind: "cloudThread" }> }) {
+  const selected = () => view.route.kind === "cloudTask" && view.route.workspaceId === props.item.workspaceId;
+  return (
+    <div class="sb-row" style={{ height: `${props.item.size - props.item.top}px` }} data-selected={selected() ? "true" : undefined}>
+      <button
+        type="button"
+        class="sb-row-open sb-focus"
+        aria-current={selected() ? "page" : undefined}
+        aria-label={`${props.item.title}${props.item.label ? `, ${props.item.label.toLowerCase()}` : ""}, cloud`}
+        // A chat still being created has no workspace yet; its notice and Retry sit above the composer.
+        onClick={() => navigate(props.item.pending ? { kind: "chat" } : { kind: "cloudTask", workspaceId: props.item.workspaceId })}
+      >
+        <Show when={props.item.nested}>
+          <span class="sb-row-lead">
+            <Show when={props.item.indicator !== "idle"} fallback={<span class="sb-branch" title="Cloud"><Icon name="cloud" size={12} /></span>}>
+              <StatusMark chatId={props.item.workspaceId} status={props.item.indicator} />
+            </Show>
+          </span>
+        </Show>
+        <span class="sb-row-body">
+          <span class="sb-row-line">
+            <Show when={!props.item.nested && props.item.indicator !== "idle"}><StatusMark chatId={props.item.workspaceId} status={props.item.indicator} /></Show>
+            <span class="sb-row-title">{props.item.title}</span>
+          </span>
+        </span>
+      </button>
+      <span class="sb-row-trail">
+        <Show when={props.item.label}>{label => <span class="sb-row-time" style={{ color: props.item.indicator === "errored" ? statusColor("errored") : undefined }}>{label()}</span>}</Show>
+      </span>
+    </div>
   );
 }

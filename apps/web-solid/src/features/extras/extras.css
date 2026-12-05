@@ -39,7 +39,7 @@
 .x-dialog, .x-palette {
   display: flex; flex-direction: column; overflow: hidden; color: var(--text);
   border-radius: var(--radius-xl); border: 1px solid var(--x-hairline); background: var(--x-chrome);
-  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.25), 0 4px 6px -4px rgb(0 0 0 / 0.2);
+  box-shadow: none;
   animation: x-dialog-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
   backdrop-filter: blur(16px);
 }
@@ -144,7 +144,7 @@
 .x-import {
   position: fixed; display: flex; flex-direction: column; min-height: 0; padding: 7px; overflow: hidden;
   border-radius: 10px; border: 1px solid var(--border-strong); background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); color: var(--text);
-  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.25), 0 4px 6px -4px rgb(0 0 0 / 0.2);
+  box-shadow: none;
   animation: x-dialog-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .x-import[data-placement="centred"] { position: relative; width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 64px); }
@@ -222,9 +222,9 @@
     radial-gradient(circle at 35% 30%, color-mix(in srgb, #ffffff 70%, var(--accent)) 0%, transparent 42%),
     radial-gradient(circle at 60% 70%, color-mix(in srgb, var(--accent) 80%, #2a6bff) 0%, transparent 60%),
     radial-gradient(circle, color-mix(in srgb, var(--accent) 55%, var(--bg)) 0%, color-mix(in srgb, var(--accent) 20%, var(--bg)) 70%);
-  box-shadow: 0 0 calc(40px + 60px * var(--level)) color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: none;
   transform: scale(calc(1 + 0.18 * var(--level)));
-  transition: transform 90ms linear, box-shadow 90ms linear, filter 300ms;
+  transition: transform 90ms linear, filter 300ms;
 }
 .x-orb[data-state="connecting"] .x-orb-core { filter: saturate(0.2); animation: x-breathe 1.6s ease-in-out infinite; }
 .x-orb[data-state="breathing"] .x-orb-core { filter: saturate(0.5); animation: x-breathe 3.2s ease-in-out infinite; }

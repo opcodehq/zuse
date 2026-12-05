@@ -20,7 +20,7 @@
 .mc-shell[data-sidebar-hidden="true"] > .mc-mobile-open { display: block; }
 @media (max-width: 800px) {
   .mc-shell > .app-seam { display: none; }
-  .mc-sidebar { display: none; position: absolute; z-index: 100; inset: 0 auto 0 0; width: min(300px, 88vw) !important; box-shadow: 10px 0 40px #0004; }
+  .mc-sidebar { display: none; position: absolute; z-index: 100; inset: 0 auto 0 0; width: min(300px, 88vw) !important; box-shadow: none; }
   .mc-shell[data-drawer="true"]:not([data-sidebar-hidden="true"]) > .mc-sidebar { display: flex; }
   .mc-mobile-open { display: block; }
   .mc-shell[data-drawer="true"]:not([data-sidebar-hidden="true"]) > .mc-mobile-open { display: none; }

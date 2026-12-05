@@ -99,17 +99,14 @@ impl RuntimeControl {
         {
             return Err(error("cloud_task_model_reasoning_invalid"));
         }
-        for (name, value) in &policy.model_options {
-            let choice = value
-                .as_str()
-                .ok_or_else(|| error("cloud_task_model_option_invalid"))?;
-            if !model
-                .options
-                .iter()
-                .any(|option| option.id == *name && option.choices.iter().any(|v| v.id == choice))
-            {
-                return Err(error("cloud_task_model_option_invalid"));
-            }
+        if let Some(name) = invalid_model_option(model, &policy.model_options) {
+            tracing::warn!(
+                agent = %configured,
+                model = %model.id,
+                option = %name,
+                "Launch refused a model option the cloud catalog does not offer"
+            );
+            return Err(error("cloud_task_model_option_invalid"));
         }
         let (sandbox, auto) = match policy.runtime_mode {
             zuse_protocol::cloud::CloudRuntimeMode::FullAccess => ("danger-full-access", true),

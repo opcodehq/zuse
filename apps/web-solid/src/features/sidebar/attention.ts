@@ -93,7 +93,8 @@ export const chatTarget = (id: string) => targetFor(attentionView(), id);
 export const chatQuiet = (id: string, at = now()) => quietSource(attentionView(), id, at) !== null;
 /** Whether a chat may take a row in sidebar routes (explicitly quiet chats don't). */
 export const chatSidebarRow = (id: string, at = now()) => sidebarRow(attentionView(), id, at);
-export const cloudQuiet = (workspaceId: string, at = now()) => stateOf(policyFor({ kind: "cloudWorkspace", workspaceId }), at).mode !== "active";
+export const cloudAttention = (workspaceId: string, at = now()) => stateOf(policyFor({ kind: "cloudWorkspace", workspaceId }), at);
+export const cloudQuiet = (workspaceId: string, at = now()) => cloudAttention(workspaceId, at).mode !== "active";
 
 /** "Settled" / "Snoozed until …" for the open conversation and search rows. */
 export function quietLabel(id: string, at = now()): string | null {

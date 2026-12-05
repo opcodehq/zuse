@@ -559,6 +559,14 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(task_commands::asset_commit).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/assets/uploads",
+            post(task_commands::asset_upload_start).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/assets/uploads/commit",
+            post(task_commands::asset_upload_commit).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/assets/{asset}/chunks",
             get(task_commands::asset_read),
         )
@@ -1176,8 +1184,14 @@ async fn context(
         }
         _ => None,
     };
+    // How many files a new chat's first message may carry: what the runtime
+    // a new computer boots takes.
+    let launch_attachment_limit = match (&state.runtime, command_admission_version) {
+        (Some(runtime), Some(_)) => runtime.launch_attachment_limit().await?,
+        _ => zuse_protocol::cloud_assets::LEGACY_MAX_ASSETS,
+    };
     Ok(Json(
-        json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
+        json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
     ))
 }
 
@@ -2966,18 +2980,26 @@ async fn runtime_asset(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((id, asset)): Path<(String, String)>,
+    Query(query): Query<RuntimeAssetQuery>,
 ) -> Result<Json<zuse_protocol::cloud_assets::Download>, ApiError> {
     let credential = runtime_bearer(&headers)?;
     Ok(Json(
         runtime(&state)?
-            .runtime_asset(
+            .runtime_asset_with(
                 &id,
                 credential,
                 &asset,
                 chrono::Utc::now().timestamp_millis(),
+                query.links.is_some_and(|v| v == "1"),
             )
             .await?,
     ))
+}
+/// `?links=1`: the computer fetches directly uploaded files from object
+/// storage itself.
+#[derive(Deserialize)]
+struct RuntimeAssetQuery {
+    links: Option<String>,
 }
 
 fn runtime(state: &AppState) -> Result<&RuntimeControl, ApiError> {

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AgentsStats } from "@/components/cloud-agents/agents-stats";
 import { AgentsTable } from "@/components/cloud-agents/agents-table";
 import { TABLE_COPY } from "@/components/cloud-agents/table-copy";
 import { AgentsStructuredData } from "@/components/seo/agents-structured-data";
@@ -10,7 +11,6 @@ import {
 	CATEGORIES,
 	CHECKED_ON,
 	CORRECTIONS_EMAIL,
-	DIRECTORY_META,
 	REPUTATION_MAX,
 	toTableRow,
 } from "@/lib/cloud-agents";
@@ -74,36 +74,45 @@ export default async function LocalizedCloudCodingAgentsPage({
 				title={copy.title}
 				description={fill(copy.description, values)}
 			/>
-			<header className="journal-masthead">
-				<p className="editorial-label">{fill(copy.eyebrow, values)}</p>
-				<h1 className="mt-5 text-[clamp(2.75rem,6vw,5rem)] leading-none">
-					{copy.heading}
-					<span className="heading-accent text-primary">
-						{copy.headingAccent}
-					</span>
-				</h1>
-				<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
-					{copy.intro}
-				</p>
-				<p className="agents-stamp">
-					{fill(copy.stampBefore, values)}
-					<a
-						href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
-					>
-						{CORRECTIONS_EMAIL}
-					</a>{" "}
-					{copy.stampOr}{" "}
-					<a
-						href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction"
-						rel="noopener"
-					>
-						{copy.openIssue}
-					</a>
-					{copy.stampAfter}
-				</p>
-				<p className="mt-3 max-w-2xl text-xs text-muted-foreground">
-					{copy.rowNote}
-				</p>
+			<header className="journal-masthead agents-hero">
+				<div className="agents-hero-copy">
+					<p className="editorial-label">{fill(copy.eyebrow, values)}</p>
+					<h1 className="mt-5 text-[clamp(2.75rem,6vw,5rem)] leading-none">
+						{copy.heading}
+						<span className="heading-accent text-primary">
+							{copy.headingAccent}
+						</span>
+					</h1>
+					<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
+						{copy.intro}
+					</p>
+					<p className="agents-stamp">
+						{fill(copy.stampBefore, values)}
+						<a
+							href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
+						>
+							{CORRECTIONS_EMAIL}
+						</a>{" "}
+						{copy.stampOr}{" "}
+						<a
+							href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction"
+							rel="noopener"
+						>
+							{copy.openIssue}
+						</a>
+						{copy.stampAfter}
+					</p>
+					<p className="mt-3 max-w-2xl text-xs text-muted-foreground">
+						{copy.rowNote}
+					</p>
+				</div>
+				<AgentsStats
+					copy={table}
+					tools={AGENT_ROWS.length}
+					hand={hand}
+					categories={CATEGORIES.length}
+					checked={values.date}
+				/>
 			</header>
 
 			<section
@@ -118,13 +127,8 @@ export default async function LocalizedCloudCodingAgentsPage({
 				<div className="agents-method-grid">
 					<div>
 						<h3>{copy.levelsTitle}</h3>
-						<p>{fill(copy.levels1, { ...values, hand })}</p>
-						<p>
-							{fill(copy.levels2, {
-								...values,
-								other: AGENT_ROWS.length - hand,
-							})}
-						</p>
+						<p>{fill(copy.levels1, values)}</p>
+						<p>{fill(copy.levels2, values)}</p>
 						<p>{copy.levels3}</p>
 					</div>
 					<div>
@@ -170,8 +174,6 @@ export default async function LocalizedCloudCodingAgentsPage({
 				</div>
 				<p className="agents-footnote">
 					{fill(copy.footLeftOut, {
-						count: DIRECTORY_META.excluded.length,
-						ids: DIRECTORY_META.excluded.map((e) => e.id).join(", "),
 						categories: CATEGORIES.map((c) => table.categories[c]).join("、"),
 					})}{" "}
 					<a href="https://orble.tech/sandboxes" rel="noopener">

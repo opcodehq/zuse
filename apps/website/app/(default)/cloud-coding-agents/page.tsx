@@ -1,12 +1,13 @@
 import Link from "next/link";
+import { AgentsStats } from "@/components/cloud-agents/agents-stats";
 import { AgentsTable } from "@/components/cloud-agents/agents-table";
+import { TABLE_COPY } from "@/components/cloud-agents/table-copy";
 import { AgentsStructuredData } from "@/components/seo/agents-structured-data";
 import {
 	AGENT_ROWS,
 	CATEGORIES,
 	CHECKED_ON_LABEL,
 	CORRECTIONS_EMAIL,
-	DIRECTORY_META,
 	directoryMetaDescription,
 	REPUTATION_MAX,
 	toTableRow,
@@ -15,7 +16,7 @@ import { getSEO } from "@/lib/seo";
 
 const PATH = "/cloud-coding-agents";
 const TITLE = "Cloud coding agents, compared";
-const DESCRIPTION = `${AGENT_ROWS.length} cloud coding agents, agent workspaces and coding CLIs compared on hosted cloud, remote and self-hosted runs, parallel agents, bring-your-own plans, MCP, plugins, platforms, license, price and reputation. Checked ${CHECKED_ON_LABEL}.`;
+const DESCRIPTION = `${AGENT_ROWS.length} cloud coding agents, agent workspaces and coding CLIs compared on hosted cloud, remote and self-hosted runs, parallel agents, bring-your-own plans, MCP, plugins, platforms, license, price and reputation. Updated ${CHECKED_ON_LABEL}.`;
 
 export const metadata = getSEO({
 	absoluteTitle: `${TITLE} (${AGENT_ROWS.length} tools) | Zuse`,
@@ -46,35 +47,44 @@ export default function CloudCodingAgentsPage() {
 				title={TITLE}
 				description={DESCRIPTION}
 			/>
-			<header className="journal-masthead">
-				<p className="editorial-label">Directory · {AGENT_ROWS.length} tools</p>
-				<h1 className="mt-5 text-[clamp(2.75rem,6vw,5rem)] leading-none">
-					Cloud coding agents,{" "}
-					<span className="heading-accent text-primary">compared.</span>
-				</h1>
-				<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
-					Every product that runs coding agents for you, in the cloud, on your
-					own machines, or side by side on your laptop. We read each value from
-					the company&apos;s own pricing page, docs, changelog or repository,
-					and we link the source for every row. Where a source did not say, the
-					cell shows “—”, not a guess.
-				</p>
-				<p className="agents-stamp">
-					We checked them on {CHECKED_ON_LABEL}. Wrong row?{" "}
-					<a
-						href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
-					>
-						{CORRECTIONS_EMAIL}
-					</a>{" "}
-					or{" "}
-					<a
-						href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction"
-						rel="noopener"
-					>
-						open an issue
-					</a>
-					.
-				</p>
+			<header className="journal-masthead agents-hero">
+				<div className="agents-hero-copy">
+					<p className="editorial-label">Directory · {AGENT_ROWS.length} tools</p>
+					<h1 className="mt-5 text-[clamp(2.75rem,6vw,5rem)] leading-none">
+						Cloud coding agents,{" "}
+						<span className="heading-accent text-primary">compared.</span>
+					</h1>
+					<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
+						Compare products that run coding agents in the cloud, on your own
+						machines, or side by side on your laptop. Each row links to the
+						product&apos;s own site. A dash means we couldn&apos;t confirm the
+						feature from the product&apos;s own pages, not that it definitely
+						lacks it.
+					</p>
+					<p className="agents-stamp">
+						Updated {CHECKED_ON_LABEL}. Wrong row?{" "}
+						<a
+							href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
+						>
+							{CORRECTIONS_EMAIL}
+						</a>{" "}
+						or{" "}
+						<a
+							href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction"
+							rel="noopener"
+						>
+							open an issue
+						</a>
+						.
+					</p>
+				</div>
+				<AgentsStats
+					copy={TABLE_COPY.en}
+					tools={AGENT_ROWS.length}
+					hand={handChecked}
+					categories={CATEGORIES.length}
+					checked={CHECKED_ON_LABEL}
+				/>
 			</header>
 
 			<section
@@ -85,33 +95,22 @@ export default function CloudCodingAgentsPage() {
 			</section>
 
 			<section className="journal-section agents-method" id="method">
-				<h2 className="journal-section-label font-mono">How we built this</h2>
+				<h2 className="journal-section-label font-mono">How to read this table</h2>
 				<div className="agents-method-grid">
 					<div>
-						<h3>Two levels of checking</h3>
+						<h3>Prices and dashes</h3>
 						<p>
-							The {handChecked} rows marked <em>Hand-checked</em> were read line
-							by line from each company&apos;s pricing page, docs and changelog
-							on {CHECKED_ON_LABEL}. Prices are the cheapest plan that includes
-							the hosted cloud agent, in USD per month as listed.
+							Prices are the cheapest plan that includes the hosted cloud
+							agent, in USD per month as listed. Updated {CHECKED_ON_LABEL}.
 						</p>
 						<p>
-							The other {AGENT_ROWS.length - handChecked} rows were found
-							through GitHub topics, the Agent Client Protocol registry,
-							community lists and vendor sites. For these, license, stars,
-							creation date and last push come from the GitHub API. Platforms
-							come from the latest release&apos;s assets (.dmg, .exe, .AppImage
-							and so on) or the README. Features are marked “Yes” only when the
-							README or homepage says so; the matching sentence and URL are
-							stored with the data. These rows say “No” only when the README
-							states outright that a feature or platform is unsupported; absence
-							of a claim is shown as “—”. A product with both a repository and a
-							homepage appears once.
+							A dash means we couldn&apos;t confirm that feature from the
+							product&apos;s own pages, not a guess that it lacks it. Some rows have more
+							complete pricing and feature detail than others.
 						</p>
 						<p>
-							Zuse publishes this page and has a row in it. Our row comes from
-							the Zuse source code and docs, and it gets the same “—” where we
-							can&apos;t point to a source.
+							Zuse publishes this page and has a row in it, under the same
+							rules: a dash where we can&apos;t point to a source.
 						</p>
 					</div>
 					<div>
@@ -146,8 +145,7 @@ export default function CloudCodingAgentsPage() {
 							Copilot, have no fair HN count and no stars, so they show “—”
 							rather than a misleading low score. Domain counts cover every
 							story ever linked from that domain, which can include a
-							company&apos;s other or older products. Raw inputs and the fetch
-							date are in the data file.
+							company&apos;s other or older products.
 						</p>
 					</div>
 					<div>
@@ -181,14 +179,7 @@ export default function CloudCodingAgentsPage() {
 					</div>
 				</div>
 				<p className="agents-footnote">
-					Left out: {DIRECTORY_META.excluded.length} candidates we could not
-					verify or that no longer build coding agents (
-					{DIRECTORY_META.excluded.map((e) => e.id).join(", ")}). Categories:{" "}
-					{CATEGORIES.join(", ")}. Layout inspired by{" "}
-					<a href="https://orble.tech/sandboxes" rel="noopener">
-						Orble&apos;s sandbox comparison
-					</a>
-					. Want the longer take?{" "}
+					Categories: {CATEGORIES.join(", ")}. Want the longer take?{" "}
 					<Link href="/blog/best-cloud-coding-agents">
 						The best cloud coding agents
 					</Link>{" "}

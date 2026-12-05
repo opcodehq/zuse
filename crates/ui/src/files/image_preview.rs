@@ -1,4 +1,4 @@
-//! A read-only workspace image. The client resolves bytes on the owning device.
+//! Read-only images and paginated PDFs, loaded from the owning device.
 use super::client::{FilesRequestContext, WorkspaceFilesClient};
 use crate::{
     image_media::{MediaImage, decode_file_preview_image as decode_image, release_media},
@@ -35,6 +35,15 @@ pub(super) fn is_image(path: &str) -> bool {
     })
 }
 
+pub(super) fn is_pdf(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("pdf"))
+}
+
+pub(super) fn supported(path: &str) -> bool {
+    is_image(path) || is_pdf(path)
+}
+
 pub(super) struct ImagePreview {
     pub focus: FocusHandle,
     path: String,
@@ -48,6 +57,9 @@ pub(super) struct ImagePreview {
     suspended: bool,
     bounds: Bounds<Pixels>,
     viewer: crate::image_viewer::ImageView,
+    pdf: Option<Arc<Vec<u8>>>,
+    page: usize,
+    pages: usize,
 }
 
 impl ImagePreview {
@@ -71,6 +83,9 @@ impl ImagePreview {
             suspended: false,
             bounds: Bounds::default(),
             viewer: Default::default(),
+            pdf: None,
+            page: 0,
+            pages: 0,
         };
         view.reload(cx);
         view
@@ -89,6 +104,7 @@ impl ImagePreview {
         self.task = None;
         self.suspended = true;
         self.release(cx);
+        self.pdf = None;
         cx.notify();
     }
 
@@ -110,13 +126,24 @@ impl ImagePreview {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.pdf = None;
+        self.page = 0;
+        self.pages = 0;
+        self.load_page(cx);
+    }
+
+    fn load_page(&mut self, cx: &mut Context<Self>) {
+        let pdf = self.pdf.clone();
         self.suspend(cx);
+        self.pdf = pdf;
         self.suspended = false;
         self.error = None;
         let generation = self.generation;
         let path = self.path.clone();
         let context = self.context.clone();
         let client = self.client.clone();
+        let pdf = self.pdf.clone();
+        let page = self.page;
         self.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let load = async {
@@ -146,13 +173,38 @@ impl ImagePreview {
                 if checkout.is_empty() && !outside {
                     return Err("Workspace checkout identity unavailable".into());
                 }
-                let (mime, bytes) = client
-                    .read_image(path, checkout)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                executor
-                    .spawn(async move { decode_image(&mime, bytes) })
-                    .await
+                if is_pdf(&path) {
+                    let bytes = match pdf {
+                        Some(bytes) => bytes,
+                        None => Arc::new(
+                            client
+                                .read_preview_file(path, (!checkout.is_empty()).then_some(checkout))
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .1,
+                        ),
+                    };
+                    executor
+                        .spawn(async move {
+                            let (png, pages) =
+                                crate::attachments::render_pdf_page(bytes.clone(), page, 1600.0)
+                                    .ok_or_else(|| {
+                                        "This PDF could not be previewed.".to_string()
+                                    })?;
+                            Ok((decode_image("image/png", png)?, Some(bytes), pages))
+                        })
+                        .await
+                } else {
+                    let (mime, bytes) = client
+                        .read_image(path, checkout)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    executor
+                        .spawn(
+                            async move { decode_image(&mime, bytes).map(|media| (media, None, 0)) },
+                        )
+                        .await
+                }
             };
             let result = match futures::future::select(
                 Box::pin(load),
@@ -170,21 +222,25 @@ impl ImagePreview {
     fn complete(
         &mut self,
         generation: u64,
-        result: Result<MediaImage, String>,
+        result: Result<(MediaImage, Option<Arc<Vec<u8>>>, usize), String>,
         cx: &mut Context<Self>,
     ) {
         if self.suspended || generation != self.generation {
             return;
         }
         self.task = None;
-        match result.and_then(|media| {
+        match result.and_then(|(media, pdf, pages)| {
             if media.bytes > MAX_MEDIA_BYTES {
                 Err("Image exceeds preview memory limit".into())
             } else {
-                Ok(media)
+                Ok((media, pdf, pages))
             }
         }) {
-            Ok(media) => self.source = Some(media),
+            Ok((media, pdf, pages)) => {
+                self.source = Some(media);
+                self.pdf = pdf;
+                self.pages = pages;
+            }
             Err(error) => self.error = Some(error),
         }
         cx.notify();
@@ -245,12 +301,16 @@ impl Render for ImagePreview {
         } else {
             root = root.child(super::computer_wake::loading_state(
                 "files-image-loading",
-                "Loading image…",
+                if is_pdf(&self.path) {
+                    "Loading PDF…"
+                } else {
+                    "Loading image…"
+                },
                 theme,
             ));
         }
         let entity = cx.weak_entity();
-        root.child(
+        root = root.child(
             gpui::canvas(
                 move |bounds, _, cx| {
                     let _ = entity.update(cx, |view, cx| {
@@ -264,7 +324,54 @@ impl Render for ImagePreview {
             )
             .absolute()
             .inset_0(),
-        )
+        );
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(is_pdf(&self.path), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .p(px(8.0))
+                        .child(
+                            super::toolbar_button("pdf-previous", "Previous")
+                                .w(px(76.0))
+                                .child("Previous")
+                                .when(self.page > 0 && self.task.is_none(), |el| {
+                                    el.on_click(cx.listener(|view, _, _, cx| {
+                                        if view.page > 0 && view.task.is_none() {
+                                            view.page -= 1;
+                                            view.load_page(cx);
+                                        }
+                                    }))
+                                }),
+                        )
+                        .child(if self.pages == 0 {
+                            "PDF".to_string()
+                        } else {
+                            format!("Page {} of {}", self.page + 1, self.pages)
+                        })
+                        .child(
+                            super::toolbar_button("pdf-next", "Next")
+                                .w(px(60.0))
+                                .child("Next")
+                                .when(self.page + 1 < self.pages && self.task.is_none(), |el| {
+                                    el.on_click(cx.listener(|view, _, _, cx| {
+                                        if view.page + 1 < view.pages && view.task.is_none() {
+                                            view.page += 1;
+                                            view.load_page(cx);
+                                        }
+                                    }))
+                                }),
+                        ),
+                )
+            })
+            .child(root.flex_1())
     }
 }
 
@@ -282,6 +389,101 @@ mod tests {
             assert!(!is_image(path));
         }
     }
+    #[test]
+    fn pdf_pages_render_without_a_webview() {
+        let bytes = Arc::new(include_bytes!("../../testdata/pdf-preview.pdf").to_vec());
+        for (page, expected) in [(0, [255, 0, 0, 255]), (1, [0, 0, 255, 255])] {
+            let (png, pages) =
+                crate::attachments::render_pdf_page(bytes.clone(), page, 640.0).unwrap();
+            assert_eq!(pages, 2);
+            let image = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(image.get_pixel(100, 100).0, expected);
+        }
+        assert!(crate::attachments::render_pdf_page(bytes, 2, 640.0).is_none());
+    }
+
+    struct PdfTransport {
+        calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+    #[async_trait::async_trait]
+    impl super::super::client::WorkspaceFilesTransport for PdfTransport {
+        async fn call(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
+            use base64::Engine as _;
+            assert_eq!(params["targetDeviceId"], "owner");
+            assert_eq!(params["chatId"], "chat");
+            self.calls.lock().unwrap().push((method.into(), params));
+            assert_eq!(method, zuse_rpc::methods::READ_WORKSPACE_FILE_CHUNK);
+            let bytes = include_bytes!("../../testdata/pdf-preview.pdf");
+            Ok(
+                serde_json::json!({ "checkoutId": "checkout", "contentHash": "version", "name": "remote.pdf", "mimeType": "application/pdf", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "size": bytes.len(), "nextOffset": bytes.len(), "done": true }),
+            )
+        }
+        async fn subscribe(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
+            Err(zuse_rpc::RpcError::Closed)
+        }
+    }
+
+    #[gpui::test]
+    fn pdf_preview_reads_remote_owner_navigates_and_reloads_after_suspend(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let transport = Arc::new(PdfTransport {
+            calls: Default::default(),
+        });
+        let context = FilesRequestContext {
+            target: zuse_protocol::WorkspaceTarget {
+                chat_id: Some("chat".into()),
+                space_id: None,
+                checkout_path: None,
+            },
+            target_device_id: Some("owner".into()),
+            cwd: "/remote".into(),
+            checkout_id: Some("checkout".into()),
+        };
+        let client = WorkspaceFilesClient::with_transport(transport.clone(), context.clone());
+        let view = cx.new(|cx| ImagePreview::new("remote.pdf".into(), context, client, cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(view.is_loaded(), "remote PDF should render");
+            assert_eq!(view.pages, 2);
+            assert_eq!(transport.calls.lock().unwrap().len(), 1);
+            view.page = 1;
+            view.load_page(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(view.is_loaded());
+            assert_eq!(view.page, 1);
+            assert_eq!(
+                transport.calls.lock().unwrap().len(),
+                1,
+                "page navigation reuses bytes"
+            );
+            view.suspend(cx);
+            assert!(view.pdf.is_none());
+            assert!(view.source.is_none());
+            view.activate(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(view.is_loaded());
+            assert_eq!(view.page, 0);
+            assert_eq!(
+                transport.calls.lock().unwrap().len(),
+                2,
+                "reopening reads fresh host bytes"
+            );
+        });
+    }
+
     struct PendingTransport;
     #[async_trait::async_trait]
     impl super::super::client::WorkspaceFilesTransport for PendingTransport {
@@ -330,12 +532,12 @@ mod tests {
             let generation = view.generation;
             let loaded = media();
             let weak = Arc::downgrade(&loaded.image);
-            view.complete(generation, Ok(loaded), cx);
+            view.complete(generation, Ok((loaded, None, 0)), cx);
             assert!(view.source.is_some());
             view.suspend(cx);
             assert!(view.task.is_none());
             assert!(view.source.is_none());
-            view.complete(generation, Ok(media()), cx);
+            view.complete(generation, Ok((media(), None, 0)), cx);
             assert!(view.source.is_none());
             view.activate(cx);
             assert!(view.task.is_some());
@@ -354,7 +556,7 @@ mod tests {
         view.update(cx, |view, cx| {
             let mut oversized = media();
             oversized.bytes = MAX_MEDIA_BYTES + 1;
-            view.complete(view.generation, Ok(oversized), cx);
+            view.complete(view.generation, Ok((oversized, None, 0)), cx);
             assert!(view.error.as_ref().unwrap().contains("memory limit"));
             assert!(view.source.is_none());
             view.reload(cx);
@@ -367,7 +569,7 @@ mod tests {
             view.reload(cx);
             let loaded = media();
             let weak = Arc::downgrade(&loaded.image);
-            view.complete(view.generation, Ok(loaded), cx);
+            view.complete(view.generation, Ok((loaded, None, 0)), cx);
             weak
         });
         drop(view);

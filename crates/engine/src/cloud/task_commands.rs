@@ -12,7 +12,28 @@ type ModeKey = (String, Option<String>, String);
 #[derive(Default)]
 pub(super) struct Manager {
     uploads: assets::Manager,
-    modes: std::sync::Mutex<std::collections::HashMap<ModeKey, (bool, u32, i64)>>,
+    modes: std::sync::Mutex<std::collections::HashMap<ModeKey, (Mode, i64)>>,
+}
+/// What a computer's server metadata says about its commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mode {
+    v2: bool,
+    queue_selection_version: u32,
+    /// Most files one message may carry on this server.
+    attachment_limit: usize,
+}
+impl Mode {
+    fn from_metadata(metadata: &Value) -> Self {
+        Self {
+            v2: metadata["commandDeliveryMode"] == wire::MODE
+                && metadata["commandAdmissionVersion"] == wire::VERSION,
+            queue_selection_version: metadata["queueRunSelectionVersion"].as_u64().unwrap_or(0)
+                as u32,
+            attachment_limit: zuse_protocol::cloud_assets::advertised_limit(
+                &metadata[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD],
+            ),
+        }
+    }
 }
 impl Manager {
     pub(super) fn hosted() -> Self {
@@ -22,22 +43,42 @@ impl Manager {
         }
     }
 
-    fn cached(&self, key: &ModeKey) -> Option<(bool, u32)> {
+    fn cached(&self, key: &ModeKey) -> Option<Mode> {
         self.modes
             .lock()
             .ok()?
             .get(key)
-            .filter(|(_, _, at)| *at > chrono::Utc::now().timestamp_millis() - 10_000)
-            .map(|(mode, version, _)| (*mode, *version))
+            .filter(|(_, at)| *at > chrono::Utc::now().timestamp_millis() - 10_000)
+            .map(|(mode, _)| *mode)
     }
-    fn remember(&self, key: ModeKey, mode: bool, version: u32) {
+    fn remember(&self, key: ModeKey, mode: Mode) {
         if let Ok(mut rows) = self.modes.lock() {
             let now = chrono::Utc::now().timestamp_millis();
-            rows.retain(|k, (_, _, at)| k.0 == key.0 && k.1 == key.1 && *at > now - 10_000);
+            rows.retain(|k, (_, at)| k.0 == key.0 && k.1 == key.1 && *at > now - 10_000);
             if rows.len() < 512 || rows.contains_key(&key) {
-                rows.insert(key, (mode, version, now));
+                rows.insert(key, (mode, now));
             }
         }
+    }
+}
+/// How many files a cloud action carries; zero for actions without any.
+fn action_files(action: &wire::Action) -> usize {
+    match action {
+        wire::Action::Submit {
+            attachments,
+            payload,
+            ..
+        } => {
+            attachments.len()
+                + match payload {
+                    SessionCommandPayload::Run { request, .. } => request.attachments.len(),
+                    _ => 0,
+                }
+        }
+        wire::Action::Queue { input, .. } | wire::Action::Edit { input, .. } => {
+            input.attachments.len() + input.computer_files.len()
+        }
+        _ => 0,
     }
 }
 
@@ -128,7 +169,8 @@ fn paths(value: &Value) -> Result<Vec<Asset>> {
         .ok_or_else(|| anyhow::anyhow!("Cloud attachments are unavailable."))?;
     ensure!(
         rows.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-        "Attach up to eight files."
+        "{}",
+        zuse_protocol::cloud_assets::too_many_message(zuse_protocol::cloud_assets::MAX_ASSETS)
     );
     rows.iter()
         .map(|v| {
@@ -228,7 +270,8 @@ fn queued_files(p: &Value) -> Result<(Vec<Asset>, Vec<String>)> {
     let assets = paths(&Value::Array(assets))?;
     ensure!(
         assets.len() + computer.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-        "Attach up to eight files."
+        "{}",
+        zuse_protocol::cloud_assets::too_many_message(zuse_protocol::cloud_assets::MAX_ASSETS)
     );
     Ok((assets, computer))
 }
@@ -274,7 +317,10 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
                 let assets = paths(&serde_json::to_value(&held)?)?;
                 ensure!(
                     assets.len() + computer.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-                    "Attach up to eight files."
+                    "{}",
+                    zuse_protocol::cloud_assets::too_many_message(
+                        zuse_protocol::cloud_assets::MAX_ASSETS
+                    )
                 );
                 // Local cwd, worktree and MCP configuration are never guest authority.
                 ensure!(
@@ -661,13 +707,13 @@ pub(super) async fn maybe_forward(
         scoped(&auth,&account,organization.as_deref())?;
         let token=auth.access_token().await?;scoped(&auth,&account,organization.as_deref())?;
         let mode_key=(account.clone(),organization.clone(),workspace.clone());
-        let (v2,queue_selection_version)=if let Some(mode)=api.task_commands.cached(&mode_key){mode}else{
+        let Mode{v2,queue_selection_version,attachment_limit}=if let Some(mode)=api.task_commands.cached(&mode_key){mode}else{
             let metadata=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace],None,organization.as_deref(),&[]).await?;
             scoped(&auth,&account,organization.as_deref())?;
             let metadata=metadata.get("workspace").unwrap_or(&metadata);
-            let mode=metadata["commandDeliveryMode"]==wire::MODE&&metadata["commandAdmissionVersion"]==wire::VERSION;
-            ensure!(mode||metadata["commandDeliveryMode"].is_null()||metadata["commandDeliveryMode"]=="mailbox-v1","Cloud command mode is unsupported. Reopen this computer.");
-            let version=metadata["queueRunSelectionVersion"].as_u64().unwrap_or(0) as u32;api.task_commands.remember(mode_key,mode,version);(mode,version)
+            let mode=Mode::from_metadata(metadata);
+            ensure!(mode.v2||metadata["commandDeliveryMode"].is_null()||metadata["commandDeliveryMode"]=="mailbox-v1","Cloud command mode is unsupported. Reopen this computer.");
+            api.task_commands.remember(mode_key,mode);mode
         };
         if !v2 {
             ensure!(name!=methods::CLOUD_TASK_COMMAND&&p["commandDeliveryMode"]!=wire::MODE&&!p["path"].as_str().is_some_and(|v|v.starts_with(ASSET_PREFIX)),"This computer does not support server-admitted commands. Reopen its current configuration.");
@@ -733,6 +779,10 @@ pub(super) async fn maybe_forward(
         let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{normalize(name,&p)?};
         let selected_queue = match &request.action {wire::Action::Queue{input,..}|wire::Action::Edit{input,..}=>input.run_selection.is_some(),_=>false};
         ensure!(!selected_queue || queue_selection_version==wire::QUEUE_RUN_SELECTION_VERSION,"This server cannot save the selected agent with queued messages yet. Your draft is preserved; wait for the current turn to finish, then Send.");
+        // A server older than this app takes fewer files per message (eight)
+        // and would refuse more with a generic error: say so first.
+        let files=action_files(&request.action);
+        ensure!(files<=attachment_limit,"{}",zuse_protocol::cloud_assets::too_many_message(attachment_limit));
         scoped(&auth,&account,organization.as_deref())?;
         let query=if name==methods::CLOUD_TASK_COMMAND {submit_query(&p)} else {Vec::new()};
         let result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;

@@ -2303,6 +2303,9 @@ pub struct Shell {
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
+    /// Another connection already contributes this account's cloud catalog
+    /// to the shared sidebar. Keep its stale copies out of rows and navigation.
+    sidebar_cloud_catalog_owner: Option<crate::state::CloudSidebarScope>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -2562,6 +2565,8 @@ pub struct Shell {
     /// Per chat, the files opened in editor tabs, most recent first.
     recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
     pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
+    /// A panel selection waiting for its cloud computer's tools.
+    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
     /// A composer file chip's path, opened by the next render.
     pending_chip_file: Option<String>,
     /// The sidebar's space-filter dropdown.
@@ -2976,10 +2981,12 @@ impl Shell {
                 } => {
                     // The tab's pending row goes with the launch: the sidebar
                     // lists the created chat from here on, without a gap.
-                    this.state.update(cx, |state, cx| {
-                        state.note_created_cloud_workspace(workspace, launch, cx);
-                        cx.notify();
-                    });
+                    let current_account = this.state.read(cx).cloud_user_id()
+                        == Some(account.as_str())
+                        && this.state.read(cx).cloud_organization_id() == organization.as_deref();
+                    if current_account {
+                        this.note_admitted_cloud_workspace(workspace, launch, cx);
+                    }
                     let controller = this
                         .state
                         .read(cx)
@@ -3336,6 +3343,7 @@ impl Shell {
             search_warm: None,
             recent_files: std::collections::HashMap::new(),
             pending_workspace_command: None,
+            pending_panel_choice: None,
             pending_chip_file: None,
             spaces_menu: popover::Popup::default(),
             spaces_menu_bar: popover::MenuScrollbarState::default(),
@@ -3397,6 +3405,7 @@ impl Shell {
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
+            sidebar_cloud_catalog_owner: None,
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -4666,6 +4675,7 @@ impl Shell {
     }
 
     fn set_right_active(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
+        self.pending_panel_choice = None;
         if let RightSurface::Subagent(id) = surface
             && let Some(tab) = self.subagent_tabs.get(&id)
         {
@@ -5525,7 +5535,9 @@ impl Shell {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
             // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::RetryNotSent | TranscriptEvent::RemoveNotSent => {}
+            TranscriptEvent::RetryNotSent
+            | TranscriptEvent::RemoveNotSent
+            | TranscriptEvent::FocusRefusedDraft => {}
         }
     }
 
@@ -6188,6 +6200,7 @@ impl Shell {
         // controller's bottom terminal. Reuse its existing terminal tab.
         if let Some(conversation) = &self.cloud_conversation {
             if !conversation.read(cx).ready(cx) {
+                self.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
                 return;
             }
             let terminal =
@@ -16631,6 +16644,7 @@ impl Render for Shell {
         self.sync_voice_stage(window, cx);
         self.navigation_focus
             .remember(&self.shortcut_focus, window, cx);
+        self.finish_pending_panel_choice(window, cx);
         if let Some(path) = self.pending_chip_file.take()
             && !self.active_chat.is_empty()
         {

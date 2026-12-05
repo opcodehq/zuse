@@ -152,23 +152,82 @@ fn approval_choices_send_their_decision_and_show_the_next_request(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn stop_cancels_the_running_command(cx: &mut gpui::TestAppContext) {
+fn running_commands_stay_in_the_transcript_without_a_composer_tray(cx: &mut gpui::TestAppContext) {
     let runtime = runtime();
     let _entered = runtime.enter();
     let (composer, _, mut requests, replies) = cloud_composer(cx, true);
     serve(cx, &runtime, &mut requests, &replies, account);
     composer.update(cx, |c, cx| {
         let theme = Theme::of(cx).clone();
-        assert_eq!(c.computer_tray_rows(&theme, cx).len(), 1, "one running row");
-        c.stop_computer_request("run", cx);
+        assert!(c.computers.runs.iter().any(|run| run.state == "running"));
+        assert!(c.computer_tray_rows(&theme, cx).is_empty());
+        assert!(
+            c.computer_request_waiting().is_some(),
+            "approvals remain available"
+        );
+    });
+}
+
+#[gpui::test]
+fn composer_stop_cancels_running_and_approved_computer_commands_without_a_tray(
+    cx: &mut gpui::TestAppContext,
+) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
+    serve(cx, &runtime, &mut requests, &replies, |label, params| {
+        if label == "pending" {
+            Ok(json!([]))
+        } else {
+            account(label, params)
+        }
+    });
+    composer.update(cx, |c, cx| {
+        c.computers.runs.extend([
+            Run {
+                id: "accepted".into(),
+                state: "approved".into(),
+            },
+            Run {
+                id: "finished".into(),
+                state: "finished".into(),
+            },
+            Run {
+                id: "unknown".into(),
+                state: "unknown".into(),
+            },
+        ]);
+        assert!(!c.run_live(cx), "the commands can outlive the agent");
+        assert_eq!(c.button_mode(cx), SendButtonMode::Stop);
+        c.input
+            .update(cx, |input, cx| input.set_text("Follow-up", cx));
+        assert_eq!(
+            c.button_mode(cx),
+            SendButtonMode::Send,
+            "an idle agent still accepts a new prompt"
+        );
+        c.input.update(cx, |input, cx| input.set_text("", cx));
+        c.interrupt_selected(cx);
+        c.interrupt_selected(cx);
     });
     let asked = serve(cx, &runtime, &mut requests, &replies, account);
-    let cancel = asked
+    let cancels: Vec<_> = asked
         .iter()
-        .find(|r| r["params"]["action"] == "cancel")
-        .expect("cancel sent");
-    assert_eq!(cancel["params"]["requestId"], "run");
-    assert_eq!(cancel["params"]["chatId"], "session");
+        .filter(|r| r["params"]["action"] == "cancel")
+        .collect();
+    assert_eq!(cancels.len(), 2, "each active request is cancelled once");
+    for request in cancels {
+        assert_eq!(request["params"]["chatId"], "session");
+        assert_eq!(request["params"]["workspaceId"], "task");
+        assert!(matches!(
+            request["params"]["requestId"].as_str(),
+            Some("run" | "accepted")
+        ));
+    }
+    composer.update(cx, |c, cx| {
+        c.computers.runs.clear();
+        assert_eq!(c.button_mode(cx), SendButtonMode::Send);
+    });
 }
 
 #[gpui::test]

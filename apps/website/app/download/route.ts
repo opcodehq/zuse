@@ -1,6 +1,10 @@
 import { after, NextResponse } from "next/server";
 
-import { resolveDownloadTarget, selectReleaseAsset } from "@/lib/download";
+import {
+	resolveDownloadArchitecture,
+	resolveDownloadTarget,
+	selectReleaseAsset,
+} from "@/lib/download";
 import { captureDownloadResolution } from "@/lib/download-analytics";
 import { GITHUB_API_URL, GITHUB_URL, RELEASES_URL } from "@/lib/site";
 
@@ -11,19 +15,17 @@ export async function GET(request: Request) {
 		format: url.searchParams.get("format"),
 		userAgent: request.headers.get("user-agent"),
 	});
-	const architectureHint =
-		url.searchParams.get("arch") ??
-		request.headers.get("sec-ch-ua-arch") ??
-		request.headers.get("user-agent") ??
-		"";
-	const architecture = /aarch64|arm64|"arm"/i.test(architectureHint)
-		? "aarch64"
-		: "x86_64";
 	let destination = RELEASES_URL;
 	let outcome: "installer" | "releases_fallback" | "releases_page" =
 		"releases_page";
 
 	if (target) {
+		const architecture = resolveDownloadArchitecture({
+			target,
+			requestedArchitecture: url.searchParams.get("arch"),
+			clientArchitecture: request.headers.get("sec-ch-ua-arch"),
+			userAgent: request.headers.get("user-agent"),
+		});
 		outcome = "releases_fallback";
 		try {
 			const response = await fetch(`${GITHUB_API_URL}/releases/latest`, {

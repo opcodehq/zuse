@@ -318,6 +318,9 @@ pub(crate) struct TrayPill {
     on_click: Option<(PillClick, SharedString)>,
     fill: Option<(Hsla, Hsla)>,
     readable: Option<Box<Readable>>,
+    /// The whole explanation behind a short title: in the tooltip, and
+    /// shown when the notice opens.
+    detail: Option<SharedString>,
 }
 
 impl TrayPill {
@@ -333,6 +336,7 @@ impl TrayPill {
             on_click: None,
             fill: None,
             readable: None,
+            detail: None,
         }
     }
 
@@ -348,10 +352,16 @@ impl TrayPill {
 
     /// The whole message, for the tooltip and screen readers.
     pub(crate) fn full_text(&self) -> SharedString {
-        match &self.subtitle {
+        match self.subtitle.as_ref().or(self.detail.as_ref()) {
             Some(subtitle) => format!("{}: {subtitle}", self.title).into(),
             None => self.title.clone(),
         }
+    }
+
+    /// The whole explanation, kept out of the row until it opens.
+    pub(crate) fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     /// Clicking the message opens it to its whole text, wrapped; clicking
@@ -440,7 +450,8 @@ impl TrayPill {
             .font_weight(FontWeight::MEDIUM)
             .text_color(tone.title(theme))
             .child(self.title);
-        let subtitle = self.subtitle.map(|subtitle| {
+        let subtitle = self.subtitle.or(self.detail.filter(|_| wrap));
+        let subtitle = subtitle.map(|subtitle| {
             div()
                 .debug_selector({
                     let selector = format!("{}-subtitle {subtitle}", self.id);
@@ -820,6 +831,8 @@ impl Composer {
                 .map(TrayRow::Pill),
         );
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
+        rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
+        rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.project_creation_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.queued_after_turn_row(cx).map(TrayRow::Pill));
         rows.extend(
@@ -950,6 +963,95 @@ impl Composer {
         })
     }
 
+    /// A refused cloud message back in the draft: why, Discard, and Split
+    /// when its files are only too large together.
+    pub(super) fn cloud_refused_row(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<TrayPill> {
+        let tray = self.cloud_refused_tray(cx)?;
+        let discard = div()
+            .id("cloud-refused-discard")
+            .debug_selector(|| "cloud-refused-discard".into())
+            .h(px(TEXT_ACTION_HEIGHT - 4.0))
+            .flex_none()
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .role(gpui::Role::Button)
+            .aria_label("Discard this message")
+            .text_color(theme.text_muted)
+            .hover({
+                let (hover, text) = (theme.element_hover, theme.text);
+                move |s| s.bg(hover).text_color(text)
+            })
+            .child("Discard")
+            .on_click(cx.listener(|this, _, _, cx| this.discard_cloud_refused(cx)));
+        let split = tray.split.map(|n| {
+            crate::popover::dither_key(
+                div()
+                    .id("cloud-refused-split")
+                    .debug_selector(|| "cloud-refused-split".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Send the files in {n} messages that fit"))
+                    .h(px(TEXT_ACTION_HEIGHT - 4.0))
+                    .flex_none()
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.opacity(0.9)),
+                theme,
+                crate::popover::DitherKey::Primary,
+                6.0,
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(SharedString::from(format!("Split into {n}"))),
+            )
+            .tip(format!(
+                "Send the files in {n} messages that each fit, the text with the first"
+            ))
+            .on_click(cx.listener(|this, _, _, cx| this.split_cloud_refused(cx)))
+        });
+        let pill = TrayPill::new("cloud-refused", tray.reason)
+            .icon_element(
+                icon(icons::DANGER_TRIANGLE)
+                    .size(px(GLYPH))
+                    .text_color(theme.warning),
+            )
+            .detail(tray.detail)
+            .action(discard);
+        Some(match split {
+            Some(split) => pill.action(split),
+            None => pill,
+        })
+    }
+
+    /// A quiet note while a cloud draft holds just what fit after files were
+    /// left out at its limit; it goes once the draft's files change.
+    pub(super) fn attachment_limit_row(&self, cx: &App) -> Option<TrayPill> {
+        let (key, note, count) = self.attachment_limit_note.as_ref()?;
+        if *key != self.current_key || *count != self.staged().len() {
+            return None;
+        }
+        let limit = self.cloud_attachment_limit(cx)?;
+        Some(
+            TrayPill::new("cloud-attachment-limit", note.clone())
+                .glyph(icons::PAPERCLIP)
+                .subtitle(format!(
+                    "A cloud message takes up to {} files, 200 MB together.",
+                    limit.files
+                )),
+        )
+    }
+
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
     fn connection_row(&self, cx: &App) -> Option<TrayPill> {
@@ -1046,6 +1148,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group: SharedString = format!("tray-att-{}", tile.id).into();
+        let over = tile.over;
         let frame = div()
             .id(("tray-att-thumb", ix))
             .size(px(size))
@@ -1054,7 +1157,11 @@ impl Composer {
             .overflow_hidden()
             .border_1()
             .border_color(crate::theme::hairline(0.10))
-            .tip(tile.name.clone());
+            .tip(if over {
+                format!("{} · over the limit", tile.name)
+            } else {
+                tile.name.clone()
+            });
         let is_file = tile.image.is_none();
         let frame = match tile.image {
             Some(image) => {
@@ -1107,11 +1214,26 @@ impl Composer {
             )))
         });
         let remove_id = tile.id.clone();
+        // Over a refused message's limit: dimmed, with a dashed amber edge
+        // on its own layer so it stays crisp above the image.
+        let frame = frame.when(over, |frame| frame.opacity(0.45));
+        let outline = over.then(|| {
+            crate::frost::layered(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(THUMB_RADIUS))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme.warning),
+            )
+        });
         div()
             .group(group.clone())
             .flex_none()
             .relative()
             .child(frame)
+            .children(outline)
             // Own layer: images paint last in the frosted surface, so the
             // button would otherwise sit under the thumbnail.
             .child(crate::frost::layered(
@@ -1191,10 +1313,12 @@ impl Composer {
             })
             .detach();
         }
+        let over = self.cloud_refused_over();
         let tiles: Vec<_> = self
             .staged()
             .iter()
             .map(|att| StagedTile {
+                over: over.contains(&att.id),
                 id: att.id.clone(),
                 name: self
                     .attachment_original_names
@@ -1208,9 +1332,45 @@ impl Composer {
         if tiles.is_empty() {
             return None;
         }
+        // A cloud draft's limit, in the strip's top inset so the layout
+        // doesn't move: "20 max", and the size once it adds up.
+        let limit = self.cloud_attachment_limit(cx).map(|limit| {
+            let (count, bytes) = (
+                self.staged().len(),
+                self.staged().iter().map(|a| a.bytes().len()).sum::<usize>(),
+            );
+            let mb = |b: usize| b.div_ceil(1024 * 1024);
+            let label = if bytes * 2 >= limit.bytes {
+                format!(
+                    "{} max · {} of {} MB",
+                    limit.files,
+                    mb(bytes),
+                    mb(limit.bytes)
+                )
+            } else {
+                format!("{} max", limit.files)
+            };
+            div()
+                .id("composer-attachment-limit")
+                .absolute()
+                .top(px(0.0))
+                .right(px(super::STRIP_PAD_X))
+                .text_size(px(10.0))
+                .line_height(px(super::STRIP_PAD_TOP))
+                .text_color(theme.text_muted)
+                .tip(format!(
+                    "{count} of {} files · {} of {} MB",
+                    limit.files,
+                    mb(bytes),
+                    mb(limit.bytes)
+                ))
+                .child(label)
+        });
         Some(
             div()
                 .id("composer-image-strip")
+                .relative()
+                .children(limit)
                 .flex()
                 .flex_wrap()
                 .gap(px(super::STRIP_GAP))
@@ -2443,6 +2603,8 @@ struct StagedTile {
     name: String,
     image: Option<std::sync::Arc<gpui::Image>>,
     document_image: Option<std::sync::Arc<gpui::Image>>,
+    /// Pushes a refused message past what its computer takes.
+    over: bool,
 }
 
 /// The annotation's anchor: file glyph, name and line in a quiet chip.

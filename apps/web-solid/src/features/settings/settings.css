@@ -367,7 +367,7 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 .us-axis span { position: absolute; width: 86px; margin-left: -43px; text-align: center; font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); white-space: nowrap; }
 .us-tip {
   position: absolute; z-index: 2; pointer-events: none; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border);
-  background: var(--st-tip); box-shadow: 0 1px 3px rgb(0 0 0 / 0.2); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 14.85px; white-space: nowrap;
+  background: var(--st-tip); box-shadow: none; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 14.85px; white-space: nowrap;
 }
 .us-tip-date { font-size: 10px; color: var(--text-muted); margin-bottom: 2px; }
 .us-tip-row { display: flex; align-items: center; gap: 6px; }

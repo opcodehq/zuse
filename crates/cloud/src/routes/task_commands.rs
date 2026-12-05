@@ -155,6 +155,44 @@ pub(super) async fn asset_commit(
             .await?,
     ))
 }
+/// Signed links for uploading one file's parts straight to object storage.
+pub(super) async fn asset_upload_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(start): Json<zuse_protocol::cloud_assets::DirectStart>,
+) -> Result<Json<zuse_protocol::cloud_assets::DirectUpload>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .workspace_asset_direct_start(
+                &id,
+                &access,
+                start,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+/// Record a file whose parts were uploaded straight to object storage.
+pub(super) async fn asset_upload_commit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(commit): Json<zuse_protocol::cloud_assets::Commit>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .workspace_asset_direct_commit(
+                &id,
+                &access,
+                commit,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
 pub(super) async fn asset_read(
     State(state): State<AppState>,
     headers: HeaderMap,

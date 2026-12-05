@@ -1,4 +1,7 @@
 //! Encrypted prelaunch assets share the future workspace's purge namespace.
+mod direct;
+#[cfg(test)]
+mod launch_limit_tests;
 mod release;
 mod workspace;
 use super::*;
@@ -9,6 +12,9 @@ pub use release::{STALE_CHUNK_CIPHERTEXT_MS, UNDELIVERED_ASSET_TTL_MS};
 use zuse_protocol::cloud_assets::{self as wire, Asset, Chunk, Commit, Download};
 pub const MIGRATION: &str = include_str!("../../migrations/0008_launch_assets.sql");
 pub const RELEASE_MIGRATION: &str = include_str!("../../migrations/0035_launch_asset_release.sql");
+/// Whether a registered runtime release lists a capability; no row when the
+/// release is unknown.
+const RUNTIME_CAPABLE: &str = "SELECT COALESCE(bootstrap_capabilities,'[]'::jsonb) @> jsonb_build_array($2::text) FROM zuse_rust_runtime_releases WHERE sha256=$1";
 fn invalid() -> ApiError {
     ApiError::bad_request("invalid_launch_asset")
 }
@@ -338,6 +344,57 @@ impl RuntimeControl {
         tx.rollback().await?;
         Ok(ready)
     }
+    /// Whether the runtime release `sha256` (the one a managed base boots)
+    /// takes a message with more than eight files (or more than 20 MB of
+    /// server-held files): a new computer runs its first message on its
+    /// base's runtime, before any update. An unknown release doesn't.
+    pub(in crate::runtime) async fn runtime_takes_many_files(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        sha256: &str,
+    ) -> Result<bool, ApiError> {
+        if sha256.is_empty() || !Self::base_runtime_schema(&mut *conn).await? {
+            return Ok(false);
+        }
+        let capable: Option<bool> = sqlx::query_scalar(RUNTIME_CAPABLE)
+            .bind(sha256)
+            .bind(zuse_protocol::cloud_task_commands::MESSAGE_ATTACHMENTS_CAPABILITY)
+            .fetch_optional(&mut *conn)
+            .await?;
+        Ok(capable == Some(true))
+    }
+    /// The most files a new chat's first message may carry: twenty once the
+    /// newest base of every provider boots a runtime that takes them, else
+    /// eight. Creation checks the exact base it picks again.
+    pub async fn launch_attachment_limit(&self) -> Result<usize, ApiError> {
+        use zuse_protocol::cloud_assets::{LEGACY_MAX_ASSETS, MAX_ASSETS};
+        let mut conn = self.pool.acquire().await?;
+        if !Self::base_runtime_schema(&mut conn).await? {
+            return Ok(LEGACY_MAX_ASSETS);
+        }
+        let runtimes: Vec<Option<String>> = sqlx::query_scalar("SELECT DISTINCT ON(provider) runtime_manifest#>>'{manifest,commandAdmission,runtimeSha256}' FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY provider,created_at DESC,release_id DESC")
+            .fetch_all(&mut *conn)
+            .await?;
+        if runtimes.is_empty() {
+            return Ok(LEGACY_MAX_ASSETS);
+        }
+        for sha in runtimes {
+            if !self
+                .runtime_takes_many_files(&mut conn, sha.as_deref().unwrap_or_default())
+                .await?
+            {
+                return Ok(LEGACY_MAX_ASSETS);
+            }
+        }
+        Ok(MAX_ASSETS)
+    }
+    async fn base_runtime_schema(conn: &mut sqlx::PgConnection) -> Result<bool, ApiError> {
+        Ok(crate::db::schema::present_in(
+            &mut *conn,
+            "SELECT to_regclass('cloud_managed_bases') IS NOT NULL AND to_regclass('zuse_rust_runtime_releases') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest') AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_runtime_releases' AND column_name='bootstrap_capabilities')",
+        )
+        .await?)
+    }
     /// Record a new chat's first-message files before their bytes arrive, so
     /// its launch command can hold them. Their uploads fill these rows.
     pub(in crate::runtime) async fn reserve_pending_assets_tx(
@@ -463,6 +520,20 @@ impl RuntimeControl {
         id: &str,
         at: i64,
     ) -> Result<Download, ApiError> {
+        self.runtime_asset_with(workspace, credential, id, at, false)
+            .await
+    }
+    /// A computer's fetch of one file. With `links` (a computer that reads
+    /// object storage itself) a directly uploaded file comes back as signed
+    /// part links; without, only files stored through this server load.
+    pub async fn runtime_asset_with(
+        &self,
+        workspace: &str,
+        credential: &str,
+        id: &str,
+        at: i64,
+        links: bool,
+    ) -> Result<Download, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;
         super::mailbox::runtime_auth(&row, credential, at)?;
@@ -473,7 +544,7 @@ impl RuntimeControl {
         tx.commit().await?;
         self.scope_access(workspace, None, true).await?;
         let result = self
-            .read_asset(required(&row, "account_id")?, workspace, id)
+            .read_asset(required(&row, "account_id")?, workspace, id, links, at)
             .await?;
         self.scope_access(workspace, None, true).await?;
         let mut tx = self.pool.begin().await?;
@@ -494,9 +565,38 @@ impl RuntimeControl {
         owner: &str,
         workspace: &str,
         id: &str,
+        links: bool,
+        now: i64,
     ) -> Result<Download, ApiError> {
         if !valid_id(id) || !id.starts_with("asset_") || !(22..=86).contains(&id.len()) {
             return Err(invalid());
+        }
+        // A directly uploaded file is described by its sealed record alone; its
+        // bytes go from object storage straight to the computer.
+        let recorded: Option<Value> = sqlx::query_scalar("SELECT manifest FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2 AND state='ready'").bind(workspace).bind(id).fetch_optional(&self.pool).await?.flatten();
+        if let Some(recorded) = recorded {
+            let plain = self
+                .master
+                .open_api(&context(owner, workspace, id, ""), &recorded.to_string())
+                .map_err(|_| failed())?;
+            let manifest: Value = serde_json::from_slice(&plain).map_err(|_| failed())?;
+            if let Some(found) = self.direct_links(workspace, &manifest, now)? {
+                // Older computers read only inline bytes, which this server
+                // never relays: they fetch these once their runtime updates.
+                if !links {
+                    return Err(ApiError::conflict("cloud_runtime_update_required"));
+                }
+                let asset: Asset =
+                    serde_json::from_value(manifest["asset"].clone()).map_err(|_| failed())?;
+                if asset.asset_id != id {
+                    return Err(failed());
+                }
+                return Ok(Download {
+                    asset,
+                    bytes: String::new(),
+                    links: Some(found),
+                });
+            }
         }
         let objects = self.transcript_objects.as_ref().ok_or_else(failed)?;
         let key = format!("{}.json", prefix(workspace, id));
@@ -574,6 +674,7 @@ impl RuntimeControl {
         Ok(Download {
             asset,
             bytes: URL_SAFE_NO_PAD.encode(bytes),
+            links: None,
         })
     }
 }

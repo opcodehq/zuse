@@ -1,5 +1,6 @@
 // Connection gate: chooses the transport (owner, paired, account), shows connecting, authentication,
 // pairing and reconnect states, and keeps the workspace visible with a banner once it has loaded.
+import { hostedBrowser } from "@/core/auth";
 import { retryConnection } from "@/core/connection";
 import { setState, state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
@@ -21,7 +22,7 @@ export { AddComputer,addComputer } from "./add";
 export { AccountSignIn,signInToAccount,signOutOfAccount } from "./signin";
 
 const reconnectingText = () =>
-  area.mode === "paired" ? "Reconnecting to paired computer…" : area.mode === "account" ? "Reconnecting to account computer…" : "Reconnecting to your engine…";
+  hostedBrowser() ? "Connecting to your cloud workspace…" : area.mode === "paired" ? "Reconnecting to paired computer…" : area.mode === "account" ? "Reconnecting to account computer…" : "Reconnecting to your engine…";
 
 export function ConnectionGate(props: { children: JSX.Element }) {
   const ready = () => state.connection.kind === "connected" || state.workspaceSynced;
@@ -49,7 +50,7 @@ function Banners() {
             <div class="cx-banner" role="status">
               <Spinner label="Reconnecting" tone="muted" cell={1.5} />
               <span class="cx-banner-text" title={message()}>
-                {reconnectingText()} Local edits are preserved; actions are not resent.
+                {reconnectingText()} {hostedBrowser() ? "Tasks keep running in the cloud." : "Local edits are preserved; actions are not resent."}
               </span>
               <Btn size="sm" tone="quiet" onClick={() => retryConnection()}>Try again</Btn>
             </div>
@@ -117,57 +118,60 @@ function BlockedActions() {
   );
 }
 
-// Full-window gate, from desktop's gate cards (shell.rs OrgGate and signed-out cards).
+// Full-window gate with the same inset frame and bordered card as Settings.
 function Screen() {
   const message = () => (state.connection as { message?: string }).message;
   return (
     <main class="cx-screen">
-      <div class="cx-screen-body" role="group" aria-labelledby="cx-screen-title">
-        <span class="cx-screen-mark"><Icon name="zuse-logo" size={36} /></span>
-        <Switch>
-          <Match when={state.connection.kind === "connecting" || state.connection.kind === "connected"}>
-            <h1 class="cx-screen-title" id="cx-screen-title">Connecting to your environment…</h1>
-            <p class="cx-screen-text">Authentication and connection recovery happen automatically.</p>
-            <div class="cx-screen-actions"><Spinner label="Connecting" /></div>
-          </Match>
-          <Match when={state.connection.kind === "reconnecting"}>
-            <h1 class="cx-screen-title" id="cx-screen-title">{reconnectingText()}</h1>
-            <p class="cx-screen-text">Zuse keeps trying. Check that the computer is on and reachable.</p>
-            <Show when={message()}>{(text) => <p class="cx-screen-detail">{text()}</p>}</Show>
-            <div class="cx-screen-actions" data-row="true">
-              <Btn size="lg" onClick={() => retryConnection()}>Try again</Btn>
-              <Spinner label="Reconnecting" />
-            </div>
-          </Match>
-          <Match when={state.connection.kind === "accountRequired"}>
-            <h1 class="cx-screen-title" id="cx-screen-title">Account access required</h1>
-            <p class="cx-screen-text">{message() ?? blockedText()}</p>
-            <div class="cx-screen-actions" data-row="true">
-              <Btn size="lg" tone="solid" onClick={() => returnToController()}>Return to controller</Btn>
-            </div>
-          </Match>
-          <Match when={state.connection.kind === "pairingRequired"}>
-            <h1 class="cx-screen-title" id="cx-screen-title">Pairing required</h1>
-            <p class="cx-screen-text">{message() ?? blockedText()}</p>
-            <div class="cx-screen-actions">
-              <AddComputer />
-              <Show when={selectedLink()}>
-                <div class="cx-screen-row">
-                  <Btn size="lg" onClick={() => retryConnection()}>Try again</Btn>
-                  <Btn size="lg" tone="quiet" onClick={() => forgetCurrent()}>Forget pairing</Btn>
-                </div>
-              </Show>
-            </div>
-          </Match>
-          <Match when={state.connection.kind === "authRequired"}>
-            <h1 class="cx-screen-title" id="cx-screen-title">Authentication required</h1>
-            <p class="cx-screen-text">{message() ?? blockedText()}</p>
-            <div class="cx-screen-actions">
-              <SavedList />
-              <AddComputer />
-            </div>
-          </Match>
-        </Switch>
+      <div class="cx-frame cx-screen-frame">
+        <div class="cx-screen-body" role="group" aria-labelledby="cx-screen-title">
+          <span class="cx-screen-mark"><Icon name="zuse-logo" size={36} /></span>
+          <Switch>
+            <Match when={state.connection.kind === "connecting" || state.connection.kind === "connected"}>
+              <h1 class="cx-screen-title" id="cx-screen-title">Connecting to your environment…</h1>
+              <p class="cx-screen-text">Authentication and connection recovery happen automatically.</p>
+              <div class="cx-screen-actions"><Spinner label="Connecting" /></div>
+            </Match>
+            <Match when={state.connection.kind === "reconnecting"}>
+              <h1 class="cx-screen-title" id="cx-screen-title">{reconnectingText()}</h1>
+              <p class="cx-screen-text">{hostedBrowser() ? "Your work stays in the cloud. Zuse will reconnect automatically." : "Zuse keeps trying. Check that the computer is on and reachable."}</p>
+              <Show when={message()}>{(text) => <p class="cx-screen-detail">{text()}</p>}</Show>
+              <div class="cx-screen-actions" data-row="true">
+                <Btn size="lg" onClick={() => retryConnection()}>Try again</Btn>
+                <Spinner label="Reconnecting" />
+              </div>
+            </Match>
+            <Match when={state.connection.kind === "accountRequired"}>
+              <h1 class="cx-screen-title" id="cx-screen-title">Account access required</h1>
+              <p class="cx-screen-text">{message() ?? blockedText()}</p>
+              <div class="cx-screen-actions" data-row="true">
+                <Btn size="lg" tone="solid" onClick={() => returnToController()}>Return to controller</Btn>
+              </div>
+            </Match>
+            <Match when={state.connection.kind === "pairingRequired"}>
+              <h1 class="cx-screen-title" id="cx-screen-title">Connect your computer</h1>
+              <p class="cx-screen-text">{message() ?? blockedText()}</p>
+              <div class="cx-screen-actions">
+                <SavedList />
+                <AddComputer />
+                <Show when={selectedLink()}>
+                  <div class="cx-screen-row">
+                    <Btn size="lg" onClick={() => retryConnection()}>Try again</Btn>
+                    <Btn size="lg" tone="quiet" onClick={() => forgetCurrent()}>Forget pairing</Btn>
+                  </div>
+                </Show>
+              </div>
+            </Match>
+            <Match when={state.connection.kind === "authRequired"}>
+              <h1 class="cx-screen-title" id="cx-screen-title">Authentication required</h1>
+              <p class="cx-screen-text">{message() ?? blockedText()}</p>
+              <div class="cx-screen-actions">
+                <SavedList />
+                <AddComputer />
+              </div>
+            </Match>
+          </Switch>
+        </div>
       </div>
     </main>
   );

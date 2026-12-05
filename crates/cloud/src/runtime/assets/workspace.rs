@@ -3,7 +3,7 @@
 //! SQL locks; scoped shared write fences exclude destructive cleanup.
 use super::*;
 impl RuntimeControl {
-    async fn workspace_asset_authorize(
+    pub(super) async fn workspace_asset_authorize(
         &self,
         id: &str,
         access: &Access,
@@ -52,7 +52,7 @@ impl RuntimeControl {
         }
         Ok(())
     }
-    async fn workspace_asset_locked<'a>(
+    pub(super) async fn workspace_asset_locked<'a>(
         &self,
         id: &str,
         access: &Access,
@@ -103,11 +103,14 @@ impl RuntimeControl {
         }
         let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND state='uploading'").bind(id).fetch_one(&mut *tx).await?;
         let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2)").bind(id).bind(&asset).fetch_one(&mut *tx).await?;
-        if pending >= 16 && !exists {
+        if pending >= 2 * wire::MAX_ASSETS as i64 && !exists {
             return Err(ApiError::conflict("cloud_task_upload_limit"));
         }
         sqlx::query("INSERT INTO zuse_rust_launch_assets(workspace_id,asset_id,state,created_at,updated_at) VALUES($1,$2,'uploading',$3,$3) ON CONFLICT DO NOTHING").bind(id).bind(&asset).bind(now).execute(&mut *tx).await?;
-        let prior:Option<(i32,String,Option<String>,bool)>=sqlx::query_as("SELECT size_bytes,sha256,ciphertext,ready FROM zuse_rust_task_asset_chunks WHERE workspace_id=$1 AND asset_id=$2 AND chunk_sequence=$3 FOR UPDATE").bind(id).bind(&asset).bind(request.seq as i32).fetch_optional(&mut *tx).await?;
+        // Older apps' chunks: sealed here and written straight to object
+        // storage. Only a size/digest receipt is recorded, after the write;
+        // no chunk bytes are ever kept in PostgreSQL.
+        let prior:Option<(i32,String,bool)>=sqlx::query_as("SELECT size_bytes,sha256,ready FROM zuse_rust_task_asset_chunks WHERE workspace_id=$1 AND asset_id=$2 AND chunk_sequence=$3 FOR UPDATE").bind(id).bind(&asset).bind(request.seq as i32).fetch_optional(&mut *tx).await?;
         let hash = digest(&bytes);
         let aad = context(
             &access.owner_id,
@@ -115,11 +118,11 @@ impl RuntimeControl {
             &asset,
             &format!("\nchunk\n{}", request.seq),
         );
-        let (sealed, confirmed) = if let Some((size, sha, sealed, ready)) = prior {
+        let confirmed = if let Some((size, sha, ready)) = prior {
             if size != bytes.len() as i32 || sha != hash {
                 return Err(ApiError::conflict("launch_asset_chunk_conflict"));
             }
-            (sealed, ready)
+            ready
         } else {
             let state: String = sqlx::query_scalar(
                 "SELECT state FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2",
@@ -134,19 +137,14 @@ impl RuntimeControl {
             if state == "ready" {
                 return Err(ApiError::conflict("launch_asset_already_committed"));
             }
-            let sealed = self
-                .master
-                .seal_api(&aad, &URL_SAFE_NO_PAD.encode(&*bytes))
-                .map_err(|_| failed())?;
-            sqlx::query("INSERT INTO zuse_rust_task_asset_chunks(workspace_id,asset_id,chunk_sequence,size_bytes,sha256,ciphertext,ready,updated_at) VALUES($1,$2,$3,$4,$5,$6,false,$7)").bind(id).bind(&asset).bind(request.seq as i32).bind(bytes.len() as i32).bind(&hash).bind(&sealed).bind(now).execute(&mut *tx).await?;
-            (Some(sealed), false)
+            false
         };
         tx.commit().await?;
         self.workspace_asset_authorize(id, access, true).await?;
-        // One bounded object writer leaves runtime-control pool capacity for
+        // A few bounded writers leave runtime-control pool capacity for
         // interactive commands and new task admission. Acquire before SQL.
         let _permit = self
-            .object_writes
+            .asset_writes
             .clone()
             .acquire_owned()
             .await
@@ -173,10 +171,10 @@ impl RuntimeControl {
         intent.authorize_result(&authorized)?;
         // A durable attempt owns this possible PUT even if cancellation drops
         // the HTTP future and a late remote completion follows workspace delete.
-        if let Some(stored) = objects.get_archive(&key).await? {
+        let same = |stored: &[u8]| -> Result<(), ApiError> {
             let plain = self
                 .master
-                .open_api(&aad, std::str::from_utf8(&stored).map_err(|_| failed())?)
+                .open_api(&aad, std::str::from_utf8(stored).map_err(|_| failed())?)
                 .map_err(|_| failed())?;
             if URL_SAFE_NO_PAD
                 .decode(&*plain)
@@ -186,13 +184,28 @@ impl RuntimeControl {
             {
                 return Err(ApiError::conflict("launch_asset_chunk_conflict"));
             }
+            Ok(())
+        };
+        if confirmed {
+            let stored = objects
+                .get_archive(&key)
+                .await?
+                .ok_or_else(|| ApiError::conflict("cloud_task_asset_object_missing"))?;
+            same(&stored)?;
         } else {
-            if confirmed {
-                return Err(ApiError::conflict("cloud_task_asset_object_missing"));
+            let sealed = self
+                .master
+                .seal_api(&aad, &URL_SAFE_NO_PAD.encode(&*bytes))
+                .map_err(|_| failed())?;
+            match objects.put_archive(&key, sealed.as_bytes()).await {
+                Ok(()) => {}
+                // An earlier attempt already stored it. Sealing is randomized,
+                // so compare what it holds rather than the sealed bytes.
+                Err(error) if error.code == "cloud_archive_object_collision" => {
+                    same(&objects.get_archive(&key).await?.ok_or_else(failed)?)?
+                }
+                Err(error) => return Err(error),
             }
-            objects
-                .put_archive(&key, sealed.as_ref().ok_or_else(failed)?.as_bytes())
-                .await?;
         }
         let authorized = self.workspace_asset_authorize(id, access, true).await?;
         intent.authorize_result(&authorized)?;
@@ -205,7 +218,7 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
-        let affected=sqlx::query("UPDATE zuse_rust_task_asset_chunks SET ready=true,ciphertext=NULL,updated_at=$6 WHERE workspace_id=$1 AND asset_id=$2 AND chunk_sequence=$3 AND sha256=$4 AND size_bytes=$5").bind(id).bind(&asset).bind(request.seq as i32).bind(&hash).bind(bytes.len() as i32).bind(now).execute(&mut *tx).await?;
+        let affected=sqlx::query("INSERT INTO zuse_rust_task_asset_chunks(workspace_id,asset_id,chunk_sequence,size_bytes,sha256,ready,updated_at) VALUES($1,$2,$3,$5,$4,true,$6) ON CONFLICT(workspace_id,asset_id,chunk_sequence) DO UPDATE SET ready=true,updated_at=$6 WHERE zuse_rust_task_asset_chunks.sha256=$4 AND zuse_rust_task_asset_chunks.size_bytes=$5").bind(id).bind(&asset).bind(request.seq as i32).bind(&hash).bind(bytes.len() as i32).bind(now).execute(&mut *tx).await?;
         if affected.rows_affected() != 1 {
             return Err(ApiError::conflict("cloud_task_asset_receipt_changed"));
         }
@@ -241,6 +254,18 @@ impl RuntimeControl {
         let canonical: Value = serde_json::from_slice(&plain).map_err(|_| failed())?;
         let metadata: Asset =
             serde_json::from_value(canonical["asset"].clone()).map_err(|_| failed())?;
+        // A directly uploaded file: the app reads its parts from object
+        // storage itself.
+        if let Some(links) =
+            self.direct_links(id, &canonical, chrono::Utc::now().timestamp_millis())?
+        {
+            if metadata.asset_id != asset {
+                return Err(failed());
+            }
+            return Ok(
+                json!({"asset":metadata,"name":metadata.original_name,"mimeType":metadata.mime_type,"links":links}),
+            );
+        }
         if canonical["version"] != 2
             || metadata.asset_id != asset
             || metadata.size_bytes == 0
@@ -370,11 +395,21 @@ impl RuntimeControl {
         // were checkpointed before each PUT; no PG lock spans these reads.
         let mut hasher = Sha256::new();
         let mut total = 0usize;
-        for sequence in 0..count {
-            let stored = objects
-                .get_archive(&format!("{}/{sequence}.json", prefix(id, &asset_id)))
-                .await?
-                .ok_or_else(|| ApiError::conflict("launch_asset_incomplete"))?;
+        // Fetch ahead, a few at a time, still hashing in order.
+        use futures::{StreamExt as _, TryStreamExt as _};
+        let mut reads = futures::stream::iter(0..count)
+            .map(|sequence| {
+                let key = format!("{}/{sequence}.json", prefix(id, &asset_id));
+                async move {
+                    let stored = objects
+                        .get_archive(&key)
+                        .await?
+                        .ok_or_else(|| ApiError::conflict("launch_asset_incomplete"))?;
+                    Ok::<_, ApiError>((sequence, stored))
+                }
+            })
+            .buffered(8);
+        while let Some((sequence, stored)) = reads.try_next().await? {
             let bytes = self
                 .master
                 .open_api(

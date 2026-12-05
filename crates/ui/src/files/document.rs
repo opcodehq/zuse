@@ -46,6 +46,7 @@ pub(super) struct FileDocument {
     pub show_diff: bool,
     pub web: Option<super::web_preview::WebPreview>,
     pub show_web: bool,
+    pub download: Option<Entity<super::download::FileDownload>>,
     pub image: Option<Entity<super::image_preview::ImagePreview>>,
     pub markdown: Option<Entity<super::markdown_preview::MarkdownPreview>>,
     pub show_markdown: bool,
@@ -78,6 +79,7 @@ pub(super) struct FileDocument {
 impl FileDocument {
     pub fn loading(key: DocumentKey) -> Self {
         Self {
+            download: None,
             inline_diff: None,
             show_diff: false,
             web: None,

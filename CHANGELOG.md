@@ -26,6 +26,40 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.27.16 - 2026-12-05
+
+### Added
+
+- Cloud attachments upload straight to storage, many parts and files at once, instead of one piece at a time through the server. Eight Mac screenshots reach the cloud computer in about 4 seconds instead of about 20.
+- A cloud message takes up to 20 files and 200 MB together, up from 8 files. The attachment strip shows "20 max", and files past the limit are left out with a note instead of a red error after Send. New cloud computers still take 8 files on the first message for now.
+- PDF previews in desktop and web Files panes, including documents on connected and cloud computers. Read pages with Previous and Next, zoom in the desktop viewer, and retry a failed preview without relying on an installed browser PDF plugin.
+- Download files from cloud and connected computers to this computer from the Files pane. Desktop opens a local Save dialog; web uses the browser download manager, with progress, cancellation and retry. Transfers currently support files up to 32 MiB.
+
+### Changed
+
+- Large images are shrunk before a cloud upload to the size models read, and screenshots without transparency go as JPEG when that at least halves them. Images shrink side by side, off the main thread.
+- A message its cloud computer refused goes back into your draft with its text and every file, instead of staying as a dimmed bubble. The tray above the composer says why, offers Discard, and offers Split when the files are too large together; files over the limit are outlined and Send waits until the draft fits.
+- With Cloud selected, the model picker shows only Cloud's providers, not this computer's saved accounts, and a cloud send carries only the options Cloud offers for that model.
+- Cloud machine sizes open in their own submenu beside the Cloud row, with each size's resources on its own line.
+- The update card's release notes are easier to scan: bullets, four highlights with a count of the rest, and entries that stay inside the card. The What's new dialog is more compact, with the title first and the version and date beside it.
+- Tab titles get more room: the close button appears on hover without shifting the tab, and unsaved dots stay visible.
+- Zapper Overviews list Needs you first in a section of their own, fold each section from its header, and show only live threads. Zapper thread rows read `CODE · issue title` with one status mark, in the same colours on the sidebar, panel and Overview.
+- Computer tasks show a computer icon and the computer's name, and the duplicate "Running on…" panel above the composer is gone; the composer's Stop cancels running computer commands.
+
+### Fixed
+
+- A cloud file over 20 MB is refused before it uploads, a retried upload sends only the parts that didn't finish, and an upload whose links storage refuses gets fresh links instead of failing.
+- Cloud chats left open over sleep no longer show finished steps as running for hours. They follow saved history while the computer connection is down, and reconnects start again as soon as the Mac wakes or its network changes.
+- Picking a model on this computer and then switching to Cloud no longer fails the first send with `cloud_task_model_option_invalid`.
+- Opening Files, Terminal or another sidebar tool on a sleeping cloud computer wakes it and opens the tool once it's ready.
+- Cloud tabs show the current model's icon after you switch models.
+- Archived cloud chats no longer come back in the sidebar when another connected computer still has them cached.
+- Switching computers keeps the sidebar steady, shows each computer's Zappers, and counts every working chat. Cloud PR controls follow the conversation on screen instead of reporting a live chat as missing.
+- After a CLI update, Zuse picks up the new executable instead of an older install, and a failed update check shows the installer's output and the path it checked.
+- Prepare handoff carries tool results, keeps intent-to-add files tracked, and explains each refusal, naming the file when there is one. Chats with attachments are refused instead of exported without their files.
+- Web: approving a permission request ("Allow once", "Always allow…") reaches the agent instead of being read as a denial.
+- Web: wide code blocks inside lists, quotes and long highlighted blocks scroll sideways.
+
 ## 0.27.15 - 2026-12-03
 
 ### Added

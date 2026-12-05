@@ -37,8 +37,9 @@ const request = (query: string, userAgent = "", headers = {}) =>
 
 describe("installer downloads", () => {
 	it.each([
-		["", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "macos-x86_64.dmg"],
+		["", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "macos-aarch64.dmg"],
 		["?platform=macos&arch=arm64", "", "macos-aarch64.dmg"],
+		["?platform=macos&arch=x86_64", "", "macos-x86_64.dmg"],
 		["?platform=linux", "Mozilla/5.0 (X11; Linux x86_64)", "linux-x86_64.deb"],
 		["?platform=linux&format=deb&arch=aarch64", "", "linux-aarch64.deb"],
 		[
@@ -70,6 +71,17 @@ describe("installer downloads", () => {
 			request("?platform=macos", "", { "sec-ch-ua-arch": '"arm"' }),
 		);
 		expect(response.headers.get("location")).toContain("macos-aarch64.dmg");
+	});
+
+	it("uses an x86 browser architecture hint before the macOS default", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(Response.json({ assets })),
+		);
+		const response = await GET(
+			request("?platform=macos", "", { "sec-ch-ua-arch": '"x86"' }),
+		);
+		expect(response.headers.get("location")).toContain("macos-x86_64.dmg");
 	});
 
 	it("offers the inventory to mobile clients without requesting a desktop installer", async () => {

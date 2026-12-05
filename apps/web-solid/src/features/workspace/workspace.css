@@ -111,8 +111,7 @@
 
 /* Right panel frame. The strip mirrors desktop's titlebar band over the pane (crates/ui/src/shell.rs
    render_right_tab_strip, surface_chrome::tab_chip): fixed 112px chips that scroll and fade at the edges. */
-:root, [data-theme="dark"] { --ws-emboss-fill: var(--control-selected); --ws-emboss-rim: rgb(255 255 255 / 0.16); --ws-emboss-shadow: 0 1px 2px rgb(0 0 0 / 0.45); }
-[data-theme="light"] { --ws-emboss-rim: rgb(255 255 255 / 1); --ws-emboss-shadow: 0 1px 2px rgb(0 0 0 / 0.14); }
+:root { --ws-emboss-fill: var(--control-selected); }
 .ws-right { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ws-right-strip { height: 38px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; }
 .ws-tabs {
@@ -131,10 +130,10 @@
 }
 .ws-tab { width: 112px; }
 .ws-tab:hover:not([data-active]), .ws-term-tab:hover:not([data-active]) { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
-/* The active chip is one of the few raised, embossed surfaces: a lit top edge over a small contact shadow. */
+/* Active tabs use a flat selected fill. */
 .ws-tab[data-active], .ws-term-tab[data-active] {
   background: var(--ws-emboss-fill); color: var(--text-strong);
-  box-shadow: inset 0 1px 0 var(--ws-emboss-rim), var(--ws-emboss-shadow);
+
 }
 .ws-tab-main, .ws-term-tab-main {
   flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 0 0 6px;
@@ -514,3 +513,10 @@
 .ws-terminal-seam { position: absolute; z-index: 5; top: -5px; left: 0; right: 0; height: 10px; cursor: row-resize; touch-action: none; }
 .ws-terminal-seam::after { content: ""; position: absolute; top: 4px; left: 0; right: 0; height: 2px; background: transparent; }
 .ws-terminal-seam:hover::after, .ws-terminal-seam:focus-visible::after { background: var(--border); }
+
+.ws-pdf-preview { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ws-pdf-toolbar { display: flex; flex: none; align-items: center; justify-content: center; gap: 12px; padding: 8px; color: var(--text-muted); }
+.ws-pdf-page { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+.ws-pdf-page canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+
+.ws-download-error { color: var(--danger); font-size: 12px; max-width: 250px; overflow-wrap: anywhere; }
