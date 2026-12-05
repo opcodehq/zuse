@@ -9,7 +9,8 @@ import type { CloudContextProject } from "@/features/plugins-cloud/cloud/types";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
-import { createEffect, createMemo, createRoot, For, Show } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, For, Show } from "solid-js";
+import { inComputerFrame } from "@/features/connection/multi/model";
 import { createStore } from "solid-js";
 import { BrandMark, Glyph } from "./assets";
 import { ACCESS } from "./Controls";
@@ -29,7 +30,12 @@ const prepared = (project: CloudContextProject) => project.prepared !== false;
 export const cloudProjectName = (project: CloudContextProject) => project.displayName ?? project.name ?? project.projectId;
 
 /** A new chat in the hosted app always runs in the cloud; there is no local engine to run it. */
-export const cloudTarget = () => hostedBrowser() && !location.hash.startsWith("#cloud=") && !view.selectedChatId;
+/** Cloud chats belong to the signed-in account, wherever this app runs; never inside a cloud chat or a computer frame. */
+export const cloudAvailable = () => signedIn() && !location.hash.startsWith("#cloud=") && !inComputerFrame();
+// On a computer, Cloud is a choice next to it; the hosted app has no other computer, so Cloud is the only one.
+const [cloudChosen, setCloudChosen] = createSignal(false);
+export { cloudChosen, setCloudChosen };
+export const cloudTarget = () => cloudAvailable() && !view.selectedChatId && (hostedBrowser() || cloudChosen());
 
 const [pick, setPick] = createStore({ projectId: "", modelKey: "", mode: "" as Mode | "" });
 const loading = () => !cloud.context.loaded || cloud.context.loading;
@@ -76,10 +82,10 @@ export function sendCloud(text: string) {
 // Launches already opened, so returning to a new chat never reopens one.
 const opened = new Set<string>();
 createRoot(() => {
-  // The hosted app loads what the cloud composer and sidebar read, for whichever account is signed in.
-  createEffect(() => [hostedBrowser() && !location.hash.startsWith("#cloud="), ownerKey(owner()), cloud.context.loaded, cloud.workspaces.loaded, cloud.billing.loaded, cloud.repos.loaded] as const,
-    ([hosted, key, context, workspaces, billing, repos]) => {
-      if (!hosted || !key) return;
+  // Load what the cloud composer and sidebar read, for whichever account is signed in.
+  createEffect(() => [cloudAvailable(), ownerKey(owner()), cloud.context.loaded, cloud.workspaces.loaded, cloud.billing.loaded, cloud.repos.loaded] as const,
+    ([available, key, context, workspaces, billing, repos]) => {
+      if (!available || !key) return;
       if (!context) void loadContext();
       if (!workspaces) void loadWorkspaces();
       if (!billing) void loadBilling();

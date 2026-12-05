@@ -360,7 +360,8 @@ export function CloudRow(props: { item: Extract<Item, { kind: "cloud" }> }) {
         class="sb-row-open sb-focus"
         aria-current={selected() ? "page" : undefined}
         aria-label={`${props.item.title}${props.item.label ? `, ${props.item.label.toLowerCase()}` : ""}, cloud`}
-        onClick={() => navigate({ kind: "cloudTask", workspaceId: props.item.workspaceId })}
+        // A chat still being created has no workspace yet; its notice and Retry sit above the composer.
+        onClick={() => navigate(props.item.pending ? { kind: "chat" } : { kind: "cloudTask", workspaceId: props.item.workspaceId })}
       >
         <Show when={props.item.nested}>
           <span class="sb-row-lead">

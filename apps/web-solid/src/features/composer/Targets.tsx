@@ -10,7 +10,8 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Glyph } from "./assets";
 import { catalog, deviceOnline, draftSpace, setCatalog, spaceName, targetDeviceId } from "./catalog";
 import { focusComposer } from "./drafts";
-import { CloudComputerChip, CloudProjectChip, cloudTarget } from "./cloud";
+import { cloudAvailable, cloudChosen, CloudComputerChip, CloudProjectChip, cloudTarget, setCloudChosen } from "./cloud";
+import { hostedBrowser } from "@/core/auth";
 
 export interface PickOption {
   id: string;
@@ -213,38 +214,45 @@ export function ProjectChip() {
 
 export function ComputerChip() {
   const current = () => targetDeviceId();
+  const pickDevice = (id: string) => {
+    setCloudChosen(false);
+    setCatalog(draft => { draft["draft"]!["deviceId"] = id; });
+  };
   const options = createMemo<PickOption[]>(() => {
     const space = draftSpace();
-    if (space) {
-      return Object.values(state.spaces)
-        .filter((s) => s.path === space.path)
-        .map((s) => ({
-          id: s.id,
-          label: deviceLabel(s.deviceId),
+    const devices: PickOption[] = space
+      ? Object.values(state.spaces)
+          .filter((s) => s.path === space.path)
+          .map((s) => ({
+            id: s.id,
+            label: deviceLabel(s.deviceId),
+            icon: "dither-monitor",
+            meta: deviceOnline(s.deviceId) ? undefined : "Offline",
+            selected: !cloudChosen() && s.id === space.id,
+            onSelect: () => pickDevice(s.deviceId),
+          }))
+      : [...new Set([state.localDeviceId, ...Object.keys(state.devices)].filter((id): id is string => !!id))].map((id) => ({
+          id,
+          label: deviceLabel(id),
           icon: "dither-monitor",
-          meta: deviceOnline(s.deviceId) ? undefined : "Offline",
-          selected: s.id === space.id,
-          onSelect: () => setCatalog(draft => { draft["draft"]!["deviceId"] = s.deviceId; }),
+          meta: deviceOnline(id) ? undefined : "Offline",
+          selected: !cloudChosen() && id === current(),
+          onSelect: () => pickDevice(id),
         }));
-    }
-    const ids = [...new Set([state.localDeviceId, ...Object.keys(state.devices)].filter((id): id is string => !!id))];
-    return ids.map((id) => ({
-      id,
-      label: deviceLabel(id),
-      icon: "dither-monitor",
-      meta: deviceOnline(id) ? undefined : "Offline",
-      selected: id === current(),
-      onSelect: () => setCatalog(draft => { draft["draft"]!["deviceId"] = id; }),
-    }));
+    // A new chat can also run in the cloud, on the signed-in account's repositories.
+    const cloudOption: PickOption[] = cloudAvailable() && !view.selectedChatId
+      ? [{ id: "cloud", label: "Cloud", icon: "dither-cloud", selected: cloudChosen(), onSelect: () => setCloudChosen(true) }]
+      : [];
+    return [...devices, ...cloudOption];
   });
   // With only one computer to run on there is nothing to choose, so the chip stays out of the way.
   return (
     <Show when={options().length > 1}>
       <SearchPicker
-        label={deviceLabel(current())}
+        label={cloudChosen() && !view.selectedChatId ? "Cloud" : deviceLabel(current())}
         ariaLabel="Computer"
-        icon="dither-monitor"
-        tone={deviceOnline(current()) ? undefined : "warning"}
+        icon={cloudChosen() && !view.selectedChatId ? "dither-cloud" : "dither-monitor"}
+        tone={cloudChosen() || deviceOnline(current()) ? undefined : "warning"}
         options={options()}
         empty="No computers available."
         noMatch="No computers match."
@@ -268,7 +276,7 @@ export function ContextRow(props: { children?: JSX.Element }) {
     <div class="cmp-context-row">
       <Show when={cloudTarget()} fallback={<><ProjectChip /><ComputerChip /></>}>
         <CloudProjectChip />
-        <CloudComputerChip />
+        <Show when={hostedBrowser()} fallback={<ComputerChip />}><CloudComputerChip /></Show>
       </Show>
       <Show when={!view.selectedChatId && !cloudTarget()}>
         <ImportChip />

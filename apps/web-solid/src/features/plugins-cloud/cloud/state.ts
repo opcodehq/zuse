@@ -88,6 +88,8 @@ export interface Launch {
   key: string;
   text: string;
   repository: string;
+  /** The repository's cloud project, so the sidebar can list the chat under it before the cloud accepts it. */
+  projectId: string;
   state: "sending" | "accepted" | "failed" | "uncertain";
   message: string | null;
   workspaceId: string | null;
@@ -511,7 +513,7 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
       ...(draft.purpose ? { purpose: draft.purpose } : {}),
     });
     setCloud(storeDraft => { storeDraft["launches"] = ((list) => [
-      { key: key!, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", state: "sending", message: "Accepting first message…", workspaceId: null },
+      { key: key!, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", projectId: project.projectId, state: "sending", message: "Accepting first message…", workspaceId: null },
       ...list,
     ])(storeDraft["launches"]); });
   } else {

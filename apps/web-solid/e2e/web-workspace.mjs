@@ -13,9 +13,10 @@ const sockets = new WebSocketServer({ noServer: true });
 const accounts = new Map();
 const requests = [];
 let user = null;
+let heldCreate = null;
 let sessionChecks = 0;
 // What the account has set up so far. Approvals happen "in another tab": the test flips them.
-const fixture = { subscribed: false, github: false, githubApproved: false, repos: false, agents: false, agentApproved: false, image: "not-built", phase: null, tasks: false, tasksFail: false };
+const fixture = { holdCreate: false, localDevice: false, subscribed: false, github: false, githubApproved: false, repos: false, agents: false, agentApproved: false, image: "not-built", phase: null, tasks: false, tasksFail: false };
 const now = Date.now();
 const project = { projectId: "project-a", repositoryIdentity: "github.com/example/web", repositoryUrl: "https://github.com/example/web.git", displayName: "example/web", defaultBranch: "main", visibility: "private", state: "ready", createdAt: now, updatedAt: now };
 const contextProject = () => ({ projectId: "project-a", providerId: "fixture", displayName: "example/web", defaultBranch: "main", prepared: ["ready", "outdated"].includes(fixture.image) });
@@ -94,8 +95,9 @@ sockets.on("connection", socket => {
     else if (frame.method === "CloudAgentLoginStatus") { if (fixture.agentApproved) fixture.agents = true; send(bound(agentLogin(fixture.agentApproved ? "connected" : "authorizing"))); }
     else if (frame.method === "CloudCreate") {
       Object.assign(created, p.purpose === "machine-setup" ? { title: "Set up the machine", machineSetup: true } : { workspaceId: "ws-next", chatId: "c-next", title: "Fix the login redirect loop", machineSetup: false });
-      send({ accountId: user?.id, workspace: { ...created } });
-    }
+      const reply = () => send({ accountId: user?.id, workspace: { ...created } });
+      if (fixture.holdCreate) heldCreate = reply; else reply();
+    } else if (frame.method === "LocalDevice" && fixture.localDevice) send({ deviceId: "dev-local" });
     else if (frame.method === "CloudComputerControl") send([]);
     else if (frame.method.startsWith("Watch") || frame.method.startsWith("List")) send([]);
     else send(bound({}));
@@ -126,6 +128,7 @@ const desktop = () => page.call("Emulation.setDeviceMetricsOverride", { width: 1
 const mobile = () => page.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 const fits = async label => assert.ok(await page.eval("document.documentElement.scrollWidth <= innerWidth"), `${label} fits a narrow viewport`);
 let page;
+let computer;
 try {
   page = await openBrowser(url);
   // Checkout and sign-in pages open in new tabs; record them instead.
@@ -236,8 +239,14 @@ try {
   await page.eval('(() => { const input = document.querySelector(".cmp-input"); input.value = "Fix the login redirect loop"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
   await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
   await shot("08-new-thread");
+  fixture.holdCreate = true;
   await page.click(".cmp-send");
-    await page.waitFor('window.__zuse.view.route.kind === "cloudTask"', 20000);
+  await page.waitFor('[...document.querySelectorAll(".sb-row-open")].some(row => row.getAttribute("aria-label") === "Fix the login redirect loop, starting, cloud")');
+  assert.equal(await page.eval('window.__zuse.view.route.kind'), "chat", "a chat still being created waits on the composer");
+  await shot("08-pending-row");
+  fixture.holdCreate = false;
+  heldCreate();
+  await page.waitFor('window.__zuse.view.route.kind === "cloudTask"', 20000);
   assert.equal(requests.filter(req => req.method === "CloudCreate").at(-1)?.params.firstMessage, "Fix the login redirect loop");
   assert.equal(requests.filter(req => req.method === "CloudCreate").at(-1)?.params.purpose, undefined, "a regular chat has no setup purpose");
 
@@ -249,6 +258,25 @@ try {
   await page.waitFor('document.querySelectorAll(\'.sb-row-open[aria-label$=", cloud"]\').length >= 4');
   await shot("10-tasks");
   await shot("10-tasks-light", "light");
+  await page.click('button[aria-label="Search threads"]');
+  await page.waitFor('document.querySelector(".sb-search input")');
+  await page.eval('(() => { const input = document.querySelector(".sb-search input"); input.value = "flaky"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
+  await page.waitFor('[...document.querySelectorAll(".sb-row-title")].map(row => row.textContent).join("|") === "Investigate flaky checkout tests"');
+  await shot("10-search");
+  await page.eval('(() => { const input = document.querySelector(".sb-search input"); input.value = "is:active login"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
+  await page.waitFor('[...document.querySelectorAll(".sb-row-title")].some(row => row.textContent === "Fix the login redirect loop")');
+  await page.click('button[aria-label="Search threads"]');
+  await page.eval(`localStorage.setItem("zuse.web.preferences.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("zuse.web.preferences.v1") ?? "{}"), "sidebar.layout": "activity" }))`);
+  await page.goto(url);
+  await page.waitFor('document.querySelector(".sb-head[data-shelf=working]")');
+  // Running, paused and failed chats are active; the starting ones sit on the Working shelf.
+  await page.waitFor('document.querySelectorAll(\'.sb-row-open[aria-label$=", cloud"]\').length >= 3');
+  assert.match(await page.eval('document.querySelector(".sb-head[data-shelf=working]").textContent'), /Working\s*1/, "the starting setup chat counts on the Working shelf");
+  assert.ok(await page.eval('[...document.querySelectorAll(".sb-row-open")].some(row => row.getAttribute("aria-label") === "Upgrade the build toolchain, failed, cloud")'), "a failed cloud chat is active in Activity");
+  await shot("10-activity");
+  await page.eval(`localStorage.setItem("zuse.web.preferences.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("zuse.web.preferences.v1") ?? "{}"), "sidebar.layout": "standard" }))`);
+  await page.goto(url);
+  await page.waitFor('document.querySelector(".cmp-heading")');
   await mobile();
   await page.waitFor('document.querySelector(\'button[aria-label="Show sidebar"]\')');
   await page.click('button[aria-label="Show sidebar"]');
@@ -311,12 +339,49 @@ try {
   page.errors.length = 0;
   await page.waitFor(`${title} === "How do you want to use Zuse?"`);
   assert.deepEqual(page.errors, []);
-  console.log("web workspace ok: cloud or computer, sign-in, plan, GitHub, repositories, agents, configure with an agent, regular sidebar and composer on Cloud, per-account setup and mobile layout");
+  // On a computer, Cloud is a computer choice beside it and cloud chats share the regular sidebar.
+  computer = await createServer({
+    server: { host: "127.0.0.1", port: 0 },
+    plugins: [{ name: "computer-fixture", configureServer(vite) {
+      vite.middlewares.use((req, res, next) => {
+        if (req.url !== "/api/session/check") return next();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+      vite.httpServer.on("upgrade", (req, socket, head) => {
+        if (req.url === "/api/rpc") sockets.handleUpgrade(req, socket, head, ws => sockets.emit("connection", ws));
+      });
+    } }],
+  });
+  await computer.listen();
+  Object.assign(fixture, { localDevice: true, subscribed: true, github: true, repos: true, agents: true, image: "ready", tasks: true });
+  user = { id: "web-user-c", email: "c@example.test" };
+  const creates = requests.filter(req => req.method === "CloudCreate").length;
+  await page.goto(`http://127.0.0.1:${computer.httpServer.address().port}`);
+  await page.waitFor('document.querySelector(".cmp-root") && window.__zuse.state.localDeviceId === "dev-local"', 20000);
+  assert.equal(await page.eval('!!document.querySelector(".ob")'), false, "a computer has no hosted onboarding");
+  await page.waitFor('document.querySelectorAll(\'.sb-row-open[aria-label$=", cloud"]\').length >= 3', 20000);
+  await page.waitFor('document.querySelector(\'.cmp-tray-chip[aria-label="Computer"]\')?.textContent.includes("This computer")');
+  await page.click('.cmp-tray-chip[aria-label="Computer"]');
+  await page.waitFor('[...document.querySelectorAll(".cmp-menu-row")].some(row => row.textContent.trim() === "Cloud")');
+  await page.eval('[...document.querySelectorAll(".cmp-menu-row")].find(row => row.textContent.trim() === "Cloud").click()');
+  await page.waitFor('document.querySelector(".cmp-heading")?.textContent === "What should we build in example/web?" && document.querySelector(\'.cmp-tray-chip[aria-label="Computer"]\')?.textContent.includes("Cloud")');
+  await page.eval('(() => { const input = document.querySelector(".cmp-input"); input.value = "Tidy the README"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
+  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
+  await shot("11-computer-cloud");
+  await page.click(".cmp-send");
+  await page.waitFor('window.__zuse.view.route.kind === "cloudTask"', 20000);
+  assert.equal(requests.filter(req => req.method === "CloudCreate").length, creates + 1);
+  assert.equal(requests.filter(req => req.method === "CloudCreate").at(-1).params.firstMessage, "Tidy the README", "a computer's composer starts cloud chats too");
+  assert.deepEqual(page.errors, [], "the computer scenario logs no errors");
+
+  console.log("web workspace ok: cloud or computer, sign-in, plan, GitHub, repositories, agents, configure with an agent, regular sidebar and composer on Cloud, pending rows, search, Activity, Cloud on a computer, per-account setup and mobile layout");
 } catch (error) {
   console.error(requests.map(req => req.method), page?.errors, await page?.eval('document.body.innerText'));
   throw error;
 } finally {
   await page?.close();
+  await computer?.close();
   for (const socket of sockets.clients) socket.terminate();
   sockets.close();
   await server.close();
