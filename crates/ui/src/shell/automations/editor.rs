@@ -917,6 +917,22 @@ impl Shell {
         on_select: impl Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.editor_select_sized(theme, key, label, options, selected, 240.0, on_select, cx)
+    }
+
+    /// [`Self::editor_select`] with a menu sized to short options.
+    #[allow(clippy::too_many_arguments)]
+    fn editor_select_sized(
+        &mut self,
+        theme: &Theme,
+        key: String,
+        label: &str,
+        options: Vec<SelectOption>,
+        selected: usize,
+        menu_width: f32,
+        on_select: impl Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let key: SharedString = format!("automation-select-{key}").into();
         self.automations.selects.entry(key.clone()).or_default();
         let reach_key = key.clone();
@@ -933,7 +949,7 @@ impl Shell {
             },
         )
         .options(options, selected)
-        .menu_width(240.0)
+        .menu_width(menu_width)
         .dense()
         .on_select(on_select);
         let Some(state) = self.automations.selects.get(&key) else {
@@ -1208,7 +1224,7 @@ impl Shell {
                 "Runs on",
                 vec![
                     SelectOption::new("This computer"),
-                    SelectOption::new("Boxd"),
+                    SelectOption::new("Cloud"),
                 ],
                 usize::from(machine.is_some()),
                 |this, index, _, cx| {

@@ -233,12 +233,14 @@ impl Shell {
                     .child(div().mt(px(1.0)).child(glyph))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .child(div().child(title))
                             .when(!enabled, |el| el.child(muted(&popup, note))),
                     )
             };
             let card = popover::popover_card(&popup)
-                .w(px(224.0))
+                .w(px(280.0))
                 .flex()
                 .flex_col()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_editor_menu(cx)))
@@ -357,7 +359,7 @@ impl Shell {
             windows.push((window, format!("{window}s")));
         }
         let selected = windows.iter().position(|(s, _)| *s == window).unwrap_or(0);
-        let window_select = self.editor_select(
+        let window_select = self.editor_select_sized(
             theme,
             "rate-window".into(),
             "Rate limit window",
@@ -366,6 +368,7 @@ impl Shell {
                 .map(|(_, l)| SelectOption::new(l.clone()))
                 .collect(),
             selected,
+            120.0,
             move |this, index, _, cx| {
                 if let Some((seconds, _)) = windows.get(index).cloned() {
                     this.update_editor(cx, move |e, _| {

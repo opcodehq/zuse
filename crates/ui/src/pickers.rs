@@ -3925,8 +3925,10 @@ impl Pickers {
         let settings_height = this_setting.then(|| self.settings_menu_height(cx));
         // New-thread model and workspace menus open down, matching the
         // centered composer's layout. In-thread menus retain adaptive placement.
-        let below = (self.title.is_some() || self.state.read(cx).selected_chat.is_none())
-            && matches!(kind, PickerKind::Branch | PickerKind::Space);
+        // An automation's model field is a form dropdown: it opens down too.
+        let below = (self.is_automation() && kind == PickerKind::HarnessModel)
+            || ((self.title.is_some() || self.state.read(cx).selected_chat.is_none())
+                && matches!(kind, PickerKind::Branch | PickerKind::Space));
         gpui::canvas(
             move |bounds, window, cx| {
                 let mut geometry = popover::menu_geometry(
@@ -7230,6 +7232,7 @@ impl Render for Pickers {
             // labels paint over the attach/send buttons at narrow widths
             // instead of truncating (user report).
             .min_w_0()
+            .when(self.is_automation(), |row| row.w_full())
             .gap(px(4.0))
             .child(model_chip)
     }
