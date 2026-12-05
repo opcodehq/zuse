@@ -263,9 +263,16 @@ impl EngineExecutor {
         }
         self.conversation(&payload.session_id)?;
         let mut paths = run.uploads;
-        for asset in &binding.attachments {
-            let (verified, bytes) = context.authority.asset(&boot, asset).await?;
-            paths.push(self.core.uploads.import_cloud_asset(&verified, &bytes)?);
+        // Every file at once: each fetch mostly waits on object storage.
+        let fetched = futures::future::try_join_all(
+            binding
+                .attachments
+                .iter()
+                .map(|asset| context.authority.asset(&boot, asset)),
+        )
+        .await?;
+        for (verified, bytes) in &fetched {
+            paths.push(self.core.uploads.import_cloud_asset(verified, bytes)?);
         }
         request.prompt =
             zuse_protocol::message_attachments::with_attachments(&request.prompt, &paths);
