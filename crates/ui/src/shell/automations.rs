@@ -56,7 +56,6 @@ pub(super) struct AutomationsUi {
     search: Option<Entity<ComposerInput>>,
     selects: HashMap<SharedString, crate::settings::widgets::SelectState>,
     /// Each agent's model list per device, loaded on first use by the editor.
-    models: HashMap<(String, zuse_protocol::HarnessId), editor::ModelCatalog>,
     pending: HashMap<String, Pending>,
     run_requests: HashMap<String, String>,
     new_menu: popover::Popup<()>,

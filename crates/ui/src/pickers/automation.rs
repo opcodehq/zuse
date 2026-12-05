@@ -1,0 +1,167 @@
+//! The composer's model menu bound to an automation's agent: the same rows,
+//! brand marks and reasoning card, but picks edit the automation's
+//! [`ChatConfig`] and the catalog comes from the device that runs it.
+use super::*;
+
+pub(super) struct AutomationBinding {
+    /// The host device when it isn't this machine (`None` = local).
+    pub device: Option<String>,
+    pub choice: ChatConfig,
+}
+
+/// The automation's agent after a pick in the bound model menu. The owner
+/// keeps its own copy; sandbox and plan stay whatever the owner set.
+pub struct AutomationModelPicked(pub ChatConfig);
+
+impl gpui::EventEmitter<AutomationModelPicked> for Pickers {}
+
+impl Pickers {
+    pub fn new_for_automation(
+        state: Entity<AppState>,
+        choice: ChatConfig,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::build(
+            state,
+            None,
+            false,
+            Some(AutomationBinding { device, choice }),
+            cx,
+        );
+        picker.sync_automation_draft();
+        picker
+    }
+
+    pub(super) fn is_automation(&self) -> bool {
+        self.automation.is_some()
+    }
+
+    /// Follow the editor: another session's agent, or another host device
+    /// (whose catalog then reloads, keeping the old rows on screen).
+    pub fn set_automation_target(
+        &mut self,
+        choice: ChatConfig,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(binding) = &mut self.automation else {
+            return;
+        };
+        let device_changed = binding.device != device;
+        if !device_changed && binding.choice == choice {
+            return;
+        }
+        binding.device = device;
+        binding.choice = choice;
+        if device_changed {
+            self.invalidate_device_catalogs();
+        }
+        self.sync_automation_draft();
+        self.catalog_rev += 1;
+        cx.notify();
+    }
+
+    pub(super) fn automation_device(&self) -> Option<Option<String>> {
+        self.automation
+            .as_ref()
+            .map(|binding| binding.device.clone())
+    }
+
+    /// Picks reach the automation, never the composer's draft or memory.
+    pub(super) fn pick_automation_choice(&mut self, choice: ChatConfig, cx: &mut Context<Self>) {
+        let Some(binding) = &mut self.automation else {
+            return;
+        };
+        binding.choice = choice.clone();
+        self.sync_automation_draft();
+        self.catalog_rev += 1;
+        cx.emit(AutomationModelPicked(choice));
+        cx.notify();
+    }
+
+    fn sync_automation_draft(&mut self) {
+        if let Some(binding) = &self.automation {
+            self.config.harness = Some(binding.choice.harness);
+            self.config.model = binding.choice.model.clone();
+            self.config.reasoning = binding.choice.reasoning;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pickers::tests::{bare_model, descriptor};
+
+    fn agent() -> ChatConfig {
+        ChatConfig {
+            harness: HarnessId::ClaudeCode,
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            plan: false,
+        }
+    }
+
+    #[gpui::test]
+    fn picks_edit_the_automation_agent_not_the_composer(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.local_device_id = Some("local".into());
+            state
+        });
+        let picker =
+            cx.new(|cx| Pickers::new_for_automation(state, agent(), Some("remote".into()), cx));
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update({
+            let picked = picked.clone();
+            |cx| {
+                cx.subscribe(&picker, move |_, event: &AutomationModelPicked, _| {
+                    picked.borrow_mut().push(event.0.clone())
+                })
+                .detach()
+            }
+        });
+        picker.update(cx, |picker, cx| {
+            // The host device runs the agent, so its catalog is the source.
+            assert_eq!(picker.space_target(cx).as_deref(), Some("remote"));
+            assert!(!picker.harness_locked(cx));
+            let mut deep = bare_model("deep", "Deep");
+            deep.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+            picker.harnesses = Loadable::Ready(vec![
+                descriptor(HarnessId::ClaudeCode, "Claude Code"),
+                descriptor(HarnessId::Codex, "Codex"),
+            ]);
+            picker.models.insert(
+                HarnessId::ClaudeCode,
+                Loadable::Ready(vec![bare_model("fast", "Fast"), deep]),
+            );
+            picker.pick_model("deep".into(), cx);
+            picker.pick_reasoning(ReasoningLevel::High, cx);
+            assert_eq!(picker.effective_model_id(cx), Some("deep"));
+            assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::High));
+            // Another agent starts on its own default model and effort.
+            picker.pick_harness(HarnessId::Codex, cx);
+        });
+        let picked = picked.borrow();
+        assert_eq!(picked.len(), 3);
+        assert_eq!(picked[0].model.as_deref(), Some("deep"));
+        assert_eq!(picked[1].reasoning, Some(ReasoningLevel::High));
+        assert_eq!(picked[2].harness, HarnessId::Codex);
+        assert_eq!(picked[2].model, None);
+        assert_eq!(picked[2].reasoning, None);
+        // Permissions stay the form's own.
+        assert!(
+            picked
+                .iter()
+                .all(|c| c.sandbox == SandboxLevel::WorkspaceWrite)
+        );
+        picker.update(cx, |picker, _| {
+            // Nothing leaked into the composer's sticky last-used memory.
+            assert_eq!(picker.defaults.model_for(HarnessId::ClaudeCode), None);
+            assert_eq!(picker.defaults.reasoning, None);
+        });
+    }
+}

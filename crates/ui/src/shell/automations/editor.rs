@@ -13,23 +13,6 @@ use zuse_protocol::{ChatConfig, HarnessId, SandboxLevel};
 mod options;
 mod triggers;
 
-/// Agents offered in the Agent select. Every entry must be one the engine
-/// registers, or saved automations fail at run time with "binary not found".
-const HARNESSES: &[HarnessId] = &[
-    HarnessId::ClaudeCode,
-    HarnessId::Codex,
-    HarnessId::Cursor,
-    HarnessId::Opencode,
-    HarnessId::Grok,
-    HarnessId::Devin,
-    HarnessId::Kiro,
-    HarnessId::Antigravity,
-    HarnessId::Pi,
-    HarnessId::OhMyPi,
-    HarnessId::Hermes,
-    HarnessId::Muse,
-];
-
 /// Permissions select (the PR's runtime modes, as this engine's sandboxes).
 const PERMISSIONS: &[(SandboxLevel, &str)] = &[
     (SandboxLevel::WorkspaceWrite, "Workspace edits"),
@@ -38,14 +21,6 @@ const PERMISSIONS: &[(SandboxLevel, &str)] = &[
 ];
 
 const ENDPOINT_TRIGGERS: &[&str] = &["webhook", "security_scan", "snapshot_build"];
-
-/// One agent's model list on one device, as the engine reports it.
-#[derive(Clone)]
-pub(super) enum ModelCatalog {
-    Loading,
-    Ready(Vec<zuse_protocol::Model>),
-    Failed,
-}
 
 /// The automation title's type size and line height in the dialog header.
 const TITLE_TEXT: f32 = 17.0;
@@ -57,7 +32,6 @@ enum Field {
     Name,
     Description,
     Prompt,
-    Model,
     CloudProject,
     Rate,
     Concurrency,
@@ -119,7 +93,8 @@ pub(super) struct Editor {
     name: Entity<ComposerInput>,
     description: Entity<ComposerInput>,
     prompt: Entity<ComposerInput>,
-    model: Entity<ComposerInput>,
+    /// The composer's model menu, bound to this draft's agent.
+    model_picker: Entity<crate::pickers::Pickers>,
     cloud_project: Entity<ComposerInput>,
     rate: Entity<ComposerInput>,
     concurrency: Entity<ComposerInput>,
@@ -319,10 +294,6 @@ fn set_schedule_kind(
             once_at: None,
         },
     }
-}
-
-fn harness_label(harness: &HarnessId) -> &'static str {
-    crate::pickers::harness_display_name(*harness)
 }
 
 fn slack_only(config: &a::AutomationConfig) -> bool {
@@ -569,14 +540,7 @@ impl Shell {
             &mut subs,
             cx,
         );
-        let model = self.automation_input(
-            "Default",
-            true,
-            c.agent.model.as_deref().unwrap_or(""),
-            Field::Model,
-            &mut subs,
-            cx,
-        );
+        let model_picker = self.automation_model_picker(&c.agent, &device, &mut subs, cx);
         let cloud_project = self.automation_input(
             "Cloud project ID",
             true,
@@ -633,7 +597,7 @@ impl Shell {
             name,
             description,
             prompt,
-            model,
+            model_picker,
             cloud_project,
             rate,
             concurrency,
@@ -698,15 +662,6 @@ impl Shell {
             Field::Name => e.config.name = text(&e.name),
             Field::Description => e.config.description = text(&e.description),
             Field::Prompt => e.config.prompt = text(&e.prompt),
-            Field::Model => {
-                let model = text(&e.model).trim().to_owned();
-                let model = (!model.is_empty()).then_some(model);
-                if model != e.config.agent.model {
-                    e.config.agent.model_options.clear();
-                    e.config.agent.reasoning = None;
-                }
-                e.config.agent.model = model;
-            }
             Field::CloudProject => {
                 let project = text(&e.cloud_project).trim().to_owned();
                 if let Some(machine) = e.config.cloud_machine.as_mut() {
@@ -765,6 +720,43 @@ impl Shell {
         cx.notify();
     }
 
+    /// The host device as the model menu's catalog target: `None` when the
+    /// automation runs on this machine.
+    fn automation_device_target(&self, device: &str, cx: &App) -> Option<String> {
+        let local = self.state.read(cx).local_device_id.as_deref();
+        (!device.is_empty() && local != Some(device)).then(|| device.to_owned())
+    }
+
+    fn automation_model_picker(
+        &mut self,
+        agent: &zuse_protocol::ChatConfig,
+        device: &str,
+        subscriptions: &mut Vec<Subscription>,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::pickers::Pickers> {
+        let target = self.automation_device_target(device, cx);
+        let state = self.state.clone();
+        let agent = agent.clone();
+        let picker =
+            cx.new(|cx| crate::pickers::Pickers::new_for_automation(state, agent, target, cx));
+        subscriptions.push(cx.subscribe(
+            &picker,
+            |this, _, picked: &crate::pickers::AutomationModelPicked, cx| {
+                let choice = picked.0.clone();
+                this.update_editor(cx, move |e, _| {
+                    // The menu owns agent, model, reasoning and options; the
+                    // form keeps its own permissions.
+                    let agent = &mut e.config.agent;
+                    agent.harness = choice.harness;
+                    agent.model = choice.model;
+                    agent.reasoning = choice.reasoning;
+                    agent.model_options = choice.model_options;
+                });
+            },
+        ));
+        picker
+    }
+
     fn update_editor(
         &mut self,
         cx: &mut Context<Self>,
@@ -790,6 +782,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        let picker = editor.model_picker.clone();
+        if picker.update(cx, |picker, cx| picker.dismiss_settings_menu(true, cx)) {
+            return;
+        }
+        let Some(editor) = self.automations.editor.as_mut() else {
+            return;
+        };
         if editor.dirty() && !editor.confirm_discard {
             editor.confirm_discard = true;
             cx.notify();
@@ -905,140 +904,6 @@ impl Shell {
             });
         }));
         cx.notify();
-    }
-
-    /// Load `harness`'s models on `device` once; the editor re-renders when
-    /// they land.
-    fn ensure_automation_models(
-        &mut self,
-        device: &str,
-        harness: HarnessId,
-        cx: &mut Context<Self>,
-    ) {
-        let key = (device.to_owned(), harness);
-        if self.automations.models.contains_key(&key) {
-            return;
-        }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        self.automations
-            .models
-            .insert(key.clone(), ModelCatalog::Loading);
-        let params = serde_json::json!({
-            "harness": harness,
-            "force": false,
-            "targetDeviceId": device,
-        });
-        cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(zuse_rpc::methods::LIST_MODELS, params)
-                .await;
-            let catalog = match result
-                .ok()
-                .and_then(|value| serde_json::from_value::<Vec<zuse_protocol::Model>>(value).ok())
-            {
-                Some(models) if !models.is_empty() => {
-                    ModelCatalog::Ready(crate::pickers::normalize_model_rows(harness, models))
-                }
-                _ => ModelCatalog::Failed,
-            };
-            let _ = this.update(cx, |shell, cx| {
-                shell.automations.models.insert(key, catalog);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// The model dropdown: the agent's default first, then its catalog. A
-    /// saved id the catalog no longer lists stays selectable as itself.
-    fn render_model_select(
-        &mut self,
-        theme: &Theme,
-        models: &[zuse_protocol::Model],
-        config: &a::AutomationConfig,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut ids: Vec<Option<String>> = vec![None];
-        let mut options = vec![SelectOption::new("Default")];
-        for model in models {
-            ids.push(Some(model.id.clone()));
-            options.push(SelectOption::new(model.label.clone()));
-        }
-        if let Some(saved) = &config.agent.model
-            && !models.iter().any(|m| &m.id == saved)
-        {
-            ids.push(Some(saved.clone()));
-            options.push(SelectOption::new(saved.clone()));
-        }
-        let selected = ids
-            .iter()
-            .position(|id| *id == config.agent.model)
-            .unwrap_or(0);
-        self.editor_select(
-            theme,
-            "model".into(),
-            "Model",
-            options,
-            selected,
-            move |this, index, _, cx| {
-                let Some(id) = ids.get(index).cloned() else {
-                    return;
-                };
-                this.update_editor(cx, |e, cx| {
-                    if e.config.agent.model != id {
-                        e.config.agent.reasoning = None;
-                        e.config.agent.model_options.clear();
-                    }
-                    e.model.update(cx, |input, cx| {
-                        input.set_text(id.clone().unwrap_or_default(), cx)
-                    });
-                    e.config.agent.model = id;
-                })
-            },
-            cx,
-        )
-    }
-
-    /// The reasoning dropdown for an explicitly selected model's ladder.
-    fn render_reasoning_select(
-        &mut self,
-        theme: &Theme,
-        models: &[zuse_protocol::Model],
-        config: &a::AutomationConfig,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ladder = reasoning_levels(models, config.agent.model.as_deref());
-        if ladder.is_empty() {
-            return disabled_select(theme, &unavailable_reasoning(config.agent.reasoning));
-        }
-        let saved = config.agent.reasoning;
-        let choices = reasoning_choices(&ladder, saved);
-        let selected = choices
-            .iter()
-            .position(|(level, _)| *level == saved)
-            .unwrap_or(0);
-        let options = choices
-            .iter()
-            .map(|(_, label)| SelectOption::new(label.clone()))
-            .collect();
-        let levels: Vec<_> = choices.into_iter().map(|(level, _)| level).collect();
-        self.editor_select(
-            theme,
-            "reasoning".into(),
-            "Reasoning",
-            options,
-            selected,
-            move |this, index, _, cx| {
-                let Some(level) = levels.get(index).copied() else {
-                    return;
-                };
-                this.update_editor(cx, move |e, _| e.config.agent.reasoning = level)
-            },
-            cx,
-        )
     }
 
     /// A select bound to `self.automations.selects[key]`, 28px and full width.
@@ -1325,7 +1190,7 @@ impl Shell {
         let config = editor.config.clone();
         let device = editor.device.clone();
         let project = editor.project.clone();
-        let model_input = editor.model.clone();
+        let model_picker = editor.model_picker.clone();
         let cloud_project = editor.cloud_project.clone();
         let existing = config.action == a::AutomationAction::ExistingSession;
         let machine = config.cloud_machine.clone();
@@ -1476,12 +1341,9 @@ impl Shell {
                         else {
                             return;
                         };
-                        this.update_editor(cx, |e, cx| {
+                        this.update_editor(cx, |e, _| {
                             e.config.session_id = Some(id);
                             if let Some(agent) = chat_config {
-                                e.model.update(cx, |input, cx| {
-                                    input.set_text(agent.model.clone().unwrap_or_default(), cx)
-                                });
                                 e.config.agent = agent;
                             }
                         })
@@ -1490,88 +1352,20 @@ impl Shell {
                 )
             };
             cells.push(c::field(theme, "Session", session, None).into_any_element());
-        } else {
-            let mut harnesses: Vec<HarnessId> = HARNESSES.to_vec();
-            if !harnesses.contains(&config.agent.harness) {
-                harnesses.insert(0, config.agent.harness);
-            }
-            let selected = harnesses
-                .iter()
-                .position(|h| *h == config.agent.harness)
-                .unwrap_or(0);
-            let options = harnesses
-                .iter()
-                .map(|harness| {
-                    let mark = harness_mark(*harness, theme);
-                    SelectOption::new(harness_label(harness)).leading(mark)
-                })
-                .collect();
-            let agent = self.editor_select(
-                theme,
-                "agent".into(),
-                "Agent",
-                options,
-                selected,
-                move |this, index, _, cx| {
-                    let Some(harness) = harnesses.get(index).cloned() else {
-                        return;
-                    };
-                    this.update_editor(cx, |e, cx| {
-                        if e.config.agent.harness != harness {
-                            e.config.agent.harness = harness;
-                            e.config.agent.model = None;
-                            e.config.agent.model_options.clear();
-                            e.config.agent.reasoning = None;
-                            e.model
-                                .update(cx, |input, cx| input.set_text(String::new(), cx));
-                        }
-                    })
-                },
-                cx,
-            );
-            cells.push(c::field(theme, "Agent", agent, None).into_any_element());
         }
 
-        // Model and reasoning come from the agent's own catalog on the host
-        // device, like the composer's picker. A failed or empty catalog
-        // falls back to typing a model id.
-        let catalog = if existing {
-            None
+        // The prompt box's own model menu: agent, model and reasoning in one
+        // trigger, the same rows and brand marks, from the host's catalog.
+        let model = if existing {
+            disabled_select(theme, &saved_model_label(&config.agent))
         } else {
-            self.ensure_automation_models(&device, config.agent.harness, cx);
-            self.automations
-                .models
-                .get(&(device.clone(), config.agent.harness))
-                .cloned()
-        };
-        let (model, reasoning) = match (existing, catalog) {
-            (true, _) => (
-                disabled_select(theme, config.agent.model.as_deref().unwrap_or("Default")),
-                disabled_select(
-                    theme,
-                    config
-                        .agent
-                        .reasoning
-                        .map(crate::pickers::reasoning_label)
-                        .unwrap_or("Default"),
-                ),
-            ),
-            (false, Some(ModelCatalog::Ready(models))) => {
-                let model = self.render_model_select(theme, &models, &config, cx);
-                let reasoning = self.render_reasoning_select(theme, &models, &config, cx);
-                (model, reasoning)
-            }
-            (false, Some(ModelCatalog::Loading)) => (
-                disabled_select(theme, "Loading models…"),
-                disabled_select(theme, &unavailable_reasoning(config.agent.reasoning)),
-            ),
-            (false, _) => (
-                c::input_frame(theme, &model_input, false).into_any_element(),
-                disabled_select(theme, &unavailable_reasoning(config.agent.reasoning)),
-            ),
+            let target = self.automation_device_target(&device, cx);
+            model_picker.update(cx, |picker, cx| {
+                picker.set_automation_target(config.agent.clone(), target, cx)
+            });
+            div().w_full().child(model_picker).into_any_element()
         };
         cells.push(c::field(theme, "Model", model, None).into_any_element());
-        cells.push(c::field(theme, "Reasoning", reasoning, None).into_any_element());
 
         let permission_index = PERMISSIONS
             .iter()
@@ -1665,42 +1459,13 @@ fn slack_only_config(config: &a::AutomationConfig) -> bool {
     slack_only(config)
 }
 
-fn reasoning_levels(
-    models: &[zuse_protocol::Model],
-    model_id: Option<&str>,
-) -> Vec<zuse_protocol::ReasoningLevel> {
-    model_id
-        .and_then(|id| models.iter().find(|model| model.id == id))
-        .map(|model| model.reasoning_levels.clone())
-        .unwrap_or_default()
-}
-
-/// The Reasoning dropdown's rows: Default (no explicit level), then the
-/// model's ladder. A saved level the ladder doesn't offer stays listed last
-/// as unavailable, so it's visible and kept until the user picks another row.
-fn reasoning_choices(
-    ladder: &[zuse_protocol::ReasoningLevel],
-    saved: Option<zuse_protocol::ReasoningLevel>,
-) -> Vec<(Option<zuse_protocol::ReasoningLevel>, String)> {
-    let mut choices = vec![(None, "Default".to_owned())];
-    choices.extend(ladder.iter().map(|level| {
-        (
-            Some(*level),
-            crate::pickers::reasoning_label(*level).to_owned(),
-        )
-    }));
-    if let Some(level) = saved
-        && !ladder.contains(&level)
-    {
-        choices.push((Some(level), unavailable_reasoning(Some(level))));
+/// A saved agent as text, for a session-bound automation's locked field.
+fn saved_model_label(agent: &zuse_protocol::ChatConfig) -> String {
+    let model = agent.model.as_deref().unwrap_or("Agent default");
+    match agent.reasoning {
+        Some(level) => format!("{model} · {}", crate::pickers::reasoning_label(level)),
+        None => model.to_owned(),
     }
-    choices
-}
-
-fn unavailable_reasoning(reasoning: Option<zuse_protocol::ReasoningLevel>) -> String {
-    reasoning
-        .map(|level| format!("{} (unavailable)", crate::pickers::reasoning_label(level)))
-        .unwrap_or_else(|| "Default".to_owned())
 }
 
 /// A select-shaped value that can't be changed here.
@@ -1734,77 +1499,6 @@ mod tests {
             "rateLimit":{"count":50,"windowSeconds":3600},"queue":{"enabled":true,"maxConcurrency":1}
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn reasoning_requires_a_known_explicit_model() {
-        use zuse_protocol::ReasoningLevel;
-
-        let models = vec![zuse_protocol::Model {
-            id: "visible-model".into(),
-            label: "Visible model".into(),
-            description: None,
-            reasoning_levels: vec![ReasoningLevel::High],
-            options: vec![],
-        }];
-        assert!(reasoning_levels(&models, None).is_empty());
-        assert!(reasoning_levels(&models, Some("missing")).is_empty());
-        assert_eq!(
-            reasoning_levels(&models, Some("visible-model")),
-            [ReasoningLevel::High]
-        );
-        assert_eq!(
-            unavailable_reasoning(Some(ReasoningLevel::High)),
-            "High (unavailable)"
-        );
-        assert_eq!(unavailable_reasoning(None), "Default");
-    }
-
-    #[test]
-    fn unsupported_saved_reasoning_keeps_the_ladder_selectable() {
-        use zuse_protocol::ReasoningLevel;
-
-        let ladder = [ReasoningLevel::High];
-        // A saved Medium the model doesn't offer: Default and High stay
-        // pickable, and Medium is listed as unavailable rather than lost.
-        assert_eq!(
-            reasoning_choices(&ladder, Some(ReasoningLevel::Medium)),
-            [
-                (None, "Default".to_owned()),
-                (Some(ReasoningLevel::High), "High".to_owned()),
-                (
-                    Some(ReasoningLevel::Medium),
-                    "Medium (unavailable)".to_owned()
-                ),
-            ]
-        );
-        // Supported or absent levels add no extra row.
-        assert_eq!(
-            reasoning_choices(&ladder, Some(ReasoningLevel::High)).len(),
-            2
-        );
-        assert_eq!(reasoning_choices(&ladder, None).len(), 2);
-    }
-
-    #[test]
-    fn offered_agents_are_registered_by_the_engine() {
-        let registered: Vec<HarnessId> = zuse_engine::registry::default_registry()
-            .descriptors()
-            .into_iter()
-            .map(|d| d.id)
-            .collect();
-        for harness in HARNESSES {
-            assert!(
-                registered.contains(harness),
-                "{harness:?} is not registered"
-            );
-        }
-        for harness in registered {
-            assert!(
-                harness == HarnessId::Mock || HARNESSES.contains(&harness),
-                "{harness:?} is registered but not offered"
-            );
-        }
     }
 
     #[test]

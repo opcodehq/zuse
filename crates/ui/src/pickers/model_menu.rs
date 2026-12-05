@@ -756,6 +756,7 @@ impl Pickers {
         !self.cloud_models_active(cx)
             && !self.is_settings_model()
             && self.title.is_none()
+            && !self.is_automation()
             && !self.harness_locked(cx)
             && providers.iter().any(|p| p.id == HarnessId::ClaudeCode)
             && self
