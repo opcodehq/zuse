@@ -178,6 +178,14 @@ import ZuseCore
         if phase == .interacting {
           following = false
         } else if phase == .idle, old == .interacting || old == .decelerating {
+          // A scroll that settles past the end leaves a blank screen; return to the latest
+          // instead of deciding it was a deliberate scroll.
+          if Self.isPastEnd(context.geometry) {
+            following = true
+            atLatest = true
+            scrollToEnd()
+            return
+          }
           // Only the reader's own scrolling decides; the scroll view's settling never does.
           // Checked when a scroll comes to rest rather than every frame, which a streaming
           // reply would turn into a redraw per frame.
@@ -209,6 +217,15 @@ import ZuseCore
       // composer re-pins to the latest message instead of resting past the end on a blank screen.
       .onChange(of: bottomInset) { settleAtEnd() }
       .accessibilityIdentifier("chat-transcript")
+      .overlay(alignment: .top) {
+        // Messages dissolve into the top edge instead of cutting off hard under the navigation
+        // bar, mirroring the fade into the composer at the bottom.
+        LinearGradient(
+          colors: [AppTheme.surface, AppTheme.surface.opacity(0)],
+          startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: 28).allowsHitTesting(false)
+      }
       .overlay(alignment: .bottom) {
         // Only once the reader has scrolled away: while following, a growing reply can be
         // briefly short of the end without needing the button.
@@ -258,12 +275,14 @@ import ZuseCore
       quiet.disablesAnimations = true
       withTransaction(quiet) { position.scrollTo(edge: .bottom) }
     }
-    /// Resting beyond the last row by more than a bounce: nothing on screen.
+    /// Resting beyond the last row: nothing on screen. This only runs at rest (not while
+    /// scrolling), so any overshoot past the end is the lazy-list estimate bug, not a bounce — a
+    /// small margin catches it instead of waiting for the reader to be stranded on a blank screen.
     private static func isPastEnd(_ geometry: ScrollGeometry) -> Bool {
       let end =
         geometry.contentSize.height + geometry.contentInsets.bottom
         - geometry.containerSize.height
-      return geometry.contentSize.height > 0 && geometry.contentOffset.y > max(0, end) + 80
+      return geometry.contentSize.height > 0 && geometry.contentOffset.y > max(0, end) + 8
     }
     /// Within a short distance of the end counts as reading the latest message.
     private static func isAtLatest(_ geometry: ScrollGeometry) -> Bool {
