@@ -274,6 +274,13 @@
   background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-strong);
 }
 .t-root .md pre code { padding: 0; background: none; border-radius: 0; font-size: inherit; color: inherit; }
+/* Code inside a list item or quote is marked's plain <pre>, not a .code-block; it scrolls sideways like one. */
+.t-root .md pre:not(.code-body) {
+  margin: 8px 0; padding: 10px 12px; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--t-ink-1);
+  font: 12.5px/18px var(--font-mono); color: var(--text); white-space: pre; tab-size: 4;
+}
+.t-root .md li > pre:first-child { margin-top: 0; }
+.t-root .md li > pre:last-child { margin-bottom: 0; }
 .t-root .md-table { overflow-x: auto; }
 .t-root .md table { border-collapse: collapse; font-size: var(--text-md); line-height: 22px; }
 .t-root .md th { font-weight: 700; text-align: left; color: var(--text-strong); }
