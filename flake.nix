@@ -67,8 +67,48 @@
         } // linuxEnv);
 
         devShells.web = pkgs.mkShell ({
-          packages = [ rustNightly pkgs.trunk pkgs.nodejs_22 pkgs.bun ] ++ common ++ linuxDeps;
+          packages = [
+            rustNightly  # wasm32 target for the browser bundle
+            rustStable   # zuse-cli server binary (dev-web.sh calls cargo_dev.py +stable)
+            pkgs.wasm-bindgen-cli  # must match Cargo.lock (0.2.127); ZUSE_WASM_BINDGEN set below
+            pkgs.trunk
+            pkgs.nodejs_22
+            pkgs.bun
+          ] ++ common ++ linuxDeps;
+
           RUST_MIN_STACK = "16777216";
+
+          # Point build scripts at the nixpkgs-provided wasm-bindgen-cli.
+          # If nixpkgs drifts from the Cargo.lock pin (0.2.127) the WASM build
+          # will tell you; install the exact version with:
+          #   cargo install wasm-bindgen-cli --version 0.2.127 --locked
+          # and set ZUSE_WASM_BINDGEN in your shell to its path.
+          ZUSE_WASM_BINDGEN = "${pkgs.wasm-bindgen-cli}/bin/wasm-bindgen";
+
+          shellHook = ''
+            # dev-web.sh invokes `cargo_dev.py +stable run …` and
+            # `cargo_dev.py +nightly …` for the WASM build.  cargo_dev.py passes
+            # args straight to execvpe("cargo", …), but bare cargo (no rustup
+            # shim) does not understand the +toolchain syntax.  Wire a thin
+            # wrapper that dispatches to the right nix store binary.
+            _zuse_bin="$(mktemp -d)"
+            cat > "$_zuse_bin/cargo" << 'SHIM'
+          #!/usr/bin/env bash
+          case "''${1:-}" in
+            +stable)  shift; exec "$CARGO_STABLE"  "$@" ;;
+            +nightly) shift; exec "$CARGO_NIGHTLY" "$@" ;;
+            *)               exec "$CARGO_NIGHTLY" "$@" ;;
+          esac
+          SHIM
+            chmod +x "$_zuse_bin/cargo"
+            export PATH="$_zuse_bin:$PATH"
+            export CARGO_STABLE="${rustStable}/bin/cargo"
+            export CARGO_NIGHTLY="${rustNightly}/bin/cargo"
+          '' + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (with pkgs; [
+              vulkan-loader wayland libxkbcommon webkitgtk_4_1
+            ])}:$LD_LIBRARY_PATH"
+          '';
         } // linuxEnv);
       }
     );
