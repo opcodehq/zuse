@@ -15560,6 +15560,7 @@ dependencies = [
  "zuse-remote",
  "zuse-rpc",
  "zuse-serve",
+ "zuse-sync",
  "zuse-syntax",
  "zuse-theme",
  "zuse-update",

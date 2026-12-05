@@ -4259,6 +4259,21 @@ impl AppState {
         }
     }
 
+    /// The connection came back: resubscribe the open chat at once instead
+    /// of waiting out the watch's retry backoff. Its opening frame (a resume
+    /// whose digest must match, else a full snapshot) replaces every entry,
+    /// so tool calls and thoughts that settled while it was down update too.
+    pub(crate) fn restart_chat_watches(&mut self, cx: &mut Context<Self>) {
+        if self.transcript_task.is_none() {
+            return;
+        }
+        let Some(chat_id) = self.selected_chat.clone() else {
+            return;
+        };
+        tracing::info!(%chat_id, "connection restored; resubscribing chat");
+        self.start_chat_watches(chat_id, cx);
+    }
+
     fn start_chat_watches(&mut self, chat_id: String, cx: &mut Context<Self>) {
         let Some(handle) = self.engine.clone() else {
             return;
@@ -4417,11 +4432,15 @@ impl AppState {
                     let snapshot = status.borrow_and_update().clone();
                     if this
                         .update(cx, |state, cx| {
+                            let was_down = matches!(state.connection, ConnectionStatus::Failed(_));
                             if !state.apply_remote_status(&active, &snapshot) {
                                 return;
                             }
                             if matches!(snapshot, remote_connection::Status::Ready) {
                                 state.reconcile_configuration_watch(cx);
+                                if was_down {
+                                    state.restart_chat_watches(cx);
+                                }
                             }
                             cx.notify();
                         })
@@ -5340,6 +5359,11 @@ fn spawn_transcript_watch(
         // task itself is dropped by select_chat/apply_chats when the chat is
         // deselected or deleted, so retrying can't outlive relevance.
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        // Subscribe failures back off to this. A connection that comes back
+        // restarts the watch at once (`restart_chat_watches`), so the longer
+        // wait only spares a dead connection the 2 s polling and its log.
+        const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+        let mut failures = 0u32;
         'resubscribe: loop {
             let Ok(Some(seed)) = this.update(cx, |state, _| {
                 (state.selected_chat.as_deref() == Some(chat_id.as_str())
@@ -5369,13 +5393,25 @@ fn spawn_transcript_watch(
                 .subscribe_checked(methods::WATCH_DOC_MESSAGES, params)
                 .await
             {
-                Ok(rx) => rx,
+                Ok(rx) => {
+                    if failures > 0 {
+                        tracing::info!(%chat_id, failures, "transcript watch resubscribed");
+                    }
+                    failures = 0;
+                    rx
+                }
                 Err(err) => {
-                    tracing::warn!(%chat_id, error = %err, "transcript watch failed; retrying");
+                    if failures % 20 == 0 {
+                        tracing::warn!(%chat_id, failures, error = %err, "transcript watch failed; retrying");
+                    }
+                    failures = failures.saturating_add(1);
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    let delay = RETRY_DELAY
+                        .saturating_mul(1 << (failures - 1).min(3))
+                        .min(MAX_RETRY_DELAY);
+                    cx.background_executor().timer(delay).await;
                     continue 'resubscribe;
                 }
             };
