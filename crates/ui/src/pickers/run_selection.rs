@@ -132,7 +132,7 @@ pub(super) enum Source<'a> {
 }
 
 impl<'a> Catalog<'a> {
-    pub fn is_cloud(&self) -> bool {
+    fn is_cloud(&self) -> bool {
         matches!(self.source, Source::Cloud(_))
     }
 
@@ -158,7 +158,7 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    pub fn models_of(&self, harness: HarnessId) -> Option<&'a [Model]> {
+    fn models_of(&self, harness: HarnessId) -> Option<&'a [Model]> {
         self.models
             .get(&harness)
             .and_then(Loadable::ready)
@@ -442,7 +442,7 @@ impl<'a> Selection<'a> {
 
     /// The selected harness's model rows are the previous device's: they
     /// may show, but must not pick a default model or clamp an effort.
-    pub fn stale(&self) -> bool {
+    fn stale(&self) -> bool {
         self.harness.is_some_and(|h| self.catalog.stale(h))
     }
 
