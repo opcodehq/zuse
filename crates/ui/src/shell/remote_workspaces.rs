@@ -338,65 +338,105 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let multiple = !self.remote_workspaces.is_empty();
-        let mut sections = Vec::new();
-        let local_supported = self.state.read(cx).engine().is_some_and(|engine| {
-            engine
-                .engine_info()
-                .supports(zuse_protocol::zappers::CAPABILITY)
-        });
-        if multiple && local_supported {
+        let choices = self.zapper_computer_choices(cx);
+        if choices.is_empty() {
+            return Empty.into_any_element();
+        }
+        let mut sections = vec![self.zapper_sidebar_heading(theme, cx)];
+        if self.zapper_ui.choosing_computer {
             sections.push(
                 div()
                     .px(px(14.))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
-                    .child("This computer")
+                    .child("Run the new Zapper on")
                     .into_any_element(),
             );
+            for computer in choices {
+                let key = computer.key;
+                let selector = format!("new-zapper-computer-{key}");
+                sections.push(
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector.clone())
+                        .role(gpui::Role::Button)
+                        .aria_label(SharedString::from(computer.label.clone()))
+                        .px(px(14.))
+                        .py(px(6.))
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme.element_hover))
+                        .child(computer.label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.start_zapper_on_computer(&key, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
         }
-        sections.push(self.render_zapper_sidebar(theme, cx));
-        let computers: Vec<_> = self
+        sections.push(self.render_zapper_sidebar_rows(theme, cx));
+        let shells: Vec<_> = self
             .remote_workspaces
             .iter()
-            .map(|workspace| (workspace.label.clone(), workspace.shell.clone()))
+            .filter(|workspace| !workspace.removed)
+            .map(|workspace| workspace.shell.clone())
             .collect();
-        for (label, shell) in computers {
-            if !shell
-                .read(cx)
-                .state
-                .read(cx)
-                .engine()
-                .is_some_and(|engine| {
-                    engine
-                        .engine_info()
-                        .supports(zuse_protocol::zappers::CAPABILITY)
-                })
-            {
-                continue;
-            }
-            let state = shell.read(cx).state.read(cx);
-            let label = state
-                .local_device_id
-                .as_deref()
-                .and_then(|id| state.device_name(id))
-                .unwrap_or(&label)
-                .to_owned();
-            sections.push(
-                div()
-                    .px(px(14.))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child(label)
-                    .into_any_element(),
-            );
-            sections.push(shell.update(cx, |shell, cx| shell.render_zapper_sidebar(theme, cx)));
+        for shell in shells {
+            sections
+                .push(shell.update(cx, |shell, cx| shell.render_zapper_sidebar_rows(theme, cx)));
         }
         div()
             .flex()
             .flex_col()
             .children(sections)
             .into_any_element()
+    }
+
+    fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+        let sources = self.computer_sources(cx);
+        self.computer_choices(cx)
+            .into_iter()
+            .filter(|choice| {
+                sources
+                    .iter()
+                    .find(|source| source.key == choice.key)
+                    .is_some_and(|source| {
+                        source.state.read(cx).engine().is_some_and(|engine| {
+                            engine
+                                .engine_info()
+                                .supports(zuse_protocol::zappers::CAPABILITY)
+                        })
+                    })
+            })
+            .collect()
+    }
+
+    pub(super) fn pick_new_zapper_computer(&mut self, cx: &mut Context<Self>) {
+        let choices = self.zapper_computer_choices(cx);
+        if choices.len() == 1 {
+            self.start_zapper_on_computer(&choices[0].key, cx);
+        } else {
+            self.zapper_ui.choosing_computer = !self.zapper_ui.choosing_computer;
+            cx.notify();
+        }
+    }
+
+    fn start_zapper_on_computer(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.zapper_ui.choosing_computer = false;
+        if key == "local" {
+            self.active_remote_workspace = None;
+            self.open_new_zapper(cx);
+        } else if let Some(index) = self
+            .remote_workspaces
+            .iter()
+            .position(|workspace| workspace.key == key)
+        {
+            self.active_remote_workspace = Some(index);
+            let shell = self.remote_workspaces[index].shell.clone();
+            shell.update(cx, |shell, cx| shell.open_new_zapper(cx));
+        }
+        cx.notify();
     }
 
     pub(super) fn sidebar_filter_space(&self, id: &str, cx: &App) -> Option<zuse_protocol::Space> {
@@ -2999,7 +3039,54 @@ mod tests {
             }
             assert!(cx.debug_bounds("sidebar-zapper-archived-local").is_none());
             assert!(cx.debug_bounds("sidebar-zapper-archived-server").is_none());
+            let heading = cx.debug_bounds("sidebar-zappers-label").unwrap();
+            let local = cx.debug_bounds("sidebar-zapper-local").unwrap();
+            assert!(
+                heading.origin.y < local.origin.y,
+                "One shared heading precedes all Zappers"
+            );
         }
+        // Choosing where to create is independent of the currently open conversation.
+        menu_click("new-zapper", cx);
+        assert!(cx.debug_bounds("new-zapper-computer-local").is_some());
+        assert!(cx.debug_bounds("new-zapper-computer-server").is_some());
+        assert!(
+            cx.debug_bounds("new-zapper-computer-macbook").is_none(),
+            "Unsupported engines cannot host Zappers"
+        );
+        menu_click("new-zapper-computer-server", cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1));
+            assert!(!root.creating_zapper());
+        });
+        server.read_with(cx, |server, _| assert!(server.creating_zapper()));
+        assert!(cx.debug_bounds("new-zapper-computer-server").is_none());
+        menu_click("new-zapper", cx);
+        // The same button closes the chooser without changing the destination.
+        menu_click("new-zapper", cx);
+        assert!(cx.debug_bounds("new-zapper-computer-local").is_none());
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        menu_click("new-zapper", cx);
+        menu_click("new-zapper-computer-local", cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, None);
+            assert!(root.creating_zapper());
+        });
+        // With a single available destination, creation skips the chooser.
+        root.update(cx, |root, cx| {
+            root.state
+                .update(cx, |state, _| state.local_device_id = None);
+            cx.notify();
+        });
+        menu_redraw(cx);
+        menu_click("new-zapper", cx);
+        server.read_with(cx, |server, _| assert!(server.creating_zapper()));
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.active_remote_workspace, Some(1))
+        });
+        assert!(cx.debug_bounds("new-zapper-computer-server").is_none());
     }
 
     #[gpui::test]
