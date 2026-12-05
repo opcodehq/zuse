@@ -11,7 +11,7 @@ import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { RightPanel, TopBar } from "@/features/workspace";
 import { ToastRegion } from "@/ui/primitives";
 import { dynamic, type JSX } from "@solidjs/web";
-import { Errored, Match, Show, Switch, createEffect, createSignal, lazy, onCleanup } from "solid-js";
+import { Errored, Match, Show, Switch, createEffect, createMemo, createSignal, lazy, onCleanup } from "solid-js";
 // App-wide effects that must run before Settings is ever opened: session chimes, banners, reduced motion.
 // App-wide effects that must run before Settings is ever opened: session chimes, banners, reduced motion.
 import "@/features/settings/alerts";
@@ -152,9 +152,11 @@ function Frame() {
   let snap = false;
   const direct = () => snap || dragging();
 
-  const sidebarShown = () => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout();
+  // Memos, so the effects below run when the answer changes. The computers list is rewritten on every snapshot
+  // (typing in the composer marks the snapshot dirty), and a plain function would re-run them each time.
+  const sidebarShown = createMemo(() => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout());
   const sidebarWidth = () => clamp(view.preferences.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
-  const rightOpen = () => (view.route.kind === "chat" || view.route.kind === "zappers") && !!view.rightPanel;
+  const rightOpen = createMemo(() => (view.route.kind === "chat" || view.route.kind === "zappers") && !!view.rightPanel);
   // The width app-main shares between its cards once the sidebar settles: the window less the sidebar and three gutters.
   const space = () => windowWidth() - (sidebarShown() ? sidebarWidth() : 0) - 3 * GUTTER;
   const rightMax = () => Math.max(RIGHT_MIN, space() - CHAT_MIN);
@@ -189,7 +191,7 @@ function Frame() {
   createEffect(rightOpen, (open) => {
     if (narrowLayout()) return;
     if (open) {
-      resplit();
+      if (!view.preferences.rightPanelSized) resplit();
       if (!rightMounted()) {
         enter.right = true;
         setRightMounted(true);
@@ -337,10 +339,13 @@ function Frame() {
                 value={rightWidth()}
                 style={{ right: `${GUTTER + rightWidth() + GUTTER / 2 - 10}px`, top: `${TITLEBAR}px` }}
                 onActive={setDragging}
-                onDrag={(x) => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(Math.round(windowWidth() - 1.5 * GUTTER - x), RIGHT_MIN, rightMax()); })}
+                onDrag={(x) => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(Math.round(windowWidth() - 1.5 * GUTTER - x), RIGHT_MIN, rightMax()); draft["preferences"]!["rightPanelSized"] = true; })}
                 // eslint-disable-next-line solid/reactivity -- a key handler
-                onKey={(delta) => snapTo(() => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(rightWidth() - delta, RIGHT_MIN, rightMax()); }))}
-                onReset={resplit}
+                onKey={(delta) => snapTo(() => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(rightWidth() - delta, RIGHT_MIN, rightMax()); draft["preferences"]!["rightPanelSized"] = true; }))}
+                onReset={() => {
+                  setView(draft => { draft["preferences"]!.rightPanelSized = false; });
+                  resplit();
+                }}
               />
             </Show>
           </Show>
