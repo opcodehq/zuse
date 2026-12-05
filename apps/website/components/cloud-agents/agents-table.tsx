@@ -80,20 +80,39 @@ function rowValue(row: TableRow, key: FilterKey): Tri {
 	return row.platforms[key as PlatformKey];
 }
 
-function TriCell({ value, label }: { value: Tri; label: string }) {
+const TRI_GLYPH: Record<Tri, string> = { yes: "✓", no: "✕", unknown: "–" };
+
+function TriCell({
+	value,
+	label,
+	className,
+}: {
+	value: Tri;
+	label: string;
+	className?: string;
+}) {
 	const copy = useContext(CopyContext);
 	const text = value === "yes" ? copy.yes : value === "no" ? copy.no : "—";
 	return (
-		<td className="agents-tri" data-value={value}>
+		<td className={cx("agents-tri", className)} data-value={value}>
 			<span
+				className="agents-mark"
 				title={`${label}: ${value === "unknown" ? copy.notVerified : text}`}
 			>
-				{text}
+				<span aria-hidden>{TRI_GLYPH[value]}</span>
+				<span className="sr-only">
+					{value === "unknown" ? copy.notVerified : text}
+				</span>
 			</span>
 		</td>
 	);
 }
 
+const cx = (...names: (string | false | undefined)[]) =>
+	names.filter(Boolean).join(" ");
+
+/** First column of each group gets a divider: features, license, platforms, price. */
+const GROUP_START = "agents-group-start";
 function compareRows(a: TableRow, b: TableRow, key: SortKey): number {
 	switch (key) {
 		case "name":
@@ -225,14 +244,20 @@ const AgentRowView = memo(function AgentRowView({ row }: { row: TableRow }) {
 				>
 					{row.name}
 				</a>
-				{row.status && <span className="agents-status">{row.status}</span>}
-				{row.verification === "hand" && (
-					<span className="agents-hand" title={copy.handTitle}>
-						{copy.hand}
+				{(row.status || row.verification === "hand") && (
+					<span className="agents-badges">
+						{row.verification === "hand" && (
+							<span className="agents-hand" title={copy.handTitle}>
+								{copy.hand}
+							</span>
+						)}
+						{row.status && <span className="agents-status">{row.status}</span>}
 					</span>
 				)}
 			</th>
-			<td className="agents-muted">{copy.categories[row.category]}</td>
+			<td>
+				<span className="agents-cat">{copy.categories[row.category]}</span>
+			</td>
 			<td className="agents-agents">
 				{row.agents.length === 0 && !row.acp ? (
 					"—"
@@ -253,26 +278,53 @@ const AgentRowView = memo(function AgentRowView({ row }: { row: TableRow }) {
 					</details>
 				)}
 			</td>
-			{FEATURE_ORDER.map((k) => (
+			{FEATURE_ORDER.map((k, i) => (
 				<TriCell
 					key={k}
 					value={row.features[k]}
 					label={copy.features[k].long}
+					className={i === 0 ? GROUP_START : undefined}
 				/>
 			))}
-			<td className="agents-tri" data-value={row.openSource}>
-				{row.openSource === "yes"
-					? row.license
-					: row.openSource === "no"
-						? copy.no
-						: "—"}
+			<td
+				className={cx("agents-tri agents-license", GROUP_START)}
+				data-value={row.openSource}
+			>
+				{row.openSource === "yes" ? (
+					<span className="agents-license-tag">{row.license}</span>
+				) : (
+					<span className="agents-mark" title={copy.headers.licenseTitle}>
+						<span aria-hidden>{TRI_GLYPH[row.openSource]}</span>
+						<span className="sr-only">
+							{row.openSource === "no" ? copy.no : copy.notVerified}
+						</span>
+					</span>
+				)}
 			</td>
-			{PLATFORM_ORDER.map((k) => (
-				<TriCell key={k} value={row.platforms[k]} label={platforms[k]} />
+			{PLATFORM_ORDER.map((k, i) => (
+				<TriCell
+					key={k}
+					value={row.platforms[k]}
+					label={platforms[k]}
+					className={i === 0 ? GROUP_START : undefined}
+				/>
 			))}
-			<td className="agents-price">{row.pricing ?? "—"}</td>
+			<td className={cx("agents-price", GROUP_START)}>{row.pricing ?? "—"}</td>
 			<TriCell value={row.freeCloud} label={copy.freeCloudTier} />
-			<td className="agents-num-cell">{row.reputation ?? "—"}</td>
+			<td className="agents-num-cell">
+				{row.reputation === null ? (
+					<span className="agents-muted">—</span>
+				) : (
+					<span className="agents-rep">
+						<span
+							aria-hidden
+							className="agents-rep-bar"
+							style={{ "--rep": `${row.reputation}%` } as React.CSSProperties}
+						/>
+						{row.reputation}
+					</span>
+				)}
+			</td>
 			<td className="agents-muted agents-nowrap">{formatSince(row.since, locale)}</td>
 			<td className="agents-notes">
 				<details>
@@ -399,6 +451,15 @@ export function AgentsTable({
 			return next;
 		});
 
+	const filtersActive =
+		category !== "All" || query.trim() !== "" || filters.size > 0 || hideStale;
+	const resetAll = () => {
+		setCategory("All");
+		setQuery("");
+		setFilters(new Set());
+		setHideStale(false);
+	};
+
 	const sortBy = (key: SortKey) =>
 		setSort((prev) => ({
 			key,
@@ -409,95 +470,130 @@ export function AgentsTable({
 		<CopyContext.Provider value={copy}>
 			<DateLocaleContext.Provider value={locale}>
 				<div className="agents-directory">
-					<nav
-						aria-label={copy.categoriesAria}
-						className="journal-tabs agents-tabs"
-					>
-						{(["All", ...CATEGORY_ORDER] as const).map((c) => (
-							<button
-								key={c}
-								type="button"
-								className="journal-tab"
-								aria-pressed={category === c}
-								onClick={() => setCategory(c)}
-							>
-								{c === "All" ? copy.all : copy.categories[c]}
-								<span className="journal-tab-count">
-									{c === "All" ? rows.length : (counts.get(c) ?? 0)}
-								</span>
-							</button>
-						))}
-					</nav>
-
-					<div className="agents-toolbar">
-						<label className="agents-search">
-							<span className="sr-only">{copy.searchLabel}</span>
-							<input
-								type="search"
-								placeholder={copy.searchPlaceholder}
-								value={query}
-								onChange={(e) => setQuery(e.target.value)}
-							/>
-						</label>
-						<label className="agents-select">
-							<span>{copy.sortLabel}</span>
-							<select
-								value={
-									(SORT_KEYS as readonly SortKey[]).includes(sort.key)
-										? sort.key
-										: ""
-								}
-								onChange={(e) =>
-									setSort({ key: e.target.value as SortKey, reverse: false })
-								}
-							>
-								{!(SORT_KEYS as readonly SortKey[]).includes(sort.key) && (
-									<option value="">{copy.column}</option>
+					<div className="agents-controls">
+						<div className="agents-controls-top">
+							<label className="agents-search">
+								<span className="sr-only">{copy.searchLabel}</span>
+								<svg
+									aria-hidden
+									viewBox="0 0 16 16"
+									width="15"
+									height="15"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="1.6"
+									strokeLinecap="round"
+								>
+									<circle cx="7" cy="7" r="4.75" />
+									<path d="m10.5 10.5 3 3" />
+								</svg>
+								<input
+									type="search"
+									placeholder={copy.searchPlaceholder}
+									value={query}
+									onChange={(e) => setQuery(e.target.value)}
+								/>
+								{query && (
+									<button
+										type="button"
+										className="agents-search-clear"
+										aria-label={copy.clearSearch}
+										onClick={() => setQuery("")}
+									>
+										✕
+									</button>
 								)}
-								{SORT_KEYS.map((value) => (
-									<option key={value} value={value}>
-										{copy.sort[value]}
-									</option>
-								))}
-							</select>
-						</label>
-						<label className="agents-check">
-							<input
-								type="checkbox"
-								checked={hideStale}
-								onChange={(e) => setHideStale(e.target.checked)}
-							/>
-							{copy.hideStale}
-						</label>
+							</label>
+							<label className="agents-select">
+								<span>{copy.sortLabel}</span>
+								<select
+									value={
+										(SORT_KEYS as readonly SortKey[]).includes(sort.key)
+											? sort.key
+											: ""
+									}
+									onChange={(e) =>
+										setSort({ key: e.target.value as SortKey, reverse: false })
+									}
+								>
+									{!(SORT_KEYS as readonly SortKey[]).includes(sort.key) && (
+										<option value="">{copy.column}</option>
+									)}
+									{SORT_KEYS.map((value) => (
+										<option key={value} value={value}>
+											{copy.sort[value]}
+										</option>
+									))}
+								</select>
+							</label>
+							<label className="agents-switch">
+								<input
+									type="checkbox"
+									role="switch"
+									checked={hideStale}
+									onChange={(e) => setHideStale(e.target.checked)}
+								/>
+								<span aria-hidden className="agents-switch-track" />
+								{copy.hideStale}
+							</label>
+						</div>
+
+						<nav aria-label={copy.categoriesAria} className="agents-tabs">
+							{(["All", ...CATEGORY_ORDER] as const).map((c) => (
+								<button
+									key={c}
+									type="button"
+									className="agents-tab"
+									aria-pressed={category === c}
+									onClick={() => setCategory(c)}
+								>
+									{c === "All" ? copy.all : copy.categories[c]}
+									<span className="agents-tab-count">
+										{c === "All" ? rows.length : (counts.get(c) ?? 0)}
+									</span>
+								</button>
+							))}
+						</nav>
+
+						<div className="agents-filter-groups">
+							{(
+								[
+									[copy.featuresGroup, filterOptions.slice(0, 1 + FEATURE_ORDER.length)],
+									[copy.platformsGroup, filterOptions.slice(1 + FEATURE_ORDER.length)],
+								] as const
+							).map(([legend, options]) => (
+								<fieldset key={legend} className="agents-filters">
+									<legend className="agents-filters-label">{legend}</legend>
+									<div className="agents-chips">
+										{options.map((f) => (
+											<button
+												key={f.key}
+												type="button"
+												className="agents-chip"
+												aria-pressed={filters.has(f.key)}
+												onClick={() => toggleFilter(f.key)}
+											>
+												{f.label}
+											</button>
+										))}
+									</div>
+								</fieldset>
+							))}
+						</div>
 					</div>
-					<fieldset className="agents-filters">
-						<legend className="agents-filters-label">{copy.onlyShow}</legend>
-						{filterOptions.map((f) => (
-							<button
-								key={f.key}
-								type="button"
-								className="agents-chip"
-								aria-pressed={filters.has(f.key)}
-								onClick={() => toggleFilter(f.key)}
-							>
-								{f.label}
-							</button>
-						))}
-						{filters.size > 0 && (
-							<button
-								type="button"
-								className="agents-chip agents-chip-clear"
-								onClick={() => setFilters(new Set())}
-							>
-								{copy.clear}
+
+					<div className="agents-resultbar">
+						<p className="agents-count" aria-live="polite">
+							{copy.showing
+								.replace("{shown}", String(visible.length))
+								.replace("{total}", String(rows.length))}
+						</p>
+						{filtersActive && (
+							<button type="button" className="agents-reset" onClick={resetAll}>
+								{copy.resetAll}
 							</button>
 						)}
-					</fieldset>
-					<p className="agents-count" aria-live="polite">
-						{copy.showing
-							.replace("{shown}", String(visible.length))
-							.replace("{total}", String(rows.length))}
-					</p>
+					</div>
 
 					<section
 						className="agents-scroll"
@@ -525,13 +621,14 @@ export function AgentsTable({
 									>
 										{copy.headers.agents}
 									</SortHeader>
-									{FEATURE_ORDER.map((k) => (
+									{FEATURE_ORDER.map((k, i) => (
 										<SortHeader
 											sort={sort}
 											onSort={sortBy}
 											key={k}
 											k={k}
 											title={copy.features[k].long}
+											className={i === 0 ? GROUP_START : undefined}
 										>
 											{copy.features[k].short}
 										</SortHeader>
@@ -541,15 +638,24 @@ export function AgentsTable({
 										onSort={sortBy}
 										k="license"
 										title={copy.headers.licenseTitle}
+										className={GROUP_START}
 									>
 										{copy.headers.license}
 									</SortHeader>
-									{PLATFORM_ORDER.map((k) => (
-										<SortHeader sort={sort} onSort={sortBy} key={k} k={k}>
+									{PLATFORM_ORDER.map((k, i) => (
+										<SortHeader
+											sort={sort}
+											onSort={sortBy}
+											key={k}
+											k={k}
+											className={i === 0 ? GROUP_START : undefined}
+										>
 											{platforms[k]}
 										</SortHeader>
 									))}
-									<th scope="col">{copy.headers.price}</th>
+									<th scope="col" className={GROUP_START}>
+										{copy.headers.price}
+									</th>
 									<SortHeader
 										sort={sort}
 										onSort={sortBy}
@@ -580,6 +686,15 @@ export function AgentsTable({
 								))}
 							</tbody>
 						</table>
+						{visible.length === 0 && (
+							<div className="agents-empty">
+								<strong>{copy.emptyTitle}</strong>
+								<span>{copy.emptyBody}</span>
+								<button type="button" className="agents-reset" onClick={resetAll}>
+									{copy.resetAll}
+								</button>
+							</div>
+						)}
 					</section>
 				</div>
 			</DateLocaleContext.Provider>
