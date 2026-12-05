@@ -51,7 +51,7 @@ const getData = (t: WebsiteMessage) => ({
 		{ label: t("navigation:dither_studio"), href: "/tools/dither" },
 		{ label: t("navigation:download"), href: DOWNLOAD_URL },
 		{ label: t("navigation:developers"), href: "/developers" },
-		{ label: t("navigation:docs"), href: DOCS_START_URL },
+		{ label: t("navigation:zuse_docs"), href: DOCS_START_URL },
 		{ label: t("navigation:pricing"), href: "/pricing" },
 		{
 			label: t("navigation:compare_agents"),
