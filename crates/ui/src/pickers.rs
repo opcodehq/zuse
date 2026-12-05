@@ -7172,6 +7172,7 @@ impl Render for Pickers {
                 let fill = crate::settings::widgets::select_fill(&theme, automation_open);
                 let lifted = crate::settings::widgets::select_fill(&theme, true);
                 view.w_full()
+                    .max_w_full()
                     .h(px(crate::settings::widgets::SELECT_HEIGHT))
                     .pl(px(10.))
                     .pr(px(8.))

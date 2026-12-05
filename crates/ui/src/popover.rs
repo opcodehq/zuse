@@ -650,6 +650,18 @@ pub fn nested_menu_with_gutter(
     left: bool,
     gutter: f32,
 ) -> AnyElement {
+    nested_menu_aligned(id, content, left, gutter, false)
+}
+
+/// [`nested_menu_with_gutter`], optionally with the card's bottom on the
+/// parent's bottom edge (a menu that opened upward from its trigger).
+pub fn nested_menu_aligned(
+    id: impl Into<SharedString>,
+    content: AnyElement,
+    left: bool,
+    gutter: f32,
+    bottom: bool,
+) -> AnyElement {
     // A nested menu shares the parent's interaction surface. Its outside
     // clicks must reach sibling controls and its trigger; the top-level menu
     // still consumes dismissal clicks before they reach the app underneath.
@@ -657,17 +669,19 @@ pub fn nested_menu_with_gutter(
         .into_any_element();
     div()
         .absolute()
-        .top_0()
+        .when(bottom, |el| el.bottom_0())
+        .when(!bottom, |el| el.top_0())
         .size_0()
         .when(left, |el| el.left(px(-NESTED_MENU_GAP)))
         .when(!left, |el| el.right(px(-NESTED_MENU_GAP)))
         .child(
             gpui::deferred(
                 gpui::anchored()
-                    .anchor(if left {
-                        Anchor::TopRight
-                    } else {
-                        Anchor::TopLeft
+                    .anchor(match (left, bottom) {
+                        (true, false) => Anchor::TopRight,
+                        (false, false) => Anchor::TopLeft,
+                        (true, true) => Anchor::BottomRight,
+                        (false, true) => Anchor::BottomLeft,
                     })
                     .snap_to_window_with_margin(px(gutter))
                     .child(menu_motion(id.into(), None, div().occlude().child(content))),
