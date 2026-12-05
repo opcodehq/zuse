@@ -130,7 +130,6 @@ export function MenuPanel({
 						className="z-50"
 					>
 						<Popover.Popup
-							role="menu"
 							initialFocus={false}
 							finalFocus={false}
 							className={cn(
@@ -152,13 +151,14 @@ export function MenuPanel({
 export function MenuRow({
 	children,
 	icon,
-	selected = false,
+	selected,
 	meta,
 	description,
 	onClick,
 }: {
 	children: ReactNode;
 	icon: ReactNode;
+	/** Set for rows that are a choice; omitted for plain actions. */
 	selected?: boolean;
 	meta?: string;
 	description?: string;
@@ -167,8 +167,7 @@ export function MenuRow({
 	return (
 		<button
 			type="button"
-			role="menuitemradio"
-			aria-checked={selected}
+			aria-pressed={selected}
 			className={cn(
 				"flex w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
 				description ? "py-1.5" : "h-7",

@@ -72,6 +72,8 @@ export type Turn =
 			diff?: { files: number; additions: number; deletions: number };
 			/** Still running: steps stream in and the text is withheld. */
 			pending?: boolean;
+			/** When a running reply started (ms), for its live timer. */
+			startedAt?: number;
 	  };
 
 export type DemoThread = {
@@ -310,7 +312,7 @@ export function replyTo(
 			],
 		};
 	}
-	if (/\btests?\b|spec|coverage/.test(p)) {
+	if (/\btests?\b|\bspecs?\b|\bcoverage\b/.test(p)) {
 		return {
 			role: "assistant",
 			seconds: 71,

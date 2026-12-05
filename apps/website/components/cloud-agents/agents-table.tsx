@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, memo, useContext, useMemo, useState } from "react";
+import {
+	createContext,
+	memo,
+	useContext,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import type {
 	Category,
 	FeatureKey,
@@ -404,6 +411,7 @@ export function AgentsTable({
 	const filterOptions = filtersFor(copy);
 	const [category, setCategory] = useState<Category | "All">("All");
 	const [query, setQuery] = useState("");
+	const searchRef = useRef<HTMLInputElement>(null);
 	const [filters, setFilters] = useState<Set<FilterKey>>(new Set());
 	const [hideStale, setHideStale] = useState(false);
 	const [sort, setSort] = useState<SortState>({
@@ -488,6 +496,7 @@ export function AgentsTable({
 									<path d="m10.5 10.5 3 3" />
 								</svg>
 								<input
+									ref={searchRef}
 									type="search"
 									placeholder={copy.searchPlaceholder}
 									value={query}
@@ -498,7 +507,11 @@ export function AgentsTable({
 										type="button"
 										className="agents-search-clear"
 										aria-label={copy.clearSearch}
-										onClick={() => setQuery("")}
+										onClick={() => {
+											setQuery("");
+											// The button unmounts; keep focus where typing continues.
+											searchRef.current?.focus();
+										}}
 									>
 										✕
 									</button>

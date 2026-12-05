@@ -57,11 +57,11 @@ function richText(text: string): ReactNode {
 
 export function DemoTranscript({
 	thread,
-	liveSeconds,
+	now,
 }: {
 	thread: DemoThread;
-	/** Elapsed seconds of the reply being written, if any. */
-	liveSeconds: number;
+	/** The current time (ms); a running reply's timer counts from its start. */
+	now: number;
 }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const last = thread.turns[thread.turns.length - 1];
@@ -86,7 +86,7 @@ export function DemoTranscript({
 						// biome-ignore lint/suspicious/noArrayIndexKey: append-only list
 						key={index}
 						turn={turn}
-						liveSeconds={liveSeconds}
+						now={now}
 					/>
 				))}
 			</div>
@@ -94,7 +94,7 @@ export function DemoTranscript({
 	);
 }
 
-function TurnView({ turn, liveSeconds }: { turn: Turn; liveSeconds: number }) {
+function TurnView({ turn, now }: { turn: Turn; now: number }) {
 	const { message: t } = useWebsiteMessages();
 	if (turn.role === "user") {
 		return (
@@ -118,7 +118,11 @@ function TurnView({ turn, liveSeconds }: { turn: Turn; liveSeconds: number }) {
 						/>
 						<span className="zuse-demo-shimmer">
 							{t("demo:working_for", {
-								value0: formatDuration(Math.max(turn.seconds, liveSeconds)),
+								value0: formatDuration(
+									turn.startedAt
+										? Math.max(turn.seconds, (now - turn.startedAt) / 1000)
+										: turn.seconds,
+								),
 							})}
 						</span>
 					</>

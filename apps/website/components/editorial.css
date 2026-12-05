@@ -611,7 +611,32 @@ html:not(.dark) .agents-page {
 	border-radius: 0.75rem;
 	background: color-mix(in srgb, var(--foreground) 4%, transparent);
 	scrollbar-width: none;
-	mask-image: linear-gradient(to right, black calc(100% - 2.5rem), transparent);
+}
+/* Fade the clipped edge only while there is more to scroll to. */
+@property --agents-tabs-fade {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+@supports (animation-timeline: scroll()) {
+	.agents-tabs {
+		mask-image: linear-gradient(
+			to right,
+			black calc(100% - var(--agents-tabs-fade)),
+			transparent
+		);
+		animation: agents-tabs-fade linear both;
+		animation-timeline: scroll(self inline);
+	}
+	@keyframes agents-tabs-fade {
+		0%,
+		90% {
+			--agents-tabs-fade: 2.5rem;
+		}
+		100% {
+			--agents-tabs-fade: 0px;
+		}
+	}
 }
 .agents-tabs::-webkit-scrollbar {
 	display: none;
@@ -751,6 +776,8 @@ fieldset.agents-filters {
 
 /* The table. */
 .agents-scroll {
+	/* Contains the cells' absolutely positioned screen-reader text. */
+	position: relative;
 	overflow: auto;
 	max-height: 80vh;
 	border: 1px solid var(--agents-line);
@@ -1064,7 +1091,7 @@ fieldset.agents-filters {
 .agents-method-grid {
 	display: grid;
 	gap: 1rem;
-	grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
 	align-items: start;
 	font-size: 0.9375rem;
 	line-height: 1.65;

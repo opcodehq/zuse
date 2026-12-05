@@ -194,7 +194,8 @@ export function ZuseInteractiveDemo({
 		structuredClone(SEED_THREADS),
 	);
 	const [selectedId, setSelectedId] = useState<string | null>(null);
-	const [liveSeconds, setLiveSeconds] = useState(0);
+	const [now, setNow] = useState(() => Date.now());
+	const [mobileNavOpen, setMobileNavOpen] = useState(false);
 	const shellRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const alive = useRef(true);
@@ -235,11 +236,11 @@ export function ZuseInteractiveDemo({
 	const selected = threads.find((thread) => thread.id === selectedId) ?? null;
 	const selectedWorking = selected?.status === "working";
 
-	// The header timer of the reply being written in the open thread.
+	// Ticks the clock that running replies derive their timers from; each
+	// reply keeps its own start time, so switching threads never resets one.
 	useEffect(() => {
 		if (!selectedWorking) return;
-		const started = Date.now();
-		const tick = () => setLiveSeconds((Date.now() - started) / 1000);
+		const tick = () => setNow(Date.now());
 		const first = window.setTimeout(tick, 0);
 		const id = window.setInterval(tick, 1000);
 		return () => {
@@ -259,7 +260,7 @@ export function ZuseInteractiveDemo({
 	/** Plays a reply into a thread: steps arrive one by one, then the text
 	 * streams in, the way an agent turn reads in the app. */
 	const playReply = useCallback(
-		async (id: string, final: AssistantTurn, keepSteps = 0) => {
+		async (id: string, final: AssistantTurn, keepSteps = 0, elapsed = 0) => {
 			if (running.current.has(id)) return;
 			running.current.add(id);
 			const setPending = (turn: AssistantTurn) =>
@@ -278,7 +279,8 @@ export function ZuseInteractiveDemo({
 				steps: final.steps.slice(0, keepSteps),
 				text: [],
 				pending: true,
-				seconds: 0,
+				seconds: elapsed,
+				startedAt: Date.now() - elapsed * 1000,
 			};
 			setPending(pending);
 			await wait(700);
@@ -325,19 +327,24 @@ export function ZuseInteractiveDemo({
 	const openThread = (thread: DemoThread) => {
 		setSelectedId(thread.id);
 		setMenu(null);
+		setMobileNavOpen(false);
 		const name = thread.project;
 		if (name) {
 			setProject(name);
 			setExpandedProjects((current) => new Set(current).add(name));
 		}
-		if (thread.id === "composer-focus" && thread.status === "working") {
-			void playReply(thread.id, COMPOSER_FOCUS_FINISH, 2);
+		const last = thread.turns.at(-1);
+		if (thread.id === "composer-focus" && last?.role === "assistant" && last.pending) {
+			void playReply(thread.id, COMPOSER_FOCUS_FINISH, 2, last.seconds);
 		}
 	};
 	const newThread = () => {
 		setSelectedId(null);
 		setPrompt("");
 		setMenu(null);
+		setMobileNavOpen(false);
+		// A new thread starts on the saved default model.
+		setModelId(defaultModelId);
 		window.requestAnimationFrame(() => inputRef.current?.focus());
 	};
 
@@ -592,9 +599,22 @@ export function ZuseInteractiveDemo({
 				body:has([data-zuse-demo]) > div > footer { display: none !important; }`}</style>
 			)}
 
+			{/* Announces a reply starting and finishing, not its timer or text. */}
+			<p className="sr-only" aria-live="polite">
+				{selectedWorking ? t("demo:working") : ""}
+			</p>
 			<div className="flex h-full min-h-0">
-				{sidebarOpen ? (
+				{mobileNavOpen ? (
+					<button
+						type="button"
+						aria-label={t("demo:hide_projects_panel")}
+						className="absolute inset-0 z-40 bg-black/40 md:hidden"
+						onClick={() => setMobileNavOpen(false)}
+					/>
+				) : null}
+				{sidebarOpen || mobileNavOpen ? (
 					<DemoSidebar
+						mobileOpen={mobileNavOpen}
 						threads={threads}
 						selectedId={selectedId}
 						project={project}
@@ -602,7 +622,10 @@ export function ZuseInteractiveDemo({
 						pinnedOpen={pinnedOpen}
 						starVisible={starVisible}
 						theme={theme}
-						onClose={() => setSidebarOpen(false)}
+						onClose={() => {
+							if (mobileNavOpen) setMobileNavOpen(false);
+							else setSidebarOpen(false);
+						}}
 						onNewThread={newThread}
 						onOpenThread={openThread}
 						onSelectProject={(name) => {
@@ -625,13 +648,22 @@ export function ZuseInteractiveDemo({
 
 				<div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--demo-main)] md:my-1.5 md:mr-1.5 md:rounded-[10px] md:border md:border-[var(--demo-main-border)]">
 					<div className="absolute inset-x-0 top-0 z-30 flex h-11 items-center gap-1 bg-gradient-to-b from-[var(--demo-main)] from-60% to-transparent px-2">
+						<button
+							type="button"
+							aria-label={t("demo:show_projects_panel")}
+							aria-expanded={mobileNavOpen}
+							className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden"
+							onClick={() => setMobileNavOpen(true)}
+						>
+							<HugeiconsIcon icon={SidebarRight01Icon} size={16} />
+						</button>
 						{!sidebarOpen ? (
 							<>
 								<TrafficLights className="ml-1.5 mr-2 hidden md:flex" />
 								<button
 									type="button"
 									aria-label={t("demo:show_projects_panel")}
-									className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+									className="hidden size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:flex"
 									onClick={() => setSidebarOpen(true)}
 								>
 									<HugeiconsIcon icon={SidebarRight01Icon} size={16} />
@@ -686,7 +718,7 @@ export function ZuseInteractiveDemo({
 
 					{selected ? (
 						<div ref={shellRef} className="flex min-h-0 flex-1 flex-col">
-							<DemoTranscript thread={selected} liveSeconds={liveSeconds} />
+							<DemoTranscript thread={selected} now={now} />
 							<form
 								onSubmit={submit}
 								className="mx-auto w-full max-w-3xl px-3 pb-5 sm:px-6"
@@ -1022,6 +1054,7 @@ function NewThreadToolbar({
 }
 
 function DemoSidebar({
+	mobileOpen,
 	threads,
 	selectedId,
 	project,
@@ -1038,6 +1071,8 @@ function DemoSidebar({
 	onDismissStar,
 	onToggleTheme,
 }: {
+	/** Shown as an overlay below the md breakpoint. */
+	mobileOpen: boolean;
 	threads: DemoThread[];
 	selectedId: string | null;
 	project: string | null;
@@ -1059,7 +1094,14 @@ function DemoSidebar({
 	const loose = threads.filter((thread) => !thread.project && !thread.pinned);
 
 	return (
-		<aside className="hidden h-full min-h-0 w-[264px] shrink-0 flex-col text-foreground md:flex">
+		<aside
+			className={cn(
+				"h-full min-h-0 w-[264px] shrink-0 flex-col text-foreground md:static md:z-auto md:flex md:shadow-none",
+				mobileOpen
+					? "absolute inset-y-0 left-0 z-50 flex bg-[var(--demo-sidebar)] shadow-2xl"
+					: "hidden",
+			)}
+		>
 			<header className="flex h-11 shrink-0 items-center gap-2 pl-3.5 pr-2">
 				<TrafficLights />
 				<span className="ml-1.5 flex min-w-0 items-center gap-1.5 text-[13px] font-semibold tracking-tight">

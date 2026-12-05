@@ -133,20 +133,35 @@ function compile(gl: WebGLRenderingContext, type: number, source: string) {
 	return gl.getShaderParameter(shader, gl.COMPILE_STATUS) ? shader : null;
 }
 
+const CONTEXT_OPTIONS: WebGLContextAttributes = {
+	alpha: false,
+	antialias: false,
+	depth: false,
+	stencil: false,
+	powerPreference: "low-power",
+	preserveDrawingBuffer: true,
+};
+
+/** An offscreen canvas when it supports WebGL, else a detached HTML canvas
+ * (Safari 16.4–16.7 has OffscreenCanvas without WebGL). */
+function createContext(): {
+	canvas: HTMLCanvasElement | OffscreenCanvas;
+	gl: WebGLRenderingContext;
+} | null {
+	if (typeof OffscreenCanvas !== "undefined") {
+		const canvas = new OffscreenCanvas(1, 1);
+		const gl = canvas.getContext("webgl", CONTEXT_OPTIONS);
+		if (gl) return { canvas, gl };
+	}
+	const canvas = document.createElement("canvas");
+	const gl = canvas.getContext("webgl", CONTEXT_OPTIONS);
+	return gl ? { canvas, gl } : null;
+}
+
 function createRenderer(): Renderer | null {
-	const canvas =
-		typeof OffscreenCanvas === "undefined"
-			? document.createElement("canvas")
-			: new OffscreenCanvas(1, 1);
-	const gl = canvas.getContext("webgl", {
-		alpha: false,
-		antialias: false,
-		depth: false,
-		stencil: false,
-		powerPreference: "low-power",
-		preserveDrawingBuffer: true,
-	}) as WebGLRenderingContext | null;
-	if (!gl) return null;
+	const context = createContext();
+	if (!context) return null;
+	const { canvas, gl } = context;
 	const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX);
 	const fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
 	const program = gl.createProgram();
