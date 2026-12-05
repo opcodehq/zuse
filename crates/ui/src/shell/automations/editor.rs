@@ -962,10 +962,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut ids: Vec<Option<String>> = vec![None];
-        let mut options = vec![SelectOption::new(match models.first() {
-            Some(first) => format!("Default ({})", first.label),
-            None => "Default".to_owned(),
-        })];
+        let mut options = vec![SelectOption::new("Default")];
         for model in models {
             ids.push(Some(model.id.clone()));
             options.push(SelectOption::new(model.label.clone()));
@@ -1005,7 +1002,7 @@ impl Shell {
         )
     }
 
-    /// The reasoning dropdown for the chosen (or default) model's ladder.
+    /// The reasoning dropdown for an explicitly selected model's ladder.
     fn render_reasoning_select(
         &mut self,
         theme: &Theme,
@@ -1013,20 +1010,16 @@ impl Shell {
         config: &a::AutomationConfig,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let model = match &config.agent.model {
-            Some(id) => models.iter().find(|m| &m.id == id),
-            None => models.first(),
-        };
-        let ladder: Vec<zuse_protocol::ReasoningLevel> = model
-            .map(|m| m.reasoning_levels.clone())
-            .unwrap_or_default();
-        if ladder.is_empty() {
-            return disabled_select(theme, "Default");
+        let ladder = reasoning_levels(models, config.agent.model.as_deref());
+        if ladder.is_empty()
+            || config
+                .agent
+                .reasoning
+                .is_some_and(|level| !ladder.contains(&level))
+        {
+            return disabled_select(theme, &unavailable_reasoning(config.agent.reasoning));
         }
-        let default = zuse_protocol::default_reasoning(&ladder)
-            .map(|level| format!("Default ({})", crate::pickers::reasoning_label(level)))
-            .unwrap_or_else(|| "Default".to_owned());
-        let mut options = vec![SelectOption::new(default)];
+        let mut options = vec![SelectOption::new("Default")];
         options.extend(
             ladder
                 .iter()
@@ -1574,11 +1567,11 @@ impl Shell {
             }
             (false, Some(ModelCatalog::Loading)) => (
                 disabled_select(theme, "Loading models…"),
-                disabled_select(theme, "Default"),
+                disabled_select(theme, &unavailable_reasoning(config.agent.reasoning)),
             ),
             (false, _) => (
                 c::input_frame(theme, &model_input, false).into_any_element(),
-                disabled_select(theme, "Default"),
+                disabled_select(theme, &unavailable_reasoning(config.agent.reasoning)),
             ),
         };
         cells.push(c::field(theme, "Model", model, None).into_any_element());
@@ -1676,6 +1669,22 @@ fn slack_only_config(config: &a::AutomationConfig) -> bool {
     slack_only(config)
 }
 
+fn reasoning_levels(
+    models: &[zuse_protocol::Model],
+    model_id: Option<&str>,
+) -> Vec<zuse_protocol::ReasoningLevel> {
+    model_id
+        .and_then(|id| models.iter().find(|model| model.id == id))
+        .map(|model| model.reasoning_levels.clone())
+        .unwrap_or_default()
+}
+
+fn unavailable_reasoning(reasoning: Option<zuse_protocol::ReasoningLevel>) -> String {
+    reasoning
+        .map(|level| format!("{} (unavailable)", crate::pickers::reasoning_label(level)))
+        .unwrap_or_else(|| "Default".to_owned())
+}
+
 /// A select-shaped value that can't be changed here.
 fn disabled_select(theme: &Theme, value: &str) -> AnyElement {
     div()
@@ -1707,6 +1716,30 @@ mod tests {
             "rateLimit":{"count":50,"windowSeconds":3600},"queue":{"enabled":true,"maxConcurrency":1}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn reasoning_requires_a_known_explicit_model() {
+        use zuse_protocol::ReasoningLevel;
+
+        let models = vec![zuse_protocol::Model {
+            id: "visible-model".into(),
+            label: "Visible model".into(),
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::High],
+            options: vec![],
+        }];
+        assert!(reasoning_levels(&models, None).is_empty());
+        assert!(reasoning_levels(&models, Some("missing")).is_empty());
+        assert_eq!(
+            reasoning_levels(&models, Some("visible-model")),
+            [ReasoningLevel::High]
+        );
+        assert_eq!(
+            unavailable_reasoning(Some(ReasoningLevel::High)),
+            "High (unavailable)"
+        );
+        assert_eq!(unavailable_reasoning(None), "Default");
     }
 
     #[test]

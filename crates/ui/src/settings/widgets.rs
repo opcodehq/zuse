@@ -1522,7 +1522,10 @@ impl<V: 'static> Select<V> {
                             .text_size(crate::typography::text_xs())
                     })
                     .when(dense, |row| {
-                        row.h(px(28.0)).py(px(0.0)).gap(px(8.0)).text_size(px(12.0))
+                        row.h(px(28.0))
+                            .py(px(0.0))
+                            .gap(px(8.0))
+                            .text_size(crate::typography::text_xs())
                     })
                     .id(row_id.clone())
                     .debug_selector(move || row_id.to_string())
