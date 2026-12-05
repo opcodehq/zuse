@@ -37,4 +37,3 @@ export function SidebarTitle(props: { onToggle?: () => void }) {
     </div>
   );
 }
-

@@ -109,4 +109,3 @@ export function FilterMenu(props: { projects?: () => { key: string; spaceId: str
     </Popover>
   );
 }
-
