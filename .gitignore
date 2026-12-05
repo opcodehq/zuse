@@ -1,5 +1,6 @@
 /target/
 /.context/
+.direnv/
 node_modules/
 /packages/sdk/dist/
 *.tgz
