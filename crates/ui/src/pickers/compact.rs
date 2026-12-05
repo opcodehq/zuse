@@ -270,7 +270,7 @@ impl Pickers {
             return items;
         }
         items.push(CompactItem::Label("Models".into()));
-        let effective = self.effective_harness(cx);
+        let effective = self.selection(cx).harness;
         let groups = self.compact_groups(cx);
         for (gx, (harness, start)) in groups.iter().enumerate() {
             let end = groups.get(gx + 1).map_or(rows.len(), |(_, next)| *next);
@@ -499,12 +499,13 @@ impl Pickers {
         if self.is_settings_model() || !self.model_configuration_available(cx) {
             return None;
         }
-        let (option, on, off) = self
-            .selected_model(cx)?
+        let selection = self.selection(cx);
+        let (option, on, off) = selection
+            .model?
             .options
             .iter()
             .find_map(|o| fast_mode_values(o).map(|(on, off)| (o, on, off)))?;
-        let options = self.explicit_options(cx);
+        let options = selection.options();
         let fast = options
             .get(&option.id)
             .and_then(|v| v.as_str())
@@ -526,11 +527,12 @@ impl Pickers {
         if self.is_settings_model() || !self.model_configuration_available(cx) {
             return None;
         }
+        let selection = self.selection(cx);
         effort_stops(
-            self.trait_ladder(cx),
-            self.effective_reasoning(cx),
-            self.selected_model(cx),
-            &self.explicit_options(cx),
+            selection.ladder(),
+            selection.reasoning(),
+            selection.model,
+            &selection.options(),
         )
     }
 
@@ -877,7 +879,8 @@ impl Pickers {
         }
         let providers = self.rail_descriptors(cx);
         let current = self
-            .effective_harness(cx)
+            .selection(cx)
+            .harness
             .and_then(|harness| providers.iter().position(|d| d.id == harness));
         if let Some(next) = popover::menu_step(current, providers.len(), delta) {
             self.pick_compact_provider(providers[next].id, cx);

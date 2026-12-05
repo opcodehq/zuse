@@ -4,8 +4,9 @@
 //! locked once the chat exists), TraitsPicker (reasoning ladder + advertised
 //! model options; trigger shows the non-default summary "High · 1M · Fast").
 //!
-//! All selections accumulate into a [`DraftConfig`] the composer threads into
-//! the Run command and the `Mutate createChat` call on first send.
+//! Picks accumulate into a [`DraftConfig`]; [`run_selection`] resolves the
+//! draft, the selected chat, saved defaults and the catalog into the
+//! [`ResolvedRunConfig`] the composer sends.
 //!
 //! Pure logic (repo ordering, folder-browser navigation, traits summary) lives
 //! in free functions with unit tests; RPC results land in [`Loadable`] slots
@@ -26,6 +27,9 @@ mod creation_sources;
 mod import_chat;
 mod model_detail;
 mod model_menu;
+mod run_selection;
+use run_selection::ModelName;
+pub use run_selection::ResolvedRunConfig;
 mod settings_models;
 mod workspace;
 pub(crate) use creation_sources::CreationIssueTitle;
@@ -162,51 +166,9 @@ pub enum CheckoutPlan {
     NewWorktree { base: Option<String> },
 }
 
-/// The fully-resolved run configuration the composer sends: concrete harness,
-/// model and reasoning (never a "default" passthrough once the catalog is
-/// loaded), plus the explicit non-default option picks.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ResolvedRunConfig {
-    pub harness: Option<HarnessId>,
-    pub model: Option<String>,
-    pub reasoning: Option<ReasoningLevel>,
-    pub model_options: serde_json::Map<String, serde_json::Value>,
-    pub sandbox: SandboxLevel,
-    pub plan: bool,
-}
-
-impl ResolvedRunConfig {
-    /// The `ChatConfig` recorded on `Mutate createChat` (needs a known harness).
-    pub fn chat_config(&self) -> Option<ChatConfig> {
-        Some(ChatConfig {
-            harness: self.harness?,
-            model: self.model.clone(),
-            reasoning: self.reasoning,
-            model_options: self.model_options.clone(),
-            sandbox: self.sandbox,
-            plan: self.plan,
-        })
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Pure: default resolution (no "Default" placeholders — a concrete pick always)
 // ---------------------------------------------------------------------------
-
-/// The harness's default model: the first catalog row (both curated catalogs
-/// lead with the flagship — zuse's `pickDefaultModel` Opus preference maps to
-/// the same row here).
-pub fn default_model(models: &[Model]) -> Option<&Model> {
-    models.first()
-}
-
-/// An explicit selection never silently becomes a different model after refresh.
-fn selected_catalog_model<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
-    match selected {
-        Some(id) => models.iter().find(|model| model.id == id),
-        None => default_model(models),
-    }
-}
 
 /// A model's default reasoning: X-High when the ladder offers it (zuse
 /// `DEFAULT_REASONING = "xhigh"`), else High, else the ladder's first entry.
@@ -615,20 +577,6 @@ struct DeviceRow {
     space: Option<Space>,
     /// A separate engine connection, selected by the owning shell.
     computer: Option<String>,
-}
-
-/// What names the selected model, shared by the composer chip and the
-/// compact panel so the two never disagree about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ModelName {
-    /// The catalog row's label, else the remembered pick's, else the id.
-    Named(SharedString),
-    /// Nothing names it yet, but the harness or model catalog that would
-    /// is still on its way.
-    Loading,
-    /// Nothing offers a model: no agents at all, or a provider whose
-    /// catalog came back empty or failed with no pick remembered.
-    None { no_agents: bool },
 }
 
 /// Which pane the harness/model picker's icon rail is showing (a harness
@@ -1327,7 +1275,8 @@ impl Pickers {
         if !legacy || crate::settings::current(cx).claude_proxy_adopted {
             return;
         }
-        let recorded = self.claude_code_recorded(cx);
+        let recorded =
+            run_selection::claude_code_recorded(crate::settings::default_model(cx), &self.defaults);
         let mut defaults = self.defaults.clone();
         defaults.adopt_claude_proxy();
         let Some(Ok(())) = self.data_dir.as_deref().map(|dir| defaults.save(dir)) else {
@@ -1349,16 +1298,6 @@ impl Pickers {
         bump_harness_catalog(cx);
     }
 
-    /// The harnesses this picker offers: runnable ones for the composer,
-    /// narrowed to title-capable agents when bound to thread naming.
-    fn offered(&self, list: &[HarnessDescriptor]) -> Vec<HarnessDescriptor> {
-        let mut offered = offered_harnesses(list);
-        if self.title.is_some() {
-            offered.retain(|d| zuse_providers::supports_titles(d.id) && d.id != HarnessId::Mock);
-        }
-        offered
-    }
-
     fn engine(&self, cx: &App) -> Option<EngineHandle> {
         self.state.read(cx).engine().cloned()
     }
@@ -1378,403 +1317,74 @@ impl Pickers {
         (state.local_device_id.as_deref() != Some(device.as_str())).then_some(device)
     }
 
-    /// Effective harness: picked, or the chat's config, or the first listed.
-    fn effective_harness(&self, cx: &App) -> Option<HarnessId> {
-        if let Some(choice) = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
-        {
-            return Some(choice.harness);
-        }
+    /// The catalog this picker resolves against: the cloud computer's for a
+    /// cloud chat, else the engine's for the target device.
+    fn catalog(&self, cx: &App) -> run_selection::Catalog<'_> {
         if self.cloud_models_active(cx) {
-            return self.cloud.catalog.as_ref().and_then(|catalog| {
-                catalog
-                    .providers
-                    .iter()
-                    .find(|row| Some(row.id) == self.config.harness)
-                    .or_else(|| {
-                        catalog.providers.iter().find(|row| {
-                            crate::settings::default_model(cx)
-                                .is_some_and(|model| row.id == model.provider)
-                        })
-                    })
-                    .or_else(|| {
-                        catalog
-                            .providers
-                            .iter()
-                            .find(|row| Some(row.id) == self.defaults.harness)
-                    })
-                    .or_else(|| catalog.providers.first())
-                    .map(|row| row.id)
-            });
-        }
-        if let Some(harness) = self.config.harness
-            && (self.is_settings_model()
-                || self
-                    .state
-                    .read(cx)
-                    .selected_chat_row()
-                    .and_then(|c| c.config.as_ref())
-                    .is_none())
-        {
-            return Some(harness);
-        }
-        if self.settings_model.defaults {
-            return crate::settings::default_model(cx)
-                .map(|selection| entry(selection.provider, &selection.model_options))
-                .or_else(|| {
-                    self.harnesses
-                        .ready()
-                        .and_then(|list| self.offered(list).first().map(|row| row.id))
-                });
-        }
-        if let Some(title) = &self.title {
-            // Browsing starts on the saved agent, else the first title-capable one.
-            return title.harness.or_else(|| {
-                self.harnesses
-                    .ready()
-                    .and_then(|list| self.offered(list).first().map(|d| d.id))
-            });
-        }
-        if let Some(config) = self
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .and_then(|c| c.config.as_ref())
-        {
-            return Some(entry(config.harness, &config.model_options));
-        }
-        self.remembered_harness(cx)
-            .or_else(|| self.first_offered_harness())
-            .map(|harness| self.computer_claude_entry(harness, cx))
-    }
-
-    fn remembered_harness(&self, cx: &App) -> Option<HarnessId> {
-        // New-chat canvas: the remembered last-used harness (sticky defaults),
-        // when the loaded catalog still offers it (the device may have
-        // disabled it in Settings → Providers since).
-        // A list still from the previous device reads as not loaded: it may
-        // offer harnesses this device lacks, and what the chip shows must be
-        // what a send would carry.
-        let fresh = self.harnesses.ready().filter(|_| !self.harnesses_stale);
-        if self.state.read(cx).selected_chat.is_none()
-            && let Some(preferred) = crate::settings::default_model(cx)
-        {
-            let preferred = entry(preferred.provider, &preferred.model_options);
-            if fresh.is_none_or(|list| {
-                offered_harnesses(list)
-                    .iter()
-                    .any(|descriptor| descriptor.id == preferred)
-            }) {
-                return Some(preferred);
+            run_selection::Catalog {
+                harnesses: &self.cloud.harnesses,
+                models: &self.cloud.models,
+                source: run_selection::Source::Cloud(self.cloud.catalog.as_ref()),
             }
-        }
-        if let Some(harness) = self.defaults.harness {
-            let offered = match fresh {
-                Some(list) => offered_harnesses(list).iter().any(|d| d.id == harness),
-                None => true, // catalog not loaded yet — trust the memory
-            };
-            if offered {
-                return Some(harness);
-            }
-        }
-        None
-    }
-
-    fn first_offered_harness(&self) -> Option<HarnessId> {
-        // Fall back to the first OFFERED harness: the registry lists the mock
-        // harness first, and resolving chips against it would boot the
-        // new-chat canvas onto "Mock" instead of Claude Code + its default
-        // model (it stays available under `ZUSE_HARNESS=mock`).
-        self.harnesses
-            .ready()
-            .filter(|_| !self.harnesses_stale)
-            .and_then(|list| offered_harnesses(list).first().map(|d| d.id))
-    }
-
-    fn claude_default_entry(&self) -> Option<HarnessId> {
-        self.harnesses
-            .ready()
-            .filter(|_| !self.harnesses_stale)
-            .and_then(|list| {
-                offered_harnesses(list)
-                    .into_iter()
-                    .find(|descriptor| descriptor.claude_default)
-                    .map(|descriptor| descriptor.id)
-            })
-    }
-
-    fn computer_claude_entry(&self, harness: HarnessId, cx: &App) -> HarnessId {
-        match self.claude_default_entry() {
-            Some(marked) if harness == HarnessId::ClaudeCode && !self.claude_code_recorded(cx) => {
-                marked
-            }
-            _ => harness,
-        }
-    }
-
-    /// Effective model id: the draft pick, the selected chat's config, or (on
-    /// the new-chat canvas) the remembered last-used model for the harness.
-    fn effective_model_id<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        if let Some(choice) = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
-        {
-            return choice.model.as_deref();
-        }
-
-        if self.cloud_models_active(cx) {
-            let provider = self
-                .cloud
-                .catalog
-                .as_ref()?
-                .providers
-                .iter()
-                .find(|row| Some(row.id) == self.effective_harness(cx))?;
-            return self
-                .config
-                .model
-                .as_deref()
-                .and_then(|model| provider.resolve_model(model))
-                .or_else(|| {
-                    crate::settings::default_model(cx)
-                        .filter(|model| model.provider == provider.id)
-                        .and_then(|model| provider.resolve_model(&model.model))
-                })
-                .or_else(|| {
-                    self.defaults
-                        .model_for(provider.id)
-                        .and_then(|model| provider.resolve_model(&model.id))
-                })
-                .map(|model| model.id.as_str())
-                .or(Some(provider.default_model.as_str()));
-        }
-        if self.settings_model.defaults {
-            return crate::settings::default_model(cx)
-                .filter(|selection| {
-                    Some(entry(selection.provider, &selection.model_options))
-                        == self.effective_harness(cx)
-                })
-                .map(|selection| selection.model.as_str());
-        }
-        if let Some(title) = &self.title {
-            // Only the saved agent's tab shows a selected row.
-            return title.model.as_deref().filter(|_| {
-                title.harness.is_some() && title.harness == self.effective_harness(cx)
-            });
-        }
-        if let Some(id) = self.config.model.as_deref() {
-            return Some(id);
-        }
-        if let Some(chat) = self.state.read(cx).selected_chat_row() {
-            return chat.config.as_ref().and_then(|c| c.model.as_deref());
-        }
-        let harness = self.effective_harness(cx)?;
-        if let Some(preferred) = crate::settings::default_model(cx)
-            .filter(|preferred| entry(preferred.provider, &preferred.model_options) == harness)
-        {
-            return Some(&preferred.model);
-        }
-        self.defaults.model_for(harness).map(|m| m.id.as_str())
-    }
-
-    /// Effective reasoning — always concrete once the model is known: the
-    /// draft pick / chat config / remembered default, clamped to the selected
-    /// model's ladder, falling back to the model's default level.
-    /// The reasoning level picked, configured or remembered — before any
-    /// clamping to the selected model's ladder.
-    fn explicit_reasoning(&self, cx: &App) -> Option<ReasoningLevel> {
-        if let Some(choice) = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
-        {
-            return choice.reasoning;
-        }
-        self.config.reasoning.or_else(|| {
-            match self.state.read(cx).selected_chat_row() {
-                Some(chat) => chat.config.as_ref().and_then(|c| c.reasoning),
-                // New chat: the level last used with this model, else the
-                // last-used level overall.
-                None => self
-                    .effective_harness(cx)
-                    .and_then(|h| self.defaults.reasoning_for(h, self.effective_model_id(cx)))
-                    .or(self.defaults.reasoning),
-            }
-        })
-    }
-
-    fn effective_reasoning(&self, cx: &App) -> Option<ReasoningLevel> {
-        if !self.model_configuration_available(cx) {
-            return None;
-        }
-        let explicit = self.explicit_reasoning(cx);
-        // The old device's ladder must not clamp the chip's level either:
-        // a send in this window carries the unclamped value.
-        let stale = !self.cloud_models_active(cx)
-            && self
-                .effective_harness(cx)
-                .is_some_and(|h| self.stale_models.contains(&h));
-        if stale || self.selected_model(cx).is_none() {
-            // Catalog not loaded yet: show the explicit value as-is (nothing
-            // to clamp against); it resolves to a concrete level on load.
-            return explicit;
-        }
-        clamp_reasoning(explicit, &self.trait_ladder(cx))
-    }
-
-    /// Only an implicit selection follows the harness default. An explicit ID
-    /// absent from the live catalog keeps its identity and remembered chip label.
-    fn selected_model<'a>(&'a self, cx: &'a App) -> Option<&'a Model> {
-        let harness = self.effective_harness(cx)?;
-        let models = self.model_catalog(cx).get(&harness)?.ready()?;
-        let selected = self.effective_model_id(cx);
-        // An unset title model means "cheapest", not the catalog default.
-        if self.title.is_some() && selected.is_none() {
-            return None;
-        }
-        selected_catalog_model(models, selected)
-    }
-
-    fn model_name(&self, cx: &App) -> ModelName {
-        if self.no_agents_available(cx) && self.effective_harness(cx).is_none() {
-            return ModelName::None { no_agents: true };
-        }
-        if let Some(label) = self.selected_model_label(cx) {
-            return ModelName::Named(label.into());
-        }
-        // A list still from the previous device is loading for this one.
-        let catalog_loading = (!self.cloud_models_active(cx) && self.harnesses_stale)
-            || matches!(self.harness_catalog(cx), Loadable::Idle | Loadable::Loading);
-        let models_loading = self.effective_harness(cx).is_some_and(|harness| {
-            !matches!(
-                self.model_catalog(cx).get(&harness),
-                Some(Loadable::Ready(_)) | Some(Loadable::Error(_))
-            )
-        });
-        if catalog_loading || models_loading {
-            ModelName::Loading
         } else {
-            ModelName::None { no_agents: false }
+            run_selection::Catalog {
+                harnesses: &self.harnesses,
+                models: &self.models,
+                source: run_selection::Source::Local {
+                    harnesses_stale: self.harnesses_stale,
+                    stale_models: &self.stale_models,
+                },
+            }
         }
     }
 
-    fn selected_model_label(&self, cx: &App) -> Option<String> {
-        self.selected_model(cx)
-            .map(|model| model.label.clone())
-            .or_else(|| {
-                let remembered = self
-                    .effective_harness(cx)
-                    .and_then(|h| self.defaults.model_for(h));
-                match self.effective_model_id(cx) {
-                    Some(id) => Some(
-                        remembered
-                            .filter(|m| m.id == id)
-                            .map(|m| m.label.clone())
-                            .or_else(|| {
-                                crate::settings::default_model(cx)
-                                    .filter(|model| {
-                                        Some(entry(model.provider, &model.model_options))
-                                            == self.effective_harness(cx)
-                                            && model.model == id
-                                    })
-                                    .map(|model| model.label.clone())
-                            })
-                            .or_else(|| self.defaults.label_for(id).map(str::to_owned))
-                            .or_else(|| known_model_label(id))
-                            .unwrap_or_else(|| id.to_owned()),
-                    ),
-                    None => remembered.map(|m| m.label.clone()),
-                }
+    fn sources<'a>(&'a self, cx: &'a App) -> run_selection::Sources<'a> {
+        use run_selection::{Chat, Mode};
+        let state = self.state.read(cx);
+        let mode = if let Some(title) = &self.title {
+            Mode::Titles(title)
+        } else if self.settings_model.defaults {
+            Mode::DefaultModel
+        } else if let Some(binding) = &self.cloud.task_binding {
+            Mode::CloudTask(binding.choice.as_ref())
+        } else if state.selected_chat.is_none() {
+            Mode::Composer(Chat::New)
+        } else {
+            Mode::Composer(match state.selected_chat_row() {
+                Some(chat) => Chat::Listed(chat.config.as_ref()),
+                None => Chat::Unlisted,
             })
-    }
-
-    /// The explicit (non-default) option picks: the chat's persisted
-    /// selections for existing chats, the remembered picks for the model the
-    /// new-chat canvas resolves to (same id [`Self::resolved`] sends).
-    fn explicit_options(&self, cx: &App) -> serde_json::Map<String, serde_json::Value> {
-        let mut options = self.model_options_without_account(cx);
-        if !self.cloud_models_active(cx)
-            && !self.is_settings_model()
-            && let Some((harness, id)) = &self.accounts.selected
-            && Some(*harness) == self.effective_harness(cx)
-        {
-            options.insert(accounts::OPTION.into(), id.clone().into());
-        }
-        options
-    }
-
-    fn model_options_without_account(
-        &self,
-        cx: &App,
-    ) -> serde_json::Map<String, serde_json::Value> {
-        if let Some(choice) = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
-        {
-            return choice.model_options.clone();
-        }
-
-        if !self.model_configuration_available(cx) {
-            return Default::default();
-        }
-        if let Some(chat) = self.state.read(cx).selected_chat_row() {
-            return chat
-                .config
-                .as_ref()
-                .map(|c| c.model_options.clone())
-                .unwrap_or_default();
-        }
-        let Some(harness) = self.effective_harness(cx) else {
-            return Default::default();
         };
-        match self.selected_model(cx) {
-            Some(model) => offered_options(
-                model,
-                self.defaults
-                    .model_options_for(harness, &model.id)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
-            // Catalog not loaded (or failed): the picks were validated for
-            // this exact model when made, so they are safe to send as-is.
-            None => self
-                .effective_model_id(cx)
-                .and_then(|id| self.defaults.model_options_for(harness, id))
-                .cloned()
-                .unwrap_or_default(),
+        run_selection::Sources {
+            mode,
+            draft: &self.config,
+            account: self.accounts.selected.as_ref(),
+            saved_default: crate::settings::default_model(cx),
+            sticky: &self.defaults,
+            permission: crate::settings::default_permission_mode(cx),
+            configurable: self.model_configuration_available(cx),
         }
+    }
+
+    /// The run this picker currently selects (see [`run_selection`]).
+    fn selection<'a>(&'a self, cx: &'a App) -> run_selection::Selection<'a> {
+        run_selection::select(self.sources(cx), self.catalog(cx))
     }
 
     /// The catalog is loaded and offers nothing runnable — the no-agents
-    /// state (every enabled harness is missing its CLI, or nothing is
-    /// enabled). False while the catalog is still loading or failed
-    /// (nothing to conclude yet; offline sends must not be blocked on it).
+    /// state. False while the catalog is still loading or failed.
     pub fn no_agents_available(&self, cx: &App) -> bool {
-        // The previous device's list can't speak for this one.
-        self.harness_catalog(cx)
-            .ready()
-            .filter(|_| self.cloud_models_active(cx) || !self.harnesses_stale)
-            .is_some_and(|list| self.offered(list).is_empty())
+        self.selection(cx).no_agents()
     }
 
     pub(crate) fn steering_capability(&self, cx: &App) -> Option<bool> {
-        if !self.cloud_models_active(cx) && self.harnesses_stale {
-            return None;
-        }
-        self.harness_catalog(cx)
-            .ready()
-            .and_then(|list| {
-                let selected = self.effective_harness(cx)?;
-                list.iter().find(|h| h.id == selected)
-            })
+        let selection = self.selection(cx);
+        let selected = selection.harness?;
+        selection
+            .catalog()
+            .fresh_harnesses()?
+            .iter()
+            .find(|h| h.id == selected)
             .map(|h| {
                 h.supports_steering && h.steering_mode == zuse_protocol::SteeringMode::StepBoundary
             })
@@ -1788,85 +1398,7 @@ impl Pickers {
     /// `Mutate createChat`: concrete model + reasoning whenever the catalog is
     /// loaded (no "engine picks a default" passthrough).
     pub fn resolved(&self, cx: &App) -> ResolvedRunConfig {
-        if let Some(choice) = self.cloud_task_choice() {
-            return choice;
-        }
-        let (sandbox, plan) = if self.state.read(cx).selected_chat.is_none() {
-            (
-                self.config
-                    .sandbox
-                    .unwrap_or_else(|| crate::settings::default_permission_mode(cx).sandbox()),
-                self.config.plan,
-            )
-        } else {
-            let chat = self.state.read(cx).selected_chat_row();
-            (
-                crate::settings::default_permission_mode(cx).for_chat(chat),
-                chat.and_then(|chat| chat.config.as_ref())
-                    .is_some_and(|config| config.plan),
-            )
-        };
-        let harness = self.effective_harness(cx);
-        // A catalog still from the previous device must not pick for this
-        // one (its default model, its effort ladder): send only what was
-        // chosen or remembered, as when no catalog has loaded.
-        let mut resolved = if !self.cloud_models_active(cx)
-            && harness.is_some_and(|h| self.stale_models.contains(&h))
-        {
-            ResolvedRunConfig {
-                harness,
-                sandbox,
-                plan,
-                model: self.effective_model_id(cx).map(str::to_string),
-                reasoning: self.explicit_reasoning(cx),
-                model_options: self.explicit_options(cx),
-            }
-        } else {
-            ResolvedRunConfig {
-                harness,
-                sandbox,
-                plan,
-                model: self
-                    .selected_model(cx)
-                    .map(|m| m.id.clone())
-                    // Catalog not loaded (offline): still send the id we know.
-                    .or_else(|| self.effective_model_id(cx).map(str::to_string)),
-                reasoning: self.effective_reasoning(cx),
-                model_options: self.explicit_options(cx),
-            }
-        };
-        if let Some(harness) = resolved.harness.as_mut()
-            && !self.cloud_models_active(cx)
-        {
-            if self.leaves_claude_code_to_the_computer(cx) {
-                *harness = HarnessId::ClaudeCode;
-                resolved.model_options.insert(
-                    zuse_providers::claude::CONNECTION_OPTION.into(),
-                    zuse_providers::claude::COMPUTER_CONNECTION.into(),
-                );
-            }
-            to_wire(harness, &mut resolved.model_options);
-        }
-        resolved
-    }
-
-    fn claude_code_recorded(&self, cx: &App) -> bool {
-        let claude = Some(HarnessId::ClaudeCode);
-        crate::settings::default_model(cx).is_some_and(|default| {
-            Some(entry(default.provider, &default.model_options)) == claude
-                && !zuse_providers::claude::connection_options(&default.model_options).is_empty()
-        }) || self.defaults.harness == claude && self.defaults.connection.is_some()
-    }
-
-    fn leaves_claude_code_to_the_computer(&self, cx: &App) -> bool {
-        self.config.harness.is_none()
-            && self.state.read(cx).selected_chat.is_none()
-            && match self.remembered_harness(cx) {
-                Some(harness) => harness == HarnessId::ClaudeCode && !self.claude_code_recorded(cx),
-                None => self.first_offered_harness().is_some_and(|harness| {
-                    harness == HarnessId::ClaudeCode || Some(harness) == self.claude_default_entry()
-                }),
-            }
+        self.selection(cx).resolved()
     }
 
     // ---- open/close ----
@@ -1977,7 +1509,8 @@ impl Pickers {
         }
         if kind == PickerKind::HarnessModel {
             self.model_scope = self
-                .effective_harness(cx)
+                .selection(cx)
+                .harness
                 .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id));
             self.model_account = None;
             self.open_model_height = model_menu_height(self.tray_group_count(cx));
@@ -2030,7 +1563,7 @@ impl Pickers {
             self.model_scope = None;
         } else if kind == PickerKind::HarnessModel {
             let locked = self.harness_locked(cx);
-            let effective = self.effective_harness(cx);
+            let effective = self.selection(cx).harness;
             let has_accessible_favorites = self.defaults.favorites.iter().any(|favorite| {
                 !locked || (self.compact_model_picker(cx) && Some(favorite.harness) == effective)
             });
@@ -2219,12 +1752,17 @@ impl Pickers {
         let mut targets: Vec<HarnessId> = if self.open_kind() == Some(PickerKind::HarnessModel) {
             self.harnesses
                 .ready()
-                .map(|list| self.offered(list).iter().map(|d| d.id).collect())
+                .map(|list| {
+                    run_selection::offered(list, self.title.is_some())
+                        .iter()
+                        .map(|d| d.id)
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
-        if let Some(effective) = self.effective_harness(cx)
+        if let Some(effective) = self.selection(cx).harness
             && !targets.contains(&effective)
         {
             targets.insert(0, effective);
@@ -2377,7 +1915,7 @@ impl Pickers {
         // keyboard highlight onto the selected row (it sat at 0 while
         // loading).
         if self.open_kind() == Some(PickerKind::HarnessModel)
-            && self.effective_harness(cx) == Some(harness)
+            && self.selection(cx).harness == Some(harness)
         {
             self.active = self.selected_model_index(cx);
         }
@@ -2581,7 +2119,7 @@ impl Pickers {
             cx.notify();
             return;
         }
-        if self.edits_saved_choice(cx) && self.effective_harness(cx) != Some(harness) {
+        if self.edits_saved_choice(cx) && self.selection(cx).harness != Some(harness) {
             // Each conversation owns its provider and model settings.
             // Clear the old provider's traits before applying its replacement.
             let model = self.defaults.model_for(harness).map(|m| m.id.clone());
@@ -2627,7 +2165,7 @@ impl Pickers {
         }
         if self.title.is_some() {
             let settings = TitleSettings {
-                harness: self.effective_harness(cx),
+                harness: self.selection(cx).harness,
                 model: (model_id != "default" && !model_id.trim().is_empty()).then_some(model_id),
             };
             self.title = Some(settings.clone());
@@ -2648,10 +2186,11 @@ impl Pickers {
             // Effort follows the model: its own remembered level, if any.
             self.config.model = Some(model_id.clone());
             self.config.reasoning = None;
-            if let Some(harness) = self.effective_harness(cx) {
+            if let Some(harness) = self.selection(cx).harness {
                 self.config.harness = Some(harness);
                 let label = self
-                    .model_catalog(cx)
+                    .catalog(cx)
+                    .models
                     .get(&harness)
                     .and_then(|l| l.ready())
                     .and_then(|models| models.iter().find(|m| m.id == model_id))
@@ -2673,8 +2212,9 @@ impl Pickers {
             self.update_chat_config(cx, move |config| config.reasoning = Some(level));
         } else {
             self.config.reasoning = Some(level);
-            if let Some(harness) = self.effective_harness(cx) {
-                let model = self.effective_model_id(cx).map(str::to_owned);
+            let selection = self.selection(cx);
+            if let Some(harness) = selection.harness {
+                let model = selection.model_id.map(str::to_owned);
                 self.defaults
                     .remember_reasoning(harness, model.as_deref(), level);
             } else {
@@ -2705,38 +2245,43 @@ impl Pickers {
                         .insert(option_id, serde_json::Value::String(choice_id));
                 }
             });
-        } else if let Some(harness) = self.effective_harness(cx)
-            && let Some(model) = self
-                .selected_model(cx)
-                .filter(|m| m.options.iter().any(|o| o.id == option_id))
-                .map(|m| m.id.clone())
-        {
+        } else {
             // New chat: the pick is the sticky memory for the catalog model
             // that offered it — never stored unvalidated.
-            let options = self.defaults.model_options_mut(harness, &model);
-            if default {
-                options.remove(&option_id);
-            } else {
-                options.insert(option_id, serde_json::Value::String(choice_id));
+            let selection = self.selection(cx);
+            let offered_by = selection.harness.zip(
+                selection
+                    .model
+                    .filter(|m| m.options.iter().any(|o| o.id == option_id))
+                    .map(|m| m.id.clone()),
+            );
+            if let Some((harness, model)) = offered_by {
+                let options = self.defaults.model_options_mut(harness, &model);
+                if default {
+                    options.remove(&option_id);
+                } else {
+                    options.insert(option_id, serde_json::Value::String(choice_id));
+                }
+                self.save_defaults();
             }
-            self.save_defaults();
         }
         cx.notify();
     }
 
     /// Picks edit a saved choice — the selected chat's, or a bound cloud
-    /// task's (which [`Self::effective_model_id`] reads first) — rather than
+    /// task's (which the run selection reads first) — rather than
     /// the new-chat draft.
     fn edits_saved_choice(&self, cx: &App) -> bool {
         self.state.read(cx).selected_chat.is_some() || self.cloud.task_binding.is_some()
     }
 
     /// Keep reasoning and options valid for whatever model `config` names —
-    /// the same ladder resolution as [`Self::trait_ladder`] (model levels,
+    /// the same ladder resolution as the run selection's (model levels,
     /// else the provider's advertised ladder).
     fn clamp_to_catalog(&self, config: &mut ChatConfig, cx: &App) {
         let Some(models) = self
-            .model_catalog(cx)
+            .catalog(cx)
+            .models
             .get(&config.harness)
             .and_then(|l| l.ready())
         else {
@@ -2751,7 +2296,8 @@ impl Pickers {
             .unwrap_or_default();
         if ladder.is_empty()
             && let Some(descriptor) = self
-                .harness_catalog(cx)
+                .catalog(cx)
+                .harnesses
                 .ready()
                 .and_then(|list| list.iter().find(|d| d.id == config.harness))
         {
@@ -2828,42 +2374,23 @@ impl Pickers {
 
     // ---- keyboard ----
 
-    /// The traits popover's reasoning ladder (model levels, falling back to
-    /// the harness's advertised ladder) — shared by render and keyboard nav.
-    fn trait_ladder(&self, cx: &App) -> Vec<ReasoningLevel> {
-        let Some(model) = self.selected_model(cx) else {
-            return Vec::new();
-        };
-        if !model.reasoning_levels.is_empty() {
-            return model.reasoning_levels.clone();
-        }
-        self.effective_harness(cx)
-            .and_then(|h| {
-                self.harness_catalog(cx)
-                    .ready()
-                    .and_then(|list| list.iter().find(|d| d.id == h))
-                    .map(|d| d.reasoning_levels.clone())
-            })
-            .unwrap_or_default()
-    }
-
     /// The harness descriptors the picker rail offers, with the committed
     /// harness force-included even when it's outside the offered set (a
     /// dev session's mock harness, or one disabled after the chat existed).
     /// Existing chats only offer their own harness.
     fn rail_descriptors(&self, cx: &App) -> Vec<HarnessDescriptor> {
-        let Some(list) = self.harness_catalog(cx).ready() else {
+        let Some(list) = self.catalog(cx).harnesses.ready() else {
             return Vec::new();
         };
-        let mut descriptors = self.offered(list);
-        if let Some(effective) = self.effective_harness(cx)
+        let mut descriptors = run_selection::offered(list, self.title.is_some());
+        if let Some(effective) = self.selection(cx).harness
             && !descriptors.iter().any(|d| d.id == effective)
             && let Some(descriptor) = list.iter().find(|d| d.id == effective && d.installed)
         {
             descriptors.insert(0, descriptor.clone());
         }
         if self.harness_locked(cx) {
-            let effective = self.effective_harness(cx);
+            let effective = self.selection(cx).harness;
             descriptors.retain(|d| Some(d.id) == effective);
         }
         // CLIProxyAPI is one more way to run Claude Code's models, so the
@@ -2899,10 +2426,10 @@ impl Pickers {
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
-            effective: self.effective_harness(cx),
+            effective: self.selection(cx).harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
-            selected: self.effective_model_id(cx).map(str::to_owned),
+            selected: self.selection(cx).model_id.map(str::to_owned),
         };
         if let Some((cached_key, rows)) = self.model_rows_cache.borrow().as_ref()
             && *cached_key == key
@@ -2941,7 +2468,7 @@ impl Pickers {
         if self.compact_model_picker(cx) {
             return self.reference_model_rows(cx);
         }
-        let effective = self.effective_harness(cx);
+        let effective = self.selection(cx).harness;
         let descriptors = self.rail_descriptors(cx);
         // Favorite lookups are per-row; the Vec scan made the flatten
         // O(models × favorites).
@@ -2958,7 +2485,8 @@ impl Pickers {
             effective,
             &descriptors,
             |harness| {
-                self.model_catalog(cx)
+                self.catalog(cx)
+                    .models
                     .get(&harness)
                     .and_then(|l| l.ready())
                     .map(|models| models.as_slice())
@@ -2969,17 +2497,16 @@ impl Pickers {
         // into the fresh catalog or made available as a new choice elsewhere.
         if self.model_rail == ModelRail::Harness
             && let Some(harness) = effective
-            && let Some(id) = self.effective_model_id(cx)
+            && let Some(id) = self.selection(cx).model_id
             && self
-                .model_catalog(cx)
+                .catalog(cx)
+                .models
                 .get(&harness)
                 .and_then(Loadable::ready)
                 .is_some_and(|models| !models.iter().any(|m| m.id == id))
             && let Some(descriptor) = descriptors.iter().find(|d| d.id == harness)
         {
-            let label = self
-                .selected_model_label(cx)
-                .unwrap_or_else(|| id.to_owned());
+            let label = self.selection(cx).label().unwrap_or_else(|| id.to_owned());
             let query = query.to_lowercase();
             if query.is_empty()
                 || id.to_lowercase().contains(&query)
@@ -3057,7 +2584,7 @@ impl Pickers {
         if row.selected_only {
             return;
         }
-        if self.effective_harness(cx) != Some(row.harness) {
+        if self.selection(cx).harness != Some(row.harness) {
             if self.harness_locked(cx) {
                 return;
             }
@@ -4696,7 +4223,7 @@ impl Pickers {
             Loadable::Ready(_) => {}
         }
 
-        let effective = self.effective_harness(cx);
+        let effective = self.selection(cx).harness;
         let model_scroll = self.model_scroll.clone();
         let query = self.search.read(cx).text().trim().to_string();
         let searching = !query.is_empty();
@@ -4878,7 +4405,7 @@ impl Pickers {
         //    renders, so a 7k-model catalog scrolls as smoothly as seven
         //    (field report: the un-virtualized stack was the picker's lag).
         //    Keyboard nav scrolls via the UniformListScrollHandle.
-        let effective_models = effective.and_then(|h| self.model_catalog(cx).get(&h));
+        let effective_models = effective.and_then(|h| self.catalog(cx).models.get(&h));
         let proxy_down = self.proxy_down_note(effective, &theme, window, cx);
         // The compact list interleaves its section label and provider
         // headings with the rows (`compact::CompactItem`).
@@ -5426,7 +4953,7 @@ impl Pickers {
         if self.is_settings_model() || !self.model_configuration_available(cx) {
             return Vec::new();
         }
-        if self.selected_model(cx).is_some_and(configured_in_place) {
+        if self.selection(cx).model.is_some_and(configured_in_place) {
             return if self.compact_model_picker(cx) {
                 card_order(self.live_groups(cx))
             } else {
@@ -5438,11 +4965,12 @@ impl Pickers {
 
     /// The selected model's settings with the current picks.
     fn live_groups(&self, cx: &App) -> Vec<SettingGroup> {
+        let selection = self.selection(cx);
         build_setting_groups(
-            self.trait_ladder(cx),
-            self.effective_reasoning(cx),
-            self.selected_model(cx),
-            &self.explicit_options(cx),
+            selection.ladder(),
+            selection.reasoning(),
+            selection.model,
+            &selection.options(),
         )
     }
 
@@ -5474,14 +5002,15 @@ impl Pickers {
     }
 
     fn row_is_selected(&self, row: &ModelRowData, cx: &App) -> bool {
-        Some(row.harness) == self.effective_harness(cx)
+        let selection = self.selection(cx);
+        Some(row.harness) == selection.harness
             && row
                 .account_id
                 .as_deref()
                 .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
-            && self
-                .effective_model_id(cx)
-                .or_else(|| self.selected_model(cx).map(|m| m.id.as_str()))
+            && selection
+                .model_id
+                .or_else(|| selection.model.map(|m| m.id.as_str()))
                 == Some(row.model.id.as_str())
     }
 
@@ -5504,7 +5033,7 @@ impl Pickers {
         } else {
             row.model.reasoning_levels.clone()
         };
-        let reasoning = clamp_reasoning(self.effective_reasoning(cx), &levels);
+        let reasoning = clamp_reasoning(self.selection(cx).reasoning(), &levels);
         let selections = offered_options(
             &row.model,
             self.defaults
@@ -6300,7 +5829,7 @@ impl Pickers {
         CompactPickerFixtureState {
             model_list: self.compact_model_list,
             explicit_reasoning: self.config.reasoning,
-            reasoning: self.effective_reasoning(cx),
+            reasoning: self.selection(cx).reasoning(),
             fast: self
                 .compact_fast_choice(cx)
                 .is_some_and(|(_, _, _, fast)| fast),
@@ -6978,62 +6507,35 @@ impl Render for Pickers {
         // No-agents state: nothing runnable resolved (and the catalog is
         // loaded, so that's a conclusion, not a loading gap) — the chip says
         // so instead of wearing a brand mark for an agent that can't run.
-        let no_agents = self.no_agents_available(cx) && self.effective_harness(cx).is_none();
         self.settings_model.window = Some(window.window_handle());
-        let model_name = self.model_name(cx);
+        let selection = self.selection(cx);
+        let no_agents = selection.no_agents() && selection.harness.is_none();
+        let model_name = selection.name();
         let model_label: SharedString = if let Some(pending) = self.settings_model.pending {
             pending.into()
-        } else if self.settings_model.defaults {
-            crate::settings::default_model(cx)
-                .map(|selection| selection.label.clone())
-                .unwrap_or_else(|| "Agent default".into())
-                .into()
-        } else if let Some(title) = &self.title {
-            // The saved choice, not the tab being browsed.
-            match (title.harness, title.model.as_deref()) {
-                (None, _) => "Session agent".into(),
-                (Some(_), None) => "Agent default".into(),
-                (Some(harness), Some(id)) => self
-                    .models
-                    .get(&harness)
-                    .and_then(Loadable::ready)
-                    .and_then(|models| models.iter().find(|m| m.id == id))
-                    .map(|m| m.label.clone())
-                    .or_else(|| {
-                        crate::settings::default_model(cx)
-                            .filter(|model| {
-                                Some(model.provider) == self.effective_harness(cx)
-                                    && model.model == id
-                            })
-                            .map(|model| model.label.clone())
-                    })
-                    .or_else(|| self.defaults.label_for(id).map(str::to_owned))
-                    .unwrap_or_else(|| id.to_owned())
-                    .into(),
+        } else if let Some(saved) = selection.saved_label() {
+            match saved {
+                run_selection::SavedLabel::Named(label) => label.into(),
+                run_selection::SavedLabel::AgentDefault => "Agent default".into(),
+                run_selection::SavedLabel::SessionAgent => "Session agent".into(),
             }
         } else {
             match &model_name {
-                ModelName::Named(label) => label.clone(),
+                ModelName::Named(label) => label.clone().into(),
                 ModelName::None { no_agents: true } => "No agents available".into(),
                 ModelName::Loading | ModelName::None { .. } => SharedString::default(),
             }
         };
-        // A list still from the previous device is loading for this one.
-        let catalog_loading = (!self.cloud_models_active(cx) && self.harnesses_stale)
-            || matches!(self.harness_catalog(cx), Loadable::Idle | Loadable::Loading);
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.
         let chip_icon_loading = self.title.is_none()
-            && self.effective_harness(cx).is_none()
+            && selection.harness.is_none()
             && !no_agents
-            && catalog_loading;
+            && selection.catalog().harnesses_loading();
         // Harness known but nothing names the model yet (fresh install, no
         // remembered pick): a ghost label instead of a bare icon.
         let chip_label_loading = self.title.is_none() && model_name == ModelName::Loading;
-        let chip_harness = match &self.title {
-            Some(title) => title.harness,
-            None => self.effective_harness(cx),
-        };
+        let chip_harness = selection.chip_harness();
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
             Some(harness) => harness_brand_icon(harness),
             None if self.title.is_some() => (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted)),
@@ -7081,7 +6583,7 @@ impl Render for Pickers {
         // tone — the ladder's level, else an effort option's choice (Cursor).
         // None for the title picker (titles always run at minimal reasoning).
         let fast = !self.is_settings_model()
-            && self.selected_model(cx).is_some_and(|model| {
+            && self.selection(cx).model.is_some_and(|model| {
                 model.options.iter().any(|option| {
                     fast_mode_values(option).is_some_and(|(on, _)| {
                         self.resolved(cx)
@@ -7271,7 +6773,7 @@ mod tests {
                 assert_eq!(pickers.resolved(cx).reasoning, Some(ReasoningLevel::High));
                 assert_eq!(pickers.resolved(cx).model_options["serviceTier"], "fast");
                 assert_eq!(
-                    pickers.selected_model_label(cx).as_deref(),
+                    pickers.selection(cx).label().as_deref(),
                     Some(if had_disk_catalog {
                         "Remembered model"
                     } else {
@@ -7287,23 +6789,19 @@ mod tests {
                 assert_eq!(pickers.resolved(cx).model.as_deref(), Some("saved-model"));
                 // Changing selection also invalidates the row cache; the
                 // unlisted ID does not remain available as a new choice.
-                pickers.config.model = Some("fresh-default".into());
+                pickers.state.update(cx, |state, _| {
+                    let config = state.chats[0].config.as_mut().unwrap();
+                    config.model = Some("fresh-default".into());
+                });
                 let rows = pickers.model_rows(cx);
                 assert_eq!(rows.len(), 1);
                 assert!(!rows[0].selected_only);
                 assert_eq!(
-                    pickers.selected_model_label(cx).as_deref(),
+                    pickers.selection(cx).label().as_deref(),
                     Some("Fresh default")
                 );
             });
         }
-    }
-
-    #[test]
-    fn explicit_missing_model_does_not_resolve_to_the_catalog_default() {
-        let rows = vec![bare_model("first", "First")];
-        assert_eq!(selected_catalog_model(&rows, None).unwrap().id, "first");
-        assert!(selected_catalog_model(&rows, Some("saved")).is_none());
     }
 
     fn side_chat_picker(unsaved: bool, cx: &mut App) -> (Entity<AppState>, Entity<Pickers>) {
@@ -7602,7 +7100,7 @@ mod tests {
         cx.simulate_keystrokes(handle.into(), "cmd-2");
         handle
             .read_with(cx, |host, cx| {
-                assert_eq!(host.pickers.read(cx).effective_model_id(cx), Some("second"));
+                assert_eq!(host.pickers.read(cx).selection(cx).model_id, Some("second"));
             })
             .unwrap();
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -8235,13 +7733,13 @@ mod tests {
                 Loadable::Ready(vec![bare_model("gpt", "GPT")]),
                 cx,
             );
-            assert_eq!(pickers.model_name(cx), ModelName::Named("GPT".into()));
+            assert_eq!(pickers.selection(cx).name(), ModelName::Named("GPT".into()));
         });
         state.update(cx, |state, cx| state.select_space(Some("b".into()), cx));
         cx.run_until_parked();
         pickers.update(cx, |pickers, cx| {
             // Same host: the catalog stands, the chip never blanks.
-            assert_eq!(pickers.model_name(cx), ModelName::Named("GPT".into()));
+            assert_eq!(pickers.selection(cx).name(), ModelName::Named("GPT".into()));
             assert!(matches!(pickers.harnesses, Loadable::Ready(_)));
             assert!(!pickers.harnesses_stale && pickers.stale_models.is_empty());
         });
@@ -8276,7 +7774,7 @@ mod tests {
         pickers.update(cx, |pickers, cx| {
             // Old rows stay on screen, marked for one reload from the new host;
             // a load in flight for the old host restarts instead.
-            assert_eq!(pickers.model_name(cx), ModelName::Named("GPT".into()));
+            assert_eq!(pickers.selection(cx).name(), ModelName::Named("GPT".into()));
             assert!(pickers.harnesses_stale);
             assert_eq!(pickers.stale_models, HashSet::from([HarnessId::Codex]));
             assert!(!pickers.models.contains_key(&HarnessId::ClaudeCode));
@@ -8296,15 +7794,15 @@ mod tests {
                 pickers.models.get(&HarnessId::Codex),
                 Some(Loadable::Error(_))
             ));
-            assert_ne!(pickers.model_name(cx), ModelName::Named("GPT".into()));
+            assert_ne!(pickers.selection(cx).name(), ModelName::Named("GPT".into()));
             // With nothing picked or remembered, the old device's harness list
             // doesn't choose either — for the chip or a send.
             pickers.config.harness = None;
             assert!(pickers.harnesses_stale);
-            assert_eq!(pickers.effective_harness(cx), None);
+            assert_eq!(pickers.selection(cx).harness, None);
             assert_eq!(pickers.resolved(cx).harness, None);
             // ...and the chip reads as loading, never blank.
-            assert_eq!(pickers.model_name(cx), ModelName::Loading);
+            assert_eq!(pickers.selection(cx).name(), ModelName::Loading);
         });
     }
 
@@ -8327,7 +7825,7 @@ mod tests {
                 cx,
             );
             pickers.land_model_reload(HarnessId::Codex, Loadable::Error("flaky".into()), cx);
-            assert_eq!(pickers.model_name(cx), ModelName::Named("GPT".into()));
+            assert_eq!(pickers.selection(cx).name(), ModelName::Named("GPT".into()));
             assert!(matches!(
                 pickers.models.get(&HarnessId::Codex),
                 Some(Loadable::Ready(_))
@@ -8586,7 +8084,7 @@ mod tests {
                 assert_eq!(pickers.setting_menu, Some(ModelSetting::Reasoning));
                 pickers.on_key_down(&key("up"), window, cx);
                 pickers.on_key_down(&key("enter"), window, cx);
-                assert_eq!(pickers.effective_reasoning(cx), Some(ReasoningLevel::Low));
+                assert_eq!(pickers.selection(cx).reasoning(), Some(ReasoningLevel::Low));
                 assert!(pickers.setting_menu.is_none());
                 assert!(pickers.is_open());
                 for id in ["contextWindow", "serviceTier"] {
@@ -8658,7 +8156,10 @@ mod tests {
         cx.simulate_keystrokes(handle.into(), "down enter");
         handle
             .read_with(cx, |pickers, cx| {
-                assert_eq!(pickers.effective_reasoning(cx), Some(ReasoningLevel::High));
+                assert_eq!(
+                    pickers.selection(cx).reasoning(),
+                    Some(ReasoningLevel::High)
+                );
                 assert!(pickers.setting_menu.is_none());
                 assert!(pickers.is_open());
             })
@@ -8760,7 +8261,10 @@ mod tests {
                 pickers.open_setting(SettingScope::Card, ModelSetting::Reasoning, cx);
                 pickers.setting_active = 3;
                 pickers.activate_setting_choice(cx);
-                assert_eq!(pickers.effective_reasoning(cx), Some(ReasoningLevel::XHigh));
+                assert_eq!(
+                    pickers.selection(cx).reasoning(),
+                    Some(ReasoningLevel::XHigh)
+                );
 
                 let fast = pickers
                     .card_groups(cx)
@@ -9360,7 +8864,7 @@ mod tests {
                 .unwrap();
             pickers.read_with(cx, |pickers, cx| {
                 assert_eq!(
-                    pickers.explicit_options(cx).get("contextWindow"),
+                    pickers.selection(cx).options().get("contextWindow"),
                     Some(&serde_json::json!("500k"))
                 );
                 assert!(pickers.setting_menu.is_none());
@@ -9410,69 +8914,6 @@ mod tests {
             .unwrap();
             pickers.read_with(cx, |pickers, _| assert!(!pickers.is_open()));
         }
-    }
-
-    #[gpui::test]
-    fn remembered_options_stay_valid_for_the_sent_model_without_a_catalog(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let one_m = serde_json::Value::String("1m".into());
-        let mut opus = bare_model("opus", "Opus");
-        opus.options.push(ModelOption {
-            id: "contextWindow".into(),
-            label: "Context window".into(),
-            choices: ["200k", "1m"]
-                .map(|id| ModelOptionChoice {
-                    id: id.into(),
-                    label: id.into(),
-                })
-                .into(),
-            default_choice: "200k".into(),
-        });
-        let state = cx.new(|_| AppState::new());
-        let pickers = cx.new(|cx| Pickers::new(state, cx));
-        pickers.update(cx, |pickers, cx| {
-            pickers.defaults.harness = Some(HarnessId::ClaudeCode);
-            pickers.models.insert(
-                HarnessId::ClaudeCode,
-                Loadable::Ready(vec![opus.clone(), bare_model("haiku", "Haiku")]),
-            );
-            pickers.pick_model("opus".into(), cx);
-            pickers.pick_option("contextWindow".into(), "1m".into(), false, cx);
-            let resolved = pickers.resolved(cx);
-            assert_eq!(resolved.model.as_deref(), Some("opus"));
-            assert_eq!(resolved.model_options.get("contextWindow"), Some(&one_m));
-
-            pickers.pick_model("haiku".into(), cx);
-            assert!(
-                !pickers
-                    .resolved(cx)
-                    .model_options
-                    .contains_key("contextWindow")
-            );
-
-            // Restart (draft cleared) and send before the catalog is usable.
-            for catalog in [
-                Loadable::Idle,
-                Loadable::Loading,
-                Loadable::Error("down".into()),
-            ] {
-                pickers.config = DraftConfig::default();
-                pickers.models.insert(HarnessId::ClaudeCode, catalog);
-                let resolved = pickers.resolved(cx);
-                assert_eq!(resolved.model.as_deref(), Some("haiku"));
-                assert!(
-                    !resolved.model_options.contains_key("contextWindow"),
-                    "Opus's 1M pick must not ride along with Haiku"
-                );
-            }
-
-            // The Opus memory itself survives for when Opus is picked again.
-            pickers.pick_model("opus".into(), cx);
-            let resolved = pickers.resolved(cx);
-            assert_eq!(resolved.model.as_deref(), Some("opus"));
-            assert_eq!(resolved.model_options.get("contextWindow"), Some(&one_m));
-        });
     }
 
     pub(super) fn descriptor(id: HarnessId, name: &str) -> HarnessDescriptor {
@@ -9525,73 +8966,6 @@ mod tests {
                 Some(Loadable::Loading)
             ));
         });
-    }
-
-    #[gpui::test]
-    fn model_name_never_reads_select_model_while_anything_can_still_name_it(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            cx.set_global(Theme::dark());
-            let mut settings = crate::settings::UiSettings::default();
-            settings.compact_model_picker = true;
-            crate::settings::init(settings, dir.path(), cx);
-        });
-        let handle = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Pickers::new(state, cx)
-        });
-        let named = |label: &str| ModelName::Named(label.into());
-        handle
-            .update(cx, |picker, _, cx| {
-                // Harness catalog still loading, a pick remembered: named.
-                picker.config.harness = Some(HarnessId::Codex);
-                picker.defaults.remember_model(
-                    HarnessId::Codex,
-                    "gpt-6-luna".into(),
-                    "GPT-6-Luna".into(),
-                );
-                assert_eq!(picker.model_name(cx), named("GPT-6-Luna"));
-                // Model catalog loading, pick remembered: still named.
-                picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Codex, "Codex")]);
-                picker.models.insert(HarnessId::Codex, Loadable::Loading);
-                assert_eq!(picker.model_name(cx), named("GPT-6-Luna"));
-                // A draft id the catalog never learned keeps its id.
-                picker.config.model = Some("gpt-7".into());
-                assert_eq!(picker.model_name(cx), named("gpt-7"));
-                // Nothing picked or remembered while loading: loading, not
-                // "Select model".
-                picker.config.model = None;
-                picker.defaults.model_by_harness.clear();
-                assert_eq!(picker.model_name(cx), ModelName::Loading);
-                picker.harnesses = Loadable::Loading;
-                assert_eq!(picker.model_name(cx), ModelName::Loading);
-                // Catalog in, nothing remembered: its default model.
-                picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Codex, "Codex")]);
-                picker.models.insert(
-                    HarnessId::Codex,
-                    Loadable::Ready(vec![bare_model("gpt-a", "A"), bare_model("gpt-b", "B")]),
-                );
-                assert_eq!(picker.model_name(cx), named("A"));
-                // Only a provider with nothing to offer is unnamed.
-                picker
-                    .models
-                    .insert(HarnessId::Codex, Loadable::Ready(Vec::new()));
-                assert_eq!(picker.model_name(cx), ModelName::None { no_agents: false });
-                picker
-                    .models
-                    .insert(HarnessId::Codex, Loadable::Error("offline".into()));
-                assert_eq!(picker.model_name(cx), ModelName::None { no_agents: false });
-                // ...and a remembered pick names it even then.
-                picker.defaults.remember_model(
-                    HarnessId::Codex,
-                    "gpt-6-luna".into(),
-                    "GPT-6-Luna".into(),
-                );
-                assert_eq!(picker.model_name(cx), named("GPT-6-Luna"));
-            })
-            .unwrap();
     }
 
     #[gpui::test]
@@ -9769,7 +9143,7 @@ mod tests {
                 assert_eq!((next.as_str(), default, fast), ("true", true, false));
                 pickers.pick_option(option, next, default, cx);
                 assert!(pickers.compact_fast_choice(cx).unwrap().3);
-                assert!(!pickers.explicit_options(cx).contains_key("fast"));
+                assert!(!pickers.selection(cx).options().contains_key("fast"));
                 // F on the open panel flips it the same way.
                 pickers.open.open(PickerKind::HarnessModel);
                 let key = |key: &str| KeyDownEvent {
@@ -9906,7 +9280,7 @@ mod tests {
                 // Back to the default clears the explicit pick.
                 let effort = picker.compact_effort(cx).unwrap();
                 picker.pick_compact_effort(effort, 2, cx);
-                assert!(!picker.explicit_options(cx).contains_key("effort"));
+                assert!(!picker.selection(cx).options().contains_key("effort"));
             })
             .unwrap();
     }
@@ -9955,14 +9329,14 @@ mod tests {
                 // Back to Codex: its last model, at that model's last effort.
                 picker.pick_compact_provider(HarnessId::Codex, cx);
                 assert_eq!(picker.resolved(cx).model.as_deref(), Some("gpt-b"));
-                assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::Low));
+                assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::Low));
                 // A model with no effort of its own takes the last one used
                 // anywhere (High, on Claude).
                 picker.pick_model("gpt-a".into(), cx);
-                assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::High));
+                assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::High));
                 picker.pick_compact_provider(HarnessId::ClaudeCode, cx);
                 assert_eq!(picker.resolved(cx).model.as_deref(), Some("opus"));
-                assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::High));
+                assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::High));
                 // The list groups by provider, the current provider (Claude)
                 // first; starred models lead the list as Favorites.
                 picker.show_compact_models(cx);
@@ -10203,7 +9577,7 @@ mod tests {
             let effort = picker.compact_effort(cx).unwrap();
             assert_eq!(effort.labels.iter().map(|v| v.as_ref()).collect::<Vec<&str>>(), ["Low", "Medium", "High", "X-High"]);
             picker.pick_compact_effort(effort, 0, cx);
-            assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::Low));
+            assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::Low));
             assert!(picker.compact_fast_choice(cx).is_some());
             let groups = picker.setting_groups(cx);
             assert!(groups.iter().any(|g| g.id == ModelSetting::Option("contextWindow".into())));
@@ -10381,8 +9755,8 @@ mod tests {
                 picker.search.update(cx, |input, cx| input.set_text("", cx));
                 picker.open.open(PickerKind::HarnessModel);
                 assert!(picker.jump_model_slot(1, cx));
-                assert_eq!(picker.effective_harness(cx), Some(HarnessId::ClaudeCode));
-                assert_eq!(picker.effective_model_id(cx), Some("opus"));
+                assert_eq!(picker.selection(cx).harness, Some(HarnessId::ClaudeCode));
+                assert_eq!(picker.selection(cx).model_id, Some("opus"));
                 picker.toggle_model_favorite(HarnessId::Codex, "gpt-b", cx);
                 assert_eq!(picker.favorite_row_count(cx), 1);
                 assert_eq!(picker.model_rows(cx)[0].model.id, "opus");
@@ -11262,7 +10636,7 @@ mod tests {
             chat.settle(cx, &|p, cx| {
                 !p.state.read(cx).configuration_blocked()
                     && p.harnesses.ready().is_some()
-                    && p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+                    && p.selection(cx).harness == Some(HarnessId::ClaudeCode)
             });
             chat
         }
@@ -11410,7 +10784,7 @@ mod tests {
         });
         chat.handle
             .read_with(cx, |p, cx| {
-                assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeCode));
+                assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeCode));
                 assert_eq!(
                     p.resolved(cx).model_options[connection],
                     "direct",
@@ -11548,7 +10922,7 @@ mod tests {
                                 p.state.read(cx).selected_chat_row().and_then(|c| c.config.clone()),
                                 p.harnesses.ready().map(|l| l.iter().map(|d| d.id).collect::<Vec<_>>()),
                                 p.models.keys().collect::<Vec<_>>(),
-                                p.effective_harness(cx),
+                                p.selection(cx).harness,
                                 p.open_kind()
                             )
                         })
@@ -11584,7 +10958,7 @@ mod tests {
         settle(cx, line!(), &|p, _| p.harnesses.ready().is_some());
         click(cx, proxy_row);
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+            p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
         });
         handle
             .read_with(cx, |p, cx| {
@@ -11596,7 +10970,7 @@ mod tests {
             .unwrap();
         click(cx, claude_row);
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+            p.selection(cx).harness == Some(HarnessId::ClaudeCode)
         });
         handle
             .read_with(cx, |p, cx| {
@@ -11618,7 +10992,7 @@ mod tests {
             .unwrap();
         settle(cx, line!(), &|p, cx| {
             !p.state.read(cx).configuration_blocked()
-                && p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+                && p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
         });
         click(cx, claude_row);
         settle(cx, line!(), &|_, _| {
@@ -11628,7 +11002,7 @@ mod tests {
         assert_eq!(config.harness, HarnessId::ClaudeCode);
         assert_eq!(config.model_options[connection], "direct");
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+            p.selection(cx).harness == Some(HarnessId::ClaudeCode)
         });
         click(cx, proxy_row);
         settle(cx, line!(), &|p, cx| {
@@ -11684,7 +11058,7 @@ mod tests {
         host.legacy.store(true, std::sync::atomic::Ordering::SeqCst);
         cx.update(bump_harness_catalog);
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+            p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
                 && p.defaults.harness == Some(HarnessId::ClaudeProxy)
         });
         resolves(cx, "claude-haiku-4-5", Some("proxy"));
@@ -11696,7 +11070,7 @@ mod tests {
             })
             .unwrap();
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+            p.selection(cx).harness == Some(HarnessId::ClaudeCode)
         });
         resolves(cx, "claude-opus-5-5", Some("direct"));
 
@@ -11709,7 +11083,7 @@ mod tests {
             .update(cx, |p, _, cx| p.adopt_legacy_proxy(cx))
             .unwrap();
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+            p.selection(cx).harness == Some(HarnessId::ClaudeCode)
         });
         resolves(cx, "claude-opus-5-5", Some("direct"));
 
@@ -11719,7 +11093,7 @@ mod tests {
             })
             .unwrap();
         settle(cx, line!(), &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+            p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
         });
         let saved = cx.update(|cx| crate::settings::default_model(cx).cloned().unwrap());
         assert_eq!(saved.provider, HarnessId::ClaudeCode);
@@ -11933,7 +11307,7 @@ mod tests {
             first
                 .read_with(cx, |p, cx| {
                     !p.state.read(cx).configuration_blocked()
-                        && p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+                        && p.selection(cx).harness == Some(HarnessId::ClaudeCode)
                 })
                 .unwrap()
         });
@@ -12075,7 +11449,7 @@ mod tests {
         );
         handle
             .read_with(cx, |p, cx| {
-                assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeCode));
+                assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeCode));
                 assert!(
                     !p.resolved(cx).model_options.contains_key(connection),
                     "the next run names only the account"
@@ -12314,7 +11688,7 @@ mod tests {
                     let ready = composer
                         .read_with(cx, |p, cx| {
                             crate::settings::current(cx).claude_proxy_adopted
-                                && p.effective_harness(cx).is_some_and(|harness| {
+                                && p.selection(cx).harness.is_some_and(|harness| {
                                     p.models.get(&harness).is_some_and(|m| {
                                         matches!(m, Loadable::Ready(_) | Loadable::Error(_))
                                     })
@@ -12334,7 +11708,7 @@ mod tests {
                     .read_with(cx, |p, cx| {
                         let resolved = p.resolved(cx);
                         assert_eq!(
-                            p.effective_harness(cx),
+                            p.selection(cx).harness,
                             Some(HarnessId::ClaudeProxy),
                             "a proxy that doesn't answer keeps the default (down: {down})"
                         );
@@ -12488,7 +11862,7 @@ mod tests {
         }
         picker
             .read_with(cx, |p, cx| {
-                assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeCode));
+                assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeCode));
                 assert_eq!(
                     connection(p, cx),
                     Some("computer".into()),
@@ -12571,7 +11945,7 @@ mod tests {
                         p.harnesses
                             .ready()
                             .is_some_and(|rows| rows.iter().any(|row| row.claude_default) == marked)
-                            && p.effective_harness(cx).is_some_and(|harness| {
+                            && p.selection(cx).harness.is_some_and(|harness| {
                                 p.models.get(&harness).is_some_and(|m| m.ready().is_some())
                             })
                     })
@@ -12615,7 +11989,7 @@ mod tests {
         settle(cx, true);
         assert_eq!(
             picker
-                .read_with(cx, |p, cx| p.effective_harness(cx))
+                .read_with(cx, |p, cx| p.selection(cx).harness)
                 .unwrap(),
             Some(HarnessId::ClaudeProxy)
         );
@@ -12743,8 +12117,8 @@ mod tests {
         });
         let picker = signed_out_canvas(cx, dir.path(), host);
         settle_picker(picker, cx, &runtime, |p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
-                && p.selected_model(cx).is_some()
+            p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
+                && p.selection(cx).model.is_some()
         });
         picker
             .read_with(cx, |p, cx| {
@@ -12779,8 +12153,8 @@ mod tests {
         });
         let picker = signed_out_canvas(cx, dir.path(), host);
         settle_picker(picker, cx, &runtime, |p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
-                && p.selected_model(cx).is_some()
+            p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
+                && p.selection(cx).model.is_some()
         });
         picker
             .read_with(cx, |p, cx| {
@@ -12875,7 +12249,7 @@ mod tests {
             .update(cx, |p, window, cx| p.open_model_menu(window, cx))
             .unwrap();
         settle_picker(picker, cx, &runtime, |p, cx| {
-            p.selected_model(cx).is_some() && p.accounts.rows.iter().any(|a| a.id == work)
+            p.selection(cx).model.is_some() && p.accounts.rows.iter().any(|a| a.id == work)
         });
         let rows = picker
             .read_with(cx, |p, cx| {
@@ -13050,7 +12424,7 @@ mod tests {
                 panic!("Tab never reaches {what}");
             };
         settle(cx, &|p, cx| {
-            p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+            p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
                 && p.model_refresh_errors.contains_key(&HarnessId::ClaudeProxy)
         });
         let in_picker = |cx: &mut gpui::TestAppContext| {
@@ -13241,7 +12615,7 @@ mod tests {
                 }
             };
             settle(cx, &|p, cx| {
-                p.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+                p.selection(cx).harness == Some(HarnessId::ClaudeProxy)
                     && p.model_refresh_errors.contains_key(&HarnessId::ClaudeProxy)
             });
             if engine_dropped {
@@ -13350,13 +12724,13 @@ mod tests {
                 open(cx, EngineHandle::from_test_computer, false)
             };
             settle(cx, blank, &|p, cx| {
-                p.effective_harness(cx).is_some_and(|harness| {
+                p.selection(cx).harness.is_some_and(|harness| {
                     p.models.get(&harness).is_some_and(|m| m.ready().is_some())
                 })
             });
             blank
                 .read_with(cx, |p, cx| {
-                    assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeProxy));
+                    assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeProxy));
                     let resolved = p.resolved(cx);
                     assert_eq!(
                         resolved.model.as_deref(),
@@ -13409,14 +12783,14 @@ mod tests {
                 })
                 .unwrap();
             settle(cx, other, &|p, cx| {
-                p.effective_harness(cx).is_some_and(|harness| {
+                p.selection(cx).harness.is_some_and(|harness| {
                     p.models.get(&harness).is_some_and(|m| m.ready().is_some())
                 })
             });
             other
                 .read_with(cx, |p, cx| {
                     assert!(!crate::settings::current(cx).claude_proxy_adopted);
-                    assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeProxy));
+                    assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeProxy));
                     let resolved = p.resolved(cx);
                     assert_eq!(resolved.model.as_deref(), Some("claude-proxy-only"));
                     assert_eq!(
@@ -13446,7 +12820,7 @@ mod tests {
                     Pickers::new(state, cx)
                 });
                 settle(cx, noted, &|p, cx| {
-                    p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+                    p.selection(cx).harness == Some(HarnessId::ClaudeCode)
                         && p.models
                             .get(&HarnessId::ClaudeCode)
                             .is_some_and(|m| m.ready().is_some())
@@ -13524,7 +12898,7 @@ mod tests {
                     p.open_model_menu(window, cx);
                     assert_eq!(p.defaults.connection.as_deref(), Some("direct"));
                     assert_eq!(p.config.model.as_deref(), Some("claude-proxy-only"));
-                    assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeProxy));
+                    assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeProxy));
                     assert_eq!(
                         connection(p, cx),
                         Some("proxy".into()),
@@ -13547,7 +12921,7 @@ mod tests {
                 open(cx, EngineHandle::from_test_computer, false)
             };
             settle(cx, reopened, &|p, cx| {
-                p.effective_harness(cx) == Some(HarnessId::ClaudeCode)
+                p.selection(cx).harness == Some(HarnessId::ClaudeCode)
                     && p.harnesses.ready().is_some()
             });
             assert_eq!(
@@ -13567,7 +12941,7 @@ mod tests {
             settle(cx, local, &|p, _| p.harnesses.ready().is_some());
             local
                 .read_with(cx, |p, cx| {
-                    assert_eq!(p.effective_harness(cx), Some(HarnessId::ClaudeCode));
+                    assert_eq!(p.selection(cx).harness, Some(HarnessId::ClaudeCode));
                     assert_eq!(
                         connection(p, cx),
                         Some("direct".into()),
@@ -13861,7 +13235,7 @@ mod tests {
         new_chat(cx);
         settle(cx, &|cx| {
             let pickers = composer.read(cx).pickers().read(cx);
-            pickers.effective_harness(cx) == Some(HarnessId::ClaudeProxy)
+            pickers.selection(cx).harness == Some(HarnessId::ClaudeProxy)
                 && pickers.config.harness.is_none()
         });
         pick_claude_code(cx);
@@ -13878,7 +13252,7 @@ mod tests {
         });
         settle(cx, &|cx| {
             !state.read(cx).configuration_blocked()
-                && composer.read(cx).pickers().read(cx).effective_harness(cx)
+                && composer.read(cx).pickers().read(cx).selection(cx).harness
                     == Some(HarnessId::ClaudeProxy)
         });
         pick_claude_code(cx);
@@ -13914,7 +13288,7 @@ mod tests {
                     .is_some_and(|config| config.model_options[connection] == "proxy")
         });
         assert_eq!(
-            cx.update(|cx| composer.read(cx).pickers().read(cx).effective_harness(cx)),
+            cx.update(|cx| composer.read(cx).pickers().read(cx).selection(cx).harness),
             Some(HarnessId::ClaudeProxy),
             "the chat's saved agent wins over a row click that kept it"
         );

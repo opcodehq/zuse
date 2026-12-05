@@ -181,7 +181,8 @@ impl Pickers {
         if !row.model.reasoning_levels.is_empty() {
             return row.model.reasoning_levels.clone();
         }
-        self.harness_catalog(cx)
+        self.catalog(cx)
+            .harnesses
             .ready()
             .and_then(|list| list.iter().find(|d| d.id == row.harness))
             .map(|d| d.reasoning_levels.clone())
@@ -204,7 +205,7 @@ impl Pickers {
         serde_json::Map<String, serde_json::Value>,
     ) {
         let existing = self.edits_saved_choice(cx);
-        let same_provider = self.effective_harness(cx) == Some(row.harness);
+        let same_provider = self.selection(cx).harness == Some(row.harness);
         let (reasoning, options) = if existing && same_provider {
             // A pick restages the resolved configuration, then clamps it.
             let resolved = self.resolved(cx);
@@ -242,7 +243,7 @@ impl Pickers {
         let (effort, options) = if !configurable {
             (None, serde_json::Map::new())
         } else if selected {
-            (self.compact_effort(cx), self.explicit_options(cx))
+            (self.compact_effort(cx), self.selection(cx).options())
         } else {
             let levels = self.row_ladder(&row, cx);
             let (reasoning, options) = self.predicted_settings(&row, &levels, cx);
@@ -337,7 +338,7 @@ impl Pickers {
         if self.row_is_selected(&row, cx) {
             return true;
         }
-        if self.effective_harness(cx) != Some(harness) {
+        if self.selection(cx).harness != Some(harness) {
             if self.harness_locked(cx) {
                 return false;
             }
@@ -1324,7 +1325,7 @@ mod tests {
                 assert!(picker.is_open());
                 assert_eq!(picker.resolved(cx).harness, Some(HarnessId::ClaudeCode));
                 assert_eq!(picker.resolved(cx).model.as_deref(), Some("opus"));
-                assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::Low));
+                assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::Low));
                 assert_eq!(picker.detail_row(cx).unwrap().model.id, "opus");
 
                 picker.set_detail_fast(HarnessId::ClaudeCode, "opus", true, cx);
@@ -1337,7 +1338,7 @@ mod tests {
                 let opus = row_index(picker, "opus", cx);
                 picker.activate_model_index(opus, cx);
                 assert!(!picker.is_open());
-                assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::Low));
+                assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::Low));
                 assert_eq!(picker.resolved(cx).model_options["fastMode"], "on");
             })
             .unwrap();
@@ -1400,7 +1401,10 @@ mod tests {
         handle
             .read_with(cx, |picker, cx| {
                 assert_eq!(picker.resolved(cx).model.as_deref(), Some("opus"));
-                assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::Medium));
+                assert_eq!(
+                    picker.selection(cx).reasoning(),
+                    Some(ReasoningLevel::Medium)
+                );
                 assert!(picker.is_open());
             })
             .unwrap();
@@ -1505,14 +1509,14 @@ mod tests {
                 ]}]}),
                 cx,
             );
-            assert_eq!(picker.effective_model_id(cx), Some("bound"));
+            assert_eq!(picker.selection(cx).model_id, Some("bound"));
             picker.active = row_index(picker, "other", cx);
             assert_eq!(picker.detail_row(cx).unwrap().model.id, "other");
             picker.set_detail_effort(HarnessId::Codex, "other", 0, cx);
             let saved = picker.cloud_task_choice().unwrap();
             assert_eq!(saved.model.as_deref(), Some("other"));
             assert_eq!(saved.reasoning, Some(ReasoningLevel::Low));
-            assert_eq!(picker.effective_model_id(cx), Some("other"));
+            assert_eq!(picker.selection(cx).model_id, Some("other"));
             assert_eq!(picker.resolved(cx).model.as_deref(), Some("other"));
         });
     }
@@ -1844,7 +1848,8 @@ mod tests {
                 assert_eq!(picker.config.model.as_deref(), Some("fusion"));
                 assert_eq!(
                     picker
-                        .explicit_options(cx)
+                        .selection(cx)
+                        .options()
                         .get("lead")
                         .and_then(|v| v.as_str()),
                     Some("claude-fable")

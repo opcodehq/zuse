@@ -363,7 +363,7 @@ mod tests {
                     assert_eq!(row.harness_name.as_ref(), "Claude Code · work");
                     assert_eq!(picker.account_tag(row).as_deref(), Some("work"));
                 }
-                assert_eq!(picker.model_name(cx), ModelName::Named("Opus".into()));
+                assert_eq!(picker.selection(cx).name(), ModelName::Named("Opus".into()));
             })
             .unwrap();
     }

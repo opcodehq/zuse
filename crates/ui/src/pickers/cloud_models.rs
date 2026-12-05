@@ -261,22 +261,6 @@ impl Pickers {
                 || (state.selected_chat.is_none() && state.cloud_project.is_some()))
     }
 
-    pub(super) fn model_catalog(&self, cx: &App) -> &HashMap<HarnessId, Loadable<Vec<Model>>> {
-        if self.cloud_models_active(cx) {
-            &self.cloud.models
-        } else {
-            &self.models
-        }
-    }
-
-    pub(super) fn harness_catalog(&self, cx: &App) -> &Loadable<Vec<HarnessDescriptor>> {
-        if self.cloud_models_active(cx) {
-            &self.cloud.harnesses
-        } else {
-            &self.harnesses
-        }
-    }
-
     pub(super) fn receive_cloud_models(&mut self, value: Value, cx: &mut Context<Self>) {
         self.model_menu.hover.cancel();
         match serde_json::from_value::<CloudAgentCatalog>(value) {
@@ -328,7 +312,7 @@ impl Pickers {
     }
 
     pub(crate) fn cloud_model_ready(&self, cx: &App) -> bool {
-        self.cloud_models_active(cx) && self.selected_model(cx).is_some()
+        self.cloud_models_active(cx) && self.selection(cx).model.is_some()
     }
 
     /// Whether a new cloud chat can pick reasoning and model options. Only

@@ -366,14 +366,7 @@ impl Pickers {
     }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
         let choice = self.cloud.task_binding.as_ref()?.choice.as_ref()?;
-        Some(ResolvedRunConfig {
-            harness: Some(choice.harness),
-            model: choice.model.clone(),
-            reasoning: choice.reasoning,
-            model_options: choice.model_options.clone(),
-            sandbox: choice.sandbox,
-            plan: false,
-        })
+        Some(ResolvedRunConfig::from_cloud_choice(choice))
     }
     /// Change a bound cloud task's access mode; its next message carries it.
     pub(crate) fn set_cloud_task_sandbox(
