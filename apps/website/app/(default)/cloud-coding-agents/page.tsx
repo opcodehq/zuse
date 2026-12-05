@@ -57,8 +57,9 @@ export default function CloudCodingAgentsPage() {
 					<p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground">
 						Compare products that run coding agents in the cloud, on your own
 						machines, or side by side on your laptop. Each row links to the
-						product&apos;s own site. A dash means that source didn&apos;t list
-						the feature, not that it definitely lacks it.
+						product&apos;s own site. A dash means we couldn&apos;t confirm the
+						feature from the product&apos;s own pages, not that it definitely
+						lacks it.
 					</p>
 					<p className="agents-stamp">
 						Updated {CHECKED_ON_LABEL}. Wrong row?{" "}
@@ -103,8 +104,8 @@ export default function CloudCodingAgentsPage() {
 							agent, in USD per month as listed. Updated {CHECKED_ON_LABEL}.
 						</p>
 						<p>
-							A dash means the product&apos;s site didn&apos;t list that
-							feature, not a guess that it lacks it. Some rows have more
+							A dash means we couldn&apos;t confirm that feature from the
+							product&apos;s own pages, not a guess that it lacks it. Some rows have more
 							complete pricing and feature detail than others.
 						</p>
 						<p>

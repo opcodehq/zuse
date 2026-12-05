@@ -54,7 +54,7 @@ Do not use the **+** beside the conversation tabs for this. It starts a new conv
 
 - **The conversation transcript.** The new agent starts its own session and receives the earlier conversation as context. It is asked to treat that as earlier work — not to redo what is already done — and to look at anything still unfinished or failing before it continues.
 - **What is in that context.** Messages, tool calls with their recorded output, errors, and image references (file path, name, and type) are included.
-- **How much context.** The new agent gets the earlier conversation as context. On very long chats it gets the most important parts, and you can ask it to read the rest.
+- **How much context.** The new agent gets the earlier conversation as context. On very long chats it gets the most important parts. If the agent has access to conversation-history tools, you can ask it to read the rest; otherwise, restate the key points.
 - **The checkout.** A thread owns one checkout and every conversation in it works against the same worktree, so a provider change in the same thread keeps the same files, branch, and uncommitted changes. A fork into a new thread gets its own worktree instead.
 
 ## What stays provider-specific
@@ -78,7 +78,7 @@ git log -3 --oneline
 
 ## Troubleshooting and limits
 
-- **The new agent seems to have missed early details:** the earlier conversation may have been shortened. Ask the agent to read the earlier conversation, or restate the key constraints in your message.
+- **The new agent seems to have missed early details:** the earlier conversation may have been shortened. If the agent has access to conversation-history tools, ask it to read the earlier conversation; otherwise, restate the key constraints in your message.
 - **The new agent repeats finished work:** point it at the current **Diff** and ask it to continue from the first failing check.
 - **The agent is not listed:** install it and sign in first ([provider setup](/providers/setup/)). In a cloud thread, connect its account under **Settings → Cloud computer → Agent accounts**.
 - **You want a clean branch of the old conversation:** fork it before switching, as described above.
