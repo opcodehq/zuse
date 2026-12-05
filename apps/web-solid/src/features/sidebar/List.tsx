@@ -1,5 +1,6 @@
 // The virtualized session list: Pinned, custom sections, then project, device or flat rows.
 // Every item has an exact height from the model, so nothing is measured.
+import { CloudActivityRow } from "./CloudActivityRow";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -10,12 +11,12 @@ import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Sw
 import { newChat } from "./actions";
 import { dropHandlers } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
-import { type Item, layout, projectRemotes, representative, shelfLabel, spaceName } from "./model";
+import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
 import { dragging, query } from "./overlay";
 import { changeSection } from "./pins";
 import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
-import { ProjectAvatar, Row } from "./Row";
+import { CloudRow, ProjectAvatar, Row } from "./Row";
 import { now, refreshClock } from "./util";
 
 type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
@@ -224,12 +225,15 @@ function ItemView(props: { item: Item; search: boolean }) {
   return (
     <div style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px` }}>
       <Switch>
+        <Match when={props.item.kind === "cloud" && props.item}>{item => <CloudActivityRow entry={item().entry} height={item().size - item().top} />}</Match>
+        <Match when={props.item.kind === "more"}><button type="button" class="sb-head-toggle sb-focus" onClick={() => setSettledLimit(value => value + 25)}>Show more</button></Match>
         <Match when={props.item.kind === "row" && props.item}>{(item) => <Row item={item()} search={props.search} />}</Match>
         <Match when={props.item.kind === "group" && props.item}>{(item) => <GroupHeader item={item()} />}</Match>
         <Match when={props.item.kind === "section" && props.item}>{(item) => <SectionHeader item={item()} />}</Match>
         <Match when={props.item.kind === "shelf" && props.item}>{(item) => <ShelfHeader item={item()} />}</Match>
         <Match when={props.item.kind === "pinned" && props.item}>{(item) => <PinnedHeader item={item()} />}</Match>
         <Match when={props.item.kind === "note" && props.item}>{(item) => <Note item={item()} />}</Match>
+        <Match when={props.item.kind === "cloudThread" && props.item}>{(item) => <CloudRow item={item()} />}</Match>
       </Switch>
     </div>
   );
@@ -272,7 +276,7 @@ export function List() {
       const indexes = defaultRangeExtractor(range);
       const id = dragging();
       if (!id) return indexes;
-      const at = items().findIndex((item) => item.kind === "row" && item.chatId === id);
+      const at = items().findIndex((item) => (item.kind === "row" && item.chatId === id) || (item.kind === "cloud" && item.entry.id === id));
       return at < 0 || indexes.includes(at) ? indexes : [...indexes, at].sort((a, b) => a - b);
     },
     // Vertical padding lives here, not in CSS, so scrolled-to rows land exactly; the scroll
@@ -302,7 +306,7 @@ export function List() {
     return open?.threadId ?? id;
   }, (id) => {
     if (!id) return;
-    const index = items().findIndex((item) => item.kind === "row" && item.chatId === id);
+    const index = items().findIndex((item) => (item.kind === "row" && item.chatId === id) || (item.kind === "cloud" && item.entry.id === id));
     if (index >= 0) virtualizer.scrollToIndex(index, { align: "auto" });
   });
   createEffect(query, () => { void (scroller && (scroller.scrollTop = 0)); }, { defer: true });

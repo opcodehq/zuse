@@ -68,6 +68,12 @@ function save(links: string[]) {
 }
 
 export const selectedLink = () => read(tab, SELECTED);
+
+// Hosted builds only: whether this browser chose a computer over the cloud. A flag, never a capability.
+const MODE = "zuse.web.mode.v1";
+export const webMode = (): "computer" | "cloud" | null => { const value = read(local, MODE); return value === "computer" || value === "cloud" ? value : null; };
+export const computerMode = () => webMode() === "computer";
+export const setWebMode = (mode: "computer" | "cloud" | null) => write(local, MODE, mode);
 export function selectLink(link: string | null) {
   write(tab, SELECTED, link);
   if (link) write(tab, STAY, null);

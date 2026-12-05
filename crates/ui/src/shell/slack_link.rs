@@ -159,7 +159,7 @@ impl Shell {
     fn open_submenu_key(&self, host: SubmenuHost) -> Option<u8> {
         match host {
             SubmenuHost::Chat => self.chat_menu.as_open().and_then(|menu| match menu.page {
-                ChatMenuPage::Root => None,
+                ChatMenuPage::Root | ChatMenuPage::Snooze => None,
                 ChatMenuPage::Copy => Some(CHAT_MENU_ROW_COPY),
                 ChatMenuPage::Slack => Some(CHAT_MENU_ROW_SLACK),
             }),

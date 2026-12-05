@@ -37,6 +37,8 @@ The desktop app ships for macOS (Apple silicon and Intel), Windows x64, and Linu
 - [Developer resources](${siteConfig.url}/developers)
 - [Documentation](https://docs.zuse.sh/start)
 - [Compare cloud coding agents](${siteConfig.url}/cloud-coding-agents)
+- [Cursor background agents vs hosted coding agents](${siteConfig.url}/blog/cursor-cloud-agents-vs-zuse): Grok Build (formerly Cursor) cloud agents compared with Codex Cloud, Claude Code on the web, Copilot cloud agent, Devin and Zuse.
+- [Per-agent secrets and network limits for cloud coding agents](${siteConfig.url}/blog/cloud-agent-secrets-and-network-controls): At what level each platform scopes secrets and outbound network access.
 - [Pricing](${siteConfig.url}/pricing)
 - [Source code](${GITHUB_URL})
 - [Changelog](${siteConfig.url}/changelog)

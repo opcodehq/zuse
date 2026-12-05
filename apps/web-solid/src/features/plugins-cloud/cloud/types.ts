@@ -209,6 +209,9 @@ export interface ArchiveStatus {
   errorCode?: string | null;
 }
 export interface Workspace {
+  createdAt?: number;
+  updatedAt?: number;
+  agent?: string;
   workspaceId: string;
   chatId: string;
   initialSessionId: string;
@@ -222,6 +225,8 @@ export interface Workspace {
   localMirrorCleanup?: { state: string; removed: number; preserved: number; error?: string | null } | null;
   archiveStatus?: ArchiveStatus | null;
   projectId?: string;
+  /** True for a setup chat, whose agent configures the machine image. */
+  machineSetup?: boolean;
 }
 
 export interface HeadChat {

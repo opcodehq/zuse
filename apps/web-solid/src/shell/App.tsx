@@ -1,5 +1,5 @@
+import { Seam } from "./Seam";
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
-import { hostedBrowser } from "@/core/auth";
 // The window frame: sidebar, main pane and optional right panel, matching desktop's layout.
 import { narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
@@ -29,7 +29,7 @@ const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
-const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
+const CloudTask = lazy(() => loadPlugins().then(m => ({ default: m.CloudTask })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
 const NewProject = lazy(() => loadProjects().then((m) => ({ default: m.NewProject })));
 const ProjectArchive = lazy(() => loadProjects().then((m) => ({ default: m.ProjectArchive })));
@@ -92,58 +92,6 @@ function widthMotion() {
       options.done?.();
     };
   };
-}
-
-/** The column seam's grabber: a 20px target centred on the gutter, with desktop's fading centre line on hover. */
-function Seam(props: {
-  label: string;
-  style: JSX.CSSProperties;
-  value: number;
-  onDrag: (clientX: number) => void;
-  onKey: (delta: number) => void;
-  onReset: () => void;
-  onActive: (active: boolean) => void;
-}) {
-  const [active, setActive] = createSignal(false);
-  const start = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const handle = event.currentTarget as HTMLElement;
-    handle.setPointerCapture(event.pointerId);
-    setActive(true);
-    props.onActive(true);
-    const move = (e: PointerEvent) => props.onDrag(e.clientX);
-    const up = () => {
-      setActive(false);
-      props.onActive(false);
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", up);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", up);
-  };
-  return (
-    <div
-      class="app-seam"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={props.label}
-      aria-valuenow={Math.round(props.value)}
-      tabindex={0}
-      data-active={active() ? "true" : undefined}
-      style={props.style}
-      onPointerDown={start}
-      onDblClick={() => props.onReset()}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        const step = event.shiftKey ? 48 : 16;
-        props.onKey(event.key === "ArrowLeft" ? -step : step);
-      }}
-    />
-  );
 }
 
 function Frame() {
@@ -286,7 +234,7 @@ function Frame() {
         <main class="app-pane">
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
-              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper"].includes(view.route.kind)}><CloudHome /></Match>
+              <Match when={!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
               <Match when={view.route.kind === "zappers"}><Zappers /></Match>
               <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>

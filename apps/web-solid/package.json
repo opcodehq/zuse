@@ -7,7 +7,7 @@
     "build": "node scripts/native-assets.mjs --check && node scripts/build-link.mjs && vite build",
     "build:link": "node scripts/build-link.mjs",
     "build:workers": "bash scripts/cloudflare-build.sh",
-    "build:cloudflare": "ZUSE_WEB_BASE=/ ZUSE_WEB_OUT=../../dist/web-solid bun run build && cp cloudflare/_headers ../../dist/web-solid/_headers",
+    "build:cloudflare": "VITE_ZUSE_HOSTED=1 ZUSE_WEB_BASE=/ ZUSE_WEB_OUT=../../dist/web-solid bun run build && cp cloudflare/_headers ../../dist/web-solid/_headers",
     "preview:cloudflare": "wrangler dev",
     "deploy:cloudflare": "wrangler deploy",
     "typecheck": "tsc --noEmit",
@@ -16,6 +16,9 @@
     "test:sidebar-state": "node e2e/sidebar-state.mjs",
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
+    "e2e:connection": "node e2e/connection-gate.mjs",
+    "e2e:web-workspace": "node e2e/web-workspace.mjs",
+    "test:edge": "node --test cloudflare/worker.test.mjs",
     "e2e:thread-state": "node e2e/thread-state.mjs",
     "e2e:analytics": "bun e2e/analytics.mjs",
     "e2e:zapper-polish": "node e2e/zapper-polish.mjs",
@@ -60,7 +63,8 @@
     "typescript": "~5.9",
     "typescript-eslint": "^8.72.2",
     "vite": "^8.3.7",
-    "wrangler": "4.168.0"
+    "wrangler": "4.168.0",
+    "ws": "8.21.0"
   },
   "engines": {
     "node": ">=22.12.0"
