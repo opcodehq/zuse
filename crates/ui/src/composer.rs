@@ -2282,6 +2282,9 @@ pub struct ComposerInput {
     /// picture. `None` outside the composer, where every attachment link is
     /// shown as a chip.
     attachment_chips: Option<HashMap<u32, ChipAttachment>>,
+    /// Attachments uploading ahead of Send, by chip number: their chips
+    /// show a ring.
+    upload_rings: HashMap<u32, chip::UploadRing>,
     /// The draft the attachment chips belong to; copied chips carry it so a paste
     /// into another draft can tell it must not reuse their numbers.
     attachment_scope: String,
@@ -2376,6 +2379,7 @@ impl ComposerInput {
             chip_press: None,
             open_press: None,
             attachment_chips: None,
+            upload_rings: HashMap::new(),
             attachment_scope: String::new(),
             mention_tooltip: MentionTooltipPhase::Hidden,
             mention_tooltip_generation: 0,
@@ -2637,6 +2641,16 @@ impl ComposerInput {
     /// Tell the editor which staged attachments its chips may reference (`None`
     /// for one that is not an image), with the file name each image arrived
     /// with. Chips for any other number show as plain text.
+    /// The chips uploading ahead of Send; repainted as their rings move.
+    pub(crate) fn set_upload_rings(
+        &mut self,
+        rings: HashMap<u32, chip::UploadRing>,
+        cx: &mut Context<Self>,
+    ) {
+        self.upload_rings = rings;
+        cx.notify();
+    }
+
     pub(crate) fn set_attachment_chips(
         &mut self,
         scope: &str,
@@ -5378,10 +5392,12 @@ impl Render for MentionPathTooltip {
     }
 }
 
+type MentionChip = (Bounds<Pixels>, ChipKind, Option<ChipIcon>, Option<f32>);
 struct ComposerTextPrepaint {
     cursor: Option<PaintQuad>,
-    /// Each chip row's bounds; the first row of a chip also carries its icon.
-    mention_chips: Vec<(Bounds<Pixels>, ChipKind, Option<ChipIcon>)>,
+    /// Each chip row's bounds; the first row of a chip also carries its icon
+    /// and, while its file uploads ahead of Send, how much is up.
+    mention_chips: Vec<MentionChip>,
     mention_hits: Vec<MentionHit>,
     /// Image chips take the pointing hand: a click opens them.
     image_chip_hitboxes: Vec<gpui::Hitbox>,
@@ -5550,6 +5566,11 @@ impl gpui::Element for ComposerTextElement {
                         Some((image, _)) => ChipIcon::Thumbnail(image.clone()),
                         None => chip_icon(mention.kind, &mention.path, appearance),
                     }),
+                    first_row
+                        .then_some(mention.attachment)
+                        .flatten()
+                        .and_then(|index| input.upload_rings.get(&index))
+                        .map(chip::UploadRing::fraction),
                 ));
                 first_row = false;
                 let above_anchor = chip_bounds.top() - px(tooltip_height) - px(tooltip_gap);
@@ -5729,8 +5750,11 @@ impl gpui::Element for ComposerTextElement {
             }),
             |window| {
                 let theme = Theme::of(cx).clone();
-                for (chip, kind, icon) in prepaint.mention_chips.drain(..) {
+                for (chip, kind, icon, ring) in prepaint.mention_chips.drain(..) {
                     paint_chip(window, chip, kind, icon.as_ref(), &theme, cx);
+                    if let Some(fraction) = ring {
+                        chip::paint_upload_ring(window, chip, fraction, &theme);
+                    }
                 }
                 for quad in prepaint.selection_quads.drain(..) {
                     window.paint_quad(quad);
@@ -5969,6 +5993,11 @@ impl Render for ComposerInput {
 /// Events the shell listens for.
 #[derive(Debug, Clone)]
 pub enum ComposerEvent {
+    DraftCleared {
+        key: String,
+        text: String,
+        revision: u64,
+    },
     CloudLaunchChanged,
     /// The Background work row asked to open a running subagent's transcript.
     OpenSubagent {
@@ -8364,6 +8393,8 @@ impl Composer {
         self.input.update(cx, |input, cx| {
             input.set_attachment_chips(&scope, attachments, cx)
         });
+        // A cloud chat's files upload as soon as they're attached.
+        self.reconcile_pre_uploads(cx);
     }
 
     /// Keep staged attachments and their chips in step: one whose last chip is
@@ -11891,12 +11922,39 @@ impl Composer {
         }
         self.cleared_drafts.push(editing::RecallEntry {
             at: chrono::Utc::now().timestamp_millis(),
-            text,
+            text: text.clone(),
         });
         self.recall.reset();
         self.input
             .update(cx, |input, cx| input.clear_undoable(window, cx));
         self.clear_flash(cx);
+        cx.emit(ComposerEvent::DraftCleared {
+            key: self.current_key.clone(),
+            text,
+            revision: self.input.read(cx).edit_revision,
+        });
+    }
+
+    pub(crate) fn restore_cleared_draft(
+        &mut self,
+        key: &str,
+        text: String,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_key == key
+            && self.input.read(cx).edit_revision == revision
+            && self.input.read(cx).text().is_empty()
+        {
+            self.input.update(cx, |input, cx| input.set_text(text, cx));
+            self.on_state_changed(cx);
+            cx.notify();
+        } else if self.current_key != key
+            && self.drafts.get(key).is_none_or(|draft| draft.is_empty())
+        {
+            self.drafts.insert(key.to_owned(), text);
+            cx.notify();
+        }
     }
 
     fn stashed_prompts(cx: &App) -> Vec<StashedPrompt> {

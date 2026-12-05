@@ -14,7 +14,7 @@ it("fetches the active repository with a five-minute cache lifetime", async () =
 	expect(await getGitHubStars()).toBe(33);
 	expect(fetch).toHaveBeenCalledWith(
 		"https://api.github.com/repos/opcodehq/zuse",
-		expect.objectContaining({ next: { revalidate: 300 } }),
+		expect.objectContaining({ next: { revalidate: 300 }, signal: expect.any(AbortSignal) }),
 	);
 });
 

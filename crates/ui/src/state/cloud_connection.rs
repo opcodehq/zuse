@@ -50,6 +50,30 @@ impl CloudTarget {
     }
 }
 impl CloudTarget {
+    pub(crate) async fn unarchive(&self, command_id: &str) -> Result<Value, RpcError> {
+        let value = self
+            .controller
+            .client()
+            .call_scoped(
+                methods::CLOUD_UNARCHIVE,
+                json!({
+                    "workspaceId": self.workspace,
+                    "expectedAccountId": self.subject,
+                    "expectedOrganizationId": self.organization,
+                    "commandId": command_id,
+                }),
+            )
+            .await?;
+        if value["accountId"] != self.subject
+            || value["organizationId"].as_str() != self.organization.as_deref()
+            || value["workspace"]["workspaceId"] != self.workspace
+        {
+            return Err(RpcError::Failed(
+                "Restoring could not be verified. Refresh to check its state.".into(),
+            ));
+        }
+        Ok(value)
+    }
     /// Archive this cloud task through the account control plane: its
     /// computer sleeps now and is deleted after the archive retention, while
     /// the chat stays restorable from Archived.
@@ -140,8 +164,14 @@ impl Source {
 }
 #[async_trait]
 impl super::remote_connection::Source for Source {
+    /// A computer that is asleep, going to sleep, archived or deleted
+    /// cannot be reconnected by retrying: the loop stops and the chat's own
+    /// environment watch takes over. An archived thread used to retry every
+    /// few seconds for as long as its tab stayed open.
     fn blocked_error(&self, error: &RpcError) -> bool {
-        matches!(error,RpcError::Failed(message) if message==zuse_engine::cloud::environment::PAUSED_MESSAGE || message==zuse_engine::cloud::environment::PAUSING_MESSAGE)
+        use zuse_engine::cloud::environment::{ARCHIVED_MESSAGE, PAUSED_MESSAGE, PAUSING_MESSAGE};
+        matches!(error, RpcError::Failed(message)
+            if [PAUSED_MESSAGE, PAUSING_MESSAGE, ARCHIVED_MESSAGE].contains(&message.as_str()))
     }
     fn cancellation(&self) -> CancellationToken {
         self.closed.clone()

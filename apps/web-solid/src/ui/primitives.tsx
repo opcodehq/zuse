@@ -203,12 +203,13 @@ if (typeof window !== "undefined") {
   document.addEventListener("visibilitychange", runCountdowns);
 }
 
-export function toast(message: string, tone: Toast["tone"] = "default", action?: Toast["action"]) {
+export function toast(message: string, tone: Toast["tone"] = "default", action?: Toast["action"], duration?: number) {
   const id = ++toastId;
   for (const old of toasts().slice(0, -3)) dismissToast(old.id);
   setToasts((list) => [...list.slice(-3), { id, message, tone, action }]);
-  countdowns.set(id, { left: action ? 10000 : tone === "danger" ? 8000 : 4000, started: Date.now() });
+  countdowns.set(id, { left: duration ?? (action ? 10000 : tone === "danger" ? 8000 : 4000), started: Date.now() });
   runCountdowns();
+  return id;
 }
 
 function hoverToasts(hover: boolean) {

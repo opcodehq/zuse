@@ -58,6 +58,13 @@ pub const MESSAGE_ACCESS_MODE_CAPABILITY: &str = "rust-message-access-mode-v1";
 /// together (older runtimes: [`crate::cloud_assets::LEGACY_MAX_ASSETS`] and
 /// [`crate::cloud_assets::LEGACY_MAX_MESSAGE_BYTES`]).
 pub const MESSAGE_ATTACHMENTS_CAPABILITY: &str = "rust-message-attachments-20-v1";
+/// The computer reads directly uploaded files (sealed parts in object
+/// storage, see [`crate::cloud_assets::Links`]) itself; older runtimes fetch
+/// files only inline from the server, which never relays a directly uploaded
+/// one (`cloud_runtime_update_required`). Runtimes gained this in the same
+/// release as [`MESSAGE_ATTACHMENTS_CAPABILITY`] (0.27.16) and advertise no
+/// separate name, so that capability stands for it.
+pub const ASSET_LINKS_CAPABILITY: &str = MESSAGE_ATTACHMENTS_CAPABILITY;
 /// Whether a run with `files` files, `held_bytes` of them held by the server,
 /// needs [`MESSAGE_ATTACHMENTS_CAPABILITY`].
 pub fn needs_message_attachments_capability(files: usize, held_bytes: usize) -> bool {

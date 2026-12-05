@@ -2,7 +2,9 @@
 //! exists. The message reaches the server once its files are available:
 //!
 //! ```text
-//! send ─▶ computer connected ─▶ files straight to it ─▶ message sent with their paths
+//! send ─▶ uploaded on attach (see pre_upload) ─▶ wait for any still going up ─▶ message sent with them
+//!      │    └─ one failed: the rest go to server storage below
+//!      ─▶ computer connected ─▶ files straight to it ─▶ message sent with their paths
 //!            │                     └─ fails, or no progress for STALL ─┐
 //!            ├─ asleep: wake it, wait up to WAKE_WAIT ─────────────────┤
 //!            └─ awake but not connected for CONNECT_WAIT ──────────────┤
@@ -17,6 +19,7 @@
 //! stored across retries, and every attempt carries the message's original
 //! ids, so it is never sent or stored twice.
 use super::launch_upload;
+use super::pre_upload;
 use super::*;
 use std::time::Duration;
 
@@ -153,6 +156,34 @@ pub(super) async fn deliver(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // Files uploaded as they were attached: wait for any still going up.
+    // When all are committed, only the message is left to send.
+    let claimed = this
+        .update(cx, |this, _| this.take_pre_uploads(target, staged))
+        .map_err(|_| Failed::Gone)?;
+    if !claimed.is_empty() {
+        let progress = this
+            .update(cx, |this, cx| {
+                let progress = this.start_send_upload(&message, staged, true);
+                cx.notify();
+                progress
+            })
+            .map_err(|_| Failed::Gone)?;
+        pre_upload::finish(this, cx, claimed, staged, &progress)
+            .await
+            .map_err(|_| Failed::Gone)?;
+        let assets = progress.assets(staged);
+        if assets.len() == staged.len() {
+            set_stored_files(request, assets);
+            return Ok(());
+        }
+        if assets.is_empty() {
+            // None made it: the files go the usual way, as if just sent.
+            this.update(cx, |this, _| this.finish_send_upload())
+                .map_err(|_| Failed::Gone)?;
+        }
+        // Otherwise the rest go to server storage beside them, below.
+    }
     // Images bigger than any model looks at go scaled down (off the UI thread).
     let files = staged.to_vec();
     let shrunk = cx

@@ -157,7 +157,7 @@ struct ToastStore {
 impl Global for ToastStore {}
 
 fn push(cx: &mut App, kind: ToastKind, message: SharedString) {
-    push_with_action(cx, kind, message, None);
+    push_with_action(cx, kind, message, None, None);
 }
 
 fn push_with_action(
@@ -165,17 +165,20 @@ fn push_with_action(
     kind: ToastKind,
     message: SharedString,
     action: Option<ToastAction>,
+    duration: Option<Duration>,
 ) {
     let message: SharedString = message.trim().to_owned().into();
     if message.is_empty() {
         return;
     }
     let now = Instant::now();
-    let duration = if action.is_some() {
-        Duration::from_secs(12)
-    } else {
-        DURATION
-    };
+    let duration = duration.unwrap_or_else(|| {
+        if action.is_some() {
+            Duration::from_secs(12)
+        } else {
+            DURATION
+        }
+    });
     let store = cx.default_global::<ToastStore>();
     // A repeat of the live front toast restarts it instead of stacking.
     if let Some(front) = store
@@ -243,6 +246,26 @@ pub fn error_with_action(
             label: label.into(),
             run: Rc::new(run),
         }),
+        None,
+    );
+}
+
+/// Offer five seconds of Undo for a sidebar action.
+pub fn undo_with_action(
+    cx: &mut App,
+    message: impl Into<SharedString>,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    push_with_action(
+        cx,
+        ToastKind::Info,
+        message.into(),
+        Some(ToastAction {
+            key: "sidebar-undo".into(),
+            label: "Undo".into(),
+            run: Rc::new(run),
+        }),
+        Some(Duration::from_secs(5)),
     );
 }
 

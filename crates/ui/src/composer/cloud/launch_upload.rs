@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use zuse_protocol::cloud_assets::{CHUNK_BYTES, committed_name, mime_for_name};
 
+/// Why an upload stopped early: nobody needs it any more.
+pub(super) const STOPPED: &str = "the upload was stopped";
 /// One chunk's request; a slow link still moves 512 KB well within this.
 pub(super) const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The commit checks every chunk on the server.
@@ -61,6 +63,9 @@ pub(in crate::composer) struct Progress {
     files: usize,
     /// The file that ran out of attempts: Remove takes it out of the draft.
     pub(super) failed: Option<String>,
+    /// Set when nobody needs the upload any more (its chip left the draft):
+    /// requests not yet sent aren't, and nothing commits.
+    stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Progress {
@@ -91,9 +96,42 @@ impl Progress {
         }
         progress
     }
+    /// Progress for `files` that counts into `sent` (shared with a chip's
+    /// ring) and stops when `stopped` is set.
+    pub(super) fn counting(
+        files: &[StagedAttachment],
+        sent: Arc<AtomicU64>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            sent,
+            stopped,
+            ..Self::new(files)
+        }
+    }
+    /// Record `file` as already committed (uploaded as soon as it was
+    /// attached): the upload skips it and counts its bytes as sent.
+    pub(super) fn mark_committed(&self, file: &StagedAttachment, asset: Value) {
+        let mut committed = self.committed.lock().unwrap();
+        if committed.insert(file.id.clone(), asset).is_none() {
+            self.sent
+                .fetch_add(file.bytes().len() as u64, Ordering::Relaxed);
+        }
+    }
+    /// Stop the upload: requests already sent finish, nothing more is sent
+    /// and nothing commits.
+    pub(super) fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
     /// The sent-bytes counter, for an upload that counts its own bytes.
     pub(super) fn counter(&self) -> Arc<AtomicU64> {
         self.sent.clone()
+    }
+    pub(super) fn set_sent(&self, sent: u64) {
+        self.sent.store(sent, Ordering::Relaxed);
     }
     pub(super) fn sent(&self) -> u64 {
         self.sent.load(Ordering::Relaxed).min(self.total)
@@ -206,12 +244,15 @@ pub(super) async fn upload_files(
                 name: file.name.clone(),
                 error,
             };
+            if progress.stopped() {
+                return Err(failed(STOPPED.into()));
+            }
             upload_chunk(call, executor, file, seq, chunk, progress)
                 .await
                 .map_err(failed)?;
             let left = remaining[index].get() - 1;
             remaining[index].set(left);
-            if left == 0 {
+            if left == 0 && !progress.stopped() {
                 let asset = commit_file(call, executor, file, progress)
                     .await
                     .map_err(failed)?;
@@ -335,7 +376,7 @@ async fn send(
         };
         match result {
             Ok(value) => return Ok(value),
-            Err(error) if attempt < ATTEMPTS => {
+            Err(error) if attempt < ATTEMPTS && !progress.stopped() => {
                 tracing::warn!(%error, attempt, method, "cloud launch upload retry");
                 retrying.get_or_insert_with(|| Retrying::start(&progress.retrying));
                 executor.timer(backoff(attempt)).await;

@@ -1,3 +1,5 @@
+import { rememberSidebarUndo } from "@/features/sidebar/undo";
+import { preferencesToken } from "@/features/sidebar/pins";
 import { frameId } from "@/features/connection/multi/model";
 // Composer-local state: drafts per chat (persisted), staged attachments, failures and in-flight work.
 
@@ -112,7 +114,9 @@ export const draftFor = (key: string): Draft => composer.drafts[key] ?? emptyDra
 /** A detached copy: store setters merge into the live draft, so anything kept across a clear must copy. */
 export const snapshotDraft = (key: string): Draft => structuredClone(snapshotStore(draftFor(key)));
 
+const draftVersions = new Map<string, number>();
 export function setDraft(key: string, draft: Partial<Draft>) {
+  draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1);
   setComposer(state => { state.drafts[key] = { ...(state.drafts[key] ?? emptyDraft()), ...draft }; });
   persist(key);
 }
@@ -126,8 +130,21 @@ export function holdPersistedDraft(key: string, draft: Draft | null) {
 }
 
 export function clearDraft(key: string) {
+  draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1);
   setComposer(draft => { draft["drafts"]![key] = emptyDraft(); });
   persist(key);
+}
+
+export function discardDraft(key: string) {
+  const saved = snapshotDraft(key);
+  if (!saved.text.trim()) return;
+  const token = preferencesToken();
+  clearDraft(key);
+  const version = draftVersions.get(key);
+  // eslint-disable-next-line solid/reactivity -- Undo reads the latest draft when the user invokes it.
+  rememberSidebarUndo("Draft cleared", () => {
+    if (!draftFor(key).text) { setDraft(key, saved); focusComposer(); }
+  }, () => token === preferencesToken() && draftVersions.get(key) === version);
 }
 
 export const attachmentsFor = (key: string) => composer.attachments[key] ?? [];

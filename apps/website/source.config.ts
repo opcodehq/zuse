@@ -3,6 +3,7 @@ import { defineCollections, defineConfig } from "fumadocs-mdx/config";
 import { z } from "zod";
 
 const blogMetadataSchema = pageSchema.extend({
+	seoTitle: z.string().max(53).optional(),
 	date: z.coerce.date(),
 	updated: z.coerce.date().optional(),
 	category: z.enum(["Guide", "Note", "News"]).default("Note"),

@@ -173,6 +173,18 @@ pub struct DirectStart {
     pub upload_id: String,
     pub size_bytes: usize,
 }
+/// The `CloudTaskAsset` action that drops an upload no message took (its
+/// chip was removed before Send): the app forgets the bytes it held, and the
+/// server deletes the parts from object storage. The file never reaches a
+/// computer, so the server refuses to drop one a message already holds.
+pub const DISCARD: &str = "UploadDiscard";
+/// Body of `POST …/assets/uploads/discard`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectDiscard {
+    pub idempotency_key: String,
+    pub upload_id: String,
+}
 /// One part's signed link.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

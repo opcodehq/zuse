@@ -10,7 +10,8 @@ import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createEffect, createMemo, createRoot, createSignal, For, Show } from "solid-js";
-import { inComputerFrame } from "@/features/connection/multi/model";
+import { cloudAvailable } from "@/features/connection/cloud-availability";
+export { cloudAvailable } from "@/features/connection/cloud-availability";
 import { createStore } from "solid-js";
 import { BrandMark, Glyph } from "./assets";
 import { ACCESS } from "./Controls";
@@ -29,9 +30,6 @@ const openCloud = () => navigate({ kind: "settings", section: "cloud" });
 const prepared = (project: CloudContextProject) => project.prepared !== false;
 export const cloudProjectName = (project: CloudContextProject) => project.displayName ?? project.name ?? project.projectId;
 
-/** A new chat in the hosted app always runs in the cloud; there is no local engine to run it. */
-/** Cloud chats belong to the signed-in account, wherever this app runs; never inside a cloud chat or a computer frame. */
-export const cloudAvailable = () => signedIn() && !location.hash.startsWith("#cloud=") && !inComputerFrame();
 // On a computer, Cloud is a choice next to it; the hosted app has no other computer, so Cloud is the only one.
 const [cloudChosen, setCloudChosen] = createSignal(false);
 export { cloudChosen, setCloudChosen };

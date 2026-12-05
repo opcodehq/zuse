@@ -42,7 +42,7 @@ export function ArticleStructuredData({
 				url: canonicalUrl ?? absoluteUrl,
 				mainEntityOfPage: canonicalUrl ?? absoluteUrl,
 				datePublished: date.toISOString(),
-				dateModified: updated?.toISOString(),
+				dateModified: (updated ?? date).toISOString(),
 				image: new URL(image, siteConfig.url).toString(),
 				author: { "@type": "Organization", name: author, url: siteConfig.url },
 				publisher: {

@@ -1,20 +1,18 @@
+import { FilterMenu } from "./ProjectFilter";
+import { Tooltip } from "@/ui/primitives";
+import { SidebarNav, SidebarTitle } from "./SidebarChrome";
 // The left column (crates/ui shell.rs render_chat_sidebar): the title strip, global actions, the list
 // heading, the project filter, search, the session list and the footer.
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
-import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
-import { navigate, setSidebarVisible, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
-import { Tooltip } from "@/ui/primitives";
-import { Popover } from "@kobalte/core/popover";
-import { type JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { newChat, newProject, openPlugins } from "./actions";
+import { Show } from "solid-js";
+import { newChat, newProject } from "./actions";
 import { Dialogs } from "./Dialogs";
 import { Footer } from "./Footer";
 import { List } from "./List";
 import { EntriesMenu, viewEntries } from "./menus";
-import { projectKey, projectList, projectOffline, projectRemotes, representative, spaceName } from "./model";
+import { projectList, projectOffline, projectRemotes, representative, spaceName } from "./model";
 import { query, searchOpen, setQuery, setSearchOpen } from "./overlay";
 import { option, organization, setOption, sidebarLayout } from "./prefs";
 import { ProjectAvatar } from "./Row";
@@ -35,125 +33,6 @@ function HeadButton(props: { label: string; icon: string; active?: boolean; onCl
         <Icon name={props.icon} size={14} />
       </button>
     </Tooltip>
-  );
-}
-
-function Nav() {
-  const row = (label: string, icon: string, onClick: () => void, current?: () => boolean) => (
-    <button type="button" class="sb-nav-row" aria-current={current?.() ? "page" : undefined} onClick={onClick}>
-      <Icon name={icon} size={14} />
-      <span>{label}</span>
-    </button>
-  );
-  return (
-    <nav class="sb-nav" aria-label="Main">
-      {row("New thread", "dither-chat", () => newChat())}
-      {row("New project", "dither-folder", newProject, () => view.route.kind === "newProject")}
-      {row("Plugins", "dither-plug", openPlugins, () => view.route.kind === "plugins")}
-      {row("Pull requests", "pull-request", () => navigate({ kind: "pullRequests" }), () => view.route.kind === "pullRequests")}
-    </nav>
-  );
-}
-
-/** The project picker behind the filter chip and the Threads heading's folder button. */
-function FilterMenu(props: { trigger: (triggerProps: Record<string, unknown>) => JSX.Element; placement: "bottom-start" | "bottom-end" }) {
-  const [open, setOpen] = createSignal(false);
-  const [text, setText] = createSignal("");
-  const [active, setActive] = createSignal(0);
-  const filter = () => option("spaceFilter");
-  const filterKey = () => {
-    const id = filter();
-    const space = id ? state.spaces[id] : undefined;
-    return space ? projectKey(space) : null;
-  };
-  const rows = createMemo(() => {
-    const needle = text().trim().toLowerCase();
-    const projects = projectList().filter((p) => !needle || p.name.toLowerCase().includes(needle));
-    return [...(needle ? [] : [{ key: "", spaceId: null as string | null, name: "All projects" }]), ...projects, { key: "new", spaceId: null, name: "New project" }];
-  });
-  const choose = (row: { key: string; spaceId: string | null }) => {
-    setOpen(false);
-    if (row.key === "new") return newProject();
-    setOption("spaceFilter", row.spaceId);
-  };
-  return (
-    <Popover
-      open={open()}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) {
-          setText("");
-          setActive(0);
-        }
-      }}
-      placement={props.placement}
-      gutter={4}
-    >
-      <Popover.Trigger as={(p: Record<string, unknown>) => props.trigger(p)} />
-      <Popover.Portal>
-        <Popover.Content class="menu sb-filter-menu" aria-label="Filter by project">
-          <input
-            class="field sb-filter-search"
-            placeholder="Search projects"
-            aria-label="Search projects"
-            aria-controls="sb-filter-list"
-            aria-activedescendant={`sb-filter-${active()}`}
-            value={text()}
-            autofocus
-            onInput={(e) => {
-              setText(e.currentTarget.value);
-              setActive(0);
-            }}
-            onKeyDown={(e) => {
-              const count = rows().length;
-              if (e.key === "ArrowDown") setActive((active() + 1) % count);
-              else if (e.key === "ArrowUp") setActive((active() + count - 1) % count);
-              else if (e.key === "Enter") {
-                const row = rows()[active()];
-                if (row) choose(row);
-              } else return;
-              e.preventDefault();
-              document.getElementById(`sb-filter-${active()}`)?.scrollIntoView({ block: "nearest" });
-            }}
-          />
-          <div class="sb-filter-list" id="sb-filter-list" role="listbox" aria-label="Projects">
-            <For each={rows()}>
-              {(row, index) => {
-                const selected = () => (row.key === "" ? !filter() : row.key !== "new" && row.key === filterKey());
-                const space = () => (row.spaceId ? state.spaces[row.spaceId] : undefined);
-                return (
-                  <>
-                    <Show when={row.key === "new"}>
-                      <div class="menu-sep" />
-                    </Show>
-                    <div
-                      id={`sb-filter-${index()}`}
-                      class="menu-item"
-                      role="option"
-                      aria-selected={(selected()) ? "true" : "false"}
-                      data-highlighted={active() === index() ? "" : undefined}
-                      onPointerMove={() => setActive(index())}
-                      onClick={() => choose(row)}
-                    >
-                      <Show
-                        when={space()}
-                        fallback={<Icon name={row.key === "new" ? "plus" : "folder"} size={14} />}
-                      >
-                        {(s) => <ProjectAvatar name={row.name} remotes={projectRemotes(s())} />}
-                      </Show>
-                      <span style={{ flex: 1, "min-width": 0, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{row.name}</span>
-                      <Show when={selected()}>
-                        <span class="sb-menu-check"><Icon name="check" size={14} /></span>
-                      </Show>
-                    </div>
-                  </>
-                );
-              }}
-            </For>
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover>
   );
 }
 
@@ -198,6 +77,7 @@ function Heading() {
 }
 
 function FilterChip() {
+  const label = () => projectList().find(project => project.spaceId === option("spaceFilter"))?.name ?? "All projects";
   const space = () => {
     const id = option("spaceFilter");
     return id ? state.spaces[id] : undefined;
@@ -213,12 +93,12 @@ function FilterChip() {
           <FilterMenu
             placement="bottom-start"
             trigger={(p) => (
-              <button type="button" {...p} class="sb-chip-open" aria-label={`Project filter: ${space() ? spaceName(representative(space()!)) : "All projects"}`}>
+              <button type="button" {...p} class="sb-chip-open" aria-label={`Project filter: ${space() ? spaceName(representative(space()!)) : label()}`}>
                 <Show when={space()} fallback={<Icon name="folder" size={14} />}>
                   {(s) => <ProjectAvatar name={spaceName(representative(s()))} remotes={projectRemotes(s())} />}
                 </Show>
                 <span style={{ "min-width": 0, overflow: "hidden", "white-space": "nowrap", "text-overflow": "ellipsis" }}>
-                  {space() ? spaceName(representative(space()!)) : "All projects"}
+                  {space() ? spaceName(representative(space()!)) : label()}
                 </span>
                 <Show when={offline()}>
                   <span style={{ color: "color-mix(in srgb, var(--warning) 80%, transparent)", display: "inline-flex" }} title="No host is reachable">
@@ -276,27 +156,11 @@ function Search() {
   );
 }
 
-/** Desktop's sidebar title strip (shell/workspace_layout.rs workspace_sidebar_header): the app name and
- *  the hide control, 36px tall. */
-function TitleStrip() {
-  return (
-    <div class="sb-title">
-      <Icon name="zuse-logo" size={16} />
-      <span class="sb-title-text">Zuse (Beta)</span>
-      <Tooltip content={`Hide projects panel · ${formatKeys("mod+b")}`}>
-        <button type="button" class="sb-fbtn" aria-label="Hide projects panel" onClick={() => setSidebarVisible(false)}>
-          <Icon name="split-columns" size={14} />
-        </button>
-      </Tooltip>
-    </div>
-  );
-}
-
 export function Sidebar() {
   return (
     <div class="sb">
-      <TitleStrip />
-      <Nav />
+      <SidebarTitle />
+      <SidebarNav />
       <ZapperSidebar />
       <Heading />
       <FilterChip />

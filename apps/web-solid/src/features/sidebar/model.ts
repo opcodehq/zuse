@@ -1,9 +1,11 @@
 // What the sidebar shows, derived from the store: row status, grouping, ordering and layout.
 // Mirrors crates/ui (state.rs sidebar_chats, spaces.rs render_active_rows) and crates/protocol view.rs.
+import { cloudActivityEntries, type CloudActivityEntry } from "./cloud-activity";
+import { createEffect, createRoot, createSignal } from "solid-js";
 import type { Chat, Session, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { isArchived, titleOf } from "./overlay";
-import { pinnedIds, sections, type SidebarSection } from "./pins";
+import { onScopeSwitch, pinnedIds, sections, type SidebarSection } from "./pins";
 import { isCollapsed, option, organization, shelfCollapsed, sidebarLayout } from "./prefs";
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
@@ -11,11 +13,11 @@ import { isZapperChat } from "@/core/zappers";
 import { captainTarget, coordinatorShaped, isZapperWorker, matchesFilter, takeSearchFilter } from "@/core/attention-model";
 import { attentionView, chatAttentionState, chatSidebarRow } from "./attention";
 import { threadRoot } from "@/core/attention-model";
-import { SHELF_EMPTY, SHELF_LABEL, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
+import { SHELF_EMPTY, SHELF_LABEL, activitySignals, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
 import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
 import { view as uiView } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
-import { cloudAvailable } from "@/features/composer/cloud";
+import { cloudAvailable } from "@/features/connection/cloud-availability";
 import { cloud, isArchived as cloudArchived, isDeleting as cloudDeleting, workspaceLabel } from "@/features/plugins-cloud/cloud/state";
 import type { Workspace } from "@/features/plugins-cloud/cloud/types";
 import { cloudAttention, cloudQuiet } from "./attention";
@@ -125,6 +127,7 @@ export const harnessOf = (chat: Chat) => chatProvider(chat.config);
 
 export function inProjectFilter(chat: Chat, filter: string | null) {
   if (!filter) return true;
+  if (filter.startsWith("cloud-project:")) return false;
   if (chat.spaceId === filter) return true;
   const target = state.spaces[filter];
   const own = spaceOf(chat);
@@ -190,16 +193,18 @@ export type Item =
   | (Placed & { kind: "shelf"; shelf: Shelf; open: boolean; collapsible: boolean; count: number })
   /** Fills spare height so the lower Activity shelves sit at the bottom; List sizes it. */
   | (Placed & { kind: "spacer" })
+  | (Placed & { kind: "more" })
+  | (Placed & { kind: "cloud"; entry: CloudActivityEntry })
   | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; open: boolean; count: number })
   | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf })
   | (Placed & { kind: "note"; text: string; zone: Zone | null })
-  | (Placed & { kind: "cloud"; workspaceId: string; title: string; indicator: Indicator; label: string | null; nested: boolean; pending: boolean });
+  | (Placed & { kind: "cloudThread"; workspaceId: string; title: string; indicator: Indicator; label: string | null; nested: boolean; pending: boolean });
 
 export type RowItem = Extract<Item, { kind: "row" }>;
 
 const HEADER = 28;
 const ROW_ONE = 28;
-const ROW_TWO = 44;
+const ROW_TWO = 50;
 const BODY_INSET = 4;
 const LIST_GAP = 2;
 const SECTION_GAP = 12;
@@ -409,7 +414,7 @@ function cloudEntries(at: number, all = false): CloudEntry[] {
 }
 
 const cloudItem = (entry: CloudEntry, top: number, nested: boolean): Item =>
-  ({ kind: "cloud", key: `w:${entry.id}`, top, size: top + ROW_ONE, workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, nested, pending: entry.pending });
+  ({ kind: "cloudThread", key: `w:${entry.id}`, top, size: top + ROW_ONE, workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, nested, pending: entry.pending });
 
 const cloudProjectName = (projectId: string | undefined) => {
   const known = cloud.context.projects.find(p => p.projectId === projectId) ?? cloud.repos.projects.find(p => p.projectId === projectId);
@@ -451,14 +456,6 @@ function cloudMatches(terms: string[], kind: ReturnType<typeof takeSearchFilter>
   });
 }
 
-/** Activity shelves for cloud chats: snoozed and settled ones park, starting ones work, the rest are active. */
-function cloudShelf(entry: CloudEntry, at: number): Shelf {
-  const attention = entry.pending ? { mode: "active" } : cloudAttention(entry.id, at);
-  if (attention.mode === "snoozed") return "snoozed";
-  if (attention.mode === "settled") return "settled";
-  return entry.indicator === "working" ? "working" : "active";
-}
-
 // ---- Activity layout (crates/ui shell/activity.rs, crates/protocol activity.rs) ----
 
 /**
@@ -467,14 +464,12 @@ function cloudShelf(entry: CloudEntry, at: number): Shelf {
  * regular thread root. Zappers keep their own section. The open thread stays reachable when
  * its shelf is collapsed.
  */
-export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
-  const at = input.at;
-  const filter = option("spaceFilter");
+export function activityBuckets(at: number, filter: string | null = option("spaceFilter"), showWorking = option("showWorking")) {
   const candidates = state.workspaceSynced ? activityCandidates() : [];
   const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.
-  const signals = activitySignalsSnapshot();
+  const signals = sidebarLayout() === "activity" ? activitySignalsSnapshot() : activitySignals(state.chats, state.sessions, at, id => deviceOnline(id, at));
   const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.zappersReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
@@ -492,7 +487,7 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     else if (!signal.running && !signal.urgent && status.get(chat.id) === "working") status.set(chat.id, unseen(chat) ? "completed" : "idle");
     const seen = observed.get(chat.id)!;
     const attention = chatAttentionState(chat.id, at);
-    const shelf = shelfFor(attention, pinRank.has(chat.id), seen.working);
+    const shelf = shelfFor(attention, pinRank.has(chat.id), seen.working && showWorking);
     const rank =
       shelf === "pinned" ? -(pinRank.get(chat.id) ?? 0)
         : shelf === "active" ? activeRank(activityAt(chat), seen.returnedAt)
@@ -501,9 +496,16 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     buckets[shelf].push({ chat, rank });
   }
   for (const list of Object.values(buckets)) list.sort((a, b) => b.rank - a.rank || (a.chat.id < b.chat.id ? -1 : 1));
-  const clouds: Record<Shelf, CloudEntry[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
-  if (!filter) for (const entry of cloudEntries(at, true)) if (!entry.row || (!cloudArchived(entry.row) && !cloudDeleting(entry.row))) clouds[cloudShelf(entry, at)].push(entry);
 
+  return { buckets, status, total: listed.length };
+}
+
+export const [settledLimit, setSettledLimit] = createSignal(10);
+onScopeSwitch(() => setSettledLimit(10));
+createRoot(() => createEffect(() => option("spaceFilter"), () => { setSettledLimit(10); }));
+export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
+  const at = input.at;
+  const { buckets, status, total } = activityBuckets(at);
   const items: Item[] = [];
   const selected = uiView.selectedChatId;
   const selectedRoot = selected ? state.chats[selected]?.threadId ?? selected : null;
@@ -513,33 +515,44 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
       indicator: status.get(chat.id) ?? indicatorFor(chat, at), nested: false, twoLine, zone, showQuiet,
       shelf: zone.kind === "shelf" ? zone.shelf : "pinned",
     });
+  const filter = option("spaceFilter");
+  const space = filter ? state.spaces[filter] : undefined;
+  const filterKey = space ? space.repositoryId ? `repo:${space.repositoryId}` : space.remoteRepository ? `remote:${space.remoteRepository}` : `project:${space.id}` : filter?.startsWith("cloud-project:") ? filter : null;
+  const clouds = cloudActivityEntries(at).filter(row => !filter || (!!filterKey && row.projectKey === filterKey));
   for (const shelf of ["pinned", "active", "working", "snoozed", "settled"] as Shelf[]) {
-    const members = buckets[shelf];
-    if (shelf === "pinned" && !members.length && !input.dragging) continue;
+    const members: { id: string; rank: number; chat?: Chat; cloud?: CloudActivityEntry }[] = [
+      ...buckets[shelf].map(value => ({ ...value, id: value.chat.id })),
+      ...clouds.filter(entry => entry.shelf === shelf).map(entry => ({ id: entry.id, rank: entry.rank, cloud: entry })),
+    ].sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id));
+    if ((!members.length && (shelf === "working" || shelf === "snoozed")) || (shelf === "pinned" && !members.length && !input.dragging)) continue;
     // The lower shelves rest at the bottom when the list is short.
-    if (shelf === "working") items.push({ kind: "spacer", key: "activity-spacer", top: 0, size: 0 });
-    const collapsible = shelf === "pinned" || quietShelf(shelf);
-    const open = shelf === "pinned" ? option("pinnedOpen") : !(collapsible && shelfCollapsed(shelf));
+    if (quietShelf(shelf) && !items.some(item => item.kind === "spacer")) items.push({ kind: "spacer", key: "activity-spacer", top: 0, size: 0 });
+    const collapsible = quietShelf(shelf);
+    const open = !(collapsible && shelfCollapsed(shelf));
     const gap = items.length ? SECTION_GAP : 0;
-    const cloudMembers = clouds[shelf];
-    items.push({ kind: "shelf", key: `shelf:${shelf}`, top: gap, size: gap + HEADER, shelf, open, collapsible, count: members.length + cloudMembers.length });
+    if (collapsible || input.dragging) items.push({ kind: "shelf", key: `shelf:${shelf}`, top: gap, size: gap + HEADER, shelf, open, collapsible, count: members.length });
     const zone: Zone = shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf };
     // Pinned, Active and Working are cards; parked Snoozed and Settled rows are compact.
     const twoLine = shelf !== "snoozed" && shelf !== "settled";
+    const addRow = (member: typeof members[number], top: number) => {
+      if (member.chat) row(member.chat, top, twoLine, zone, shelf === "snoozed");
+      else if (member.cloud) items.push({ kind: "cloud", key: member.id, top, size: top + (twoLine ? ROW_TWO : ROW_ONE), entry: member.cloud });
+    };
     if (!open) {
       // A collapsed shelf still shows the open thread, so it never disappears from view.
-      const current = members.find((m) => m.chat.id === selectedRoot);
-      if (current) row(current.chat, BODY_INSET, twoLine, zone, shelf === "snoozed");
+      const current = members.find(member => member.id === selectedRoot);
+      if (current) addRow(current, BODY_INSET);
       continue;
     }
-    if (!members.length && !cloudMembers.length) {
+    if (!members.length) {
       items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + 28, text: SHELF_EMPTY[shelf], zone });
       continue;
     }
-    members.forEach(({ chat }, index) => row(chat, index ? LIST_GAP : BODY_INSET, twoLine, zone, shelf === "snoozed"));
-    cloudMembers.forEach((entry, index) => items.push(cloudItem(entry, index || members.length ? LIST_GAP : BODY_INSET, false)));
+    members.filter((member, index) => shelf !== "settled" || index < settledLimit() || member.id === selectedRoot)
+      .forEach((member, index) => addRow(member, index ? LIST_GAP : BODY_INSET));
+    if (shelf === "settled" && members.length > settledLimit()) items.push({ kind: "more", key: "settled:more", top: LIST_GAP, size: LIST_GAP + HEADER });
   }
-  return { items, mode: "activity", total: listed.length };
+  return { items, mode: "activity", total: total + clouds.length };
 }
 
 export const shelfLabel = (shelf: Shelf) => SHELF_LABEL[shelf];
@@ -551,9 +564,13 @@ export function projectList() {
     const key = projectKey(space);
     if (!seen.has(key)) seen.set(key, representative(space));
   }
-  return [...seen.entries()]
-    .map(([key, space]) => ({ key, spaceId: projectMembers(key)[0]?.id ?? space.id, name: spaceName(space) }))
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.key.localeCompare(b.key));
+  const projects = [...seen.entries()]
+    .map(([key, space]) => ({ key, spaceId: projectMembers(key)[0]?.id ?? space.id, name: spaceName(space) }));
+  if (sidebarLayout() === "activity") for (const row of cloudActivityEntries(Date.now())) {
+    if (row.localSpaceId && projects.some(project => project.spaceId === row.localSpaceId)) continue;
+    if (!projects.some(project => project.key === row.projectKey)) projects.push({ key: row.projectKey, spaceId: row.projectKey, name: row.project });
+  }
+  return projects.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.key.localeCompare(b.key));
 }
 
 /** Remotes that can name a project's GitHub owner, from every checkout. */

@@ -3,6 +3,7 @@ import { useWebsiteMessages } from "@zuse/i18n/website/react";
 import Link from "next/link";
 import { Button as DownloadButton } from "@/components/button";
 import { ZuseInteractiveDemo } from "@/components/demo/zuse-interactive-demo";
+import { DOCS_START_URL } from "@/lib/site";
 import { HorizontalLine } from "./line";
 
 export const Hero = () => {
@@ -22,6 +23,12 @@ export const Hero = () => {
 				</p>
 				<div className="mt-8 flex flex-col items-center gap-4 sm:flex-row">
 					<DownloadButton />
+					<Link
+						href={DOCS_START_URL}
+						className="text-heading focus-visible:ring-heading/60 inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium underline decoration-border underline-offset-4 transition-colors duration-200 hover:decoration-primary focus-visible:ring-2 focus-visible:outline-none"
+					>
+						{t("navigation:zuse_docs")}
+					</Link>
 					<Link
 						href="#workflow"
 						className="text-heading focus-visible:ring-heading/60 inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium underline decoration-border underline-offset-4 transition-colors duration-200 hover:decoration-primary focus-visible:ring-2 focus-visible:outline-none"

@@ -2853,6 +2853,18 @@ impl AppState {
         }
     }
 
+    /// Add an echo, or replace the one with the same id (same message, more
+    /// of it known, e.g. its files).
+    pub(crate) fn upsert_echo(&mut self, chat_id: &str, entry: SessionMessageEntry) {
+        let echoes = self.echoes.entry(chat_id.to_string()).or_default();
+        match echoes.iter_mut().find(|e| e.id == entry.id) {
+            Some(existing) if *existing == entry => return,
+            Some(existing) => *existing = entry,
+            None => echoes.push(entry),
+        }
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+    }
+
     /// Drop an echo (send failed — the prompt returns to the draft).
     pub fn remove_echo(&mut self, chat_id: &str, message_id: &str) {
         if let Some(confirmed) = self.confirmed_echoes.get_mut(chat_id) {

@@ -10,6 +10,9 @@ export interface SidebarOptions {
   showProjectIcon: boolean;
   showLocation: boolean;
   showProjectFilter: boolean;
+  showWorking: boolean;
+  activityPinnedOrder: string[];
+  activityProjectFilter: string | null;
   byDevice: boolean;
   pinnedOpen: boolean;
   spaceFilter: string | null;
@@ -28,6 +31,9 @@ const defaults: SidebarOptions = {
   showProjectIcon: true,
   showLocation: true,
   showProjectFilter: true,
+  showWorking: true,
+  activityPinnedOrder: [],
+  activityProjectFilter: null,
   byDevice: false,
   pinnedOpen: true,
   spaceFilter: null,

@@ -32,3 +32,11 @@ The site runs on Cloudflare Workers through the [OpenNext Cloudflare adapter](ht
 - `bun run cf:deploy` builds and deploys it by hand (needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`).
 
 Production deploys come from Cloudflare Workers Builds, connected to this repository with root `apps/website`: every push to `main` runs `bun install && bun run cf:build`, then `npx opennextjs-cloudflare deploy`. `.github/workflows/website.yml` only checks and builds the site on pull requests and on `main`.
+
+
+After deploying SEO or content changes, run `bun run seo:indexnow` to preview the
+number of URLs in the live sitemap, then `bun run seo:indexnow --submit` to notify
+participating search engines. The command verifies the deployed public key at
+`/indexnow-key.txt` before submitting and never sends unpublished local routes.
+The key is intentionally public proof of host ownership. Acceptance does not
+guarantee indexing. See the [IndexNow protocol](https://www.indexnow.org/documentation).

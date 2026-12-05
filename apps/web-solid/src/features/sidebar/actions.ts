@@ -10,6 +10,8 @@ import { toast } from "@/ui/primitives";
 import { createEffect, createRoot } from "solid-js";
 import { projectMembers, unseen } from "./model";
 import { isArchived, overlayArchived, overlayTitle } from "./overlay";
+import { rememberSidebarUndo } from "./undo";
+import { preferencesToken } from "./pins";
 import { reportError, uuid } from "./util";
 
 function connected() {
@@ -70,11 +72,22 @@ export function renameChat(chatId: string, title: string) {
   });
 }
 
-export function setArchived(chatId: string, archived: boolean) {
+const archiveVersions = new Map<string, number>();
+
+export function setArchived(chatId: string, archived: boolean, undoable = true) {
   const chat = state.chats[chatId];
   if (!chat || isArchived(chat) === archived || !connected()) return;
+  const before = isArchived(chat);
+  const version = (archiveVersions.get(chatId) ?? 0) + 1;
+  archiveVersions.set(chatId, version);
+  const token = preferencesToken();
   overlayArchived(chatId, archived);
-  rpc.call(M.MUTATE, chatRequest(chatId, { op: "setChatArchived", archived })).catch((error: unknown) => {
+  const pending = rpc.call(M.MUTATE, chatRequest(chatId, { op: "setChatArchived", archived }));
+  if (undoable) rememberSidebarUndo(archived ? "Thread archived" : "Thread restored", () => {
+    void pending.then(() => { if (token === preferencesToken() && archiveVersions.get(chatId) === version && isArchived(state.chats[chatId] ?? chat) === archived) setArchived(chatId, before, false); }, () => {});
+  }, () => token === preferencesToken());
+  pending.catch((error: unknown) => {
+    if (token !== preferencesToken() || archiveVersions.get(chatId) !== version) return;
     overlayArchived(chatId, undefined);
     reportError(archived ? "Couldn't archive" : "Couldn't unarchive", error);
   });
