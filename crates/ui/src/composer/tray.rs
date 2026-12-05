@@ -820,6 +820,7 @@ impl Composer {
                 .map(TrayRow::Pill),
         );
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
+        rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
         rows.extend(self.project_creation_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.queued_after_turn_row(cx).map(TrayRow::Pill));
         rows.extend(
@@ -948,6 +949,24 @@ impl Composer {
         } else {
             row
         })
+    }
+
+    /// A quiet note while a cloud draft holds just what fit after files were
+    /// left out at its limit; it goes once the draft's files change.
+    pub(super) fn attachment_limit_row(&self, cx: &App) -> Option<TrayPill> {
+        let (key, note, count) = self.attachment_limit_note.as_ref()?;
+        if *key != self.current_key || *count != self.staged().len() {
+            return None;
+        }
+        let limit = self.cloud_attachment_limit(cx)?;
+        Some(
+            TrayPill::new("cloud-attachment-limit", note.clone())
+                .glyph(icons::PAPERCLIP)
+                .subtitle(format!(
+                    "A cloud message takes up to {} files, 200 MB together.",
+                    limit.files
+                )),
+        )
     }
 
     /// "No connection" while offline; a quiet reconnecting row while only the
@@ -1208,9 +1227,45 @@ impl Composer {
         if tiles.is_empty() {
             return None;
         }
+        // A cloud draft's limit, in the strip's top inset so the layout
+        // doesn't move: "20 max", and the size once it adds up.
+        let limit = self.cloud_attachment_limit(cx).map(|limit| {
+            let (count, bytes) = (
+                self.staged().len(),
+                self.staged().iter().map(|a| a.bytes().len()).sum::<usize>(),
+            );
+            let mb = |b: usize| b.div_ceil(1024 * 1024);
+            let label = if bytes * 2 >= limit.bytes {
+                format!(
+                    "{} max · {} of {} MB",
+                    limit.files,
+                    mb(bytes),
+                    mb(limit.bytes)
+                )
+            } else {
+                format!("{} max", limit.files)
+            };
+            div()
+                .id("composer-attachment-limit")
+                .absolute()
+                .top(px(0.0))
+                .right(px(super::STRIP_PAD_X))
+                .text_size(px(10.0))
+                .line_height(px(super::STRIP_PAD_TOP))
+                .text_color(theme.text_muted)
+                .tip(format!(
+                    "{count} of {} files · {} of {} MB",
+                    limit.files,
+                    mb(bytes),
+                    mb(limit.bytes)
+                ))
+                .child(label)
+        });
         Some(
             div()
                 .id("composer-image-strip")
+                .relative()
+                .children(limit)
                 .flex()
                 .flex_wrap()
                 .gap(px(super::STRIP_GAP))

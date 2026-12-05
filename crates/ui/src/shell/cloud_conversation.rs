@@ -296,6 +296,14 @@ impl CloudConversation {
                         composer.remove_cloud_message_not_sent(cx)
                     });
                 }
+                crate::transcript::TranscriptEvent::EditRefused => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.edit_cloud_refused(cx));
+                }
+                crate::transcript::TranscriptEvent::RemoveRefused => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.remove_cloud_refused(cx));
+                }
                 _ => {}
             }),
             cx.observe(&composer, |_: &mut Self, _, cx| cx.notify()),
@@ -654,7 +662,12 @@ impl CloudConversation {
             }
         }
         let computer = self.computer_activity(cx);
-        let agent = self.agent_activity(cx);
+        // A message its computer refused has its own line under the chat
+        // (why, Edit, Remove); the status row doesn't repeat it.
+        let refused = self.composer.read(cx).cloud_refused_line(cx);
+        let agent = self
+            .agent_activity(cx)
+            .filter(|activity| refused.is_none() || activity.busy);
         // Only issues (a failed stage, a message that needs checking) reach
         // the status line; startup phases are the environment card's.
         let status = activity::status_line(computer.as_ref(), agent.as_ref());
@@ -690,6 +703,7 @@ impl CloudConversation {
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_external_activity(line, cx);
             transcript.set_external_not_sent(not_sent, cx);
+            transcript.set_external_refused(refused.filter(|_| !not_sent), cx);
         });
     }
 
@@ -1335,6 +1349,8 @@ impl CloudConversation {
             self.learn_harness(cx);
         }
         self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
+        self.config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
+            value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD].clone();
         if let Some(registered) = registered {
             self.registered = registered;
         }

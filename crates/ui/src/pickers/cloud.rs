@@ -963,6 +963,13 @@ impl Pickers {
                         .any(|p| p["id"] == provider && p["commandAdmissionVersion"] == 2)
                 })
     }
+    /// Most files a new cloud chat's first message may carry, as the server
+    /// advertises (eight when it doesn't).
+    pub(crate) fn cloud_launch_attachment_limit(&self) -> usize {
+        zuse_protocol::cloud_assets::advertised_limit(
+            &self.cloud.context[zuse_protocol::cloud_assets::LAUNCH_LIMIT_FIELD],
+        )
+    }
     /// The server starts a new chat's computer before its first-message
     /// files finish uploading, and holds the first turn until they land.
     pub(crate) fn cloud_launch_attachment_hold(&self, provider: &str) -> bool {

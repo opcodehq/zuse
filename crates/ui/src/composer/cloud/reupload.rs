@@ -79,6 +79,7 @@ impl Composer {
         };
         let row = |id: &str| rows.iter().find(|row| row["messageId"] == id);
         let mut again = Vec::new();
+        let mut refused = Vec::new();
         self.cloud.reupload.kept.retain(|kept| {
             let Some(row) = message_id(&kept.held.request).and_then(row) else {
                 return true;
@@ -91,9 +92,18 @@ impl Composer {
                     again.push(kept.held.clone());
                     false
                 }
+                // Refused for good: its files stay with the refusal, so
+                // Edit can put them back in the draft.
+                Some("failed") => {
+                    refused.push(kept.held.clone());
+                    false
+                }
                 _ => false,
             }
         });
+        for held in refused {
+            self.keep_refused_files(held);
+        }
         for held in again {
             // Its admission comes later and finds it marked as resent.
             if let Some(id) = self.send_cloud_message_again(held, cx) {

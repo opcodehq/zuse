@@ -671,6 +671,19 @@ impl RuntimeControl {
                     .demand_runtime_update(tx, row, wire::DIRECT_UPLOADS_CAPABILITY, now)
                     .await);
             }
+            // Older runtimes refuse more than eight files, or more than
+            // 20 MB of server-held files together, only after delivery
+            // (after every upload finished). Hold such a message for an
+            // update instead, before anything is enqueued.
+            if wire::needs_message_attachments_capability(
+                request.attachments.len() + assets.len(),
+                validation::held_bytes(assets),
+            ) && !crate::runtime::runtime_capable(row, wire::MESSAGE_ATTACHMENTS_CAPABILITY)
+            {
+                return Err(self
+                    .demand_runtime_update(tx, row, wire::MESSAGE_ATTACHMENTS_CAPABILITY, now)
+                    .await);
+            }
             let (sandbox, auto) = match policy.runtime_mode {
                 zuse_protocol::cloud::CloudRuntimeMode::FullAccess => {
                     (zuse_protocol::SandboxLevel::DangerFullAccess, true)
