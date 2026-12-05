@@ -656,11 +656,8 @@ fn dictation_question_takeover_stops_capture_without_losing_draft(cx: &mut TestA
         // chat's key until the question closes.
         assert_eq!(composer.input.read(cx).text(), "");
         assert_eq!(
-            composer
-                .drafts
-                .get(&composer.current_key)
-                .map(String::as_str),
-            Some("preserved draft")
+            composer.drafts.text(&composer.current_key),
+            "preserved draft"
         );
     });
 }

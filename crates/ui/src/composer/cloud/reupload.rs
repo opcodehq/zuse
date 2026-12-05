@@ -62,8 +62,7 @@ impl Composer {
         state.kept.push(Kept {
             held: Held {
                 request: request.clone(),
-                text,
-                staged,
+                take: DraftTake::detached(text.unwrap_or_default(), staged),
             },
             resent,
         });
@@ -201,8 +200,8 @@ mod tests {
                 state.set_test_engine(engine);
                 state.connection = crate::state::ConnectionStatus::Ready;
             });
-            c.attachments.insert(
-                c.current_key.clone(),
+            c.drafts.insert_files(
+                &c.current_key,
                 vec![StagedAttachment::from_file(
                     "shot.png",
                     b"png bytes".to_vec(),
@@ -227,7 +226,7 @@ mod tests {
         admit(&runtime, &replies, &first);
         settle(cx, &runtime);
         composer.update(cx, |c, _| {
-            assert!(c.cloud.native_staged.is_empty());
+            assert!(c.cloud.native_take.is_none());
             assert_eq!(
                 c.cloud.reupload.kept.len(),
                 1,

@@ -775,10 +775,7 @@ mod tests {
                 )
             });
             let key = c.current_key.clone();
-            c.attachments
-                .entry(key)
-                .or_default()
-                .push(file("shot.png", 1000));
+            c.drafts.insert_files(&key, vec![file("shot.png", 1000)]);
             c.input
                 .update(cx, |input, cx| input.set_text("Look at this", cx));
         });

@@ -1083,15 +1083,15 @@ mod tests {
                     });
                     c.input
                         .update(cx, |input, cx| input.set_text("First unsent draft", cx));
-                    c.attachments.insert(
-                        c.current_key.clone(),
+                    c.drafts.insert_files(
+                        &c.current_key,
                         vec![crate::attachments::StagedAttachment::from_file(
                             "first.txt",
                             b"first".to_vec(),
                         )],
                     );
-                    c.appshots
-                        .insert(c.current_key.clone(), vec![crate::appshots::tests::shot()]);
+                    c.drafts
+                        .insert_captures(&c.current_key, vec![crate::appshots::tests::shot()]);
                 });
                 let first_key = shell.composer.read(cx).current_key.clone();
                 shell.open_new_conversation_tab(cx);
@@ -1121,8 +1121,8 @@ mod tests {
                     });
                     c.input
                         .update(cx, |input, cx| input.set_text("Second unsent draft", cx));
-                    c.attachments.insert(
-                        c.current_key.clone(),
+                    c.drafts.insert_files(
+                        &c.current_key,
                         vec![crate::attachments::StagedAttachment::from_file(
                             "second.txt",
                             b"second".to_vec(),
@@ -1153,8 +1153,7 @@ mod tests {
                 shell.sync_cloud_tab_scope(cx);
                 let c = shell.composer.read(cx);
                 assert!(c.input.read(cx).text().is_empty());
-                assert!(c.attachments.is_empty());
-                assert!(c.appshots.is_empty());
+                assert!(c.drafts.stages_nothing());
                 assert!(
                     c.pickers().read(cx).source_issue(cx).is_none(),
                     "scope change drops retained issue content synchronously"
@@ -1223,8 +1222,8 @@ mod tests {
                 });
                 c.input
                     .update(cx, |input, cx| input.set_text("Unsent cloud chat", cx));
-                c.attachments.insert(
-                    c.current_key.clone(),
+                c.drafts.insert_files(
+                    &c.current_key,
                     vec![crate::attachments::StagedAttachment::from_file(
                         "notes.txt",
                         b"notes".to_vec(),
@@ -1298,7 +1297,7 @@ mod tests {
         step(&mut |shell, cx| {
             shell.composer.update(cx, |c, cx| {
                 c.seed_pending_cloud_creation_for_test(json!({"firstMessage":"Unsent cloud chat"}));
-                c.attachments.remove(&c.current_key);
+                c.drafts.retain_files(&c.current_key, |_| false);
                 c.input.update(cx, |input, cx| input.set_text("", cx));
             });
         });
@@ -1350,8 +1349,8 @@ mod tests {
                 shell.composer.update(cx, |c, cx| {
                     c.input
                         .update(cx, |input, cx| input.set_text("Unsent local chat", cx));
-                    c.attachments.insert(
-                        c.current_key.clone(),
+                    c.drafts.insert_files(
+                        &c.current_key,
                         vec![crate::attachments::StagedAttachment::from_file(
                             "local.txt",
                             b"local".to_vec(),
@@ -1379,7 +1378,7 @@ mod tests {
             // An empty new chat opens where New thread starts it.
             step(&mut |shell, cx| {
                 shell.composer.update(cx, |c, cx| {
-                    c.attachments.remove(&c.current_key);
+                    c.drafts.retain_files(&c.current_key, |_| false);
                     c.input.update(cx, |input, cx| input.set_text("", cx));
                 });
             });
@@ -1478,15 +1477,15 @@ mod tests {
                     c.input.update(cx, |input, cx| {
                         input.set_text("Private pending follow-up", cx)
                     });
-                    c.attachments.insert(
-                        c.current_key.clone(),
+                    c.drafts.insert_files(
+                        &c.current_key,
                         vec![crate::attachments::StagedAttachment::from_file(
                             "private.txt",
                             b"private file".to_vec(),
                         )],
                     );
-                    c.appshots
-                        .insert(c.current_key.clone(), vec![crate::appshots::tests::shot()]);
+                    c.drafts
+                        .insert_captures(&c.current_key, vec![crate::appshots::tests::shot()]);
                 });
                 shell.open_cloud_conversation(
                     crate::state::CloudTarget {
@@ -1504,7 +1503,7 @@ mod tests {
                 assert!(key.starts_with("cloud-canvas:"));
                 assert_eq!(shell.cloud_tabs.canvas.as_ref().unwrap().key, key);
                 assert_eq!(
-                    shell.composer.read(cx).attachments[&key][0].name,
+                    shell.composer.read(cx).drafts.files(&key)[0].name,
                     "private.txt"
                 );
                 shell.state.update(cx, |state, _| {
@@ -1513,8 +1512,7 @@ mod tests {
                 shell.sync_cloud_tab_scope(cx);
                 let c = shell.composer.read(cx);
                 assert!(c.input.read(cx).text().is_empty());
-                assert!(c.attachments.is_empty());
-                assert!(c.appshots.is_empty());
+                assert!(c.drafts.stages_nothing());
                 assert!(shell.cloud_conversation.is_none());
                 assert!(shell.cloud_conversation_events.is_none());
                 assert!(shell.cloud_tabs.views.is_empty());
@@ -1545,8 +1543,8 @@ mod tests {
                     c.set_cloud_canvas_key(None, cx);
                     c.input
                         .update(cx, |input, cx| input.set_text("Keep local draft", cx));
-                    c.attachments.insert(
-                        "local-session".into(),
+                    c.drafts.insert_files(
+                        "local-session",
                         vec![crate::attachments::StagedAttachment::from_file(
                             "local.txt",
                             b"local file".to_vec(),
@@ -1580,7 +1578,7 @@ mod tests {
                     .update(cx, |c, cx| c.set_cloud_canvas_key(None, cx));
                 let c = shell.composer.read(cx);
                 assert_eq!(c.input.read(cx).text(), "Keep local draft");
-                assert_eq!(c.attachments["local-session"][0].name, "local.txt");
+                assert_eq!(c.drafts.files("local-session")[0].name, "local.txt");
             })
             .unwrap();
         window
@@ -1607,11 +1605,11 @@ mod tests {
                     window,
                     cx
                 ));
-                assert_eq!(shell.composer.read(cx).appshots[&first].len(), 1);
+                assert_eq!(shell.composer.read(cx).drafts.captures(&first).len(), 1);
                 // New thread keeps the unsent canvas and its shot.
                 shell.open_new_session(None, cx);
                 assert_eq!(shell.composer.read(cx).current_key, first);
-                assert_eq!(shell.composer.read(cx).appshots[&first].len(), 1);
+                assert_eq!(shell.composer.read(cx).drafts.captures(&first).len(), 1);
                 // Once that canvas is closed, a late shot for it is refused,
                 // not staged on the new one.
                 shell.composer.update(cx, |c, cx| {
@@ -1627,7 +1625,7 @@ mod tests {
                     window,
                     cx
                 ));
-                assert!(!shell.composer.read(cx).appshots.contains_key(&second));
+                assert!(shell.composer.read(cx).drafts.captures(&second).is_empty());
                 let identity = shell.appshot_capture_identity(cx);
                 shell.state.update(cx, |state, _| {
                     state.apply_cloud_account(json!({"user":{"id":"other"},"orgId":null}));
@@ -1638,7 +1636,7 @@ mod tests {
                     window,
                     cx
                 ));
-                assert!(shell.composer.read(cx).appshots.is_empty());
+                assert!(shell.composer.read(cx).drafts.stages_nothing());
             })
             .unwrap();
         window

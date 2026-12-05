@@ -1197,8 +1197,8 @@ impl Composer {
             .map(|att| StagedTile {
                 id: att.id.clone(),
                 name: self
-                    .attachment_original_names
-                    .get(&att.id)
+                    .drafts
+                    .original_name(&att.id)
                     .map(|name| name.to_string())
                     .unwrap_or_else(|| att.name.clone()),
                 image: att.image().cloned(),
@@ -2550,7 +2550,7 @@ impl Composer {
         self.todo_panels.clear();
         self.fixture_seed_computer_read_failure(false);
         self.readable_notices = ReadableNotices::default();
-        self.attachments.remove(&self.current_key);
+        self.drafts.retain_files(&self.current_key, |_| false);
         let key = self.current_key.clone();
         self.state.update(cx, |state, cx| {
             let initial =
@@ -2780,10 +2780,7 @@ impl Composer {
                 att
             })
             .collect();
-        self.attachments
-            .entry(self.current_key.clone())
-            .or_default()
-            .extend(staged);
+        self.drafts.insert_files(&self.current_key, staged);
         cx.notify();
     }
 }

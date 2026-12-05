@@ -274,10 +274,8 @@ fn attachments_without_chips_are_left_alone(cx: &mut gpui::TestAppContext) {
         .update(cx, |composer, _, cx| {
             let key = composer.current_key.clone();
             composer
-                .attachments
-                .entry(key)
-                .or_default()
-                .push(crate::attachments::stage_clipboard_image(png()));
+                .drafts
+                .insert_files(&key, vec![crate::attachments::stage_clipboard_image(png())]);
             composer
                 .input
                 .update(cx, |input, cx| input.set_text("hello", cx));
@@ -313,10 +311,8 @@ fn attachments_with_and_without_chips_get_tiles(cx: &mut gpui::TestAppContext) {
         .update(cx, |composer, _, _| {
             let key = composer.current_key.clone();
             composer
-                .attachments
-                .entry(key)
-                .or_default()
-                .push(crate::attachments::stage_clipboard_image(png()));
+                .drafts
+                .insert_files(&key, vec![crate::attachments::stage_clipboard_image(png())]);
         })
         .unwrap();
     cx.run_until_parked();

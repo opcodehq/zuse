@@ -575,7 +575,7 @@ mod tests {
             let _entered = self.runtime.enter();
             self.composer.update(cx, |c, cx| {
                 c.input.update(cx, |input, cx| input.set_text(text, cx));
-                c.attachments.insert(c.current_key.clone(), files.to_vec());
+                c.drafts.insert_files(&c.current_key, files.to_vec());
                 assert!(c.send_cloud_task(text.into(), false, cx));
                 assert!(c.staged().is_empty(), "its files leave the draft");
             });

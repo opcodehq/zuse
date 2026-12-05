@@ -238,8 +238,7 @@ impl Composer {
             .insert(failed.command.clone());
         self.cloud.unknown.failed = None;
         self.cloud.pending_native = Some(request);
-        self.cloud.pending_native_text = Some(text.clone());
-        self.cloud.native_staged.clear();
+        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
         self.failure = None;
         self.push_cloud_echo(&session, &message, &text, cx);
         self.dispatch_cloud_task(cx);
@@ -331,8 +330,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(request);
-        self.cloud.pending_native_text = Some(text.clone());
-        self.cloud.native_staged.clear();
+        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
         self.failure = None;
         self.state.update(cx, |state, cx| {
             if let Some(old) = unknown.message.as_deref() {
@@ -444,7 +442,7 @@ impl Composer {
                                 .update(cx, |state, _| state.remove_echo(&session, &message));
                         }
                         this.cloud.pending_native = None;
-                        this.cloud.pending_native_text = None;
+                        this.cloud.native_take = None;
                     } else if unknown
                         .text
                         .as_deref()

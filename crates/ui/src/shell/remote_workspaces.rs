@@ -4244,15 +4244,7 @@ mod tests {
             composer.swap_in_queued_draft("Queued message".into(), Vec::new(), Vec::new(), cx)
         });
         set_prompt(&composer, "", cx);
-        composer.read_with(cx, |composer, _| {
-            assert_eq!(
-                composer
-                    .queue_edit_draft
-                    .as_ref()
-                    .map(|draft| draft.0.as_str()),
-                Some("Follow-up")
-            )
-        });
+        composer.read_with(cx, |composer, _| assert!(composer.drafts.editor_borrowed()));
         removing_server_is_blocked(&root, cx);
         composer.update(cx, |composer, cx| composer.clear_queue_edit_local(cx));
         settings_redraw(cx);
@@ -4386,21 +4378,25 @@ mod tests {
         };
 
         composer.update(cx, |composer, _| {
-            composer.attachments.insert(
-                "server-chat".into(),
+            composer.drafts.insert_files(
+                "server-chat",
                 vec![crate::attachments::stage_clipboard_image(image)],
             );
         });
         blocked_by_parked(cx);
-        composer.update(cx, |composer, _| composer.attachments.clear());
+        composer.update(cx, |composer, _| {
+            composer.drafts.retain_files("server-chat", |_| false)
+        });
 
         composer.update(cx, |composer, _| {
             composer
-                .appshots
-                .insert("server-chat".into(), vec![crate::appshots::tests::shot()]);
+                .drafts
+                .insert_captures("server-chat", vec![crate::appshots::tests::shot()]);
         });
         blocked_by_parked(cx);
-        composer.update(cx, |composer, _| composer.appshots.clear());
+        composer.update(cx, |composer, _| {
+            composer.drafts.remove_capture("server-chat", "shot-1")
+        });
 
         let comment = crate::comments::ReviewComment::new(
             "src/lib.rs",
@@ -4487,7 +4483,10 @@ mod tests {
             1
         );
         assert_eq!(workspace_keys(&root, cx).len(), 2, "Server was removed");
-        composer.update(cx, |composer, _| composer.attachments.clear());
+        composer.update(cx, |composer, _| {
+            let key = composer.current_key.clone();
+            composer.drafts.retain_files(&key, |_| false)
+        });
         removing_server_succeeds(&root, cx);
     }
 
@@ -4753,8 +4752,8 @@ mod tests {
         settings_redraw(cx);
         composer.update(cx, |composer, _| {
             composer
-                .appshots
-                .insert("remote-chat".into(), vec![crate::appshots::tests::shot()]);
+                .drafts
+                .insert_captures("remote-chat", vec![crate::appshots::tests::shot()]);
         });
         server.update(cx, |server, cx| {
             server.state.update(cx, |state, _| {

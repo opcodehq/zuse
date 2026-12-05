@@ -19127,13 +19127,13 @@ mod exit_regressions {
                     crate::appshots::AppshotDestination::LastSession;
                 shell.receive_appshot(crate::appshots::tests::shot(), window, cx);
                 assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("last"));
-                assert_eq!(shell.composer.read(cx).appshots["last"].len(), 1);
+                assert_eq!(shell.composer.read(cx).drafts.captures("last").len(), 1);
                 shell.settings.appshot_destination =
                     crate::appshots::AppshotDestination::NewSession;
                 shell.receive_appshot(crate::appshots::tests::shot(), window, cx);
                 assert!(shell.state.read(cx).selected_chat.is_none());
                 assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("b"));
-                assert_eq!(shell.composer.read(cx).appshots[""].len(), 1);
+                assert_eq!(shell.composer.read(cx).drafts.captures("").len(), 1);
             })
             .unwrap();
     }

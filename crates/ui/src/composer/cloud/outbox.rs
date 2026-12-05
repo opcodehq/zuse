@@ -162,7 +162,7 @@ impl Composer {
     pub(crate) fn hold_cloud_send_offline_for_test(&mut self, given_up: bool) {
         self.cloud.pending_native = Some(json!({"commandId":"offline","sessionId":"session",
             "action":{"type":"submit","messageId":"offline-message","payload":{"kind":"run"}}}));
-        self.cloud.pending_native_text = Some("you are stuck?".into());
+        self.cloud.native_take = Some(DraftTake::detached("you are stuck?".into(), Vec::new()));
         self.cloud.outbox.since = Some(Instant::now());
         self.cloud.outbox.given_up = given_up;
         self.cloud.unsent = given_up;
@@ -212,8 +212,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(next.request);
-        self.cloud.pending_native_text = next.text;
-        self.cloud.native_staged = next.staged;
+        self.cloud.native_take = Some(next.take);
         self.dispatch_cloud_task(cx);
     }
     /// The waiting messages, oldest first, leave the outbox (to go back to

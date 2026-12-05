@@ -52,8 +52,8 @@ pub(super) fn refusal(code: &str) -> Option<Refusal> {
 #[derive(Clone)]
 pub(super) struct Held {
     pub(super) request: Value,
-    pub(super) text: Option<String>,
-    pub(super) staged: Vec<StagedAttachment>,
+    /// Its text and files, handed back to the draft if it is not sent.
+    pub(super) take: DraftTake,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,8 +149,7 @@ impl Composer {
         let request = self.cloud.pending_native.take()?;
         Some(Held {
             request,
-            text: self.cloud.pending_native_text.take(),
-            staged: std::mem::take(&mut self.cloud.native_staged),
+            take: self.cloud.native_take.take().unwrap_or_default(),
         })
     }
     /// A Send while the computer updates: it is already in the chat; it
@@ -445,8 +444,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(next.request);
-        self.cloud.pending_native_text = next.text;
-        self.cloud.native_staged = next.staged;
+        self.cloud.native_take = Some(next.take);
         self.dispatch_cloud_task(cx);
     }
     /// A resent message failed for another reason and went back to the draft
@@ -501,23 +499,14 @@ impl Composer {
             });
         }
         // Whatever is in the box stays first; nothing typed is replaced.
-        let draft = self.input.read(cx).text().to_owned();
-        let texts: Vec<String> = std::iter::once(draft)
-            .chain(held.iter().filter_map(|held| held.text.clone()))
-            .filter(|text| !text.trim().is_empty())
-            .collect();
+        let key = self.current_key.clone();
+        let mut texts = vec![self.input.read(cx).text().to_owned()];
+        for held in held {
+            texts.push(self.hand_back_draft(held.take, &key, &[], cx));
+        }
+        texts.retain(|text| !text.trim().is_empty());
         self.input
             .update(cx, |input, cx| input.set_text(texts.join("\n\n"), cx));
-        let files = self
-            .attachments
-            .entry(self.current_key.clone())
-            .or_default();
-        for file in held.into_iter().flat_map(|held| held.staged) {
-            if !files.iter().any(|existing| existing.id == file.id) {
-                files.push(file);
-            }
-        }
-        self.sync_attachment_chips(cx);
     }
     pub(in crate::composer) fn cloud_runtime_update_row(
         &self,
@@ -600,8 +589,7 @@ pub(super) mod tests {
         composer.update(cx, |composer, cx| {
             let held = || Held {
                 request: json!({}),
-                text: Some("Held while it updates".into()),
-                staged: Vec::new(),
+                take: DraftTake::detached("Held while it updates".into(), Vec::new()),
             };
             composer.cloud.runtime.held.push(held());
             assert!(composer.unsent_input_key(cx).is_some());

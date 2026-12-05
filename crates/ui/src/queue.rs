@@ -1845,22 +1845,13 @@ impl Composer {
     pub(crate) fn swap_in_queued_draft(
         &mut self,
         text: String,
-        mut attachments: Vec<crate::attachments::StagedAttachment>,
+        attachments: Vec<crate::attachments::StagedAttachment>,
         appshots: Vec<crate::appshots::CapturedAppshot>,
         cx: &mut Context<Self>,
     ) {
-        self.queue_edit_draft = Some((
-            self.input.read(cx).text().to_string(),
-            self.attachments
-                .remove(&self.current_key)
-                .unwrap_or_default(),
-            self.appshots.remove(&self.current_key).unwrap_or_default(),
-        ));
-        self.displace_attachment_draft();
-        crate::attachments::pair_with_chips(&text, &mut attachments);
-        self.attachments
-            .insert(self.current_key.clone(), attachments);
-        self.appshots.insert(self.current_key.clone(), appshots);
+        let draft = self.input.read(cx).text().to_string();
+        self.drafts
+            .borrow_editor(&self.current_key, draft, &text, attachments, appshots);
         self.focus_pending = true;
         self.input.update(cx, |input, cx| input.set_text(text, cx));
     }
@@ -1932,12 +1923,8 @@ impl Composer {
         });
         self.queue_edit_task = None;
         self.queue_edit_renew_task = None;
-        self.restore_attachment_draft();
-        if let Some((text, attachments, appshots)) = self.queue_edit_draft.take() {
-            self.appshots.insert(self.current_key.clone(), appshots);
+        if let Some(text) = self.drafts.return_editor(&self.current_key) {
             self.input.update(cx, |input, cx| input.set_text(text, cx));
-            self.attachments
-                .insert(self.current_key.clone(), attachments);
         }
         self.focus_pending = true;
         cx.notify();
@@ -2986,7 +2973,11 @@ mod appshot_edit_tests {
             let original = crate::appshots::tests::shot();
             let mut during_save = original.clone();
             during_save.id = "during-save".into();
-            composer.queue_edit_draft = Some(("draft".into(), vec![], vec![original]));
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("draft", cx));
+            composer.stage_appshot(original, cx);
+            composer.swap_in_queued_draft("queued".into(), vec![], vec![], cx);
             composer.editing_queued = Some("row".into());
             composer.queue_edit_finishing = true;
             composer.stage_appshot(during_save, cx);
@@ -3064,13 +3055,13 @@ mod cloud_edit_tests {
             c.input
                 .update(cx, |input, cx| input.set_text("new text", cx));
             let key = c.current_key.clone();
-            c.attachments
-                .entry(key)
-                .or_default()
-                .push(StagedAttachment::from_file(
+            c.drafts.insert_files(
+                &key,
+                vec![StagedAttachment::from_file(
                     "notes.txt",
                     b"edited bytes".to_vec(),
-                ));
+                )],
+            );
         });
         (composer, state, requests, replies)
     }
@@ -3211,11 +3202,12 @@ mod cloud_edit_tests {
             let failure = c.failure.as_deref().unwrap();
             assert!(failure.contains("couldn't reach the computer"), "{failure}");
             assert!(failure.contains("disk full"), "{failure}");
-            // The earlier draft waits behind the edit again.
-            assert_eq!(c.queue_edit_draft.as_ref().unwrap().0, "my own draft");
             // Save again works: nothing is left disabled.
             assert!(!c.queue_edit_finishing);
             assert!(!c.input.read(cx).read_only);
+            // The earlier draft waits behind the edit again.
+            c.clear_queue_edit_local(cx);
+            assert_eq!(c.input.read(cx).text(), "my own draft");
         });
     }
 

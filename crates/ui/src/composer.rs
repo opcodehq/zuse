@@ -59,6 +59,7 @@ use crate::theme::Theme;
 mod chip;
 pub(crate) mod cloud;
 pub(crate) mod computers;
+pub(crate) mod draft_store;
 mod editing;
 mod message_recall;
 pub use editing::StashedPrompt;
@@ -70,6 +71,7 @@ pub(crate) use chip::{
     CHIP_PAD_FAMILY, ChipIcon, chip_icon, chip_label_style, chip_pad_ranges, chip_text, paint_chip,
     text_chip_label_offset,
 };
+use draft_store::{DraftStore, DraftTake};
 
 // ---------------------------------------------------------------------------
 // Constants + pure decision logic
@@ -437,19 +439,6 @@ pub enum SendButtonMode {
     Queue,
     /// Live run, nothing typed: red stop square.
     Stop,
-}
-
-/// Per-chat bookkeeping for attachment chips. Numbers only grow within a draft,
-/// so a removed attachment never renumbers or retargets an earlier mention.
-#[derive(Default)]
-struct AttachmentDraft {
-    /// The highest number handed out so far.
-    next: u32,
-    /// References observed in the editor, for undo and deletion tracking.
-    referenced: HashSet<u32>,
-    /// Attachments whose last chip or tile was removed. Undo that brings their
-    /// chip back restages the attachment from here.
-    unstaged: Vec<StagedAttachment>,
 }
 
 /// A staged attachment offered by the `@` list.
@@ -6743,12 +6732,6 @@ pub struct Composer {
     parked_launch_run: bool,
     pub(crate) state: Entity<AppState>,
     pub(crate) input: Entity<ComposerInput>,
-    /// Draft displaced while a queued message occupies the composer.
-    pub(crate) queue_edit_draft: Option<(String, Vec<StagedAttachment>, Vec<CapturedAppshot>)>,
-    /// The displaced draft's chip numbering and undo stash. The queued
-    /// message gets its own while it is edited, so its chips can never name
-    /// the draft's attachments.
-    queue_edit_attachment_draft: Option<AttachmentDraft>,
     /// Composer actions row plus the new-session floating target tab
     /// ([`Pickers::render_new_thread_target_selectors`]).
     pickers: Entity<Pickers>,
@@ -6766,21 +6749,10 @@ pub struct Composer {
     permission_active: usize,
     permission_focus: FocusHandle,
     configuration_notice_seen: Option<(String, String)>,
-    /// Draft text per chat key ("" = new-chat canvas), surviving navigation.
-    drafts: HashMap<String, String>,
-    /// Staged-but-unsent attachments per chat key (use-attachments.ts `stash`):
-    /// navigating away and back restores them; memory-only, like the original.
-    pub(crate) attachments: HashMap<String, Vec<StagedAttachment>>,
-    attachment_drafts: HashMap<String, AttachmentDraft>,
-    /// The file name each staged image arrived with, by attachment id: the
-    /// upload is renamed `Image N`, but its chip shows the original.
-    attachment_original_names: HashMap<String, SharedString>,
+    /// Every chat's unsent draft (see [`draft_store`]); memory-only.
+    pub(crate) drafts: DraftStore,
     /// First-page PDF thumbnails, scoped to the currently visible draft.
     document_thumbnails: HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
-    /// Rich window captures keyed exactly like drafts and ordinary staged
-    /// attachments. Each owns one screenshot that joins the existing upload
-    /// path only at send time.
-    pub(crate) appshots: HashMap<String, Vec<CapturedAppshot>>,
     appshot_entrances: HashMap<String, Instant>,
     /// The staged attachment being viewed full-size (click a thumbnail).
     preview: Option<attachments::PreviewImage>,
@@ -7352,19 +7324,7 @@ impl Composer {
         self.drop_revoked_canvas_scope(cx);
         if self.cloud_canvas_key.is_none() && self.state.read(cx).selected_chat.is_none() {
             let key = format!("cloud-canvas:{}", uuid::Uuid::new_v4());
-            let old = self.current_key.clone();
-            if let Some(value) = self.drafts.remove(&old) {
-                self.drafts.insert(key.clone(), value);
-            }
-            if let Some(value) = self.attachments.remove(&old) {
-                self.attachments.insert(key.clone(), value);
-            }
-            if let Some(value) = self.attachment_drafts.remove(&old) {
-                self.attachment_drafts.insert(key.clone(), value);
-            }
-            if let Some(value) = self.appshots.remove(&old) {
-                self.appshots.insert(key.clone(), value);
-            }
+            self.drafts.rekey(&self.current_key, &key);
             self.known_cloud_canvas_keys.insert(key.clone());
             self.cloud_canvas_scope = Some(self.canvas_account_scope(cx));
             self.cloud_canvas_key = Some(key.clone());
@@ -7420,12 +7380,7 @@ impl Composer {
             if key.starts_with("cloud-canvas:") {
                 self.retired_cloud_canvas_keys.insert(key.clone());
             }
-            self.drafts.remove(key);
-            self.attachment_drafts.remove(key);
-            for attachment in self.attachments.remove(key).unwrap_or_default() {
-                self.attachment_original_names.remove(&attachment.id);
-            }
-            self.appshots.remove(key);
+            self.drafts.discard(key);
         }
         if active {
             self.cloud = Default::default();
@@ -7433,8 +7388,6 @@ impl Composer {
             self.failure = None;
             self.failure_key = None;
             self.preview = None;
-            self.queue_edit_draft = None;
-            self.queue_edit_attachment_draft = None;
             self.input.update(cx, |input, cx| input.set_text("", cx));
             self.current_key = self
                 .state
@@ -7693,8 +7646,6 @@ impl Composer {
         let mut composer = Self {
             state,
             input,
-            queue_edit_draft: None,
-            queue_edit_attachment_draft: None,
             pickers,
             add_menu_open: false,
             add_menu_active: 0,
@@ -7707,12 +7658,8 @@ impl Composer {
             permission_active: 0,
             permission_focus: cx.focus_handle(),
             configuration_notice_seen: None,
-            drafts: HashMap::new(),
-            attachments: HashMap::new(),
-            attachment_drafts: HashMap::new(),
-            attachment_original_names: HashMap::new(),
+            drafts: DraftStore::default(),
             document_thumbnails: HashMap::new(),
-            appshots: HashMap::new(),
             appshot_entrances: HashMap::new(),
             preview: None,
             file_preview: None,
@@ -7883,10 +7830,7 @@ impl Composer {
 
     /// Staged attachments for the chat the composer is showing.
     pub(crate) fn staged(&self) -> &[StagedAttachment] {
-        self.attachments
-            .get(&self.current_key)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
+        self.drafts.files(&self.current_key)
     }
 
     /// Staged attachments shown in the attachment tray.
@@ -7931,10 +7875,7 @@ impl Composer {
     }
 
     pub(crate) fn staged_appshots(&self) -> &[CapturedAppshot] {
-        self.appshots
-            .get(&self.current_key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.drafts.captures(&self.current_key)
     }
 
     pub fn stage_appshot(&mut self, appshot: CapturedAppshot, cx: &mut Context<Self>) {
@@ -7950,25 +7891,7 @@ impl Composer {
         if self.retired_cloud_canvas_keys.contains(&key) {
             return false;
         }
-        let staged_bytes = self
-            .appshots
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .map(|shot| shot.screenshot.bytes().len() as u64)
-            .sum::<u64>();
-        let saved_bytes = self
-            .queue_edit_draft
-            .as_ref()
-            .filter(|_| key == self.current_key)
-            .map(|(_, _, shots)| {
-                shots
-                    .iter()
-                    .map(|shot| shot.screenshot.bytes().len() as u64)
-                    .sum::<u64>()
-            })
-            .unwrap_or_default();
-        let staged_bytes = staged_bytes.saturating_add(saved_bytes);
+        let staged_bytes = self.drafts.capture_bytes(&key);
         let incoming = appshot.screenshot.bytes().len() as u64;
         if incoming > attachments::MAX_ATTACHMENT_BYTES
             || staged_bytes.saturating_add(incoming) > appshots::MAX_STAGED_APPSHOT_BYTES
@@ -7988,15 +7911,8 @@ impl Composer {
         }
         // A capture completing while a queue edit is being saved belongs to
         // the displaced draft; it must not be lost or change the in-flight edit.
-        if self.queue_edit_finishing && key == self.current_key {
-            if let Some((_, _, saved_appshots)) = &mut self.queue_edit_draft {
-                saved_appshots.push(appshot);
-            } else {
-                self.appshots.entry(key).or_default().push(appshot);
-            }
-        } else {
-            self.appshots.entry(key).or_default().push(appshot);
-        }
+        self.drafts
+            .add_capture(&key, appshot, self.queue_edit_finishing);
         self.failure = None;
         self.failure_key = None;
         cx.notify();
@@ -8031,9 +7947,7 @@ impl Composer {
             return self.has_draft(cx);
         }
         let state = self.state.read(cx);
-        self.drafts.get(key).is_some_and(|text| !text.is_empty())
-            || self.attachments.get(key).is_some_and(|a| !a.is_empty())
-            || self.appshots.get(key).is_some_and(|a| !a.is_empty())
+        self.drafts.holds(key)
             || !state.review_comments(key).is_empty()
             || !state.context_items(key).is_empty()
     }
@@ -8042,17 +7956,13 @@ impl Composer {
         if let Some(chat) = self.answers_in_flight.values().next() {
             return Some(chat.clone());
         }
-        let borrowed = self.queue_edit_draft.is_some()
+        let borrowed = self.drafts.editor_borrowed()
             || self.queue_edit_saving.is_some()
             || self.staging_in_flight > 0
             || self.picker_task.is_some()
             || self.sending
             || self.wizard.as_ref().is_some_and(|wizard| {
-                wizard.holds_answers()
-                    || self
-                        .drafts
-                        .get(&self.current_key)
-                        .is_some_and(|draft| !draft.is_empty())
+                wizard.holds_answers() || !self.drafts.text(&self.current_key).is_empty()
             })
             || self
                 .private_input
@@ -8072,9 +7982,7 @@ impl Composer {
         }
         let state = self.state.read(cx);
         std::iter::once(self.current_key.as_str())
-            .chain(self.drafts.keys().map(String::as_str))
-            .chain(self.attachments.keys().map(String::as_str))
-            .chain(self.appshots.keys().map(String::as_str))
+            .chain(self.drafts.keys())
             .chain(state.draft_item_keys())
             .find(|key| self.key_has_draft(key, cx))
             .map(str::to_owned)
@@ -8087,18 +7995,7 @@ impl Composer {
             return self.ensure_cloud_canvas_key(cx);
         }
         let key = format!("cloud-canvas:{}", uuid::Uuid::new_v4());
-        if let Some(value) = self.drafts.remove("") {
-            self.drafts.insert(key.clone(), value);
-        }
-        if let Some(value) = self.attachments.remove("") {
-            self.attachments.insert(key.clone(), value);
-        }
-        if let Some(value) = self.attachment_drafts.remove("") {
-            self.attachment_drafts.insert(key.clone(), value);
-        }
-        if let Some(value) = self.appshots.remove("") {
-            self.appshots.insert(key.clone(), value);
-        }
+        self.drafts.rekey("", &key);
         key
     }
 
@@ -8271,57 +8168,23 @@ impl Composer {
         }
     }
 
-    /// The next chip number for a draft: above everything it holds or
-    /// mentions, so a number is never reused.
-    fn next_attachment_index(&mut self, key: &str, text: &str) -> u32 {
-        let held = self
-            .attachments
-            .get(key)
-            .into_iter()
-            .flatten()
-            .filter_map(|att| att.mention)
-            .max();
-        let mentioned = zuse_protocol::attachment_mentions::attachment_mention_indices(text)
-            .into_iter()
-            .max();
-        let draft = self.attachment_drafts.entry(key.to_string()).or_default();
-        draft.next = draft
-            .next
-            .max(held.unwrap_or(0))
-            .max(mentioned.unwrap_or(0))
-            + 1;
-        draft.next
-    }
-
     /// Stage files without inserting an automatic reference into the prompt.
     /// The assigned numbers still allow the user to mention them with `@`.
     fn adopt_staged_attachments(
         &mut self,
         key: String,
-        mut staged: Vec<StagedAttachment>,
+        staged: Vec<StagedAttachment>,
         cx: &mut Context<Self>,
     ) {
         if self.retired_cloud_canvas_keys.contains(&key) {
             return;
         }
         if key != self.current_key {
-            self.attachments.entry(key).or_default().extend(staged);
+            self.drafts.stage(&key, staged, None);
             return;
         }
         let text = self.input.read(cx).text().to_string();
-        for att in &mut staged {
-            let index = self.next_attachment_index(&key, &text);
-            if let Some(image) = att.image() {
-                self.attachment_original_names
-                    .insert(att.id.clone(), SharedString::from(att.name.clone()));
-                att.name = attachments::ensure_extension(
-                    &zuse_protocol::attachment_mentions::image_label(index),
-                    image.format,
-                );
-            }
-            att.mention = Some(index);
-        }
-        self.attachments.entry(key).or_default().extend(staged);
+        self.drafts.stage(&key, staged, Some(&text));
         self.sync_attachment_chips(cx);
         cx.notify();
     }
@@ -8332,10 +8195,7 @@ impl Composer {
             .staged()
             .iter()
             .filter_map(|att| {
-                let name = att
-                    .image()
-                    .and(self.attachment_original_names.get(&att.id))
-                    .cloned();
+                let name = att.image().and(self.drafts.original_name(&att.id)).cloned();
                 att.mention
                     .map(|index| (index, (att.image().cloned(), name)))
             })
@@ -8354,80 +8214,19 @@ impl Composer {
             let mentioned = zuse_protocol::attachment_mentions::attachment_mention_indices(
                 self.input.read(cx).text(),
             );
-            let key = self.current_key.clone();
-            let draft = self.attachment_drafts.entry(key.clone()).or_default();
-            draft.referenced.extend(mentioned.iter().copied());
-            let is_mentioned = |att: &StagedAttachment| {
-                att.mention.is_none_or(|index| {
-                    !draft.referenced.contains(&index) || mentioned.contains(&index)
-                })
-            };
-            let (restored, mut stash): (Vec<_>, Vec<_>) = std::mem::take(&mut draft.unstaged)
-                .into_iter()
-                .partition(|att| att.mention.is_some_and(|index| mentioned.contains(&index)));
-            let (mut kept, dropped): (Vec<_>, Vec<_>) = self
-                .attachments
-                .remove(&key)
-                .unwrap_or_default()
-                .into_iter()
-                .partition(is_mentioned);
-            let changed = !restored.is_empty() || !dropped.is_empty();
-            kept.extend(restored);
-            kept.sort_by_key(|att| att.mention.unwrap_or(0));
-            stash.extend(dropped);
-            draft.unstaged = stash;
-            if !kept.is_empty() {
-                self.attachments.insert(key, kept);
-            }
-            if changed {
+            if self.drafts.reconcile(&self.current_key, &mentioned) {
                 cx.notify();
             }
         }
         self.sync_attachment_chips(cx);
     }
 
-    /// Set the draft's chip numbering and undo stash aside while a queued
-    /// message occupies the composer.
-    pub(crate) fn displace_attachment_draft(&mut self) {
-        self.queue_edit_attachment_draft = Some(
-            self.attachment_drafts
-                .remove(&self.current_key)
-                .unwrap_or_default(),
-        );
-    }
-
-    /// Bring back what [`Self::displace_attachment_draft`] set aside; the
-    /// edit's own numbering and stash are dropped with it.
-    pub(crate) fn restore_attachment_draft(&mut self) {
-        if let Some(draft) = self.queue_edit_attachment_draft.take() {
-            self.attachment_drafts
-                .insert(self.current_key.clone(), draft);
-        }
-    }
-
     fn remove_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.queue_edit_finishing {
             return;
         }
-        let mut mention = None;
-        if let Some(list) = self.attachments.get_mut(&self.current_key) {
-            if let Some(at) = list.iter().position(|a| a.id == id) {
-                let removed = list.remove(at);
-                if let Some(index) = removed.mention {
-                    mention = Some(index);
-                    // Undo of the chip removal below restages this image.
-                    self.attachment_drafts
-                        .entry(self.current_key.clone())
-                        .or_default()
-                        .unstaged
-                        .push(removed);
-                }
-            }
-            if list.is_empty() {
-                self.attachments.remove(&self.current_key);
-            }
-        }
-        if let Some(index) = mention {
+        // Undo of the chip removal below restages the file.
+        if let Some(index) = self.drafts.remove_file(&self.current_key, id) {
             self.input
                 .update(cx, |input, cx| input.remove_attachment_chips(index, cx));
         }
@@ -8435,46 +8234,69 @@ impl Composer {
         cx.notify();
     }
 
-    fn restore_failed_appshots(
-        &mut self,
-        sent: &[CapturedAppshot],
-        failed_key: &str,
-        restore_key: &str,
-    ) {
-        if sent.is_empty() {
-            return;
-        }
-        let mut merged = sent.to_vec();
-        for key in [failed_key, restore_key] {
-            for shot in self.appshots.remove(key).unwrap_or_default() {
-                if !merged.iter().any(|existing| existing.id == shot.id) {
-                    merged.push(shot);
-                }
-            }
-        }
-        self.appshots.insert(restore_key.to_string(), merged);
-    }
-
     fn remove_appshot(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.queue_edit_finishing {
             return;
         }
-        if let Some(list) = self.appshots.get_mut(&self.current_key) {
-            list.retain(|appshot| appshot.id != id);
-            if list.is_empty() {
-                self.appshots.remove(&self.current_key);
-            }
-        }
+        self.drafts.remove_capture(&self.current_key, id);
         cx.notify();
+    }
+
+    /// Take the draft in front for a send: `text`, its files and captures,
+    /// and with `notes` its review comments and context items. A failed send
+    /// gives the take to [`Self::hand_back_draft`].
+    pub(crate) fn take_draft(
+        &mut self,
+        text: String,
+        notes: bool,
+        cx: &mut Context<Self>,
+    ) -> DraftTake {
+        let key = self.current_key.clone();
+        let mut take = self.drafts.take(&key, text);
+        if notes {
+            self.state.update(cx, |state, cx| {
+                take.comments = state.take_review_comments(&key);
+                take.contexts = state.take_context_items(&key);
+                if !take.comments.is_empty() || !take.contexts.is_empty() {
+                    cx.notify();
+                }
+            });
+        }
+        self.sync_attachment_chips(cx);
+        take
+    }
+
+    /// Return a failed send's draft to `to` (see [`DraftStore::hand_back`]),
+    /// its notes included. Returns its text for the caller to place.
+    pub(crate) fn hand_back_draft(
+        &mut self,
+        mut take: DraftTake,
+        to: &str,
+        drain: &[&str],
+        cx: &mut Context<Self>,
+    ) -> String {
+        let comments = std::mem::take(&mut take.comments);
+        let contexts = std::mem::take(&mut take.contexts);
+        if !comments.is_empty() || !contexts.is_empty() {
+            self.state.update(cx, |state, cx| {
+                for comment in comments {
+                    state.add_review_comment(to, comment);
+                }
+                for context in contexts {
+                    state.add_context_item(to, context);
+                }
+                cx.notify();
+            });
+        }
+        let text = self.drafts.hand_back(take, to, drain);
+        self.sync_attachment_chips(cx);
+        text
     }
 
     /// Drop a deleted chat's per-chat composer state — staged attachments hold
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        self.drafts.remove(chat_id);
-        self.attachments.remove(chat_id);
-        self.attachment_drafts.remove(chat_id);
-        self.appshots.remove(chat_id);
+        self.drafts.discard(chat_id);
         self.state.update(cx, |state, _| {
             state.purge_review_comments(chat_id);
         });
@@ -8485,10 +8307,6 @@ impl Composer {
         let vanished: Vec<String> = self
             .drafts
             .keys()
-            .chain(self.attachments.keys())
-            .chain(self.attachment_drafts.keys())
-            .chain(self.appshots.keys())
-            .map(String::as_str)
             .chain(state.draft_item_keys())
             .filter(|key| state.vanished_chats.contains(*key))
             .map(str::to_owned)
@@ -10210,32 +10028,9 @@ impl Composer {
             self.failure =
                 Some("The queued message was removed; your edit remains in the composer".into());
             // Recover both drafts when another device removes the reserved row.
-            if let Some((draft, mut attachments, mut appshots)) = self.queue_edit_draft.take() {
-                appshots.extend(self.appshots.remove(&self.current_key).unwrap_or_default());
-                self.appshots.insert(self.current_key.clone(), appshots);
-                // The edit's chip numbers would collide with the draft's: its
-                // chips become their labels and its attachments plain tiles.
-                let edited = zuse_protocol::attachment_mentions::attachment_mention_prompt(
-                    self.input.read(cx).text(),
-                );
-                let text = [draft, edited]
-                    .into_iter()
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
+            let edited = self.input.read(cx).text().to_owned();
+            if let Some(text) = self.drafts.merge_borrowed(&self.current_key, &edited) {
                 self.input.update(cx, |input, cx| input.set_text(text, cx));
-                attachments.extend(
-                    self.attachments
-                        .remove(&self.current_key)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|att| StagedAttachment {
-                            mention: None,
-                            ..att
-                        }),
-                );
-                self.attachments
-                    .insert(self.current_key.clone(), attachments);
             }
             self.clear_queue_edit(cx);
         }
@@ -10257,19 +10052,16 @@ impl Composer {
             self.launching_new_chat = false;
             // A question temporarily borrows the editor. Its answer must never
             // replace the ordinary chat draft saved when the panel opened.
-            if self.wizard.is_none() {
+            let draft = if self.wizard.is_none() {
                 let old_text = self
                     .recall
                     .unsent_draft()
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.input.read(cx).text().to_string());
-                if old_text.is_empty() {
-                    self.drafts.remove(&self.current_key);
-                } else {
-                    self.drafts.insert(self.current_key.clone(), old_text);
-                }
-            }
-            let draft = self.drafts.get(&key).cloned().unwrap_or_default();
+                self.drafts.swap(&self.current_key, old_text, &key)
+            } else {
+                self.drafts.text(&key).to_owned()
+            };
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
@@ -10335,7 +10127,7 @@ impl Composer {
                             .unsent_draft()
                             .map(str::to_owned)
                             .unwrap_or_else(|| self.input.read(cx).text().to_string());
-                        self.drafts.insert(self.current_key.clone(), draft);
+                        self.drafts.save_text(&self.current_key, draft);
                     }
                     self.recall.reset();
                     self.reset_mention(None, cx);
@@ -10373,11 +10165,7 @@ impl Composer {
                         self.wizard = None;
                         self.clear_private_input(cx);
                         self.advance_task = None;
-                        let draft = self
-                            .drafts
-                            .get(&self.current_key)
-                            .cloned()
-                            .unwrap_or_default();
+                        let draft = self.drafts.text(&self.current_key).to_owned();
                         self.input.update(cx, |input, cx| {
                             input.set_text(draft, cx);
                             input.set_placeholder("Do anything…", cx);
@@ -10942,67 +10730,32 @@ impl Composer {
                 return false;
             }
         }
-        // Snapshot-and-clear NOW (use-attachments.ts takeAttachments): the
-        // strip empties the instant you hit send; a failure hands the files
-        // back into the chat's stash.
-        let (mut ordinary_staged, staged_appshots) = if keep_draft {
-            (Vec::new(), Vec::new())
+        // Take the draft NOW (use-attachments.ts takeAttachments): the strip
+        // empties the instant you hit send; a failure hands it back. The take
+        // keeps the user's own words: restoring the folded prompt would paste
+        // the comment block into the input as literal text.
+        let take = if keep_draft {
+            DraftTake::detached(text.clone(), Vec::new())
         } else {
-            self.attachment_drafts.remove(&self.current_key);
-            (
-                self.attachments
-                    .remove(&self.current_key)
-                    .unwrap_or_default(),
-                self.appshots.remove(&self.current_key).unwrap_or_default(),
-            )
+            self.take_draft(text.clone(), true, cx)
         };
-        if is_new {
-            if let Some((number, markdown)) = self.pickers.read(cx).source_issue(cx) {
-                ordinary_staged.push(StagedAttachment::from_file(
-                    &format!("issue-{number}.md"),
-                    markdown.into_bytes(),
-                ));
-            }
-        }
-        let mut staged = ordinary_staged.clone();
+        let take = take.with_issue(
+            is_new
+                .then(|| self.pickers.read(cx).source_issue(cx))
+                .flatten(),
+        );
+        let staged_appshots = take.captures().to_vec();
+        let mut staged = take.files().to_vec();
         staged.extend(
             staged_appshots
                 .iter()
                 .map(|appshot| appshot.screenshot.clone()),
         );
-        // `typed` keeps the user's own words for the failure hand-back below:
-        // restoring the folded prompt would paste the comment block into the
-        // input as literal text.
-        let key = self.current_key.clone();
-        let comments = self.state.update(cx, |state, cx| {
-            if keep_draft {
-                return Vec::new();
-            }
-            let taken = state.take_review_comments(&key);
-            if !taken.is_empty() {
-                cx.notify();
-            }
-            taken
-        });
-        let contexts = self.state.update(cx, |state, cx| {
-            if keep_draft {
-                return Vec::new();
-            }
-            let taken = state.take_context_items(&key);
-            if !taken.is_empty() {
-                cx.notify();
-            }
-            taken
-        });
-        let typed = text.clone();
         // A chip for an attachment that is no longer staged must not leave as a link.
-        let attached: Vec<u32> = ordinary_staged
-            .iter()
-            .filter_map(|att| att.mention)
-            .collect();
+        let attached: Vec<u32> = take.files().iter().filter_map(|att| att.mention).collect();
         let text = zuse_protocol::attachment_mentions::demote_unattached_mentions(&text, &attached);
-        let text = crate::comments::with_comments(&text, &comments);
-        let text = crate::context_items::with_contexts(&text, &contexts);
+        let text = crate::comments::with_comments(&text, &take.comments);
+        let text = crate::context_items::with_contexts(&text, &take.contexts);
         self.preview = None;
         let message_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
@@ -11157,7 +10910,6 @@ impl Composer {
 
         if !keep_draft {
             self.input.update(cx, |input, cx| input.set_text("", cx));
-            self.drafts.remove(&self.current_key);
         }
         self.recall.reset();
         self.escape_presses.reset();
@@ -11174,7 +10926,6 @@ impl Composer {
         }
         cx.notify();
 
-        let restore_text = typed;
         let err_chat_id = chat_id.clone();
         let err_message_id = message_id.clone();
         self.send_task = Some(cx.spawn(async move |this, cx| {
@@ -11693,48 +11444,37 @@ impl Composer {
                             // loads the restored draft below.
                             s.select_chat(None, cx);
                         }
-                        for comment in &comments {
-                            s.add_review_comment(&restore_key, comment.clone());
-                        }
-                        for context in &contexts {
-                            s.add_context_item(&restore_key, context.clone());
-                        }
                         cx.notify();
                     });
                     if keep_draft {
                         // The draft was never taken; the failure banner says
                         // the reply did not go out.
-                    } else if is_new && composer.current_key != restore_key {
-                        // A re-key swap to the canvas is pending (the
-                        // select_chat(None) above); it loads this draft into
-                        // the input on flush — setting the input directly
-                        // here would be clobbered by that same swap.
-                        composer.drafts.insert(restore_key.clone(), restore_text.clone());
                     } else {
-                        // Already keyed to the restore target (either an
-                        // existing chat, or the deleted row's watch event
-                        // re-keyed to the canvas before this handler ran —
-                        // no further swap will fire). Set the input directly.
-                        composer.input.update(cx, |input, cx| input.set_text(restore_text, cx));
-                    }
-                    if !ordinary_staged.is_empty() {
-                        // Merge by id (stashAttachments): files the user staged
-                        // while the send was in flight survive the hand-back —
-                        // draining the minted chat's slot too when the restore
-                        // target is the canvas.
-                        let mut merged = ordinary_staged.clone();
-                        for key in [err_chat_id.clone(), restore_key.clone()] {
-                            if let Some(slot) = composer.attachments.get_mut(&key) {
-                                let fresh: Vec<_> = slot
-                                    .drain(..)
-                                    .filter(|e| !merged.iter().any(|f| f.id == e.id))
-                                    .collect();
-                                merged.extend(fresh);
-                            }
+                        // Files staged while the send was in flight survive
+                        // the hand-back, the minted chat's too when the
+                        // restore target is the canvas.
+                        let restore_text = composer.hand_back_draft(
+                            take,
+                            &restore_key,
+                            &[err_chat_id.as_str()],
+                            cx,
+                        );
+                        if is_new && composer.current_key != restore_key {
+                            // A re-key swap to the canvas is pending (the
+                            // select_chat(None) above); it loads this draft
+                            // into the input on flush — setting the input
+                            // directly here would be clobbered by that swap.
+                            composer.drafts.save_text(&restore_key, restore_text);
+                        } else {
+                            // Already keyed to the restore target (either an
+                            // existing chat, or the deleted row's watch event
+                            // re-keyed to the canvas before this handler ran
+                            // — no further swap will fire). Set the input.
+                            composer
+                                .input
+                                .update(cx, |input, cx| input.set_text(restore_text, cx));
                         }
-                        composer.attachments.insert(restore_key.clone(), merged);
                     }
-                    composer.restore_failed_appshots(&staged_appshots, &err_chat_id, &restore_key);
                 }
                 cx.notify();
             })
@@ -12958,11 +12698,7 @@ impl Composer {
         };
         self.advance_task = None;
         self.answered_requests.insert(wizard.request_id.clone());
-        let draft = self
-            .drafts
-            .get(&self.current_key)
-            .cloned()
-            .unwrap_or_default();
+        let draft = self.drafts.text(&self.current_key).to_owned();
         self.input.update(cx, |input, cx| {
             input.set_text(draft, cx);
             // The panel borrowed the composer input; hand back its identity.
@@ -15064,8 +14800,8 @@ mod tests {
                     .state
                     .update(cx, |state, _| state.selected_chat = Some("chat".into()));
                 composer.on_state_changed(cx);
-                composer.attachments.insert(
-                    composer.current_key.clone(),
+                composer.drafts.insert_files(
+                    &composer.current_key,
                     (0..10)
                         .map(|i| {
                             attachments::stage_png_bytes(format!("image-{i}.png"), png.clone())
@@ -15374,18 +15110,20 @@ mod tests {
                 // Staging runs in the background; navigating meanwhile must
                 // not move the attachment into the other chat's draft.
                 composer.current_key = "chat-b".into();
-                assert!(composer.attachments.is_empty());
+                assert!(composer.drafts.stages_nothing());
             })
             .unwrap();
         cx.run_until_parked();
         handle
             .read_with(cx, |composer, _| {
-                let names: Vec<_> = composer.attachments["chat-a"]
+                let names: Vec<_> = composer
+                    .drafts
+                    .files("chat-a")
                     .iter()
                     .map(|att| att.name.as_str())
                     .collect();
                 assert_eq!(names, ["shot.png"]);
-                assert!(!composer.attachments.contains_key("chat-b"));
+                assert!(composer.drafts.files("chat-b").is_empty());
             })
             .unwrap();
     }
@@ -15547,10 +15285,7 @@ mod tests {
         cx.run_until_parked();
         handle
             .read_with(cx, |composer, _| {
-                assert_eq!(
-                    composer.drafts.get("chat").map(String::as_str),
-                    Some("unsent")
-                );
+                assert_eq!(composer.drafts.text("chat"), "unsent");
                 assert!(!composer.recall.browsing());
             })
             .unwrap();
@@ -15888,8 +15623,8 @@ mod tests {
                 composer
                     .input
                     .update(cx, |input, cx| input.set_text("plan the release", cx));
-                composer.attachments.insert(
-                    String::new(),
+                composer.drafts.insert_files(
+                    "",
                     vec![attachments::stage_png_bytes("draft.png".into(), Vec::new())],
                 );
                 composer.state.update(cx, |state, cx| {
@@ -16256,8 +15991,8 @@ mod tests {
                 let attachment = attachments::stage_png_bytes("draft.png".into(), Vec::new());
                 let attachment_id = attachment.id.clone();
                 composer
-                    .attachments
-                    .insert(composer.current_key.clone(), vec![attachment]);
+                    .drafts
+                    .insert_files(&composer.current_key, vec![attachment]);
                 composer.editing_queued = Some("queued-draft".into());
                 for draft in [
                     "café /model keep this",
@@ -18431,8 +18166,8 @@ mod tests {
                 let attachment = attachments::stage_png_bytes("draft.png".into(), Vec::new());
                 let attachment_id = attachment.id.clone();
                 composer
-                    .attachments
-                    .insert(composer.current_key.clone(), vec![attachment]);
+                    .drafts
+                    .insert_files(&composer.current_key, vec![attachment]);
                 composer.state.update(cx, |state, _| {
                     state.selected_device = Some("peer".into());
                     state.devices =
@@ -19887,10 +19622,7 @@ mod tests {
             c.on_state_changed(cx);
             assert!(c.wizard.is_none());
             assert_eq!(c.input.read(cx).text(), "ordinary draft a");
-            assert_eq!(
-                c.drafts.get("b").map(String::as_str),
-                Some("ordinary draft b")
-            );
+            assert_eq!(c.drafts.text("b"), "ordinary draft b");
         });
     }
 
@@ -20029,31 +19761,6 @@ mod appshot_rebase_tests {
     }
 
     #[gpui::test]
-    fn failed_send_restores_complete_appshots_without_duplicates(cx: &mut TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            let original = appshots::tests::shot();
-            let mut fresh = original.clone();
-            fresh.id = "fresh".into();
-            composer.stage_appshot_for("minted".into(), original.clone(), cx);
-            composer.stage_appshot(fresh, cx);
-            composer.restore_failed_appshots(&[original.clone()], "minted", "");
-            assert_eq!(composer.staged_appshots().len(), 2);
-            assert_eq!(
-                composer.staged_appshots()[0].accessibility,
-                original.accessibility
-            );
-            assert_eq!(
-                composer.staged_appshots()[0].screenshot.id,
-                original.screenshot.id
-            );
-            assert_eq!(composer.staged_appshots()[1].id, "fresh");
-            assert!(!composer.appshots.contains_key("minted"));
-        });
-    }
-
-    #[gpui::test]
     fn remote_queue_removal_recovers_both_appshot_drafts(cx: &mut TestAppContext) {
         let state = cx.new(|_| AppState::new());
         let composer = cx.new(|cx| Composer::new(state, cx));
@@ -20061,12 +19768,12 @@ mod appshot_rebase_tests {
             let original = appshots::tests::shot();
             let mut edited = original.clone();
             edited.id = "edited".into();
-            composer.stage_appshot(edited, cx);
-            composer.queue_edit_draft = Some(("original".into(), vec![], vec![original]));
-            composer.editing_queued = Some("removed-row".into());
             composer
                 .input
-                .update(cx, |input, cx| input.set_text("edited", cx));
+                .update(cx, |input, cx| input.set_text("original", cx));
+            composer.stage_appshot(original, cx);
+            composer.swap_in_queued_draft("edited".into(), vec![], vec![edited], cx);
+            composer.editing_queued = Some("removed-row".into());
             composer.on_state_changed(cx);
             assert!(composer.editing_queued.is_none());
             assert_eq!(composer.staged_appshots().len(), 2);
@@ -20078,7 +19785,18 @@ mod appshot_rebase_tests {
 #[cfg(feature = "appshots-fixture")]
 impl Composer {
     pub fn fixture_clear_appshots(&mut self, cx: &mut Context<Self>) {
-        self.appshots.clear();
+        let keys: Vec<String> = self.drafts.keys().map(str::to_owned).collect();
+        for key in keys {
+            let ids: Vec<String> = self
+                .drafts
+                .captures(&key)
+                .iter()
+                .map(|capture| capture.id.clone())
+                .collect();
+            for id in ids {
+                self.drafts.remove_capture(&key, &id);
+            }
+        }
         cx.notify();
     }
 }
@@ -20107,15 +19825,15 @@ mod cloud_canvas_tests {
             });
             let destination = c.attachment_destination(cx);
             assert!(destination.key.starts_with("cloud-canvas:"));
-            c.attachments.insert(
-                destination.key.clone(),
+            c.drafts.insert_files(
+                &destination.key,
                 vec![StagedAttachment::from_file(
                     "private.txt",
                     b"private".to_vec(),
                 )],
             );
-            c.appshots
-                .insert(destination.key, vec![crate::appshots::tests::shot()]);
+            c.drafts
+                .insert_captures(&destination.key, vec![crate::appshots::tests::shot()]);
         });
         state.update(cx, |state, _| {
             state.apply_cloud_account(serde_json::json!({"user":{"id":"other"},"orgId":null}));
@@ -20123,8 +19841,7 @@ mod cloud_canvas_tests {
         composer.update(cx, |c, cx| {
             c.on_state_changed(cx);
             assert!(c.input.read(cx).text().is_empty());
-            assert!(c.attachments.is_empty());
-            assert!(c.appshots.is_empty());
+            assert!(c.drafts.stages_nothing());
             assert!(c.known_cloud_canvas_keys.is_empty());
         });
     }
@@ -20160,10 +19877,10 @@ mod cloud_canvas_tests {
         composer.read_with(cx, |c, _| {
             assert_eq!(c.current_key, "cloud-canvas:chooser-b");
             assert_eq!(
-                c.attachments["cloud-canvas:chooser-a"][0].name,
+                c.drafts.files("cloud-canvas:chooser-a")[0].name,
                 "original.txt"
             );
-            assert!(!c.attachments.contains_key("cloud-canvas:chooser-b"));
+            assert!(c.drafts.files("cloud-canvas:chooser-b").is_empty());
         });
         drop(completion);
         let (tx, rx) = futures::channel::oneshot::channel::<Vec<PathBuf>>();
@@ -20196,8 +19913,7 @@ mod cloud_canvas_tests {
         tx.send(vec![file]).unwrap();
         cx.run_until_parked();
         composer.read_with(cx, |c, _| {
-            assert!(c.attachments.is_empty());
-            assert!(c.appshots.is_empty());
+            assert!(c.drafts.stages_nothing());
         });
         drop(completion);
     }
@@ -20227,7 +19943,7 @@ mod cloud_canvas_tests {
                 ))],
                 cx,
             );
-            assert!(c.attachments.is_empty());
+            assert!(c.drafts.stages_nothing());
         });
     }
     #[gpui::test]
@@ -20241,9 +19957,9 @@ mod cloud_canvas_tests {
             let mut file = StagedAttachment::from_file("a.txt", b"A file".to_vec());
             file.mention = Some(7);
             let aid = file.id.clone();
-            c.attachments.insert(c.current_key.clone(), vec![file]);
-            c.appshots
-                .insert(c.current_key.clone(), vec![crate::appshots::tests::shot()]);
+            c.drafts.insert_files(&c.current_key, vec![file]);
+            c.drafts
+                .insert_captures(&c.current_key, vec![crate::appshots::tests::shot()]);
             let a_text = format!(
                 "A draft {}",
                 zuse_protocol::attachment_mentions::attachment_mention_link(7, Some("a.txt"))
@@ -20255,8 +19971,8 @@ mod cloud_canvas_tests {
             assert_eq!(c.input.read(cx).text(), "");
             assert!(c.staged().is_empty());
             assert!(c.staged_appshots().is_empty());
-            c.attachments.insert(
-                c.current_key.clone(),
+            c.drafts.insert_files(
+                &c.current_key,
                 vec![StagedAttachment::from_file("b.txt", b"B file".to_vec())],
             );
             c.input
@@ -20272,10 +19988,11 @@ mod cloud_canvas_tests {
             assert!(c.staged_appshots().is_empty());
             c.discard_cloud_canvas_keys(&["cloud-canvas:a".into(), "cloud-canvas:b".into()], cx);
             assert!(c.input.read(cx).text().is_empty());
-            assert!(c.attachments.is_empty());
-            assert!(c.appshots.is_empty());
-            assert!(c.attachment_drafts.is_empty());
-            assert!(c.drafts.is_empty());
+            assert_eq!(
+                c.drafts.keys().count(),
+                0,
+                "nothing is kept for closed tabs"
+            );
         });
     }
     /// A pending cloud chat creation belongs to its tab: navigating away
@@ -20363,17 +20080,20 @@ mod cloud_canvas_tests {
             c.set_cloud_canvas_key(Some("cloud-canvas:a".into()), cx);
             c.cloud.request =
                 Some(serde_json::json!({"firstMessage":"Original task","projectId":"p"}));
-            c.cloud.staged = vec![crate::attachments::StagedAttachment::from_file(
-                "notes.txt",
-                b"notes".to_vec(),
-            )];
+            c.cloud.launch_take = Some(DraftTake::detached(
+                "Original task".into(),
+                vec![crate::attachments::StagedAttachment::from_file(
+                    "notes.txt",
+                    b"notes".to_vec(),
+                )],
+            ));
             c.input
                 .update(cx, |input, cx| input.set_text("Newer draft", cx));
             c.discard_cloud_launch(cx);
             assert_eq!(c.input.read(cx).text(), "Newer draft");
             assert_eq!(c.cloud.rejected_drafts.len(), 1);
-            assert_eq!(c.cloud.rejected_drafts[0].0, "Original task");
-            assert_eq!(c.cloud.rejected_drafts[0].1[0].name, "notes.txt");
+            assert_eq!(c.cloud.rejected_drafts[0].text(), "Original task");
+            assert_eq!(c.cloud.rejected_drafts[0].files()[0].name, "notes.txt");
         });
     }
     /// Closing a tab whose create is still in flight leaves no computer
