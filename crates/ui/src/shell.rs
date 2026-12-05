@@ -12045,7 +12045,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-automations-row",
-                    icons::AUTOMATION_SIDEBAR,
+                    icons::DITHER_BOLT,
                     "Automations",
                     automations_open,
                 )
