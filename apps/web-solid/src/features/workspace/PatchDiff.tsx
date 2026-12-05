@@ -1,0 +1,129 @@
+// A pull request's patch rendered with @pierre/diffs: unified, wrapped, syntax highlighted and
+// virtualized across files, with GitHub review threads under the lines they comment on.
+// The library loads on first use so it stays out of the main bundle; until then (or if it fails)
+// the plain DiffView renders the same patch.
+import { resolvedTheme } from "@/shell/theme";
+import { providerMarkdownHtml } from "@/ui/markdown";
+import type { CodeView, CodeViewDiffItem, DiffLineAnnotation, FileDiffMetadata } from "@pierre/diffs";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { parsePatch } from "./diff";
+import { DiffView, type DiffFocus, type DiffThread } from "./DiffView";
+import { cleanBody } from "./feedback";
+import { timeAgo } from "./util";
+
+type Library = typeof import("@pierre/diffs");
+type Thread = DiffThread & { diffSide?: string };
+
+let library: Promise<Library> | undefined;
+const load = () => (library ??= import("@pierre/diffs"));
+
+/** A review thread as a card: each comment's author, time and body, like GitHub shows it. */
+function threadElement(thread: Thread): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "pd-thread";
+  if (thread.isResolved) card.dataset.resolved = "";
+  for (const comment of thread.comments) {
+    const article = document.createElement("article");
+    article.className = "pd-comment";
+    const header = document.createElement("header");
+    const author = document.createElement("strong");
+    author.textContent = comment.author.login;
+    const time = document.createElement("span");
+    time.className = "ws-faint";
+    time.textContent = timeAgo(comment.createdAt) + (thread.isResolved && comment === thread.comments[0] ? " · Resolved" : "");
+    header.append(author, time);
+    const body = document.createElement("div");
+    body.className = "ws-markdown";
+    // providerMarkdownHtml output is DOMPurify-sanitized.
+    body.innerHTML = providerMarkdownHtml(cleanBody(comment.body));
+    article.append(header, body);
+    card.append(article);
+  }
+  return card;
+}
+
+export function PatchDiff(props: { patch: string; label: string; threads?: Thread[] | null; focus?: DiffFocus | null }) {
+  const [lib, setLib] = createSignal<Library | null>(null);
+  const [failed, setFailed] = createSignal(false);
+  let host!: HTMLDivElement;
+  let view: CodeView<Thread> | undefined;
+
+  const files = createMemo<FileDiffMetadata[]>(() => {
+    const l = lib();
+    if (!l || !props.patch.trim()) return [];
+    try {
+      return l.parsePatchFiles(props.patch).flatMap((p) => p.files);
+    } catch {
+      return [];
+    }
+  });
+  const items = createMemo<CodeViewDiffItem<Thread>[]>(() => {
+    const byPath = new Map<string, DiffLineAnnotation<Thread>[]>();
+    for (const t of props.threads ?? []) {
+      if (t.isOutdated || !t.line || !t.comments.length) continue;
+      const list = byPath.get(t.path) ?? [];
+      list.push({ side: t.diffSide === "LEFT" ? "deletions" : "additions", lineNumber: t.line, metadata: t });
+      byPath.set(t.path, list);
+    }
+    return files().map((fileDiff) => ({ id: fileDiff.name, type: "diff", fileDiff, annotations: byPath.get(fileDiff.name) ?? [] }));
+  });
+
+  const options = () => ({
+    diffStyle: "unified" as const,
+    overflow: "wrap" as const,
+    theme: { dark: "pierre-dark", light: "pierre-light" },
+    themeType: resolvedTheme() === "dark" ? ("dark" as const) : ("light" as const),
+    diffIndicators: "bars" as const,
+    lineDiffType: "word" as const,
+    hunkSeparators: "line-info" as const,
+    stickyHeaders: true,
+    enableLineSelection: true,
+    // CodeView shares this callback with file views, whose annotations carry the same metadata.
+    renderAnnotation: (annotation: { metadata: Thread }) => threadElement(annotation.metadata),
+  });
+
+  onSettled(() => {
+    load().then(
+      (l) => setLib(() => l),
+      () => setFailed(true),
+    );
+  });
+
+  // Mount once the library and the host exist; later changes only swap items or options.
+  createEffect(
+    () => [lib(), items()] as const,
+    ([l, next]) => {
+      if (!l || failed()) return;
+      if (!view) {
+        view = new l.CodeView<Thread>(untrack(options));
+        view.setup(host);
+      }
+      view.setItems(next);
+      view.render();
+    },
+  );
+  createEffect(resolvedTheme, () => {
+    if (!view) return;
+    view.setOptions(untrack(options));
+    view.render();
+  });
+
+  // A clicked finding: scroll to its lines and select them.
+  createEffect(
+    () => [props.focus, items()] as const,
+    ([focus, list]) => {
+      if (!focus || !view || !list.some((i) => i.id === focus.path)) return;
+      const range = { start: focus.line, end: focus.end ?? focus.line, side: "additions" as const, endSide: "additions" as const };
+      view.setSelectedLines({ id: focus.path, range });
+      view.scrollTo({ type: "range", id: focus.path, range, align: "center" });
+    },
+  );
+
+  onCleanup(() => view?.cleanUp());
+
+  return (
+    <Show when={!failed()} fallback={<DiffView files={parsePatch(props.patch)} label={props.label} threads={props.threads} focus={props.focus} wrap />}>
+      <div class="pd-scroll" ref={host} role="region" aria-label={props.label} data-loading={lib() ? undefined : ""} />
+    </Show>
+  );
+}

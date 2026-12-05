@@ -1,20 +1,53 @@
 // A virtualized unified diff: file headers, notices, hunks and numbered lines.
 // Only the visible rows exist in the DOM, so a large patch costs what fits on screen.
 import { Icon } from "@/ui/Icon";
+import { providerMarkdownHtml } from "@/ui/markdown";
 import { IconButton } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { diffRows, type DiffRow, type FileDiff } from "./diff";
 import { DiffStat, FileIcon, statusTone } from "./parts";
-import { basename, dirname } from "./util";
+import { cleanBody } from "./feedback";
+import { basename, dirname, timeAgo } from "./util";
 
-export interface DiffAnnotation {id:string;path:string;revision:"base"|"head";line:number;title:string}
+/** A GitHub review thread anchored to a line on the new side of the diff. */
+export interface DiffThread {
+  id: string;
+  path: string;
+  line?: number | null;
+  isResolved: boolean;
+  isOutdated: boolean;
+  comments: { id: string; author: { login: string }; body: string; createdAt: string }[];
+}
+/** Scroll to and highlight lines `line`..`end`; change `key` to jump again to the same place. */
+export interface DiffFocus {
+  path: string;
+  line: number;
+  end?: number;
+  key: number;
+}
+
+/** Leading indentation and the code after it, so wrapped lines continue under the code, not at the margin. */
+function splitIndent(text: string): [string, string] {
+  const indent = /^[ \t]*/.exec(text)?.[0] ?? "";
+  return indent.length === text.length ? ["", text] : [indent, text.slice(indent.length)];
+}
+
 const FILE_ROW = 34;
 const LINE_ROW = 20;
 
-export function DiffView(props: { files: FileDiff[]; annotations?:DiffAnnotation[]; onFinding?:(id:string)=>void; wrap?: boolean; onOpenFile?: (path: string) => void; label: string }) {
+export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | null; focus?: DiffFocus | null; wrap?: boolean; onOpenFile?: (path: string) => void; label: string }) {
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set());
   const rows = createMemo(() => diffRows(props.files, collapsed()));
+  const threadsAt = createMemo(() => {
+    const map = new Map<string, DiffThread[]>();
+    for (const t of props.threads ?? []) {
+      if (t.isOutdated || !t.line) continue;
+      const key = `${t.path}:${t.line}`;
+      map.set(key, [...(map.get(key) ?? []), t]);
+    }
+    return map;
+  });
   let scroller!: HTMLDivElement;
 
   const virtualizer = createVirtualizer({
@@ -37,6 +70,21 @@ export function DiffView(props: { files: FileDiff[]; annotations?:DiffAnnotation
       else next.add(path);
       return next;
     });
+
+  // Jump to a focused line, expanding its file first.
+  createEffect(
+    () => props.focus,
+    (focus) => {
+      if (!focus) return;
+      if (untrack(collapsed).has(focus.path)) toggle(focus.path);
+      queueMicrotask(() => {
+        const index = rows().findIndex((r) => r.kind === "line" && props.files[r.file]?.path === focus.path && r.line.newNo === focus.line);
+        const fallback = rows().findIndex((r) => r.kind === "file" && props.files[r.file]?.path === focus.path);
+        const target = index >= 0 ? index : fallback;
+        if (target >= 0) virtualizer.scrollToIndex(target, { align: "center" });
+      });
+    },
+  );
 
   const allCollapsed = () => props.files.length > 0 && props.files.every((f) => collapsed().has(f.path));
 
@@ -67,7 +115,7 @@ export function DiffView(props: { files: FileDiff[]; annotations?:DiffAnnotation
                       ref={(el) => queueMicrotask(() => el.isConnected && virtualizer.measureElement(el))}
                       style={{ transform: `translateY(${item.start}px)` }}
                     >
-                      <Row row={r()} files={props.files} collapsed={collapsed()} onToggle={toggle} onOpenFile={props.onOpenFile} annotations={props.annotations} onFinding={props.onFinding} />
+                      <Row row={r()} files={props.files} collapsed={collapsed()} onToggle={toggle} onOpenFile={props.onOpenFile} threadsAt={threadsAt()} focus={props.focus} />
                     </div>
                   )}
                 </Show>
@@ -80,7 +128,7 @@ export function DiffView(props: { files: FileDiff[]; annotations?:DiffAnnotation
   );
 }
 
-function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<string>; annotations?:DiffAnnotation[];onFinding?:(id:string)=>void; onToggle: (path: string) => void; onOpenFile?: (path: string) => void }) {
+function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<string>; onToggle: (path: string) => void; onOpenFile?: (path: string) => void; threadsAt: Map<string, DiffThread[]>; focus?: DiffFocus | null }) {
   const file = () => props.files[props.row.file]!;
   return (
     <>
@@ -113,16 +161,52 @@ function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<st
       <Show when={props.row.kind === "line" && props.row}>
         {(r) => {
           const line = () => (r() as Extract<DiffRow, { kind: "line" }>).line;
+          const threads = () => (line().newNo != null && line().kind !== "del" ? props.threadsAt.get(`${file().path}:${line().newNo}`) : undefined) ?? [];
+          const focused = () => {
+            const f = props.focus;
+            const no = line().newNo;
+            return !!f && f.path === file().path && no != null && line().kind !== "del" && no >= f.line && no <= (f.end ?? f.line);
+          };
+          const parts = () => splitIndent(line().text);
           return (
-            <><div class="ws-diff-line" data-kind={line().kind}>
-              <span class="ws-diff-no">{line().oldNo ?? ""}</span>
-              <span class="ws-diff-no">{line().newNo ?? ""}</span>
-              <span class="ws-diff-mark" aria-hidden="true">{line().kind === "add" ? "+" : line().kind === "del" ? "−" : ""}</span>
-              <span class="ws-diff-text">{line().text || " "}</span>
-            </div><For each={props.annotations?.filter(a=>a.path===file().path && a.line===(a.revision==="head"?line().newNo:line().oldNo))??[]}>{a=><button class="ws-diff-finding" onClick={()=>props.onFinding?.(a.id)}><Icon name="eye" size={12}/> {a.title}</button>}</For></>
+            <>
+              <div class="ws-diff-line" data-kind={line().kind} data-focus={focused() ? "" : undefined}>
+                {/* One number column: the new line, or the old one for a deletion. */}
+                <span class="ws-diff-no">{(line().kind === "del" ? line().oldNo : (line().newNo ?? line().oldNo)) ?? ""}</span>
+                <span class="ws-diff-mark" aria-hidden="true">{line().kind === "add" ? "+" : line().kind === "del" ? "−" : ""}</span>
+                <span class="ws-diff-text">
+                  <span class="ws-diff-indent">{parts()[0]}</span>
+                  <span class="ws-diff-code">{parts()[1] || " "}</span>
+                </span>
+              </div>
+              <For each={threads()}>{(thread) => <InlineThread thread={thread} />}</For>
+            </>
           );
         }}
       </Show>
     </>
+  );
+}
+
+/** A review thread under the line it comments on, as GitHub shows it. */
+function InlineThread(props: { thread: DiffThread }) {
+  return (
+    <div class="ws-diff-thread" data-resolved={props.thread.isResolved ? "" : undefined}>
+      <For each={props.thread.comments}>
+        {(comment) => (
+          <article class="ws-diff-comment">
+            <header>
+              <strong>{comment.author.login}</strong>
+              <span class="ws-faint">{timeAgo(comment.createdAt)}</span>
+              <Show when={props.thread.isResolved}>
+                <span class="ws-faint">· Resolved</span>
+              </Show>
+            </header>
+            {/* eslint-disable-next-line solid/no-innerhtml -- providerMarkdownHtml output is DOMPurify-sanitized */}
+            <div class="ws-markdown" innerHTML={providerMarkdownHtml(cleanBody(comment.body))} />
+          </article>
+        )}
+      </For>
+    </div>
   );
 }

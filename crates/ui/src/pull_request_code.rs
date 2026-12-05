@@ -50,6 +50,27 @@ pub(super) enum StreamRow {
     Row(usize),
     /// A split row: a file and an index into its cached pairs.
     Pair(usize, usize),
+    /// A review thread, shown under the line it's anchored to: an index into
+    /// the pull request's review threads.
+    Thread(usize),
+}
+
+/// Where a review thread sits: path, whether it's on the old side, line, thread index.
+pub(super) type ThreadAnchor = (String, bool, u32, usize);
+
+/// Current (not outdated) review threads with a line to sit under.
+pub(super) fn thread_anchors(
+    threads: &[zuse_protocol::ChangeRequestReviewThread],
+) -> Vec<ThreadAnchor> {
+    threads
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.comments.is_empty() && !t.is_outdated)
+        .filter_map(|(ix, t)| {
+            let line = u32::try_from(t.line?).ok()?;
+            Some((t.path.clone(), t.diff_side == "LEFT", line, ix))
+        })
+        .collect()
 }
 
 /// Flatten every file into stream rows plus each file's span. A folded
@@ -58,22 +79,53 @@ pub(super) fn stream(
     diff: &ParsedDiff,
     split: bool,
     collapsed: &std::collections::HashSet<usize>,
+    anchors: &[ThreadAnchor],
 ) -> (Vec<StreamRow>, Vec<Range<usize>>) {
-    let mut rows = Vec::with_capacity(diff.rows.len());
+    let mut rows = Vec::with_capacity(diff.rows.len() + anchors.len());
     let mut ranges = Vec::with_capacity(diff.files.len());
-    for (file, (_, start)) in diff.files.iter().enumerate() {
+    // The threads under one patch row, matched on its file, side and line number.
+    let threads_at = |path: &str, row: Option<u32>| -> Vec<StreamRow> {
+        let Some(row) = row.and_then(|r| diff.rows.get(r as usize)) else {
+            return vec![];
+        };
+        if row.role != RowRole::Line {
+            return vec![];
+        }
+        anchors
+            .iter()
+            .filter(|(p, old, line, _)| {
+                p == path
+                    && if *old {
+                        row.old == Some(*line) && row.kind != crate::changes::LineKind::Add
+                    } else {
+                        row.new == Some(*line)
+                    }
+            })
+            .map(|(.., ix)| StreamRow::Thread(*ix))
+            .collect()
+    };
+    for (file, (path, start)) in diff.files.iter().enumerate() {
         let first = rows.len();
         rows.push(StreamRow::File(file));
         if !collapsed.contains(&file) {
             if split {
-                let pairs = diff.pairs.get(file).map_or(0, Vec::len);
-                rows.extend((0..pairs).map(|pair| StreamRow::Pair(file, pair)));
+                for (pair, (left, right)) in diff.pairs.get(file).into_iter().flatten().enumerate()
+                {
+                    rows.push(StreamRow::Pair(file, pair));
+                    rows.extend(threads_at(path, *right));
+                    if left != right {
+                        rows.extend(threads_at(path, *left));
+                    }
+                }
             } else {
                 let end = diff
                     .files
                     .get(file + 1)
                     .map_or(diff.rows.len(), |(_, end)| *end);
-                rows.extend((start + 1..end).map(StreamRow::Row));
+                for ix in start + 1..end {
+                    rows.push(StreamRow::Row(ix));
+                    rows.extend(threads_at(path, Some(ix as u32)));
+                }
             }
         }
         ranges.push(first..rows.len());
@@ -274,7 +326,14 @@ impl PullRequestDetailPage {
             return;
         };
         let anchor = self.active_file();
-        let (rows, ranges) = stream(diff, self.review.split, &self.review.collapsed);
+        let threads = thread_anchors(
+            self.detail
+                .as_ref()
+                .and_then(|d| d.review_threads.as_deref())
+                .unwrap_or_default(),
+        );
+        let (rows, ranges) = stream(diff, self.review.split, &self.review.collapsed, &threads);
+        self.review.anchors = threads;
         self.review.list.reset(rows.len());
         self.review.stream = Rc::new(rows);
         self.review.ranges = ranges;
@@ -283,6 +342,143 @@ impl PullRequestDetailPage {
             self.scroll_to_file(file);
         }
         cx.notify();
+    }
+
+    /// Rebuild the stream when review threads were added, resolved away, or moved.
+    pub(super) fn sync_review_threads(&mut self, cx: &mut Context<Self>) {
+        if self.diff.is_none() {
+            return;
+        }
+        let threads = thread_anchors(
+            self.detail
+                .as_ref()
+                .and_then(|d| d.review_threads.as_deref())
+                .unwrap_or_default(),
+        );
+        if threads != self.review.anchors {
+            self.rebuild_stream(cx);
+        }
+    }
+
+    /// Whether a stream row shows a line inside the highlighted review finding.
+    fn focused(&self, index: usize, row: StreamRow) -> bool {
+        let (Some((path, start, end)), Some(diff)) = (&self.review.focus, &self.diff) else {
+            return false;
+        };
+        let in_range = |r: Option<u32>| {
+            r.and_then(|r| diff.rows.get(r as usize)).is_some_and(|r| {
+                r.role == RowRole::Line && r.new.is_some_and(|n| (*start..=*end).contains(&n))
+            })
+        };
+        let file = file_at(&self.review.ranges, index).and_then(|f| diff.files.get(f));
+        file.is_some_and(|(p, _)| p == path)
+            && match row {
+                StreamRow::Row(ix) => in_range(Some(ix as u32)),
+                StreamRow::Pair(f, pair) => diff
+                    .pairs
+                    .get(f)
+                    .and_then(|pairs| pairs.get(pair))
+                    .is_some_and(|(_, right)| in_range(*right)),
+                _ => false,
+            }
+    }
+
+    /// A review thread under its line: each comment's author, time and body, as
+    /// in the Activity tab, in a card aligned with the code column.
+    fn diff_thread(
+        &self,
+        ix: usize,
+        gutter: f32,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(detail) = &self.detail else {
+            return div().into_any_element();
+        };
+        let threads = detail.review_threads.as_deref().unwrap_or_default();
+        let Some(thread) = threads.get(ix) else {
+            return div().into_any_element();
+        };
+        // Bodies are parsed once per load, in `activity_comments` order.
+        let first = detail.comments.len()
+            + detail.reviews.len()
+            + threads[..ix]
+                .iter()
+                .map(|t| t.comments.len())
+                .sum::<usize>();
+        let mut card = div()
+            .id(("pr-diff-thread", ix))
+            .debug_selector(move || format!("pr-diff-thread-{ix}"))
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(8.0))
+            .bg(theme.glass())
+            .overflow_hidden();
+        for (k, comment) in thread.comments.iter().enumerate() {
+            let body = match self.activity_bodies.get(first + k) {
+                Some(tree) => rich_text(
+                    tree,
+                    format!("{}diff-thread-{ix}-{k}", self.selection_prefix),
+                    &self.url,
+                    theme,
+                    window,
+                    self.diagrams.clone(),
+                    cx.weak_entity(),
+                    false,
+                ),
+                None => div()
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text)
+                    .child(comment.body.clone())
+                    .into_any_element(),
+            };
+            card = card.child(
+                div()
+                    .when(k > 0, |el| el.border_t_1().border_color(theme.border))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(crate::typography::text_xs())
+                            .child(
+                                div()
+                                    .text_color(theme.text)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(comment.author.login.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.text_faint)
+                                    .child(activity_time(&comment.created_at)),
+                            )
+                            .when(k == 0 && thread.is_resolved, |el| {
+                                el.child(div().text_color(theme.text_faint).child("Resolved"))
+                            }),
+                    )
+                    .child(body),
+            );
+        }
+        div()
+            .w_full()
+            .pl(px(if self.review.split {
+                crate::changes::ACCENT_BAR_WIDTH + gutter + crate::changes::SPLIT_MARKER_WIDTH
+            } else {
+                crate::changes::compact_code_inset(gutter)
+            }))
+            .pr(px(12.0))
+            .py(px(8.0))
+            .when(thread.is_resolved, |el| el.opacity(0.6))
+            .child(card)
+            .into_any_element()
     }
 
     /// The file under the top of the viewport, or the one just jumped to
@@ -350,6 +546,48 @@ impl PullRequestDetailPage {
         self.scroll_to_file(index);
         self.review.jumped = Some(index);
         cx.notify();
+    }
+
+    /// Open `path` in the review stream and scroll to its new-side `line` (or its header).
+    /// Returns false when the diff isn't loaded or doesn't contain the file.
+    pub(super) fn jump_to_line(&mut self, path: &str, line: u32, cx: &mut Context<Self>) -> bool {
+        let Some(file) = self
+            .diff
+            .as_ref()
+            .and_then(|diff| diff.files.iter().position(|(p, _)| p == path))
+        else {
+            return false;
+        };
+        if self.review.collapsed.remove(&file) {
+            self.rebuild_stream(cx);
+        }
+        let target = self.review.ranges.get(file).cloned().and_then(|range| {
+            let diff = self.diff.as_ref()?;
+            range.clone().find(|&ix| match self.review.stream.get(ix) {
+                Some(StreamRow::Row(row)) => diff
+                    .rows
+                    .get(*row)
+                    .is_some_and(|r| r.role == RowRole::Line && r.new == Some(line)),
+                Some(StreamRow::Pair(f, pair)) => diff
+                    .pairs
+                    .get(*f)
+                    .and_then(|pairs| pairs.get(*pair))
+                    .and_then(|(_, right)| *right)
+                    .and_then(|r| diff.rows.get(r as usize))
+                    .is_some_and(|r| r.role == RowRole::Line && r.new == Some(line)),
+                _ => false,
+            })
+        });
+        match target {
+            Some(ix) => self.review.list.scroll_to(gpui::ListOffset {
+                item_ix: ix.saturating_sub(4),
+                offset_in_item: px(0.0),
+            }),
+            None => self.scroll_to_file(file),
+        }
+        self.review.jumped = Some(file);
+        cx.notify();
+        true
     }
 
     fn toggle_fold(&mut self, file: usize, cx: &mut Context<Self>) {
@@ -422,7 +660,7 @@ impl PullRequestDetailPage {
             RowRole::Hunk => Some(crate::changes::hunk_header_row(&row.text, theme)),
             RowRole::Notice => Some(crate::changes::notice_row(row.text.to_string(), theme)),
             RowRole::Line if row.kind == crate::changes::LineKind::Meta => Some(
-                crate::changes::readonly_diff_line(&diff_line(row), &[], theme, gutter),
+                crate::changes::readonly_wrapped_diff_line(&diff_line(row), &[], theme, gutter),
             ),
             _ => None,
         };
@@ -467,6 +705,16 @@ impl PullRequestDetailPage {
                     )
                 })
             }
+            StreamRow::Thread(ix) => self.diff_thread(ix, gutter, &theme, window, cx),
+        };
+        let rendered = if self.focused(index, row) {
+            div()
+                .debug_selector(move || format!("pr-focus-row-{index}"))
+                .bg(theme.warning.opacity(0.10))
+                .child(rendered)
+                .into_any_element()
+        } else {
+            rendered
         };
         if index + 1 == self.review.stream.len() {
             div()
@@ -1089,6 +1337,54 @@ mod tests {
     }
 
     #[test]
+    fn review_threads_sit_under_their_line_on_either_side() {
+        let patch = ["a.rs", "b.rs"]
+            .iter()
+            .map(|name| format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+new\n"))
+            .collect::<String>();
+        let parsed = ParsedDiff::new(patch);
+        let thread = |path: &str, side: &str, line: u64, outdated: bool| {
+            zuse_protocol::ChangeRequestReviewThread {
+                path: path.into(),
+                diff_side: side.into(),
+                line: Some(line),
+                is_outdated: outdated,
+                comments: vec![Default::default()],
+                ..Default::default()
+            }
+        };
+        let anchors = thread_anchors(&[
+            thread("b.rs", "RIGHT", 1, false),
+            thread("a.rs", "LEFT", 1, false),
+            thread("a.rs", "RIGHT", 9, false),
+            thread("a.rs", "RIGHT", 1, true),
+        ]);
+        assert_eq!(anchors.len(), 3, "outdated threads have no current line");
+        let (rows, _) = stream(&parsed, false, &Default::default(), &anchors);
+        let after = |thread: usize| {
+            let at = rows.iter().position(|r| *r == StreamRow::Thread(thread))?;
+            match rows[at - 1] {
+                StreamRow::Row(ix) => Some(parsed.rows[ix].text.to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(after(0).as_deref(), Some("new"));
+        assert_eq!(after(1).as_deref(), Some("old"));
+        assert!(
+            !rows.contains(&StreamRow::Thread(2)),
+            "no row for that line"
+        );
+        let (split, _) = stream(&parsed, true, &Default::default(), &anchors);
+        assert_eq!(
+            split
+                .iter()
+                .filter(|r| matches!(r, StreamRow::Thread(_)))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn pull_request_stream_keeps_every_file_and_folds_to_headers() {
         let patch = ["a.rs", "b.rs"]
             .iter()
@@ -1115,12 +1411,12 @@ mod tests {
             ],
             "root files lead and each directory's files stay together"
         );
-        let (rows, ranges) = stream(&parsed, false, &Default::default());
+        let (rows, ranges) = stream(&parsed, false, &Default::default(), &[]);
         assert_eq!(ranges, vec![0..4, 4..8]);
         assert_eq!(rows[0], StreamRow::File(0));
         assert_eq!(rows[4], StreamRow::File(1));
         assert_eq!(file_at(&ranges, 6), Some(1));
-        let (rows, ranges) = stream(&parsed, true, &[0].into_iter().collect());
+        let (rows, ranges) = stream(&parsed, true, &[0].into_iter().collect(), &[]);
         assert_eq!(ranges, vec![0..1, 1..4]);
         assert_eq!(
             rows[1..],

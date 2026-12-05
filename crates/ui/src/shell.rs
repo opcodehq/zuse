@@ -17010,15 +17010,6 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(
-                |this, action: &crate::code_reviews::AddReviewFindingToChat, _, cx| {
-                    let linked = this.pull_request_links.owned.iter().find(|pr| pr.url.trim_end_matches('/').eq_ignore_ascii_case(action.url.trim_end_matches('/')))
-                        .and_then(|pr|pr.chat_key.strip_prefix("chat:"))
-                        .filter(|id|this.state.read(cx).chats.iter().any(|chat|chat.id==*id)).map(str::to_owned);
-                    if let Some(id)=linked {let entry=NavEntry::Chat(id);this.apply_nav(entry.clone(),cx);this.nav.push(entry);} else {this.set_route(Route::Chat,cx);}
-                    stage_prompt(this.composer.clone(),action.prompt.clone(),None,cx);
-                },
-            ))
-            .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::AddPullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
                     stage_prompt(this.composer.clone(), action.0.clone(), None, cx);

@@ -134,3 +134,9 @@ describe("addPrompt", () => {
     assert.equal(addPrompt(all, one), `${all}\n\n${one}`);
   });
 });
+
+test("a heading title wins over later bold labels", () => {
+  const body = "### Retry can charge twice\n\n_Medium severity_\n\nA timeout retries.\n\n**Impact:** Double charge\n\n<details><summary>Prompt for AI agents</summary>\n\n```\nIn a.ts around line 2: fix it.\n```\n\n</details>\n<!-- zuse-finding:x -->";
+  assert.deepEqual(feedbackSummary(body), { severity: "Medium", title: "Retry can charge twice" });
+  assert.equal(aiPrompt(body), "In a.ts around line 2: fix it.");
+});

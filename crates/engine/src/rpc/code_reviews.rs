@@ -20,7 +20,7 @@ impl EngineRpc {
                     return RpcReply::value(&run);
                 }
                 if self.code_reviews.setup().await["installed"] != true {
-                    return Err(RpcError::Failed("Install Zuse Review 0.2.0 or newer on this runner before starting a review.".into()));
+                    return Err(RpcError::Failed("Install Zuse Review 0.3.0 or newer on this device before starting a review.".into()));
                 }
                 let harness = match request.backend {
                     ReviewBackend::Codex => HarnessId::Codex,
@@ -29,36 +29,16 @@ impl EngineRpc {
                 let home=self.agent_accounts.review_home(harness,request.account_id.as_deref()).await.map_err(|_|RpcError::Failed("The selected subscription account is unavailable. Reconnect it in Settings → Accounts.".into()))?;
                 RpcReply::value(&self.code_reviews.start(request, home).map_err(failed)?)
             }
-            methods::GET_CODE_REVIEW
-            | methods::CANCEL_CODE_REVIEW
-            | methods::DELETE_CODE_REVIEW => {
+            methods::GET_CODE_REVIEW | methods::CANCEL_CODE_REVIEW => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct Request {
                     run_id: String,
                 }
                 let p: Request = parse_params(params)?;
-                if method == methods::DELETE_CODE_REVIEW {
-                    self.code_reviews.remove(&p.run_id).map_err(failed)?;
-                    return RpcReply::value(&serde_json::json!({"ok":true}));
-                }
                 if method == methods::CANCEL_CODE_REVIEW {
                     self.code_reviews.cancel(&p.run_id).map_err(failed)?;
                 }
-                RpcReply::value(&self.code_reviews.get(&p.run_id).map_err(failed)?)
-            }
-            methods::TRIAGE_CODE_REVIEW => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct Request {
-                    run_id: String,
-                    finding_id: String,
-                    disposition: ReviewDisposition,
-                }
-                let p: Request = parse_params(params)?;
-                self.code_reviews
-                    .triage(&p.run_id, &p.finding_id, p.disposition)
-                    .map_err(failed)?;
                 RpcReply::value(&self.code_reviews.get(&p.run_id).map_err(failed)?)
             }
             _ => Err(RpcError::UnknownMethod(method.into())),

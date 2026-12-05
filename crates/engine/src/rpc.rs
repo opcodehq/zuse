@@ -2185,8 +2185,6 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_CODE_REVIEWS
             | methods::GET_CODE_REVIEW
             | methods::CANCEL_CODE_REVIEW
-            | methods::DELETE_CODE_REVIEW
-            | methods::TRIAGE_CODE_REVIEW
             | methods::GET_CHANGE_REQUEST_REPOSITORY
             | methods::GET_CHANGE_REQUEST
             | methods::OBSERVE_PR_WATCH
@@ -3509,8 +3507,6 @@ impl EngineRpc {
                 | methods::LIST_CODE_REVIEWS
                 | methods::GET_CODE_REVIEW
                 | methods::CANCEL_CODE_REVIEW
-                | methods::DELETE_CODE_REVIEW
-                | methods::TRIAGE_CODE_REVIEW
         ) {
             return self.code_review(method, params).await;
         }

@@ -285,15 +285,27 @@
 .ws-diff-notice { padding: 0 12px 0 32px; color: var(--text-muted); font-family: var(--font-sans); height: 20px; }
 .ws-diff-hunk { padding: 0 12px; color: var(--text-faint); background: color-mix(in srgb, var(--text) 3%, transparent); white-space: pre; }
 .ws-diff-line { display: flex; white-space: pre; color: var(--text); }
-.ws-diff-scroll[data-wrap] .ws-diff-line { white-space: pre-wrap; word-break: break-all; }
+.ws-diff-scroll[data-wrap] .ws-diff-code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.ws-diff-indent { flex: none; white-space: pre; }
+.ws-diff-scroll[data-wrap] .ws-diff-indent { max-width: 50%; overflow: hidden; }
 .ws-diff-line[data-kind="add"] { background: color-mix(in srgb, var(--success) 11%, transparent); }
+.ws-diff-line[data-focus] { box-shadow: inset 2px 0 0 var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+.ws-diff-thread { margin: 6px 12px 10px 60px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); white-space: normal; font-family: var(--font-sans); }
+.ws-diff-thread[data-resolved] { opacity: 0.6; }
+.ws-diff-comment { padding: 10px 14px; font-size: var(--text-xs); line-height: 1.55; color: var(--text); }
+.ws-diff-comment + .ws-diff-comment { border-top: 1px solid var(--border); }
+.ws-diff-comment header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+.ws-diff-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
 .ws-diff-line[data-kind="del"] { background: color-mix(in srgb, var(--danger) 11%, transparent); }
 .ws-diff-line[data-kind="meta"] { color: var(--text-faint); }
-.ws-diff-no { width: 44px; flex-shrink: 0; padding-right: 8px; text-align: right; color: var(--text-faint); user-select: none; }
-.ws-diff-mark { width: 14px; flex-shrink: 0; color: var(--text-faint); user-select: none; }
+.ws-diff-no { width: 44px; flex-shrink: 0; padding-right: 8px; text-align: right; color: var(--text-faint); user-select: none; font-variant-numeric: tabular-nums; }
+.ws-diff-line[data-kind="add"] .ws-diff-no { color: color-mix(in srgb, var(--success) 80%, var(--text-faint)); }
+.ws-diff-line[data-kind="del"] .ws-diff-no { color: color-mix(in srgb, var(--danger) 80%, var(--text-faint)); }
+.ws-diff-mark { width: 16px; flex-shrink: 0; color: var(--text-faint); user-select: none; }
 .ws-diff-line[data-kind="add"] .ws-diff-mark { color: var(--success); }
 .ws-diff-line[data-kind="del"] .ws-diff-mark { color: var(--danger); }
-.ws-diff-text { flex: 1; padding-right: 12px; }
+.ws-diff-text { flex: 1; display: flex; min-width: 0; padding-right: 12px; }
+.ws-diff-code { flex: 1; }
 
 /* Git */
 .ws-git-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 8px 12px; }
@@ -514,3 +526,28 @@
 .ws-terminal-seam { position: absolute; z-index: 5; top: -5px; left: 0; right: 0; height: 10px; cursor: row-resize; touch-action: none; }
 .ws-terminal-seam::after { content: ""; position: absolute; top: 4px; left: 0; right: 0; height: 2px; background: transparent; }
 .ws-terminal-seam:hover::after, .ws-terminal-seam:focus-visible::after { background: var(--border); }
+
+/* Pull request patch (@pierre/diffs). Variables pass through its shadow DOM; thread cards are slotted. */
+.pd-scroll {
+  flex: 1; min-height: 0; overflow: auto; outline: none;
+  --diffs-font-family: var(--font-mono);
+  --diffs-header-font-family: var(--font-sans);
+  --diffs-font-size: var(--text-xs);
+  --diffs-line-height: 20px;
+}
+.pd-scroll[data-loading] { visibility: hidden; }
+/* Sit on the pane's background and mark a clicked finding in the warning colour, like the native diff. */
+.pd-scroll diffs-container {
+  --diffs-light-bg: var(--bg);
+  --diffs-dark-bg: var(--bg);
+  --diffs-bg-selection-override: color-mix(in srgb, var(--warning) 55%, var(--bg));
+  --diffs-bg-selection-number-override: color-mix(in srgb, var(--warning) 70%, var(--bg));
+  /* Lines always wrap, so the code block never needs its horizontal scrollbar track. */
+  --diffs-overflow-override: clip;
+}
+.pd-thread { margin: 6px 12px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); font-family: var(--font-sans); white-space: normal; }
+.pd-thread[data-resolved] { opacity: 0.6; }
+.pd-comment { padding: 10px 14px; font-size: var(--text-xs); line-height: 1.55; }
+.pd-comment + .pd-comment { border-top: 1px solid var(--border); }
+.pd-comment header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+.pd-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }

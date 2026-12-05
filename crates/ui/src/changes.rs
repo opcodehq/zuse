@@ -4818,6 +4818,9 @@ fn code_text_viewport(
     wrapped: bool,
     scroll: Option<DiffCodeScroll>,
 ) -> AnyElement {
+    if wrapped {
+        return wrapped_code_text(text, runs, theme, padding_left);
+    }
     let content = div()
         .when(wrapped, |el| el.w_full().min_w_0())
         .when_some(content_width, |el, width| {
@@ -4862,6 +4865,81 @@ fn code_text_viewport(
     }
 }
 
+/// Split `runs` (which cover `text` byte for byte) at byte `at`.
+fn split_runs(runs: Vec<gpui::TextRun>, at: usize) -> (Vec<gpui::TextRun>, Vec<gpui::TextRun>) {
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    let mut offset = 0;
+    for run in runs {
+        let end = offset + run.len;
+        if end <= at {
+            head.push(run);
+        } else if offset >= at {
+            tail.push(run);
+        } else {
+            head.push(gpui::TextRun {
+                len: at - offset,
+                ..run.clone()
+            });
+            tail.push(gpui::TextRun {
+                len: end - at,
+                ..run
+            });
+        }
+        offset = end;
+    }
+    (head, tail)
+}
+
+/// A wrapped code line whose continuation rows stay under its first character,
+/// not back at the left edge: the leading indentation is its own column. Deep
+/// indentation gives up at most half the width so the code itself keeps room.
+fn wrapped_code_text(
+    text: String,
+    runs: Vec<gpui::TextRun>,
+    theme: &Theme,
+    padding_left: f32,
+) -> AnyElement {
+    let indent = text.len() - text.trim_start_matches([' ', '\t']).len();
+    let line = |text: String, runs: Vec<gpui::TextRun>| gpui::StyledText::new(text).with_runs(runs);
+    let base = div()
+        .flex_1()
+        .min_w_0()
+        .min_h(px(diff_line_height(theme)))
+        .overflow_hidden()
+        .pl(px(padding_left))
+        .font_family(theme.font_mono.clone())
+        .text_size(px(diff_text_size(theme)))
+        .line_height(px(diff_line_height(theme)));
+    if indent == 0 || indent == text.len() {
+        return base
+            .whitespace_normal()
+            .child(line(text, runs))
+            .into_any_element();
+    }
+    let (lead, rest) = split_runs(runs, indent);
+    let code = text[indent..].to_owned();
+    let mut lead_text = text;
+    lead_text.truncate(indent);
+    base.flex()
+        .flex_row()
+        .child(
+            div()
+                .flex_none()
+                .max_w(gpui::relative(0.5))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(line(lead_text, lead)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .child(line(code, rest)),
+        )
+        .into_any_element()
+}
+
 /// Read-only unified row for PR diffs; reuse the Changes pane's gutters,
 /// source text, font settings, markers and semantic colors. The caller owns
 /// virtualization and the shared horizontal viewport.
@@ -4874,13 +4952,32 @@ pub(crate) fn readonly_diff_line(
     diff_line_row(line, spans, theme, gutter_px, DiffCodeWidth::Clipped, None)
 }
 
+/// Width of the +/− column beside a compact row's single line number.
+pub(crate) const COMPACT_MARKER_WIDTH: f32 = 16.0;
+
+/// A wrapped, read-only unified row with one line-number column: the new
+/// number for added and context lines, the old one for deletions. Reads
+/// cleanly in a narrow pane where two number columns look scattered.
 pub(crate) fn readonly_wrapped_diff_line(
     line: &DiffLine,
     spans: &[zuse_syntax::HighlightSpan],
     theme: &Theme,
     gutter_px: f32,
 ) -> AnyElement {
-    diff_line_row(line, spans, theme, gutter_px, DiffCodeWidth::Wrapped, None)
+    diff_line_row_with(
+        line,
+        spans,
+        theme,
+        gutter_px,
+        DiffCodeWidth::Wrapped,
+        None,
+        true,
+    )
+}
+
+/// Where a compact row's code column starts.
+pub(crate) fn compact_code_inset(gutter_px: f32) -> f32 {
+    ACCENT_BAR_WIDTH + gutter_px + COMPACT_MARKER_WIDTH
 }
 
 /// Read-only unified row whose code plane scrolls with `scroll` while the
@@ -4967,12 +5064,25 @@ fn diff_line_row(
     code_width: DiffCodeWidth,
     scroll: Option<DiffCodeScroll>,
 ) -> AnyElement {
+    diff_line_row_with(line, spans, theme, gutter_px, code_width, scroll, false)
+}
+
+fn diff_line_row_with(
+    line: &DiffLine,
+    spans: &[zuse_syntax::HighlightSpan],
+    theme: &Theme,
+    gutter_px: f32,
+    code_width: DiffCodeWidth,
+    scroll: Option<DiffCodeScroll>,
+    compact: bool,
+) -> AnyElement {
     if line.kind == LineKind::Meta {
-        return meta_line_row(
-            &line.text,
-            theme,
-            ACCENT_BAR_WIDTH + 2.0 * gutter_px + MARKER_WIDTH + 12.0,
-        );
+        let inset = if compact {
+            compact_code_inset(gutter_px)
+        } else {
+            ACCENT_BAR_WIDTH + 2.0 * gutter_px + MARKER_WIDTH
+        };
+        return meta_line_row(&line.text, theme, inset + 12.0);
     }
 
     // Row tints sampled from the reference: ~5–6% washes over the pane tone.
@@ -5056,25 +5166,39 @@ fn diff_line_row(
                 .flex_none()
                 .when_some(accent, |el, color| el.bg(color)),
         )
-        .child(gutter(
-            line.old_no,
-            if line.kind == LineKind::Del {
-                number_color
-            } else {
-                theme.text_faint.opacity(0.8)
-            },
-        ))
-        .child(gutter(
-            line.new_no,
-            if line.kind == LineKind::Add {
-                number_color
-            } else {
-                theme.text_faint.opacity(0.8)
-            },
-        ))
+        .when(compact, |el| {
+            let (number, color) = match line.kind {
+                LineKind::Del => (line.old_no, number_color),
+                LineKind::Add => (line.new_no, number_color),
+                _ => (line.new_no.or(line.old_no), theme.text_faint.opacity(0.8)),
+            };
+            el.child(gutter(number, color))
+        })
+        .when(!compact, |el| {
+            el.child(gutter(
+                line.old_no,
+                if line.kind == LineKind::Del {
+                    number_color
+                } else {
+                    theme.text_faint.opacity(0.8)
+                },
+            ))
+            .child(gutter(
+                line.new_no,
+                if line.kind == LineKind::Add {
+                    number_color
+                } else {
+                    theme.text_faint.opacity(0.8)
+                },
+            ))
+        })
         .child(
             div()
-                .w(px(MARKER_WIDTH))
+                .w(px(if compact {
+                    COMPACT_MARKER_WIDTH
+                } else {
+                    MARKER_WIDTH
+                }))
                 .flex_none()
                 .flex()
                 .justify_center()

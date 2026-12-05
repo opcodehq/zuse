@@ -661,6 +661,10 @@ struct CodeReview {
     /// the last files can be too short to reach the top of the viewport.
     jumped: Option<usize>,
     tree_scroll: gpui::ScrollHandle,
+    /// Review threads placed in the stream, so a refresh only rebuilds when they move.
+    anchors: Vec<code::ThreadAnchor>,
+    /// Lines highlighted after opening a review finding: path, first and last line.
+    focus: Option<(String, u32, u32)>,
 }
 
 impl Default for CodeReview {
@@ -675,6 +679,8 @@ impl Default for CodeReview {
             viewed: Default::default(),
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
+            anchors: Vec::new(),
+            focus: None,
         }
     }
 }
@@ -689,6 +695,8 @@ pub struct PullRequestDetailPage {
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
     zuse_review: Option<Entity<crate::code_reviews::PullRequestReview>>,
+    /// A clicked review finding waiting for the diff to load.
+    pending_finding: Option<(String, u32)>,
     pub url: String,
     target: Option<String>,
     detail: Option<ChangeRequestDetail>,
@@ -802,6 +810,7 @@ impl PullRequestDetailPage {
             watch_control: None,
             link_control: None,
             zuse_review: None,
+            pending_finding: None,
             state,
             url,
             target,
@@ -1695,6 +1704,8 @@ impl PullRequestDetailPage {
             }
             Err(error) => self.error = Some(error),
         }
+        // New or resolved review comments show up inline without reopening the diff.
+        self.sync_review_threads(cx);
         if !self.refresh_from_board(cx) && loaded && self.tab == Tab::Code && self.diff.is_none() {
             self.load_diff(false, cx);
         }
@@ -2005,6 +2016,22 @@ impl PullRequestDetailPage {
         self.diff = Some(diff);
         self.review.jumped = None;
         self.rebuild_stream(cx);
+        if let Some((path, line)) = self.pending_finding.take() {
+            self.jump_to_line(&path, line, cx);
+        }
+    }
+
+    /// A Zuse Review finding was clicked: show the PR's full diff at that line,
+    /// with the flagged lines highlighted and the review comment under them.
+    fn open_finding(&mut self, path: String, line: u32, end: u32, cx: &mut Context<Self>) {
+        if self.selected_commit.is_some() {
+            self.select_commit(None, cx);
+        }
+        self.review.focus = Some((path.clone(), line, end.max(line)));
+        self.select_tab(Tab::Code, cx);
+        if self.diff.is_none() || !self.jump_to_line(&path, line, cx) {
+            self.pending_finding = self.diff.is_none().then_some((path, line));
+        }
     }
 
     /// Floating pill nav. One raised thumb glides between equal-width segments
@@ -2775,6 +2802,22 @@ impl PullRequestDetailPage {
         self.select_tab(TABS[index.min(TABS.len() - 1)].0, cx);
     }
 
+    /// Click a Zuse Review finding, as its row in the Overview does.
+    pub fn fixture_open_finding(
+        &mut self,
+        path: &str,
+        start: u32,
+        end: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_finding(path.to_owned(), start, end, cx);
+    }
+
+    pub fn fixture_scroll_summary(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.scroll.scroll.set_offset(gpui::point(px(0.0), px(-y)));
+        cx.notify();
+    }
+
     pub fn fixture_select_file(&mut self, index: usize, cx: &mut Context<Self>) {
         self.select_code_file(index, cx);
     }
@@ -3132,11 +3175,44 @@ impl Render for PullRequestDetailPage {
                 .is_some_and(|detail| detail.activity_comments().next().is_none());
         if self.tab == Tab::Summary && self.detail.is_some() {
             if self.zuse_review.is_none() {
-                self.zuse_review=Some(cx.new(|cx|crate::code_reviews::PullRequestReview::new(self.state.clone(),self.url.clone(),self.target.clone(),cx)));
+                let review = cx.new(|cx| {
+                    crate::code_reviews::PullRequestReview::new(
+                        self.state.clone(),
+                        self.url.clone(),
+                        self.target.clone(),
+                        cx,
+                    )
+                });
+                // A posted review lands on GitHub; reload so Feedback and checks show it.
+                cx.subscribe(
+                    &review,
+                    |page, _, _: &crate::code_reviews::ReviewPosted, cx| page.refresh(cx),
+                )
+                .detach();
+                cx.subscribe(
+                    &review,
+                    |page, _, finding: &crate::code_reviews::OpenFinding, cx| {
+                        page.open_finding(finding.path.clone(), finding.start, finding.end, cx)
+                    },
+                )
+                .detach();
+                self.zuse_review = Some(review);
             }
-            if let Some(review)=&self.zuse_review {
-                let head=self.detail.as_ref().map(|d|d.head_ref_oid.clone());
-                review.update(cx,|review,cx|{if review.head!=head {review.head=head;cx.notify();}});
+            if let Some(review) = &self.zuse_review {
+                let head = self.detail.as_ref().map(|d| d.head_ref_oid.clone());
+                let resolved = crate::code_reviews::resolved_findings(
+                    self.detail
+                        .as_ref()
+                        .and_then(|d| d.review_threads.as_deref())
+                        .unwrap_or_default(),
+                );
+                review.update(cx, |review, cx| {
+                    if review.head != head || review.resolved != resolved {
+                        review.head = head;
+                        review.resolved = resolved;
+                        cx.notify();
+                    }
+                });
             }
         }
         let content = {

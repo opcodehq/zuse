@@ -19,9 +19,9 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
-import type { Report, Run } from "../reviews/model";
-import { DiffView } from "./DiffView";
-import { PullRequestReview } from "../reviews/Page";
+import { type DiffFocus } from "./DiffView";
+import { PatchDiff } from "./PatchDiff";
+import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
 import { errorText, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
@@ -331,8 +331,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const [notice, setNotice] = createSignal<string | null>(uncertain.has(props.url) ? "Comment delivery was uncertain. Check the discussion before posting again." : null);
   const [loading, setLoading] = createSignal(false);
   const [tab, setTab] = createSignal<DetailTab>("overview");
-  const [reviewReport, setReviewReport] = createSignal<{report:Report;run:Run} | null>(null);
-  const [reviewFocus, setReviewFocus] = createSignal<string>();
+  const [diffFocus, setDiffFocus] = createSignal<DiffFocus | null>(null);
   const [updating, setUpdating] = createSignal<string | null>(null);
   const [patch, setPatch] = createSignal<string | null>(null);
   const [patchError, setPatchError] = createSignal<string | null>(null);
@@ -624,7 +623,17 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   <Show when={d().statusCheckRollup.length}>
                     <ChecksSection checks={d().statusCheckRollup} />
                   </Show>
-                  <PullRequestReview url={props.url} deviceId={props.target.deviceId} head={d().headRefOid} onAdd={addToChat} onOpenFiles={() => setTab("files")} initialRunId={reviewReport()?.run.id} focusFinding={reviewFocus()} onReport={(report,run) => setReviewReport(report && run ? {report,run} : null)} />
+                  <PullRequestReview
+                    url={props.url}
+                    deviceId={props.target.deviceId}
+                    head={d().headRefOid}
+                    threads={d().reviewThreads}
+                    onPosted={() => read(true)}
+                    onOpenFinding={(f) => {
+                      setDiffFocus({ path: f.path, line: f.line, end: f.end, key: Date.now() });
+                      setTab("files");
+                    }}
+                  />
                   <FeedbackSection detail={d()} onAdd={addToChat} />
                 </div>
               </Match>
@@ -666,7 +675,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={loadPatch}>Retry</Button>}>{patchError()}</Banner>
                 </Show>
                 <Show when={patch() !== null} fallback={<Show when={!patchError()}><div class="ws-empty"><Spinner label="Loading diff" /></div></Show>}>
-                  <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} report={reviewReport()?.run.head === d().headRefOid ? reviewReport()?.report : undefined} onFinding={id => {setReviewFocus(id);setTab("overview");}} />
+                  <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} threads={d().reviewThreads} focus={diffFocus()} />
                 </Show>
               </Match>
             </Switch>
@@ -677,11 +686,11 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   );
 }
 
-function PatchView(props: { patch: string; label: string; report?:Report; onFinding?:(id:string)=>void }) {
-  const files = createMemo(() => parsePatch(props.patch));
+function PatchView(props: { patch: string; label: string; threads?: ChangeRequestDetail["reviewThreads"]; focus?: DiffFocus | null }) {
+  const empty = createMemo(() => parsePatch(props.patch).length === 0);
   return (
-    <Show when={files().length} fallback={<Empty icon="document" title="No file changes" />}>
-      <DiffView files={files()} label={props.label} annotations={props.report?.findings.map(f=>({id:f.id,path:f.candidate.location.path,revision:f.candidate.location.revision,line:f.candidate.location.start_line,title:f.candidate.title}))} onFinding={props.onFinding} />
+    <Show when={!empty()} fallback={<Empty icon="document" title="No file changes" />}>
+      <PatchDiff patch={props.patch} label={props.label} threads={props.threads} focus={props.focus} />
     </Show>
   );
 }

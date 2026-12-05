@@ -1,13 +1,19 @@
 //! Durable device-local orchestration of the separately installed proprietary reviewer.
 //! Never link its crates into this workspace or give reviewed source shell access here.
+//! The reviewer publishes to GitHub through the device's `gh` login; Zuse keeps run state
+//! and the live progress lines it prints (`review-stage:`, `review-step:`, `review-posted:`).
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt},
+    process::Command,
+    sync::Semaphore,
+};
 use tokio_util::sync::CancellationToken;
 use zuse_protocol::code_review::*;
 
@@ -20,6 +26,10 @@ struct Inner {
     slots: Semaphore,
     executable: PathBuf,
 }
+/// Runs kept per device; the oldest finished runs are pruned automatically.
+const HISTORY: usize = 60;
+/// Progress lines kept on a run while it is active.
+const ACTIVITY: usize = 6;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -101,9 +111,8 @@ impl CodeReviews {
                     }
                     if run.stage.active() {
                         run.stage = ReviewStage::Incomplete;
-                        run.error = Some(
-                            "Runner restarted before the review finished. Run a new review.".into(),
-                        );
+                        run.error = Some("Zuse restarted before the review finished.".into());
+                        run.activity.clear();
                         run.updated_at = now();
                         let _ = save(&path, &run);
                     }
@@ -112,7 +121,7 @@ impl CodeReviews {
             }
         }
         runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        runs.truncate(100);
+        runs.truncate(HISTORY);
         Self(Arc::new(Inner {
             root,
             runs: Mutex::new(runs),
@@ -153,12 +162,12 @@ impl CodeReviews {
                 if version
                     .strip_prefix("zuse-review ")
                     .and_then(zuse_protocol::version_triple)
-                    .is_some_and(|v| v >= (0, 2, 0)) =>
+                    .is_some_and(|v| v >= (0, 3, 0)) =>
             {
                 json!({"installed":true,"version":version})
             }
             _ => {
-                json!({"installed":false,"version":null,"message":"Zuse Review 0.2.0 or newer is required on this runner. Install or update the private review component, or choose another device."})
+                json!({"installed":false,"version":null,"message":"Zuse Review isn't installed on this device yet."})
             }
         }
     }
@@ -203,43 +212,18 @@ impl CodeReviews {
         *run = next;
         Ok(())
     }
-    pub fn remove(&self, id: &str) -> Result<()> {
-        let mut runs = self.0.runs.lock().unwrap();
-        let run = runs
-            .iter()
-            .find(|r| r.id == id)
-            .context("Review not found")?;
-        ensure!(
-            !run.stage.active(),
-            "Cancel the running review before removing it"
-        );
-        std::fs::remove_dir_all(self.dir(id)?)?;
-        runs.retain(|r| r.id != id);
-        Ok(())
-    }
     pub fn cancel(&self, id: &str) -> Result<()> {
         self.update(id, |r| {
             if r.stage.active() {
                 r.stage = ReviewStage::Cancelled;
                 r.error = None;
+                r.activity.clear();
             }
         })?;
         if let Some(token) = self.0.cancel.lock().unwrap().get(id) {
             token.cancel();
         }
         Ok(())
-    }
-    pub fn triage(&self, id: &str, finding: &str, disposition: ReviewDisposition) -> Result<()> {
-        let report = self.get(id)?;
-        ensure!(
-            report["report"]["findings"]
-                .as_array()
-                .is_some_and(|fs| fs.iter().any(|f| f["id"] == finding)),
-            "Finding not present in this review"
-        );
-        self.update(id, |r| {
-            r.triage.insert(finding.into(), disposition);
-        })
     }
     pub fn existing(&self, request: &StartReview) -> Result<Option<ReviewRun>> {
         ensure!(
@@ -279,7 +263,8 @@ impl CodeReviews {
             summary: None,
             findings: 0,
             error: None,
-            triage: BTreeMap::new(),
+            activity: vec![],
+            review_url: None,
         };
         {
             let mut runs = self.0.runs.lock().unwrap();
@@ -294,10 +279,15 @@ impl CodeReviews {
                 runs.iter().filter(|r| r.stage.active()).count() < 8,
                 "Review queue is full. Wait for a running review to finish."
             );
-            ensure!(
-                runs.len() < 100,
-                "Review history is full. Archive old device review artifacts before adding more runs."
-            );
+            while runs.len() >= HISTORY {
+                let Some(index) = runs.iter().rposition(|r| !r.stage.active()) else {
+                    break;
+                };
+                let old = runs.remove(index);
+                if let Ok(dir) = self.dir(&old.id) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
             private_dir(&self.dir(&id)?)?;
             save(&self.dir(&id)?.join("run.json"), &run)?;
             self.0
@@ -316,6 +306,7 @@ impl CodeReviews {
                     if r.stage.active() {
                         r.stage = ReviewStage::Failed;
                         r.error = Some(error.to_string());
+                        r.activity.clear();
                     }
                 });
             }
@@ -380,6 +371,12 @@ impl CodeReviews {
             run.request.backend.as_str(),
             "--format",
             "json",
+            "--post",
+            // Detection plus a fresh verifier per finding; large PRs need the room.
+            "--agent-timeout-seconds",
+            "1500",
+            "--max-tool-calls",
+            "48",
             "--account-home",
         ])
         .arg(home)
@@ -402,38 +399,31 @@ impl CodeReviews {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child=cmd.spawn().context("Zuse Review is not installed on this device. Install the private review runner, then try again.")?;
+        let mut child = cmd
+            .spawn()
+            .context("Zuse Review isn't installed on this device.")?;
         let _group = ProcessGroup(child.id());
-        let mut stderr = child
+        let stderr = child
             .stderr
             .take()
             .context("Review progress channel unavailable")?;
         let service = self.clone();
         let id = run.id.clone();
+        let last_error = Arc::new(Mutex::new(None::<String>));
+        let error_sink = last_error.clone();
         let progress = async move {
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = stderr.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                let text = String::from_utf8_lossy(&buf[..n]);
-                let stage = if text.contains("turn 2")
-                    || text.contains("turn 3")
-                    || text.contains("counter-review")
-                {
-                    Some(ReviewStage::Verifying)
-                } else if text.contains("subscription turn") || text.contains("model call") {
-                    Some(ReviewStage::Reviewing)
-                } else {
-                    None
-                };
-                if let Some(stage) = stage {
-                    let _ = service.update(&id, |r| {
-                        if r.stage.active() {
-                            r.stage = stage;
-                        }
-                    });
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Some(line) = lines.next_line().await? {
+                match parse_progress(&line) {
+                    Some(Progress::Error(text)) => *error_sink.lock().unwrap() = Some(text),
+                    Some(event) => {
+                        let _ = service.update(&id, |r| {
+                            if r.stage.active() {
+                                apply_progress(r, event);
+                            }
+                        });
+                    }
+                    None => {}
                 }
             }
             Ok::<_, std::io::Error>(())
@@ -443,58 +433,132 @@ impl CodeReviews {
             progress?;
             Ok::<_, anyhow::Error>(status?)
         };
-        let status = tokio::select! {result=tokio::time::timeout(std::time::Duration::from_secs(720),wait)=>result.context("Review timed out. Run a new review when the device is ready.")??, _=cancel.cancelled()=>{let _=child.kill().await;let _=child.wait().await;return Ok(());}};
-        ensure!(
-            matches!(status.code(), Some(0 | 2)),
-            "Review runner failed. Check GitHub access, subscription login and runner compatibility on this device."
-        );
-        let metadata = std::fs::metadata(&report).context("Review returned no report")?;
-        ensure!(
-            metadata.len() <= 4_000_000,
-            "Review report exceeded the artifact limit"
-        );
-        let output: Value = serde_json::from_slice(&std::fs::read(report)?)?;
-        validate_report(&output, status.code() == Some(0))?;
+        let status = tokio::select! {result=tokio::time::timeout(std::time::Duration::from_secs(1800),wait)=>result.context("The review took too long and was stopped.")??, _=cancel.cancelled()=>{let _=child.kill().await;let _=child.wait().await;return Ok(());}};
+        let reason = last_error.lock().unwrap().clone();
+        let output = std::fs::metadata(&report)
+            .ok()
+            .filter(|m| m.len() <= 4_000_000)
+            .and_then(|_| std::fs::read(&report).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(output) = output else {
+            anyhow::bail!(
+                "{}",
+                reason.unwrap_or_else(|| "The reviewer stopped without a result. Check `gh auth status` and your subscription login on this device.".into())
+            );
+        };
+        validate_report(&output, status.code())?;
+        let complete = output["status"] == "complete";
         self.update(&run.id, |r| {
             if !r.stage.active() {
                 return;
             }
-            r.stage = if output["status"] == "complete" {
-                ReviewStage::Complete
-            } else {
-                ReviewStage::Incomplete
-            };
+            r.activity.clear();
             r.head = output
                 .pointer("/snapshot/head")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             r.summary = output["summary"].as_str().map(str::to_owned);
             r.findings = output["findings"].as_array().map_or(0, Vec::len);
+            r.stage = if complete {
+                ReviewStage::Complete
+            } else {
+                ReviewStage::Incomplete
+            };
+            r.error =
+                if !complete {
+                    Some(reason.clone().unwrap_or_else(|| {
+                        "The review didn't finish, so nothing was posted.".into()
+                    }))
+                } else if status.code() != Some(0) {
+                    Some(format!(
+                        "Reviewed, but couldn't post to GitHub: {}",
+                        reason.clone().unwrap_or_else(|| "unknown error".into())
+                    ))
+                } else {
+                    None
+                };
         })?;
         Ok(())
     }
 }
-fn validate_report(output: &Value, success: bool) -> Result<()> {
+enum Progress {
+    Stage(ReviewStage),
+    Step(String),
+    Posted(String),
+    Error(String),
+}
+fn bounded(text: &str, max: usize) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+fn parse_progress(line: &str) -> Option<Progress> {
+    if let Some(stage) = line.strip_prefix("review-stage: ") {
+        return Some(Progress::Stage(match stage.trim() {
+            "fetching" => ReviewStage::Fetching,
+            "reviewing" => ReviewStage::Reviewing,
+            "verifying" => ReviewStage::Verifying,
+            "posting" => ReviewStage::Posting,
+            _ => return None,
+        }));
+    }
+    if let Some(text) = line.strip_prefix("review-step: ") {
+        let text = bounded(text, 200);
+        return (!text.is_empty()).then_some(Progress::Step(text));
+    }
+    if let Some(url) = line.strip_prefix("review-posted: ") {
+        let url = url.trim();
+        return (url.starts_with("https://github.com/")
+            && url.len() <= 300
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
+        .then(|| Progress::Posted(url.to_owned()));
+    }
+    line.strip_prefix("error: ")
+        .map(|text| Progress::Error(bounded(text, 300)))
+}
+fn apply_progress(run: &mut ReviewRun, event: Progress) {
+    match event {
+        Progress::Stage(stage) => run.stage = stage,
+        Progress::Step(text) => {
+            if run.activity.last() != Some(&text) {
+                run.activity.push(text);
+            }
+            let excess = run.activity.len().saturating_sub(ACTIVITY);
+            run.activity.drain(..excess);
+        }
+        Progress::Posted(url) => run.review_url = Some(url),
+        Progress::Error(_) => {}
+    }
+}
+/// Exit 0: complete and posted. Exit 2: incomplete. Any other exit with a complete
+/// report means the review finished but publishing failed.
+fn validate_report(output: &Value, code: Option<i32>) -> Result<()> {
     ensure!(
         output["schema_version"] == 1
             && output["mode"] == "live"
             && output["summary"].is_string()
             && output["findings"].is_array(),
-        "Review runner returned an incompatible report"
+        "The reviewer returned a report this version of Zuse can't read. Update Zuse Review."
+    );
+    let complete = match output["status"].as_str() {
+        Some("complete") => true,
+        Some("incomplete") => false,
+        _ => anyhow::bail!("Review report has no completion state"),
+    };
+    ensure!(
+        match code {
+            Some(0) => complete,
+            Some(2) => !complete,
+            _ => true,
+        },
+        "Review completion disagrees with the reviewer's exit status"
     );
     ensure!(
-        matches!(output["status"].as_str(), Some("complete" | "incomplete")),
-        "Review report has no completion state"
-    );
-    ensure!(
-        (output["status"] == "complete") == success,
-        "Review completion disagrees with runner exit status"
-    );
-    ensure!(
-        !success
-            || (output["status"] == "complete"
-                && output.pointer("/quality/complete") == Some(&json!(true))),
-        "Review runner did not complete hypothesis verification"
+        !complete || output.pointer("/quality/complete") == Some(&json!(true)),
+        "The reviewer didn't finish verifying its findings"
     );
     Ok(())
 }
@@ -541,12 +605,54 @@ mod tests {
     #[test]
     fn report_completion_requires_a_live_verified_report_and_matching_exit() {
         let mut output = json!({"schema_version":1,"mode":"live","summary":"Review","status":"complete","findings":[],"quality":{"complete":true}});
-        validate_report(&output, true).unwrap();
-        assert!(validate_report(&output, false).is_err());
+        validate_report(&output, Some(0)).unwrap();
+        // Complete but publishing failed.
+        validate_report(&output, Some(1)).unwrap();
+        assert!(validate_report(&output, Some(2)).is_err());
         output["quality"]["complete"] = false.into();
-        assert!(validate_report(&output, true).is_err());
+        assert!(validate_report(&output, Some(0)).is_err());
         output["mode"] = "replay".into();
-        assert!(validate_report(&output, false).is_err());
+        assert!(validate_report(&output, Some(2)).is_err());
+    }
+    #[test]
+    fn progress_lines_update_stage_activity_and_review_link() {
+        let mut run = ReviewRun {
+            id: "x".into(),
+            request: request(),
+            stage: ReviewStage::Fetching,
+            created_at: 0,
+            updated_at: 0,
+            head: None,
+            summary: None,
+            findings: 0,
+            error: None,
+            activity: vec![],
+            review_url: None,
+        };
+        for line in [
+            "review-stage: reviewing",
+            "review-step: Reading src/lib.rs",
+            "review-step: Reading src/lib.rs",
+            "review: Codex subscription turn 1",
+            "review-posted: https://github.com/o/r/pull/7#pullrequestreview-1",
+            "review-posted: https://evil.test/x",
+        ] {
+            if let Some(event) = parse_progress(line) {
+                apply_progress(&mut run, event);
+            }
+        }
+        assert_eq!(run.stage, ReviewStage::Reviewing);
+        assert_eq!(run.activity, vec!["Reading src/lib.rs".to_owned()]);
+        assert_eq!(
+            run.review_url.as_deref(),
+            Some("https://github.com/o/r/pull/7#pullrequestreview-1")
+        );
+        for i in 0..20 {
+            apply_progress(&mut run, Progress::Step(format!("step {i}")));
+        }
+        assert_eq!(run.activity.len(), ACTIVITY);
+        assert_eq!(run.activity.last().unwrap(), "step 19");
+        assert!(matches!(parse_progress("error: no gh"), Some(Progress::Error(e)) if e == "no gh"));
     }
     #[cfg(unix)]
     fn fixture(root: &Path, body: &str) -> PathBuf {
@@ -577,11 +683,12 @@ mod tests {
             temp.path(),
             r#"import sys,json
 args=sys.argv
-assert '--post' not in args and args[args.index('--backend')+1]=='codex'
+assert '--post' in args and args[args.index('--backend')+1]=='codex'
 assert args[args.index('--account-home')+1].endswith('account-profile')
 path=args[args.index('--output')+1]
-print('review: Codex subscription turn 2',file=sys.stderr,flush=True)
+print('review-stage: reviewing\nreview-step: Reading a.rs',file=sys.stderr,flush=True)
 json.dump({'schema_version':1,'mode':'live','summary':'Checked source','status':'complete','snapshot':{'head':'a'*40},'findings':[],'quality':{'complete':True}},open(path,'w'))
+print('review-posted: https://github.com/owner/repo/pull/7#pullrequestreview-9',file=sys.stderr,flush=True)
 "#,
         );
         let service = CodeReviews::with_executable(temp.path(), program);
@@ -594,6 +701,12 @@ json.dump({'schema_version':1,'mode':'live','summary':'Checked source','status':
         let completed = finished(&service, &run.id).await;
         assert_eq!(completed.stage, ReviewStage::Complete);
         assert_eq!(completed.head, Some("a".repeat(40)));
+        assert_eq!(completed.error, None);
+        assert!(completed.activity.is_empty());
+        assert_eq!(
+            completed.review_url.as_deref(),
+            Some("https://github.com/owner/repo/pull/7#pullrequestreview-9")
+        );
         req.backend = ReviewBackend::Claude;
         assert!(service.start(req, home).is_err());
         let restored = CodeReviews::with_executable(temp.path(), "unused".into());
@@ -602,11 +715,37 @@ json.dump({'schema_version':1,'mode':'live','summary':'Checked source','status':
             restored.get(&run.id).unwrap()["report"]["summary"],
             "Checked source"
         );
-        assert!(
-            restored
-                .triage(&run.id, "invented", ReviewDisposition::Irrelevant)
-                .is_err()
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_review_that_could_not_post_reports_why() {
+        let temp = tempfile::tempdir().unwrap();
+        let program = fixture(
+            temp.path(),
+            r#"import sys,json
+args=sys.argv
+path=args[args.index('--output')+1]
+json.dump({'schema_version':1,'mode':'live','summary':'Checked','status':'complete','snapshot':{'head':'b'*40},'findings':[{}],'quality':{'complete':True}},open(path,'w'))
+print('error: GitHub request failed (HTTP 403)',file=sys.stderr,flush=True)
+sys.exit(1)
+"#,
         );
+        let service = CodeReviews::with_executable(temp.path(), program);
+        let run = service.start(request(), temp.path().to_owned()).unwrap();
+        let done = finished(&service, &run.id).await;
+        assert_eq!(done.stage, ReviewStage::Complete);
+        assert_eq!(done.findings, 1);
+        assert_eq!(done.review_url, None);
+        assert!(done.error.unwrap().contains("HTTP 403"));
+        let program = fixture(
+            temp.path(),
+            "import sys\nprint('error: gh is not logged in',file=sys.stderr)\nsys.exit(1)\n",
+        );
+        let service = CodeReviews::with_executable(&temp.path().join("other"), program);
+        let run = service.start(request(), temp.path().to_owned()).unwrap();
+        let done = finished(&service, &run.id).await;
+        assert_eq!(done.stage, ReviewStage::Failed);
+        assert_eq!(done.error.as_deref(), Some("gh is not logged in"));
     }
     #[cfg(unix)]
     #[tokio::test]

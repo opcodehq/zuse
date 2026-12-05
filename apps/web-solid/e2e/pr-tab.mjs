@@ -37,7 +37,10 @@ try {
   assert.equal(await page.eval(`document.querySelector("${S} .ws-pr-desc").hasAttribute("data-clamped")`), false);
   await page.eval(clickText(`${S} .ws-pr-link`, "Show less"));
 
-  assert.deepEqual(await page.eval(all(`${S} .ws-pr-section-toggle`)), ["Checks9", "Feedback3"]);
+  assert.deepEqual(await page.eval(all(`${S} .ws-pr-section-toggle`)), ["Checks9", "Zuse Review", "Feedback3"]);
+  // A device without the reviewer (here: no review methods at all) gets a disabled button and one plain line.
+  assert.equal(await page.eval(`document.querySelector("${S} .pr-review-go").disabled`), true);
+  assert.equal(await page.eval(text(`${S} .pr-review-note`)), "Update Zuse on this device to run reviews.");
   const rows = await page.eval(`[...document.querySelectorAll("${S} .ws-check-row")].map((r) => [r.querySelector(".ws-grow").textContent, r.dataset.tone])`);
   assert.deepEqual(rows.slice(0, 3), [["rust", "running"], ["native (ubuntu-24.04)", "running"], ["platforms", "passed"]]);
   assert.equal(rows.length, 9);

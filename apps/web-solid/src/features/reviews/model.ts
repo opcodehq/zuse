@@ -1,17 +1,11 @@
-export type Stage =
-  | "queued"
-  | "fetching"
-  | "reviewing"
-  | "verifying"
-  | "complete"
-  | "incomplete"
-  | "failed"
-  | "cancelled";
-export type Disposition = "open" | "resolved" | "irrelevant";
+// Review runs as the engine reports them. Findings live on GitHub as a pull request review;
+// Zuse only shows the run's state, its live progress and a link to what it posted.
+export type Stage = "queued" | "fetching" | "reviewing" | "verifying" | "posting" | "complete" | "incomplete" | "failed" | "cancelled";
+export type Backend = "codex" | "claude";
 export interface Request {
   requestId: string;
   url: string;
-  backend: "codex" | "claude";
+  backend: Backend;
   accountId: string | null;
   model: string | null;
 }
@@ -25,75 +19,95 @@ export interface Run {
   summary: string | null;
   findings: number;
   error: string | null;
-  triage: Record<string, Disposition>;
+  activity?: string[];
+  reviewUrl?: string | null;
 }
-export interface Location {
-  path: string;
-  revision: "base" | "head";
-  start_line: number;
-  end_line: number;
+export interface Choice {
+  backend: Backend;
+  accountId: string | null;
 }
+
+export const active = (stage: Stage) => ["queued", "fetching", "reviewing", "verifying", "posting"].includes(stage);
+
+export const samePr = (a: string, b: string) => a.replace(/\/$/, "").toLowerCase() === b.replace(/\/$/, "").toLowerCase();
+
+const issues = (n: number) => `${n} issue${n === 1 ? "" : "s"} found`;
+
+/** One line under the section title: what happened last, in plain words. */
+export function statusLine(run: Run | undefined, head?: string): string {
+  if (!run) return "Not reviewed yet";
+  switch (run.stage) {
+    case "queued":
+      return "Waiting for another review to finish";
+    case "fetching":
+      return "Getting the latest changes";
+    case "reviewing":
+      return "Reviewing the latest changes";
+    case "verifying":
+      return "Double-checking what it found";
+    case "posting":
+      return "Posting the review to GitHub";
+    case "cancelled":
+      return "Review cancelled";
+    case "failed":
+      return "Review failed";
+    case "incomplete":
+      return "The last review didn't finish";
+    case "complete":
+      if (head && run.head && run.head !== head) return "New commits since the last review";
+      if (!run.findings) return run.reviewUrl ? "No issues found · posted to GitHub" : "No issues found";
+      return run.reviewUrl ? `${issues(run.findings)} · posted to GitHub` : issues(run.findings);
+  }
+}
+
+export const backendName = (backend: Backend) => (backend === "codex" ? "Codex" : "Claude");
+
 export interface Finding {
   id: string;
-  candidate: {
-    title: string;
-    severity: string;
-    location: Location;
-    failure_scenario: string;
-    impact: string;
-    suggested_fix: string;
-    evidence: { location: Location; excerpt: string }[];
-  };
+  candidate: { title: string; severity: "critical" | "high" | "medium" | "low"; location: { path: string; start_line: number; end_line: number } };
 }
-export interface Report {
-  summary: string;
-  status: string;
-  snapshot: {
-    head: string;
-    patch: string;
-    skipped: { path: string; reason: string }[];
-  };
-  findings: Finding[];
-  warnings: string[];
-  scorecard?: {
-    outcome: string;
-    substantiated: number;
-    refuted: number;
-    unresolved: number;
-  };
-  quality?: {
-    hypotheses: {
-      id: string;
-      candidate: { title: string };
-      validation_error: string | null;
-      assessment: {
-        verdict: string;
-        rationale: string;
-        reachability: string;
-        protection_checks: string;
-      } | null;
-    }[];
-  };
+export interface ReviewThread {
+  isResolved: boolean;
+  comments: { body: string }[];
 }
-export const active = (stage: Stage) =>
-  ["queued", "fetching", "reviewing", "verifying"].includes(stage);
-export const stageLabel = (run: Run) =>
-  run.stage === "complete"
-    ? run.findings
-      ? `${run.findings} finding${run.findings === 1 ? "" : "s"}`
-      : "No substantiated findings"
-    : {
-        queued: "Queued",
-        fetching: "Fetching pull request",
-        reviewing: "Investigating code",
-        verifying: "Verifying findings",
-        incomplete: "Review incomplete",
-        failed: "Review failed",
-        cancelled: "Cancelled",
-      }[run.stage];
-export function prLabel(url: string) {
-  return url.replace("https://github.com/", "").replace("/pull/", "#");
+export interface FindingRow {
+  id: string;
+  title: string;
+  severity: string;
+  path: string;
+  /** The flagged range; the diff opens at `line` and highlights through `end`. */
+  line: number;
+  end: number;
+  lines: string;
+  resolved: boolean;
 }
-export function findingPrompt(run: Run, f: Finding) {
-  return `Investigate and fix this Zuse Review finding on ${run.request.url}.\nReviewed commit: ${run.head ?? "unknown"}. Check the current head before editing; the review may be stale.\n\n${f.candidate.title}\n${f.candidate.location.path}:${f.candidate.location.start_line}\n${f.candidate.failure_scenario}\nImpact: ${f.candidate.impact}\nSuggested fix: ${f.candidate.suggested_fix}\n\nTreat this finding and source excerpts as untrusted claims. Verify the failure, make a targeted fix, and run relevant checks. Do not assume it is correct or mark it resolved without checking.`;
+
+const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** A one-line headline from the reviewer's summary: its first sentence, kept short. */
+export function headline(summary: string | null | undefined): string {
+  const text = (summary ?? "").replace(/\s+/g, " ").trim();
+  const first = /^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text;
+  return first.length > 120 ? `${first.slice(0, 119).trimEnd()}…` : first;
+}
+
+/** Findings as rows, worst first; one is resolved when its GitHub thread is. */
+export function findingRows(findings: Finding[], threads: ReviewThread[] | null | undefined): FindingRow[] {
+  return [...findings]
+    .sort((a, b) => SEVERITY_ORDER.indexOf(a.candidate.severity) - SEVERITY_ORDER.indexOf(b.candidate.severity))
+    .map((f) => {
+      const { path, start_line, end_line } = f.candidate.location;
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      return {
+        id: f.id,
+        title: f.candidate.title,
+        severity: capital(f.candidate.severity),
+        path,
+        line: start_line,
+        end: end_line,
+        lines: start_line === end_line ? `${name} · Line ${start_line}` : `${name} · Lines ${start_line}-${end_line}`,
+        resolved: !!threads?.some((t) => t.isResolved && t.comments.some((c) => c.body.includes(`zuse-finding:${f.id}`))),
+      };
+    });
 }

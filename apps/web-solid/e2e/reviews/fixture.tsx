@@ -8,7 +8,7 @@ import { PullRequest } from "@/features/workspace/PullRequest";
 import { setWorkspace } from "@/features/workspace/store";
 
 import { draftFor } from "@/features/composer/drafts";
-import type { Run, Report } from "@/features/reviews/model";
+import type { Run } from "@/features/reviews/model";
 import "@/ui/tokens.css";
 import "@/ui/primitives.css";
 import "@/shell/shell.css";
@@ -16,8 +16,14 @@ import "@/features/workspace/workspace.css";
 
 const device = "review-runner";
 const remote = "other-runner";
-const theme = new URLSearchParams(location.search).get("theme") ?? "dark";
-document.documentElement.dataset.theme = theme;
+const setTheme = (theme: "dark" | "light") => {
+  setView((d) => {
+    d.preferences.theme = theme;
+  });
+  document.documentElement.dataset.theme = theme;
+  flush();
+};
+setTheme(new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark");
 setState((d) => {
   d.localDeviceId = device;
   d.connection = { kind: "connected" };
@@ -59,82 +65,34 @@ setView((d) => {
     kind: "chat",
   };
 });
-const candidate = {
-  title: "Retry can charge the customer twice",
-  severity: "high",
-  location: {
-    path: "src/payments/retry.ts",
-    revision: "head" as const,
-    start_line: 2,
-    end_line: 2,
-  },
-  failure_scenario:
-    "A timeout retries the payment with a new idempotency key. If the first request completed before the timeout, the retry creates a second charge.",
-  impact: "Customers can be charged twice for the same order.",
-  suggested_fix: "Reuse the original idempotency key across retries.",
-  evidence: [
-    {
-      location: {
-        path: "src/payments/retry.ts",
-        revision: "head" as const,
-        start_line: 2,
-        end_line: 2,
-      },
-      excerpt: "  return sendPayment(request, randomUUID());",
-    },
-  ],
-};
-const report: Report = {
-  summary:
-    "The change moves payment retries into a shared helper. One verified finding remains in the idempotency contract between the caller and retry path.",
-  status: "complete",
-  snapshot: {
-    head: "a".repeat(40),
-    patch:
-      "diff --git a/src/payments/retry.ts b/src/payments/retry.ts\n--- a/src/payments/retry.ts\n+++ b/src/payments/retry.ts\n@@ -1,3 +1,3 @@\n export function retry(request, originalKey) {\n-  return sendPayment(request, originalKey);\n+  return sendPayment(request, randomUUID());\n }\n",
-    skipped: [],
-  },
-  findings: [{ id: "finding-retry", candidate }],
-  warnings: ["Source excerpts checked. Reviewed code was not executed."],
-  scorecard: {
-    outcome: "findings_to_address",
-    substantiated: 1,
-    refuted: 1,
-    unresolved: 0,
-  },
-  quality: {
-    hypotheses: [
-      {
-        id: "hypothesis-1",
-        candidate: { title: candidate.title },
-        validation_error: null,
-        assessment: {
-          verdict: "substantiated",
-          rationale: "The added random key breaks the caller’s retry contract.",
-          reachability:
-            "Payment timeout handler calls retry with the original request.",
-          protection_checks:
-            "The downstream provider deduplicates by key; it cannot deduplicate different keys.",
-        },
-      },
-      {
-        id: "hypothesis-2",
-        candidate: { title: "Timeout could drop an error" },
-        validation_error: null,
-        assessment: {
-          verdict: "refuted",
-          rationale: "The caller already catches and records timeout errors.",
-          reachability: "Inspected the caller and failure handler.",
-          protection_checks: "Existing catch handler persists the failure.",
-        },
-      },
-    ],
-  },
+const HEAD = "a".repeat(40);
+const PATCH =
+  "diff --git a/src/payments/retry.ts b/src/payments/retry.ts\n--- a/src/payments/retry.ts\n+++ b/src/payments/retry.ts\n@@ -1,3 +1,4 @@\n export function retry(request, originalKey) {\n-  return sendPayment(request, originalKey);\n+  return sendPayment(request, randomUUID());\n+        if (request.attempt > 1) logger.warn(\"retrying the payment with a fresh idempotency key\", { attempt: request.attempt, customer: request.customerId, amount: request.amount });\n }\n";
+const REVIEW_URL = "https://github.com/acme/payments/pull/42#pullrequestreview-1";
+const STEPS = [
+  "Fetching acme/payments#42",
+  "Looking for problems across 1 changed file",
+  "Reading src/payments/retry.ts",
+  "Searching for \u201csendPayment\u201d",
+  "Tracing callers and dependencies",
+  "Double-checking: Retry can charge the customer twice",
+];
+// What GitHub shows once the review is posted: one inline comment plus the commit status.
+let posted = false;
+const postedComment = {
+  id: "c1",
+  url: `${REVIEW_URL}-c1`,
+  author: { login: "swaraj" },
+  body: "### Retry can charge the customer twice\n\n_High severity_\n\nA timeout retries the payment with a new idempotency key.\n\n**Suggested fix:** Reuse the original idempotency key across retries.\n\n<details><summary>Prompt for AI agents</summary>\n\n```\nIn src/payments/retry.ts around line 2: reuse the original key.\n```\n\n</details>\n<!-- zuse-finding:finding-retry -->",
+  state: "COMMENTED",
+  createdAt: new Date().toISOString(),
+  submittedAt: new Date().toISOString(),
+  diffHunk: "",
 };
 const initialUrl = "https://github.com/acme/payments/pull/42";
 const [prUrl, setPrUrl] = createSignal(initialUrl);
 const [currentChat, setCurrentChat] = createSignal(CHAT);
-let head = report.snapshot.head;
+let head = HEAD;
 setWorkspace((d) => {
   d.ownedPullRequests = [
     { url: initialUrl, chatKey: `chat:${CHAT}`, policy: {} },
@@ -165,8 +123,11 @@ const calls: { method: string; params: any }[] = [];
       deletions: 1,
       comments: [],
       reviews: [],
-      reviewThreads: [],
-      statusCheckRollup: [],
+      reviewThreads: posted ? [{ id: "t1", isResolved: false, isOutdated: false, path: "src/payments/retry.ts", line: 3, comments: [postedComment] }] : [],
+      statusCheckRollup: [
+        { name: "rust", context: "", status: "COMPLETED", conclusion: "SUCCESS", state: "", detailsUrl: "", targetUrl: "" },
+        ...(posted ? [{ name: "", context: "Zuse Review", status: "", conclusion: "", state: "SUCCESS", detailsUrl: "", targetUrl: REVIEW_URL }] : []),
+      ],
       files: [
         {
           path: "src/payments/retry.ts",
@@ -178,13 +139,13 @@ const calls: { method: string; params: any }[] = [];
       autoMergeRequest: null,
       viewerLogin: "swaraj",
     };
-  if (method === "GetChangeRequestDiff") return report.snapshot.patch;
+  if (method === "GetChangeRequestDiff") return PATCH;
 
   if (method === "GetCodeReviewSetup")
     return {
       installed: !new URLSearchParams(location.search).has("missing"),
-      version: "zuse-review 0.2.0 fixture",
-      message: "Review runner installation required.",
+      version: "zuse-review 0.3.0 fixture",
+      message: "Zuse Review isn't installed on this device yet.",
     };
   if (method === "ListCodeReviews")
     return params.targetDeviceId ? [] : structuredClone(runs);
@@ -223,47 +184,42 @@ const calls: { method: string; params: any }[] = [];
       summary: null,
       findings: 0,
       error: null,
-      triage: {},
+      activity: [],
+      reviewUrl: null,
     };
     runs.unshift(run);
-    setTimeout(() => {
-      if (run.stage === "queued") {
-        run.stage = "complete";
-        run.head = report.snapshot.head;
-        run.findings = 1;
-        run.summary = report.summary;
+    const hold = new URLSearchParams(location.search).has("hold");
+    STEPS.forEach((step, i) =>
+      setTimeout(() => {
+        if (run.stage === "cancelled") return;
+        run.stage = i === 0 ? "fetching" : i < 5 ? "reviewing" : "verifying";
+        run.activity = [...(run.activity ?? []), step].slice(-6);
         run.updatedAt = Date.now();
-      }
-    }, 500);
+      }, 200 + i * 250),
+    );
+    if (!hold)
+      setTimeout(() => {
+        if (run.stage === "cancelled") return;
+        Object.assign(run, { stage: "complete", head, findings: 1, summary: "Retries can double-charge customers. The rest of the change is fine.", activity: [], reviewUrl: REVIEW_URL, updatedAt: Date.now() });
+        posted = true;
+      }, 200 + STEPS.length * 250);
     return structuredClone(run);
   }
   const run = runs.find((r) => r.id === params.runId);
   if (method === "CancelCodeReview" && run) {
-    run.stage = "cancelled";
-    run.updatedAt = Date.now();
+    Object.assign(run, { stage: "cancelled", activity: [], updatedAt: Date.now() });
   }
-  if (method === "TriageCodeReview" && run) {
-    run.triage[params.findingId] = params.disposition;
-    run.updatedAt = Date.now();
-  }
-  if (method === "DeleteCodeReview" && run) {
-    runs.splice(runs.indexOf(run), 1);
-    return { ok: true };
-  }
-  if (
-    method === "GetCodeReview" ||
-    method === "CancelCodeReview" ||
-    method === "TriageCodeReview"
-  )
+  if (method === "GetCodeReview" || method === "CancelCodeReview")
     return {
       run: structuredClone(run),
-      report: run?.stage === "complete" ? structuredClone(report) : null,
+      report: run?.stage === "complete" ? { findings: [{ id: "finding-retry", candidate: { title: "Retry can charge the customer twice", severity: "high", location: { path: "src/payments/retry.ts", start_line: 2, end_line: 3 } } }] } : null,
     };
   return [];
 };
 Object.assign(window, {
   __reviews: {
     calls,
+    setTheme,
     runs,
     reconnect: () => {
       setState((d) => {

@@ -676,8 +676,4 @@ pub const START_CODE_REVIEW: &str = "StartCodeReview";
 pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";
 pub const GET_CODE_REVIEW: &str = "GetCodeReview";
 pub const CANCEL_CODE_REVIEW: &str = "CancelCodeReview";
-pub const TRIAGE_CODE_REVIEW: &str = "TriageCodeReview";
-
-pub const DELETE_CODE_REVIEW: &str = "DeleteCodeReview";
-
 pub const GET_CODE_REVIEW_SETUP: &str = "GetCodeReviewSetup";

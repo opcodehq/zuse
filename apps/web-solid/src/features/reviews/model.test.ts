@@ -1,13 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { stageLabel, findingPrompt, type Run, type Finding } from "./model";
-const run: Run = {id:"run",request:{requestId:"run",url:"https://github.com/acme/payments/pull/42",backend:"codex",accountId:null,model:null},stage:"incomplete",createdAt:0,updatedAt:0,head:"a".repeat(40),summary:null,findings:0,error:null,triage:{}};
-test("zero findings from an incomplete run never render as a completed assessment",()=>{
- assert.equal(stageLabel(run),"Review incomplete");
- assert.equal(stageLabel({...run,stage:"complete"}),"No substantiated findings");
+import { active, statusLine, type Run } from "./model";
+const run: Run = { id: "run", request: { requestId: "run", url: "https://github.com/acme/payments/pull/42", backend: "codex", accountId: null, model: null }, stage: "complete", createdAt: 0, updatedAt: 0, head: "a".repeat(40), summary: null, findings: 0, error: null };
+test("status line says what happened and whether it reached GitHub", () => {
+  assert.equal(statusLine(undefined), "Not reviewed yet");
+  assert.equal(statusLine({ ...run, reviewUrl: "https://github.com/x" }), "No issues found · posted to GitHub");
+  assert.equal(statusLine({ ...run, findings: 2, reviewUrl: "https://github.com/x" }), "2 issues found · posted to GitHub");
+  assert.equal(statusLine({ ...run, findings: 1 }), "1 issue found");
+  assert.equal(statusLine(run, "b".repeat(40)), "New commits since the last review");
+  assert.equal(statusLine({ ...run, stage: "incomplete" }), "The last review didn't finish");
 });
-test("fix handoff identifies the reviewed revision and treats the finding as an untrusted claim",()=>{
- const finding:Finding={id:"f",candidate:{title:"Duplicate payment",severity:"high",location:{path:"retry.ts",revision:"head",start_line:2,end_line:2},failure_scenario:"Retries use a new key",impact:"Double charge",suggested_fix:"Reuse key",evidence:[]}};
- const prompt=findingPrompt(run,finding);
- for(const expected of [run.request.url,run.head!,"Check the current head before editing","untrusted claims"])assert(prompt.includes(expected));
+test("posting is still an active stage", () => {
+  assert(active("posting"));
+  assert(!active("complete"));
+});
+import { findingRows, headline } from "./model";
+test("headline is the summary's first sentence", () => {
+  assert.equal(headline("Refusal recovery can hide messages. The rest is fine."), "Refusal recovery can hide messages.");
+  assert.equal(headline(null), "");
+});
+test("finding rows sort worst first and follow GitHub resolution", () => {
+  const f = (id: string, severity: "high" | "medium", start: number, end: number) => ({ id, candidate: { title: id, severity, location: { path: "crates/ui/src/cloud.rs", start_line: start, end_line: end } } });
+  const rows = findingRows([f("b", "medium", 5, 5), f("a", "high", 155, 160)], [{ isResolved: true, comments: [{ body: "x <!-- zuse-finding:b -->" }] }]);
+  assert.deepEqual(rows.map((r) => [r.id, r.severity, r.lines, r.resolved]), [
+    ["a", "High", "cloud.rs · Lines 155-160", false],
+    ["b", "Medium", "cloud.rs · Line 5", true],
+  ]);
+  assert.deepEqual([rows[0]!.line, rows[0]!.end], [155, 160], "the diff opens at the first flagged line");
 });
