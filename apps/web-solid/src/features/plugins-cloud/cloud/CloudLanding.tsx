@@ -15,6 +15,7 @@ import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { openCloud } from "../index";
+import { closeFirstTask, FirstTask, firstTaskClosed } from "./FirstTask";
 import { owner, ownerKey } from "../account";
 import { cloud, dismissLaunch, launch, loadContext, loadWorkspaces, openHistory, type Launch, type LaunchDraft } from "./state";
 import type { CloudContextProject } from "./types";
@@ -96,8 +97,22 @@ export function CloudLanding() {
     queueMicrotask(resize);
   };
 
+  // After setup, an account with a prepared repository and no tasks yet is offered a starter task.
+  const offerFirstTask = () => !firstTaskClosed() && !blocked() && cloud.workspaces.loaded && !cloud.workspaces.loading && cloud.workspaces.rows.length === 0 && cloud.launches.length === 0;
   return (
     <div class="cmp-root" data-landing="true">
+      <Show when={offerFirstTask() ? project() : null}>
+        {chosen => (
+          <FirstTask
+            repository={projectName(chosen())}
+            onStart={starter => {
+              const picked = model();
+              if (!picked) return closeFirstTask();
+              void launch({ project: chosen(), agent: picked.agent, model: picked.model, branch: "", runtimeMode: mode(), text: starter.prompt });
+            }}
+          />
+        )}
+      </Show>
       <div class="cmp-landing">
         <h1 class="cmp-heading">{project() ? `What should we build in ${projectName(project()!)}?` : "What should we build today?"}</h1>
       </div>

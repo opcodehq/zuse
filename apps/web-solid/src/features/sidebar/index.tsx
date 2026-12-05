@@ -2,8 +2,7 @@
 // heading, the project filter, search, the session list and the footer.
 import { hostedBrowser } from "@/core/auth";
 import { CloudNav, CloudTasks } from "@/features/plugins-cloud/cloud/CloudSidebar";
-import { WorkspaceSetup } from "@/features/plugins-cloud/cloud/WorkspaceSetup";
-import "@/features/plugins-cloud/cloud/workspace-setup.css";
+import "@/features/plugins-cloud/cloud/cloud-sidebar.css";
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
 import { formatKeys } from "@/core/keys";
 import { state } from "@/core/store";
@@ -314,7 +313,6 @@ export function Sidebar() {
       >
         <CloudNav />
         <CloudTasks />
-        <WorkspaceSetup />
       </Show>
       <Footer />
       <Dialogs />

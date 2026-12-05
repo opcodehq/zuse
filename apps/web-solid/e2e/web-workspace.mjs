@@ -1,5 +1,5 @@
 // Browser-only controller fixture: no local engine, identity provider, or paid compute.
-// ZUSE_WEB_SCREENSHOTS=<dir> saves every screen state it walks through.
+// Walks the hosted setup flow end to end, then the workspace. ZUSE_WEB_SCREENSHOTS=<dir> saves each screen.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,23 +13,35 @@ const sockets = new WebSocketServer({ noServer: true });
 const accounts = new Map();
 const requests = [];
 let user = null;
-// What the account has set up so far; each test step changes it and reloads.
-const fixture = { github: false, repos: false, image: "not-built", phase: null, subscribed: false, tasks: false, tasksFail: false };
+// What the account has set up so far. Approvals happen "in another tab": the test flips them.
+const fixture = { subscribed: false, github: false, githubApproved: false, repos: false, agents: false, agentApproved: false, image: "not-built", phase: null, tasks: false, tasksFail: false };
 const now = Date.now();
 const project = { projectId: "project-a", repositoryIdentity: "github.com/example/web", repositoryUrl: "https://github.com/example/web.git", displayName: "example/web", defaultBranch: "main", visibility: "private", state: "ready", createdAt: now, updatedAt: now };
 const contextProject = () => ({ projectId: "project-a", providerId: "fixture", displayName: "example/web", defaultBranch: "main", prepared: ["ready", "outdated"].includes(fixture.image) });
-const agents = [{ id: "claude-code", name: "Claude Code", defaultModel: "opus", models: [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5.5" }] }];
+const catalogAgents = [{ id: "claude-code", name: "Claude Code", defaultModel: "opus", models: [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5.5" }] }];
+const repositories = [
+  { nameWithOwner: "example/web", httpsUrl: "https://github.com/example/web.git", sshUrl: "", isPrivate: true, defaultBranch: "main", updatedAt: "" },
+  { nameWithOwner: "example/api", httpsUrl: "https://github.com/example/api.git", sshUrl: "", isPrivate: false, defaultBranch: "trunk", updatedAt: "" },
+  { nameWithOwner: "example/docs", httpsUrl: "https://github.com/example/docs.git", sshUrl: "", isPrivate: false, defaultBranch: "main", updatedAt: "" },
+  { nameWithOwner: "example/mobile", httpsUrl: "https://github.com/example/mobile.git", sshUrl: "", isPrivate: true, defaultBranch: "main", updatedAt: "" },
+  { nameWithOwner: "octo/dotfiles", httpsUrl: "https://github.com/octo/dotfiles.git", sshUrl: "", isPrivate: false, defaultBranch: "main", updatedAt: "" },
+];
 const github = () => fixture.github
-  ? { configured: true, user: { login: "octo", name: "Octo", email: "octo@example.test" }, installations: [{ installationId: 1, accountLogin: "example", accountType: "Organization", repositorySelection: "all", suspended: false }], repositories: [{ nameWithOwner: "example/web", httpsUrl: "https://github.com/example/web.git", sshUrl: "", isPrivate: true, defaultBranch: "main", updatedAt: "" }, { nameWithOwner: "example/api", httpsUrl: "https://github.com/example/api.git", sshUrl: "", isPrivate: false, defaultBranch: "trunk", updatedAt: "" }] }
+  ? { configured: true, user: { login: "octo", name: "Octo", email: "octo@example.test" }, installations: [{ installationId: 1, accountLogin: "example", accountType: "Organization", repositorySelection: "all", suspended: false }], repositories }
   : { configured: true, user: null, installations: [], repositories: [] };
-const build = state => ({ buildId: "b-1", state, mode: "update", active: state === "ready", progressPhase: fixture.phase, errorCode: state === "failed" ? "build-timeout" : null, logText: "cloning repositories\ninstalling agents", runtimeVersion: "2026.12.1", configurationDigest: "sha256:fixture", repositories: [], createdAt: now - 120000, updatedAt: now });
-const image = () => ({ state: fixture.image, progressPhase: fixture.phase, errorCode: fixture.image === "failed" ? "build-timeout" : null, repositories: fixture.repos ? [project] : [], builds: fixture.image === "not-built" ? [] : [build(fixture.image)], builtAt: fixture.image === "ready" ? now - 2 * 86400000 : null, updatedAt: now });
-const workspaces = () => fixture.tasks ? [
-  { workspaceId: "ws-1", chatId: "c-1", initialSessionId: "s-1", branch: "zuse/fix-login-redirect", state: "running", desiredState: "running", statusCode: "ready", revision: 1, title: "Fix the login redirect loop", projectId: "project-a" },
-  { workspaceId: "ws-2", chatId: "c-2", initialSessionId: "s-2", branch: "zuse/add-rate-limits", state: "starting", desiredState: "running", statusCode: "starting", revision: 1, title: "Add rate limits to the public API", projectId: "project-a" },
-  { workspaceId: "ws-3", chatId: "c-3", initialSessionId: "s-3", branch: "zuse/flaky-tests", state: "paused", desiredState: "paused", statusCode: "paused", revision: 1, title: "Investigate flaky checkout tests", projectId: "project-a" },
-  { workspaceId: "ws-4", chatId: "c-4", initialSessionId: "s-4", branch: "zuse/upgrade-deps", state: "failed", desiredState: "running", statusCode: "failed", revision: 1, title: "Upgrade the build toolchain", projectId: "project-a" },
-] : [];
+const build = state => ({ buildId: "b-1", state, mode: "update", active: state === "ready", progressPhase: fixture.phase, errorCode: null, logText: "", runtimeVersion: "2026.12.1", configurationDigest: "sha256:fixture", repositories: [], createdAt: now - 120000, updatedAt: now });
+const image = () => ({ state: fixture.image, progressPhase: fixture.phase, errorCode: null, repositories: fixture.repos ? [project] : [], builds: fixture.image === "not-built" ? [] : [build(fixture.image)], builtAt: fixture.image === "ready" ? now - 60000 : null, updatedAt: now });
+const created = { workspaceId: "ws-new", chatId: "c-new", initialSessionId: "s-new", branch: "zuse/fix-a-real-bug", state: "starting", desiredState: "running", statusCode: "starting", revision: 1, title: "Fix a real bug", projectId: "project-a" };
+const workspaces = () => [
+  ...(fixture.tasks ? [
+    { workspaceId: "ws-1", chatId: "c-1", initialSessionId: "s-1", branch: "zuse/fix-login-redirect", state: "running", desiredState: "running", statusCode: "ready", revision: 1, title: "Fix the login redirect loop", projectId: "project-a" },
+    { workspaceId: "ws-3", chatId: "c-3", initialSessionId: "s-3", branch: "zuse/flaky-tests", state: "paused", desiredState: "paused", statusCode: "paused", revision: 1, title: "Investigate flaky checkout tests", projectId: "project-a" },
+    { workspaceId: "ws-4", chatId: "c-4", initialSessionId: "s-4", branch: "zuse/upgrade-deps", state: "failed", desiredState: "running", statusCode: "failed", revision: 1, title: "Upgrade the build toolchain", projectId: "project-a" },
+  ] : []),
+  ...(requests.some(req => req.method === "CloudCreate") ? [created] : []),
+];
+const agentConnections = () => fixture.agents ? [{ connectionId: "conn-codex", agent: "codex", method: "device-code", state: "connected", accountLabel: "a@example.test", version: 1 }] : [];
+const agentLogin = state => ({ operationId: "agent-op", connectionId: "conn-codex", agent: "codex", state, verificationUrl: "https://auth.example.test/device", verificationCode: "WXYZ-4821", expiresAt: now + 600000 });
 const accountValue = () => ({ user, orgId: null });
 const publish = () => { for (const [socket, id] of accounts) socket.send(JSON.stringify({ id, item: accountValue() })); };
 sockets.on("connection", socket => {
@@ -41,22 +53,36 @@ sockets.on("connection", socket => {
     const send = value => socket.send(JSON.stringify({ id: frame.id, ok: value }));
     const fail = message => socket.send(JSON.stringify({ id: frame.id, err: message }));
     const bound = data => ({ accountId: user?.id, organizationId: null, data });
+    const p = frame.params ?? {};
     if (frame.method === "CloudAccountStatus") {
       accounts.set(socket, frame.id);
       socket.send(JSON.stringify({ id: frame.id, item: accountValue() }));
     } else if (frame.method === "CloudAccountSignIn") {
       user = { id: "web-user-a", email: "a@example.test" };
       send({}); publish();
-    } else if (["WatchChats", "WatchSessions", "WatchSpaces", "WatchDevices", "ListRepos", "ListHarnesses", "WatchZappers", "WatchZots"].includes(frame.method)) send([]);
-    else if (frame.method === "CloudContext") send({ accountId: user?.id, projects: fixture.repos ? [contextProject()] : [], agentCatalog: { providers: agents } });
+    } else if (frame.method === "CloudAccountSignOut") { user = null; send({}); publish(); }
+    else if (["WatchChats", "WatchSessions", "WatchSpaces", "WatchDevices", "ListRepos", "ListHarnesses", "WatchZappers", "WatchZots"].includes(frame.method)) send([]);
+    else if (frame.method === "CloudContext") send({ accountId: user?.id, projects: fixture.repos ? [contextProject()] : [], agentCatalog: { providers: catalogAgents } });
     else if (frame.method === "CloudWorkspaces") fixture.tasksFail ? fail("Cloud tasks are temporarily unavailable.") : send({ accountId: user?.id, workspaces: workspaces() });
     else if (frame.method === "CloudBillingEntitlements") send(bound({ entitlements: fixture.subscribed ? [{ offerId: "cloud-starter-v1", status: "active" }] : [] }));
-    else if (frame.method === "CloudImage") send(bound(image()));
-    else if (frame.method === "CloudProjects") send(bound({ projects: fixture.repos ? [project] : [] }));
-    else if (frame.method === "CloudGithubCatalog") send(bound(github()));
-    else if (frame.method === "CloudComputerControl") send([]);
-    else if (frame.method === "CloudBillingSummary") fixture.subscribed ? send(bound({ currency: "usd", status: "active", periodStart: now - 864000000, periodEnd: now + 1728000000, basePriceMicros: 40000000, includedProviderCostMicros: 35000000, providerCostMicros: 4200000, storageCostMicros: 0, includedUsedMicros: 4200000, includedRemainingMicros: 30800000, overageProviderCostMicros: 0, overageChargeMicros: 0, overageCapMicros: 50000000, markupBasisPoints: 500, currentInvoiceEstimateMicros: 40000000, usageProvisional: true })) : fail("An active cloud billing period is required.");
+    else if (frame.method === "CloudBillingCheckout") send(bound({ checkoutUrl: "https://pay.example.test/checkout" }));
+    else if (frame.method === "CloudBillingSummary") fixture.subscribed ? send(bound({ currency: "usd", status: "active", periodStart: now - 864000000, periodEnd: now + 1728000000, basePriceMicros: 40000000, includedProviderCostMicros: 35000000, providerCostMicros: 0, storageCostMicros: 0, includedUsedMicros: 0, includedRemainingMicros: 35000000, overageProviderCostMicros: 0, overageChargeMicros: 0, overageCapMicros: 50000000, markupBasisPoints: 500, currentInvoiceEstimateMicros: 40000000, usageProvisional: true })) : fail("An active cloud billing period is required.");
     else if (frame.method === "CloudBillingUsage") send(bound({ items: [], nextCursor: null }));
+    else if (frame.method === "CloudGithubCatalog") send(bound(github()));
+    else if (frame.method === "CloudGithubInstall") {
+      if (!p.action) send(bound({ url: "https://github.example.test/login", operationId: "gh-op", expiresAt: now + 600000 }));
+      else if (p.action === "status" && fixture.githubApproved) { fixture.github = true; send(bound({ operationId: "gh-op", state: "complete" })); }
+      else if (p.action === "status") send(bound({ operationId: "gh-op", state: "authorizing", expiresAt: now + 600000 }));
+      else send(bound({}));
+    } else if (frame.method === "CloudProjects") send(bound({ projects: fixture.repos ? [project] : [] }));
+    else if (frame.method === "CloudProjectConnect") { fixture.repos = true; send(bound(project)); }
+    else if (frame.method === "CloudImage") send(bound(image()));
+    else if (frame.method === "CloudImageBuild") { Object.assign(fixture, { image: "building", phase: "prepare" }); send(bound(image())); }
+    else if (frame.method === "CloudAgentConnections") send(bound({ connections: agentConnections() }));
+    else if (frame.method === "CloudAgentLogin") send(bound(agentLogin("authorizing")));
+    else if (frame.method === "CloudAgentLoginStatus") { if (fixture.agentApproved) fixture.agents = true; send(bound(agentLogin(fixture.agentApproved ? "connected" : "authorizing"))); }
+    else if (frame.method === "CloudCreate") send({ accountId: user?.id, workspace: created });
+    else if (frame.method === "CloudComputerControl") send([]);
     else if (frame.method.startsWith("Watch") || frame.method.startsWith("List")) send([]);
     else send(bound({}));
   });
@@ -77,132 +103,146 @@ const server = await createServer({
 });
 await server.listen();
 const url = `http://127.0.0.1:${server.httpServer.address().port}`;
-const count = 'document.querySelector(".sb-setup-count")?.textContent';
-const pill = text => `[...document.querySelectorAll(".cmp-pill-title")].some(title => title.textContent.includes(${JSON.stringify(text)}))`;
+const title = 'document.querySelector(".ob-title")?.textContent';
 const clickText = text => page.eval(`[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ${JSON.stringify(text)}).click()`);
+const hasText = text => `[...document.querySelectorAll("button")].some(button => button.textContent.trim() === ${JSON.stringify(text)})`;
 const shot = async (name, theme = "dark") => { if (!shots) return; await page.eval(`document.documentElement.dataset.theme = "${theme}"`); await new Promise(resolve => setTimeout(resolve, 500)); await page.screenshot(join(shots, `${name}.png`)); };
 const desktop = () => page.call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 const mobile = () => page.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-const reload = async () => { await page.goto(url); await page.waitFor('document.querySelector(".cmp-heading")'); };
+const fits = async label => assert.ok(await page.eval("document.documentElement.scrollWidth <= innerWidth"), `${label} fits a narrow viewport`);
 let page;
 try {
   page = await openBrowser(url);
+  // Checkout and sign-in pages open in new tabs; record them instead.
+  await page.call("Page.addScriptToEvaluateOnNewDocument", { source: "window.open = (target) => { (window.__opened ||= []).push(String(target)); return null; };" });
   await page.eval('localStorage.setItem("zuse.computer-workspaces.v1", JSON.stringify([{ id: "primary", label: "Old computer", recipe: { kind: "paired", pairId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }])); sessionStorage.removeItem("zuse.computer-workspaces.v1.pending")');
   await page.goto(url);
-  await page.eval('document.documentElement.dataset.theme = "dark"');
 
-  // 1. Sign-in
-  await page.waitFor('document.querySelector("#web-signin-title") && !document.querySelector(".web-signin-primary").disabled');
+  // Sign in
+  await page.waitFor(`${title} === "Sign in to Zuse" && !document.querySelector(".ob-primary").disabled`);
   assert.equal(await page.eval('!!document.querySelector("input[type=url]")'), false, "hosted sign-in never asks for a computer link");
   await shot("01-signin");
-  await page.click(".web-signin-primary");
+  await shot("01-signin-light", "light");
+  await page.click(".ob-primary");
 
-  // 2. First use: the desktop landing and composer, setup in the sidebar
-  await page.waitFor('document.querySelector(".cmp-heading")?.textContent === "What should we build today?"');
-  assert.equal(await page.eval('!!document.querySelector(".cmp-card .cmp-input")'), true, "the desktop composer card");
-  await page.waitFor(`${count} === "1 of 5"`);
-  assert.equal(await page.eval('document.querySelectorAll(".sb-setup-steps li").length'), 4, "completed steps leave the list");
-  await page.waitFor(pill("Choose a cloud plan"));
-  assert.equal(await page.eval('document.querySelector(".cmp-send").getAttribute("aria-disabled")'), "true", "a task cannot start before setup");
-  await page.waitFor('document.querySelector(".sb-cloud-note")?.textContent === "No tasks yet"');
-  await shot("02-first-use");
+  // Plan: checkout finishes in another tab and the flow notices by itself.
+  await page.waitFor(`${title} === "Choose a cloud plan"`);
+  assert.equal(await page.eval('!!document.querySelector(".ww-nav, .cmp-root")'), false, "setup takes the whole window");
+  await shot("02-plan");
+  await page.click(".ob-primary");
+  await page.waitFor('window.__opened?.some(target => target.startsWith("https://pay.example.test"))');
+  await page.waitFor('document.querySelector(".ob-wait")');
+  assert.equal(await page.eval(title), "Choose a cloud plan", "opening checkout does not complete the step");
+  fixture.subscribed = true;
+  await page.waitFor(`${title} === "Connect GitHub"`, 20000);
 
-  // Setup steps open Settings → Cloud workspaces; visiting never completes a step.
-  await page.click(".sb-setup-steps .sb-nav-row[data-current]");
-  await page.waitFor('window.__zuse.view.route.kind === "settings" && document.querySelector(".pc-page")');
-  assert.equal(await page.eval(count), "1 of 5", "visiting a step does not complete it");
-  await shot("03-settings-plan");
+  // GitHub: approval in the GitHub tab completes the connection.
+  await shot("03-github");
+  await page.click(".ob-primary");
+  await page.waitFor('document.querySelector(".ob-dialog")?.textContent.includes("Waiting for you to approve")');
+  await shot("03-github-dialog");
+  fixture.githubApproved = true;
+  await page.waitFor(`${title} === "Choose repositories"`, 20000);
 
-  // Dismissal is saved per account.
-  await page.click('.sb-setup button[aria-label="Dismiss setup"]');
-  await page.waitFor('!document.querySelector(".sb-setup")');
-  await reload();
-  await page.waitFor('window.__zuse.state.account?.user?.id === "web-user-a"');
-  assert.equal(await page.eval('!!document.querySelector(".sb-setup")'), false, "dismissal survives a reload");
-  await clickText("Cloud workspaces");
-  await page.waitFor('window.__zuse.view.route.kind === "settings"');
-  await clickText("New task");
-  await page.waitFor('document.querySelector(".cmp-heading")');
-
-  // Another account gets its own checklist and data.
-  user = { id: "web-user-b", email: "b@example.test" }; publish();
-  await page.waitFor(`${count} === "1 of 5"`);
-  assert.ok(requests.filter(req => req.method === "CloudWorkspaces").some(req => req.params.expectedAccountId === "web-user-b"), "account changes reload account-bound data");
-
+  // Repositories: pick two, add them.
+  await page.waitFor('document.querySelectorAll(".ob-scroll .ob-choice").length === 5');
+  await page.eval('[...document.querySelectorAll(".ob-scroll .ob-choice")].slice(0, 2).forEach(row => row.click())');
+  await page.waitFor('document.querySelector(".ob-primary").textContent.includes("Add 2 repositories")');
+  await shot("04-repositories");
   await mobile();
-  assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'));
-  await shot("06-mobile-first-use");
+  await fits("repositories");
+  await shot("09-mobile-repositories");
   await desktop();
+  await page.click(".ob-primary");
 
-  // 3. GitHub connected, a repository added and a plan chosen: the environment is next.
-  Object.assign(fixture, { github: true, repos: true, subscribed: true });
-  await reload();
-  await page.waitFor(`${count} === "3 of 5"`);
-  await page.waitFor(pill("Prepare the environment"));
-  await page.click(".sb-setup-steps .sb-nav-row[data-current]");
-  await page.waitFor('[...document.querySelectorAll(".pc-row-title")].some(title => title.textContent === "example/web")');
-  await shot("03-settings-setup");
+  // Agents: Codex signs in with a device code.
+  await page.waitFor(`${title} === "Connect your agents"`, 20000);
+  assert.equal(await page.eval('document.querySelector(".ob-primary").disabled'), true, "an agent is needed to continue");
+  await shot("05-agents");
+  await page.eval('[...document.querySelectorAll(".ob-row")].find(row => row.textContent.includes("Codex")).querySelector("button").click()');
+  await page.waitFor('document.querySelector(".ob-dialog")?.textContent.includes("WXYZ-4821")');
+  await shot("05-agent-dialog");
+  fixture.agentApproved = true;
+  await page.waitFor('!document.querySelector(".ob-dialog") && [...document.querySelectorAll(".ob-row")].some(row => row.textContent.includes("Connected · a@example.test"))', 20000);
+  await page.click(".ob-primary");
 
-  // 4. Environment preparing, failed, ready.
-  Object.assign(fixture, { image: "building", phase: "prepare" });
-  await reload();
-  await page.waitFor(pill("Preparing the environment"));
-  await page.waitFor('document.querySelector(\'.sb-setup-steps [data-step="environment"][data-state="busy"]\')');
-  await shot("04-environment-preparing");
-  // The build finishes while the page stays open: the composer unlocks without a reload.
-  Object.assign(fixture, { image: "ready", phase: null });
-  await page.waitFor(`!${pill("Preparing the environment")} && !${pill("Prepare the environment")}`, 20000);
-  await page.eval('(() => { const input = document.querySelector(".cmp-input"); input.value = "Check"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
-  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
+  // Environment: the first build starts on arrival.
+  await page.waitFor(`${title} === "Preparing your environment"`);
+  await page.waitFor('document.querySelector(".ob-phases [data-state=current]")');
+  assert.ok(requests.some(req => req.method === "CloudImageBuild"), "arriving with repositories starts the build");
+  await shot("06-environment");
+  await clickText("Continue while it builds");
 
-  Object.assign(fixture, { image: "failed", phase: null });
-  await reload();
-  await page.waitFor(pill("Environment build failed"));
-  await page.waitFor('document.querySelector(\'.sb-setup-steps [data-step="environment"][data-state="error"]\')');
-  await shot("04-environment-failed");
+  // The workspace opens; the build finishing offers a first task.
+  await page.waitFor('document.querySelector(".cmp-heading")');
+  fixture.image = "ready"; fixture.phase = null;
+  await page.waitFor('document.querySelector(".ft")', 20000);
+  await shot("07-first-task");
+  await page.eval('[...document.querySelectorAll(".ft-card")].find(card => card.textContent.includes("Fix a real bug")).click()');
+  await page.click(".ft-start");
+  await page.waitFor('!document.querySelector(".ft")');
+  const create = requests.find(req => req.method === "CloudCreate");
+  assert.ok(create?.params.firstMessage.startsWith("Find one real bug"), "the starter becomes the task's first message");
+  await page.waitFor('[...document.querySelectorAll(".sb-cloud-list .sb-row-title")].some(row => row.textContent === "Fix a real bug")');
+  await shot("08-task-started");
 
-  Object.assign(fixture, { image: "ready" });
-  await reload();
-  await page.waitFor(`${count} === "4 of 5"`);
-  await page.waitFor('document.querySelector(".cmp-heading")?.textContent === "What should we build in example/web?"');
-  await page.click(".sb-setup-steps .sb-nav-row[data-current]");
-  await page.waitFor('document.activeElement?.matches(".cmp-input")');
-  await page.eval('(() => { const input = document.querySelector(".cmp-input"); input.value = "Fix the login redirect loop"; input.dispatchEvent(new InputEvent("input", { bubbles: true })); })()');
-  await page.waitFor('document.querySelector(".cmp-send").getAttribute("aria-disabled") === "false"');
-  await shot("04-ready-to-start");
+  // Setup and the first-task offer are saved per account.
+  await page.goto(url);
+  await page.waitFor('document.querySelector(".cmp-heading")');
+  assert.equal(await page.eval('!!document.querySelector(".ob, .ft")'), false, "finished setup stays finished");
 
-  // 5. Existing tasks live in the sidebar; the checklist leaves once every step is done.
+  // Existing tasks and a failed refresh.
   Object.assign(fixture, { tasks: true });
-  await reload();
+  await page.goto(url);
   await page.waitFor('document.querySelectorAll(".sb-cloud-list .sb-row").length === 4');
-  await page.waitFor('!document.querySelector(".sb-setup")');
-  await shot("05-tasks");
-  await shot("05-tasks-light", "light");
+  await shot("10-tasks");
   await mobile();
   await page.waitFor('document.querySelector(\'button[aria-label="Show sidebar"]\')');
   await page.click('button[aria-label="Show sidebar"]');
   await page.waitFor('document.querySelector(".sb-cloud-list .sb-row")?.getBoundingClientRect().width > 0');
-  assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), "tasks fit a narrow viewport");
-  await shot("06-mobile-tasks");
+  await fits("tasks");
+  await shot("09-mobile-tasks");
   await desktop();
-
   fixture.tasksFail = true;
-  await reload();
+  await page.goto(url);
   await page.waitFor('document.querySelector(".sb-cloud-note[role=alert]")?.textContent.includes("temporarily unavailable")');
-  await shot("05-tasks-error");
   fixture.tasksFail = false;
+
+  // A different account gets its own setup; skipping every step lands in the workspace.
+  Object.assign(fixture, { subscribed: false, github: false, githubApproved: false, repos: false, agents: false, agentApproved: false, image: "not-built", tasks: false });
+  requests.length = 0;
+  user = { id: "web-user-b", email: "b@example.test" }; publish();
+  await page.waitFor(`${title} === "Choose a cloud plan"`, 20000);
+  await clickText("Skip");
+  await page.waitFor(`${title} === "Connect GitHub"`);
+  await clickText("Back");
+  await page.waitFor(`${title} === "Choose a cloud plan"`);
+  for (const step of ["Choose a cloud plan", "Connect GitHub", "Choose repositories", "Connect your agents"]) {
+    await page.waitFor(`${title} === ${JSON.stringify(step)}`);
+    await clickText("Skip");
+  }
+  await page.waitFor(`${title} === "Add a repository first"`);
+  await clickText("Choose repositories");
+  await page.waitFor(`${title} === "Choose repositories"`);
+  await clickText("Skip");
+  await page.waitFor(`${title} === "Connect your agents"`);
+  await clickText("Skip");
+  await page.waitFor(`${title} === "Add a repository first"`);
+  await clickText("Skip");
+  await page.waitFor('document.querySelector(".cmp-heading")');
+  assert.equal(await page.eval('!!document.querySelector(".ob")'), false, "skipping every step opens the workspace");
+  await page.waitFor('[...document.querySelectorAll(".cmp-pill-title")].some(title => title.textContent.includes("Choose a cloud plan"))');
 
   // Signing out returns to sign-in.
   user = null; publish();
-  await page.waitFor('document.querySelector("#web-signin-title")');
+  await page.waitFor(`${title} === "Sign in to Zuse"`);
   await mobile();
-  assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), "sign-in fits a narrow viewport");
-  await shot("06-mobile-signin");
+  await fits("sign-in");
+  await shot("09-mobile-signin");
   await page.eval('document.documentElement.dataset.theme = "light"');
-  assert.equal(await page.eval('getComputedStyle(document.querySelector(".web-signin")).boxShadow'), "none");
-  assert.equal(requests.some(req => ["CloudBillingCheckout", "CloudPrepaidCheckout", "CloudWorkspaceCreate", "CloudProjectConnect", "CloudImageBuild", "CloudGithubInstall"].includes(req.method)), false, "browsing does not provision, purchase or connect");
+  assert.equal(await page.eval('getComputedStyle(document.querySelector(".ob-primary")).boxShadow'), "none");
   assert.deepEqual(page.errors, []);
-  console.log("web workspace ok: sign-in, desktop composer, sidebar tasks and setup, Settings, environment states, errors, account changes and mobile layout");
+  console.log("web workspace ok: sign-in, plan, GitHub, repositories, agents, environment, first task, tasks, per-account setup and mobile layout");
 } catch (error) {
   console.error(requests.map(req => req.method), page?.errors, await page?.eval('document.body.innerText'));
   throw error;

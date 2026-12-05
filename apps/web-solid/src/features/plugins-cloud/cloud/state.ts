@@ -231,7 +231,7 @@ export async function loadBilling(more = false) {
   });
 }
 
-async function loadSubscription() {
+export async function loadSubscription() {
   const who = owner();
   if (!who || cloud.billing.subscriptionLoading) return;
   setCloud(draft => { draft["billing"]["subscriptionLoading"] = true; });
@@ -755,3 +755,94 @@ export async function githubAction(action: "status" | "select" | "confirm" | "ca
 }
 
 export const dismissGithubOperation = () => setCloud(draft => { Object.assign(draft["githubConnect"], { operation: null, error: null }); });
+
+// Agent connections -------------------------------------------------------------------------------
+
+export type AgentId = "claude" | "codex" | "grok";
+export interface AgentConnection { connectionId: string; agent: AgentId; method: string; state: string; accountLabel?: string | null; errorCode?: string | null }
+export interface AgentLogin { operationId: string; connectionId: string; agent: AgentId; state: string; verificationUrl?: string | null; verificationCode?: string | null; expiresAt: number; errorCode?: string | null }
+const [agentState, setAgentState] = createStore({
+  loaded: false,
+  loading: false,
+  connections: [] as AgentConnection[],
+  login: null as AgentLogin | null,
+  busy: null as AgentId | null,
+  error: null as string | null,
+});
+export { agentState };
+createRoot(() => {
+  createEffect(() => ownerKey(owner()), (key, previous) => {
+    if (key !== previous) setAgentState(draft => { Object.assign(draft, { loaded: false, loading: false, connections: [], login: null, busy: null, error: null }); });
+  });
+});
+export const agentConnected = (agent?: AgentId) => agentState.connections.some(row => row.state === "connected" && (!agent || row.agent === agent));
+
+export async function loadAgents() {
+  const who = owner();
+  if (!who || agentState.loading) return;
+  setAgentState(draft => { Object.assign(draft, { loaded: true, loading: true }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_CONNECTIONS, {}, who);
+  if (!result) return;
+  setAgentState(draft => { draft.loading = false; });
+  if ("error" in result) return setAgentState(draft => { draft.error = result.error; });
+  const rows = data<{ connections?: AgentConnection[] }>(result.value)?.connections;
+  if (!Array.isArray(rows)) return setAgentState(draft => { draft.error = "Agent connections could not be verified. Refresh to retry."; });
+  setAgentState(draft => { draft.connections = rows.filter(row => row.state !== "revoked"); draft.error = null; });
+}
+
+const loginLive = (login: AgentLogin | null) => !!login && ["queued", "authorizing"].includes(login.state);
+function pollAgentLogin() {
+  const mine = generation;
+  later(2000, async () => {
+    const login = agentState.login;
+    const who = owner();
+    if (mine !== generation || !who || !loginLive(login)) return;
+    const result = await call<unknown>(M.CLOUD_AGENT_LOGIN_STATUS, { operationId: login!.operationId }, who);
+    // A reply for a login that was cancelled or replaced meanwhile is ignored.
+    if (!result || agentState.login?.operationId !== login!.operationId) return;
+    if ("error" in result) { setAgentState(draft => { draft.error = result.error; }); return pollAgentLogin(); }
+    const next = data<AgentLogin>(result.value);
+    if (!next || next.operationId !== login!.operationId) return;
+    setAgentState(draft => { draft.login = next; });
+    if (next.state === "connected") { setAgentState(draft => { draft.login = null; }); void loadAgents(); }
+    else if (loginLive(next)) pollAgentLogin();
+  });
+}
+
+/** Device-code sign-in (Codex, Grok): the reply carries the code and the page where it is approved. */
+export async function startAgentLogin(agent: AgentId) {
+  const who = owner();
+  if (!who || agentState.busy) return;
+  setAgentState(draft => { Object.assign(draft, { busy: agent, error: null, login: null }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_LOGIN, { agent, connectionId: null, idempotencyKey: newId() }, who);
+  if (!result) return;
+  setAgentState(draft => { draft.busy = null; });
+  if ("error" in result) return setAgentState(draft => { draft.error = result.error; });
+  const login = data<AgentLogin>(result.value);
+  if (!login?.operationId) return setAgentState(draft => { draft.error = "The sign-in could not be started. Try again."; });
+  setAgentState(draft => { draft.login = login; });
+  if (loginLive(login)) pollAgentLogin();
+  else if (login.state === "connected") { setAgentState(draft => { draft.login = null; }); void loadAgents(); }
+}
+
+export async function cancelAgentLogin() {
+  const who = owner();
+  const login = agentState.login;
+  setAgentState(draft => { Object.assign(draft, { login: null, error: null }); });
+  if (who && login && loginLive(login)) await call<unknown>(M.CLOUD_AGENT_LOGIN_CANCEL, { operationId: login.operationId }, who);
+}
+
+/** Token sign-in (Claude setup token, or any agent's API key). */
+export async function configureAgent(agent: AgentId, method: "setup-token" | "api-key", secret: string) {
+  const who = owner();
+  const value = method === "setup-token" ? secret.replace(/\s+/g, "") : secret.trim();
+  if (!who || agentState.busy || !value) return false;
+  setAgentState(draft => { Object.assign(draft, { busy: agent, error: null }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_CONFIGURE, { agent, method, secret: value, connectionId: null, idempotencyKey: newId() }, who);
+  if (!result) return false;
+  setAgentState(draft => { draft.busy = null; });
+  if ("error" in result) { setAgentState(draft => { draft.error = result.error; }); return false; }
+  void loadAgents();
+  return true;
+}
+export const clearAgentError = () => setAgentState(draft => { draft.error = null; });
