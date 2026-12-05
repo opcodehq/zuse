@@ -968,3 +968,114 @@ async fn direct_uploads_never_pass_file_bytes_through_the_server() {
     assert_eq!(objects.keys(&shot_id), 0);
     fixture.close().await;
 }
+
+/// REGRESSION (2026-12-05): a 0.27.16 app's directly uploaded images went to
+/// a computer on runtime 0.27.15, which fetches files only inline. It leased
+/// the run, couldn't fetch them and left the outcome unknown, shown as
+/// "Computer lost this turn" on every Retry. Such a run now waits for a
+/// runtime that reads object storage, before anything reaches the mailbox;
+/// server-held files of older apps still go to that computer.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
+    use w::ExecutionState::{Completed, Starting};
+    let fixture = fixture(&[]).await;
+    let (control, application, pool, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.pool.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    execute(
+        &control,
+        &format!("launch:{WS}"),
+        &[Starting, Completed],
+        now,
+    )
+    .await;
+    let mailbox = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1",
+        )
+        .bind(WS)
+        .fetch_one(&application)
+        .await
+        .unwrap()
+    };
+    let actions = |cid: &'static str| {
+        let application = application.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2")
+                .bind(WS)
+                .bind(cid)
+                .fetch_one(&application)
+                .await
+                .unwrap()
+        }
+    };
+
+    // A file stored through the server (older apps) still runs here.
+    let legacy = upload(&control, "legacy", now).await;
+    control
+        .task_command_submit(WS, &access(), run("run:legacy", &[&legacy]), now)
+        .await
+        .unwrap();
+    execute(&control, "run:legacy", &[Starting, Completed], now).await;
+    let before = mailbox().await;
+
+    // A directly uploaded one: refused before the mailbox. This computer
+    // can't update in place, so the app offers Update computer.
+    let shot = b"private bytes of shot".to_vec();
+    let direct = upload_direct(&control, &objects, "shot", &shot, None, now)
+        .await
+        .unwrap()["asset"]
+        .clone();
+    let refused = control
+        .task_command_submit(WS, &access(), run("run:direct", &[&direct]), now + 1)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
+    );
+    assert_eq!(actions("run:direct").await, 0, "nothing admitted");
+    assert_eq!(mailbox().await, before, "nothing for the computer to lease");
+
+    // A current app sends it queued while it waits; it holds its file.
+    let accepted = control
+        .task_command_submit_with(
+            WS,
+            &access(),
+            run("run:direct-waiting", &[&direct]),
+            crate::runtime::task_commands::Submit {
+                queue_while_waiting: true,
+            },
+            now + 2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted["waitingFor"],
+        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
+    );
+    assert!(control.work_task_drain_for(WS, now + 2).await.unwrap());
+    assert_eq!(mailbox().await, before, "still waiting");
+
+    // Update computer finished on a runtime that reads object storage: the
+    // waiting message goes out.
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1").bind(WS).bind(json!([w::ASSET_LINKS_CAPABILITY])).execute(&pool).await.unwrap();
+    let mut tx = application.begin().await.unwrap();
+    let (row, _, _) = locked_workspace_with(&mut tx, WS, WorkspaceLock::Command)
+        .await
+        .unwrap();
+    RuntimeControl::resume_waiting_queues_tx(&mut tx, &row, now + 3)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(control.work_task_drain_for(WS, now + 3).await.unwrap());
+    let claimed: Option<String> = sqlx::query_scalar("SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id='m:run:direct-waiting'").bind(WS).fetch_one(&application).await.unwrap();
+    assert!(claimed.is_some(), "sent once the computer can read it");
+    assert_eq!(mailbox().await, before + 1);
+    fixture.close().await;
+}

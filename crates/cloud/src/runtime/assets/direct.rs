@@ -31,6 +31,26 @@ fn key_context(owner: &str, workspace: &str, asset: &str) -> String {
 const UPLOAD_KEY_SCHEMA: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_launch_assets' AND column_name='upload_key')";
 
 impl RuntimeControl {
+    /// Whether any of `assets` was uploaded directly (its parts are in object
+    /// storage under its own key), so only a computer that reads links can
+    /// fetch it.
+    pub(in crate::runtime) async fn direct_uploads_among_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+        assets: &[Asset],
+    ) -> Result<bool, ApiError> {
+        if assets.is_empty() || !crate::db::schema::present_in(&mut **tx, UPLOAD_KEY_SCHEMA).await?
+        {
+            return Ok(false);
+        }
+        let ids: Vec<&str> = assets.iter().map(|asset| asset.asset_id.as_str()).collect();
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=ANY($2) AND upload_key IS NOT NULL)")
+            .bind(workspace)
+            .bind(&ids)
+            .fetch_one(&mut **tx)
+            .await?)
+    }
     /// Signed links for every part of `manifest`'s file, for a computer or an
     /// app to read it straight from object storage. `None` for files stored
     /// through this server by older apps.
