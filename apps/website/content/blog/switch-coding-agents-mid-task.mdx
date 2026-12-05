@@ -14,7 +14,7 @@ faq:
   - q: "Can I switch from Claude Code to Codex in the middle of a task?"
     a: "Yes. The files and branch are plain Git, so any agent can continue from them. What you lose by default is the conversation: the new agent doesn't know what was tried, decided or left unfinished. Either pass that over yourself (a short handoff note plus the diff and test output) or use a tool that carries the transcript, such as Zuse, casr, continues or showagent."
   - q: "What context does Zuse carry over when I switch agents?"
-    a: "In Zuse, the chat owns the checkout, so the next agent works on the same worktree, uncommitted changes and diff. When you switch a conversation to another agent, the fresh provider session starts with the prior conversation as context: saved messages up to a 64 KB budget, marked as history so completed actions are not replayed. Agents that can use Zuse's tools can read the rest of the transcript with read_chat. The previous model's hidden reasoning and internal state are not carried."
+    a: "In Zuse, the chat owns the checkout, so the next agent works on the same worktree, uncommitted changes and diff. When you switch a conversation to another agent, the new agent gets the earlier conversation as context and is asked not to redo work that is already done. On very long chats it gets the most important parts, and you can ask it to read the rest. The previous model's hidden reasoning and internal state are not carried."
   - q: "What should I do when Claude Code hits its usage limit mid-task?"
     a: "First check what already happened: read the diff and the last test output, because files or commits may exist even though the turn failed. Then either switch to another account for the same provider, or hand off to another agent on the same branch with a short, state-aware instruction such as: read the current diff and test output, summarize what is done, then continue from the first failing check."
   - q: "Are there open-source tools that convert sessions between agents?"
@@ -71,12 +71,11 @@ Zuse is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs Clau
 
 **The chat owns the checkout.** A Zuse chat is one unit of work with one checkout: a fresh **Worktree**, your **Local** folder, or a **Cloud** computer. Every conversation tab in that chat works against the same files ([projects, chats and sessions](https://docs.zuse.sh/concepts/project-chat-session)). Switching agents never moves you to a different branch.
 
-**Switch the agent, keep the conversation.** You can change a conversation's agent or model from the model picker, or open another conversation tab with a different agent on the same checkout. When the new agent starts a fresh provider session, Zuse gives it the prior conversation as context. Per the [engine source](https://github.com/opcodehq/zuse/blob/main/crates/engine/src/sessions.rs):
+**Switch the agent, keep the conversation.** You can change a conversation's agent or model from the model picker, or open another conversation tab with a different agent on the same checkout. When the new agent starts a fresh provider session, Zuse gives it the earlier conversation as context.
 
-- Saved messages are included up to a 64 KB budget, keeping the first request and the latest exchange.
-- They are labelled as history, with instructions not to replay completed actions and to inspect unresolved or failed work first.
-- If the history is larger than the budget, the agent is told how to read the rest with Zuse's `read_chat` tool, including saved tool outputs.
-- Reasoning and internal state are excluded. The next agent sees what was said and done, not what the previous model was thinking.
+- The new agent gets the earlier conversation, and is asked not to redo work that is already done.
+- On very long chats it gets the most important parts, and you can ask it to read the rest, including earlier tool output.
+- The previous model's hidden reasoning and internal state are not carried. The next agent sees what was said and done, not what the previous model was thinking.
 
 **On a usage limit.** The chat shows **Usage limit reached**. Choose **Switch account** if you have another account for that provider, or switch the conversation to another agent and carry on ([recover a task](https://docs.zuse.sh/how-to/local-recover-task)). If a provider's own thread can't resume, the docs recommend keeping the same chat and giving a concise handoff based on the timeline and current diff.
 
@@ -86,7 +85,7 @@ Zuse is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs Clau
 
 **Bringing in an existing session.** On a new chat, **Import chat** lists recent conversations from supported agent apps on your computer and continues one as a Zuse chat with the same agent ([first chat](https://docs.zuse.sh/start/first-chat)).
 
-What Zuse does not do: it does not convert one CLI's native session file into another's. The next agent gets the transcript as context, not a native resume, so very long histories rely on `read_chat`. Cloud chats support Codex, Claude and Grok, and need GitHub ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)).
+What Zuse does not do: it does not convert one CLI's native session file into another's. The next agent gets the transcript as context, not a native resume, so on a very long chat you may need to ask it to read the earlier conversation, or restate the key points. Cloud chats support Codex, Claude and Grok, and need GitHub ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)).
 
 ## A routine for "Claude Code hit its limit"
 
