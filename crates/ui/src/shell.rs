@@ -23956,15 +23956,21 @@ mod settings_modal_regressions {
     fn escape_in_snooze_input_closes_dialog_without_interrupting_selected_run(
         cx: &mut TestAppContext,
     ) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // A selected chat with an engine draws the chat-usage button, which
+        // fetches its report on the app's Tokio runtime. Use a current-thread
+        // runtime: a multi-thread one finishes that fetch on a worker thread
+        // when the fake engine closes, and the deterministic scheduler rejects
+        // the wake-up from there.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let _guard = runtime.enter();
         let (out, mut server_in) = tokio::sync::mpsc::channel::<String>(64);
         let (_server_out, inbound) = tokio::sync::mpsc::channel::<String>(64);
         let dir = tempfile::tempdir().unwrap();
         init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        // A selected chat with an engine draws the chat-usage button, which
-        // fetches its report on the app's Tokio runtime.
-        cx.update(gpui_tokio::init);
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
         let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
         let input_focus = cx.update(|window, cx| {
             shell.update(cx, |shell, cx| {
