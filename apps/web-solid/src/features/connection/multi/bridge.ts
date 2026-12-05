@@ -113,7 +113,6 @@ export function installComputerBridge() {
       const cloudRows = cloudActivityEntries(now(), true);
       const snapshot: Snapshot = {
         activity, cloudActivity: cloudRows,
-        scope: JSON.stringify([subject, (state.account as { orgId?: string } | null)?.orgId ?? null]),
         rowMetadata: Object.fromEntries([...Object.values(state.chats).map(chat => {
           const pr = ownedPullRequests(chat.id)[0] ?? workspace.changeRequests[chat.id]?.changeRequest;
           return [chat.id, { provider: harnessOf(chat) ?? undefined, pullRequest: pr ? { number: pr.number, url: pr.url, state: pr.state } : undefined, ...diffFor(chat) }];

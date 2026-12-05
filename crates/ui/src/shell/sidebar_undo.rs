@@ -4,7 +4,6 @@ use zuse_protocol::{AttentionPolicy, AttentionTarget};
 
 const WINDOW: Duration = Duration::from_secs(5);
 
-#[derive(Clone)]
 pub(super) enum Change {
     Draft {
         composer: gpui::WeakEntity<Composer>,
@@ -14,7 +13,7 @@ pub(super) enum Change {
     },
     CloudArchive {
         target: crate::state::CloudTarget,
-        outcome: std::sync::Arc<std::sync::atomic::AtomicU8>,
+        outcome: futures::channel::oneshot::Receiver<bool>,
     },
     Archive {
         chat: String,
@@ -143,15 +142,14 @@ impl Shell {
                     }
                     Change::CloudArchive { target, outcome } => {
                         cx.spawn(async move |this, cx| {
-                            use std::sync::atomic::Ordering;
-                            for _ in 0..400 {
-                                if outcome.load(Ordering::Acquire) != 0 {
-                                    break;
+                            let timeout =
+                                Box::pin(cx.background_executor().timer(Duration::from_secs(20)));
+                            let applied = match futures::future::select(outcome, timeout).await {
+                                futures::future::Either::Left((applied, _)) => {
+                                    applied.unwrap_or(false)
                                 }
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(50))
-                                    .await;
-                            }
+                                futures::future::Either::Right(_) => false,
+                            };
                             let valid = this
                                 .update(cx, |source, cx| {
                                     source.state.read(cx).runtime_generation == undo.generation
@@ -161,7 +159,7 @@ impl Shell {
                                             == target.organization.as_deref()
                                 })
                                 .unwrap_or(false);
-                            if !valid || outcome.load(Ordering::Acquire) != 1 {
+                            if !valid || !applied {
                                 return;
                             }
                             let result = target.unarchive(&uuid::Uuid::new_v4().to_string()).await;

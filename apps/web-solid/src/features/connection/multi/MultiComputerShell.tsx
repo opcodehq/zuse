@@ -4,7 +4,6 @@ import { ActivityRowContent } from "@/features/sidebar/ActivityRowContent";
 import { SidebarNav, SidebarTitle } from "@/features/sidebar/SidebarChrome";
 import { Footer } from "@/features/sidebar/Footer";
 import { setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
-import type { Indicator } from "@/features/sidebar/model";
 import "@/features/sidebar/sidebar.css";
 import { ActivityRowActions } from "@/features/sidebar/ActivityRowActions";
 import { option, setOption, shelfCollapsed, toggleShelf } from "@/features/sidebar/prefs";
@@ -20,7 +19,7 @@ import { toast, dismissToast, ToastRegion } from "@/ui/primitives";
 import { describeLink, forget } from "../computers";
 import { registerComputerAdder, type AddRequest } from "./navigation";
 import { dispatchComputerAction, registerGlobalKeys, type ComputerAction, type GlobalKey } from "./bridge";
-import { active, activateComputer, addRecipe, applyComputerSnapshot, computers, FRAME_PARAM, inComputerFrame, multiMode, nextThread, primaryRecipe, activityThreads, activityProjects, recipeKey, removeRecipe, stagePairing, type Recipe, type ThreadTarget } from "./model";
+import { active, activateComputer, addRecipe, applyComputerSnapshot, computers, FRAME_PARAM, inComputerFrame, multiMode, nextThread, primaryRecipe, activityThreads, activityProjects, compareActivityThreads, recipeKey, removeRecipe, stagePairing, type Recipe, type ThreadTarget } from "./model";
 import "./multi.css";
 
 export function MultiComputerShell(props: { children: JSX.Element }) {
@@ -49,7 +48,7 @@ function ComputerHost(props: { children: JSX.Element }) {
         const ai = pins.indexOf(rowKey(a.computer, a.id)), bi = pins.indexOf(rowKey(b.computer, b.id));
         if (ai >= 0 || bi >= 0) return (ai < 0 ? pins.length : ai) - (bi < 0 ? pins.length : bi);
       }
-      return SHELVES.indexOf(a.shelf) - SHELVES.indexOf(b.shelf) || b.rank - a.rank || a.id.localeCompare(b.id) || a.computer.localeCompare(b.computer);
+      return compareActivityThreads(a, b);
     });
   });
   const visible = (row: ReturnType<typeof activityThreads>[number]) => selected(row.computer, row.id) || (!shelfCollapsed(row.shelf) && (row.shelf !== "settled" || rows().filter(value => value.shelf === "settled").indexOf(row) < settledLimit()));
@@ -83,9 +82,9 @@ function ComputerHost(props: { children: JSX.Element }) {
   onCleanup(() => { clearTimeout(remoteUndoTimer); if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast); });
   const pick = (target: ThreadTarget) => {
     const row = rows().find(row => row.computer === target.computer && row.id === target.chat);
-    if (row?.cloud?.pendingLaunch) send(row.computer, { kind: "cloudLaunch" });
-    else if (row?.cloud) {
-      try { openCloudWorkspace({ workspaceId: row.cloud.workspaceId, ...row.cloud.owner }); }
+    if (row?.source.kind === "launch") send(row.computer, { kind: "cloudLaunch" });
+    else if (row?.source.kind === "cloud") {
+      try { openCloudWorkspace({ workspaceId: row.source.workspaceId, ...row.source.owner }); }
       catch (error) { toast(error instanceof Error ? error.message : "Could not open cloud chat", "danger"); }
     } else send(target.computer, { kind: "chat", chat: target.chat });
   };
@@ -194,13 +193,13 @@ function ComputerHost(props: { children: JSX.Element }) {
               <Show when={collapsible || dragged()}><Show when={collapsible} fallback={<div class="sb-head mc-shelf-heading">{SHELF_LABEL[shelf]}</div>}>
                 <button class="sb-head mc-shelf-heading" aria-expanded={shelfCollapsed(shelf) ? "false" : "true"} onClick={() => toggleShelf(shelf)}><span class="sb-head-label">{SHELF_LABEL[shelf]}</span><span class="sb-count">{members().length}</span><span class="mc-shelf-spacer" /><Icon name={shelfCollapsed(shelf) ? "alt-arrow-right" : "alt-arrow-down"} size={12} /></button>
               </Show></Show>
-              <For each={members().filter(visible)}>{row => <div class="sb-row sb-activity-row mc-activity-row" data-selected={selected(row.computer, row.id) ? "true" : undefined} data-two-line={shelf !== "snoozed" && shelf !== "settled" ? "true" : undefined} data-shelf={shelf} data-unread={row.status === "completed" ? "true" : undefined} data-compact={shelf === "snoozed" || shelf === "settled" ? "true" : undefined} draggable={row.connected && !row.cloud?.pendingLaunch ? "true" : "false"} onDragStart={event => { if (event.dataTransfer) { event.dataTransfer.setData("text/plain", rowKey(row.computer, row.id)); event.dataTransfer.effectAllowed = "move"; } requestAnimationFrame(() => setDragged({ computer: row.computer, chat: row.id })); }} onDragEnd={() => setDragged(null)} onDragOver={event => dragOver(event, shelf)} onDrop={event => drop(event, shelf, row)}>
+              <For each={members().filter(visible)}>{row => <div class="sb-row sb-activity-row mc-activity-row" data-selected={selected(row.computer, row.id) ? "true" : undefined} data-two-line={shelf !== "snoozed" && shelf !== "settled" ? "true" : undefined} data-shelf={shelf} data-unread={row.status === "completed" ? "true" : undefined} data-compact={shelf === "snoozed" || shelf === "settled" ? "true" : undefined} draggable={row.connected && row.source.kind !== "launch" ? "true" : "false"} onDragStart={event => { if (event.dataTransfer) { event.dataTransfer.setData("text/plain", rowKey(row.computer, row.id)); event.dataTransfer.effectAllowed = "move"; } requestAnimationFrame(() => setDragged({ computer: row.computer, chat: row.id })); }} onDragEnd={() => setDragged(null)} onDragOver={event => dragOver(event, shelf)} onDrop={event => drop(event, shelf, row)}>
                 <ActivityRowContent title={<span class="mc-thread-title">{row.title}</span>} pinned={shelf === "pinned"}
                   button={{ class: "mc-thread", "aria-current": selected(row.computer, row.id) ? "page" : undefined, "data-computer": row.computer, "data-chat": row.id, title: computers().find(computer => computer.id === row.computer)?.label, onClick: () => pick({ computer: row.computer, chat: row.id }) }}
-                  metadata={<><ProjectAvatar name={row.project} remotes={row.remotes} /><span class="sb-activity-project">{row.project}</span><Show when={row.branch}><span class="sb-activity-branch">{row.branch}</span></Show><span class="sb-activity-marks"><Show when={row.metadata?.pullRequest}>{pr => <span title={pr().state}>#{pr().number}</span>}</Show><Show when={row.metadata?.provider}>{provider => <span title={provider()} style={{ color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={12} /></span>}</Show><Show when={row.metadata?.additions || row.metadata?.deletions}><DiffStat additions={row.metadata?.additions ?? 0} deletions={row.metadata?.deletions ?? 0} /></Show><Icon name={row.cloud ? "dither-cloud" : row.computer === "primary" ? "dither-monitor" : "remote-server"} size={12} /><Show when={!row.connected}><span>Offline</span></Show></span></>}
+                  metadata={<><ProjectAvatar name={row.project} remotes={row.remotes} /><span class="sb-activity-project">{row.project}</span><Show when={row.branch}><span class="sb-activity-branch">{row.branch}</span></Show><span class="sb-activity-marks"><Show when={row.metadata?.pullRequest}>{pr => <span title={pr().state}>#{pr().number}</span>}</Show><Show when={row.metadata?.provider}>{provider => <span title={provider()} style={{ color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={12} /></span>}</Show><Show when={row.metadata?.additions || row.metadata?.deletions}><DiffStat additions={row.metadata?.additions ?? 0} deletions={row.metadata?.deletions ?? 0} /></Show><Icon name={row.source.kind !== "chat" ? "dither-cloud" : row.computer === "primary" ? "dither-monitor" : "remote-server"} size={12} /><Show when={!row.connected}><span>Offline</span></Show></span></>}
                   age={row.until ? new Date(row.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : row.at ? timeAgo(row.at, now()) : ""} ageTitle={row.until ? `Snoozed until ${new Date(row.until).toLocaleString()}` : undefined}
-                  status={row.status !== "idle" ? <StatusMark chatId="" status={row.status as Indicator} /> : undefined}
-                  actions={!row.cloud?.pendingLaunch ? <div class="mc-row-actions"><ActivityRowActions quiet={shelf === "settled" || shelf === "snoozed"}
+                  status={row.status !== "idle" ? <StatusMark chatId="" status={row.status} /> : undefined}
+                  actions={row.source.kind !== "launch" ? <div class="mc-row-actions"><ActivityRowActions quiet={shelf === "settled" || shelf === "snoozed"}
                   onAttention={request => send(row.computer, { kind: "attention", chat: row.id, request })}
                   onCustomSnooze={() => send(row.computer, { kind: "snoozeDialog", chat: row.id })}
                   more={<EntriesMenu label="More actions" entries={() => [

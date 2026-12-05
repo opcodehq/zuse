@@ -321,21 +321,18 @@ impl Shell {
             }
         });
         let command = uuid::Uuid::new_v4().to_string();
-        let outcome = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let (complete, outcome) = futures::channel::oneshot::channel();
         self.remember_sidebar_change(
             super::sidebar_undo::Change::CloudArchive {
                 target: target.clone(),
-                outcome: outcome.clone(),
+                outcome,
             },
             "Cloud chat archived",
             cx,
         );
         cx.spawn(async move |this, cx| {
             let result = target.archive(&command).await;
-            outcome.store(
-                if result.is_ok() { 1 } else { 2 },
-                std::sync::atomic::Ordering::Release,
-            );
+            let _ = complete.send(result.is_ok());
             let _ = this.update(cx, |this, cx| {
                 if this.cloud_archiving.get(&workspace) == Some(&generation) {
                     this.cloud_archiving.remove(&workspace);
@@ -427,7 +424,6 @@ impl Shell {
         }
         let workspace = row["workspaceId"].as_str()?.to_owned();
         let selected = self.cloud_row_selected(row, cx);
-        let state = self.state.read(cx);
         let title = transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
             row["title"]
                 .as_str()
@@ -1284,6 +1280,7 @@ mod tests {
         calls: std::sync::Mutex<Vec<Value>>,
         /// Refuse every archive, like a controller that could not reach Cloud.
         fail: bool,
+        hold: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     }
     #[async_trait::async_trait]
     impl zuse_rpc::RpcService for Archiver {
@@ -1300,6 +1297,10 @@ mod tests {
             }
             if method == zuse_rpc::methods::CLOUD_ARCHIVE {
                 self.calls.lock().unwrap().push(params.clone());
+                let hold = self.hold.lock().unwrap().take();
+                if let Some(hold) = hold {
+                    let _ = hold.await;
+                }
                 if self.fail {
                     return Err(zuse_rpc::RpcError::Failed("Cloud is unreachable.".into()));
                 }
@@ -1516,6 +1517,8 @@ mod tests {
         let pill = cx
             .debug_bounds("chat-archive-cloud:task-2")
             .expect("cloud rows show Archive on hover");
+        let (release, hold) = futures::channel::oneshot::channel();
+        *archiver.hold.lock().unwrap() = Some(hold);
         cx.simulate_click(pill.center(), gpui::Modifiers::default());
         settle(&runtime, &archiver, 2, cx);
         assert_eq!(archiver.calls.lock().unwrap().len(), 2);
@@ -1530,6 +1533,13 @@ mod tests {
         shell.update(cx, |shell, cx| {
             assert!(shell.undo_sidebar_change(cx));
         });
+        cx.run_until_parked();
+        assert_eq!(
+            archiver.calls.lock().unwrap().len(),
+            2,
+            "Undo waits for the archive response"
+        );
+        release.send(()).unwrap();
         settle(&runtime, &archiver, 3, cx);
         let calls = archiver.calls.lock().unwrap();
         assert_eq!(
