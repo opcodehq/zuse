@@ -113,13 +113,13 @@ impl Shell {
     /// Open the scripted cloud chat whose computer is asleep.
     pub fn fixture_open_sleeping_cloud_chat(&mut self, cx: &mut Context<Self>) {
         self.reduced_motion = true;
-        self.state.update(cx, |state, _| {
+        self.state.update(cx, |state, cx| {
             state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
             let project = json!({"projectId":"project","accountId":"owner",
                 "repositoryIdentity":"github.com/owner/repo","displayName":"repo"});
             state.apply_cloud_sidebar_catalog(
                 &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[project]}),
-                &json!({"accountId":"owner","organizationId":null,"workspaces":[]}),
+                &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx,
             );
         });
         let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(

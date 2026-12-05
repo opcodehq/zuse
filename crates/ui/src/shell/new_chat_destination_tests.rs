@@ -40,7 +40,7 @@ fn boot(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<Shell> {
         std::sync::Arc::new(Pending),
     ));
     cx.add_window(move |_, cx| {
-        let state = cx.new(|_| {
+        let state = cx.new(|cx| {
             let mut state = AppState::new();
             state.data_dir = Some(dir.clone());
             state.local_device_id = Some("mac".into());
@@ -51,7 +51,7 @@ fn boot(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<Shell> {
                     {"projectId":"project-zuse","displayName":"opcodehq/zuse","repositoryIdentity":"github.com/opcodehq/zuse","canCreate":true},
                     {"projectId":"project-zkit","displayName":"opcodehq/zkit","repositoryIdentity":"github.com/opcodehq/zkit","canCreate":true},
                 ]}),
-                &json!({"accountId":"owner","organizationId":null,"workspaces":[]})
+                &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx
             ));
             state.spaces.push(space(
                 "space-zuse",
@@ -128,7 +128,7 @@ fn cloud_row(shell: &Shell, project: &str, cx: &App) -> Value {
     shell
         .state
         .read(cx)
-        .cloud_sidebar_projects()
+        .cloud_sidebar_projects(cx)
         .into_iter()
         .find(|row| row["projectId"] == project)
         .unwrap()

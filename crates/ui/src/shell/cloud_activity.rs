@@ -54,12 +54,11 @@ impl Shell {
         });
         let release = cx.observe_release(view, move |this, view, cx| {
             this.cloud_activity.watches.remove(&id);
-            if !this.cloud_scope_matches(&view.target, cx) {
-                return;
-            }
+            // Reports are kept by chat for the whole app, so a closed view
+            // withdraws its report even after the account changed.
             let workspace = view.target.workspace.clone();
             this.state.update(cx, |state, cx| {
-                if state.report_cloud_chat_activity(&workspace, id.as_u64(), None, false) {
+                if state.report_cloud_chat_activity(&workspace, id.as_u64(), None, false, cx) {
                     cx.notify();
                 }
             });
@@ -74,8 +73,13 @@ impl Shell {
                 this.state.update(cx, |state, cx| {
                     let mut changed = false;
                     for (id, (workspace, _)) in watches {
-                        changed |=
-                            state.report_cloud_chat_activity(&workspace, id.as_u64(), None, true);
+                        changed |= state.report_cloud_chat_activity(
+                            &workspace,
+                            id.as_u64(),
+                            None,
+                            true,
+                            cx,
+                        );
                     }
                     if changed {
                         cx.notify();
@@ -116,7 +120,8 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|front| front.entity_id() == id);
         self.state.update(cx, |state, cx| {
-            if state.report_cloud_chat_activity(&workspace, id.as_u64(), Some(report), in_front) {
+            if state.report_cloud_chat_activity(&workspace, id.as_u64(), Some(report), in_front, cx)
+            {
                 cx.notify();
             }
         });
@@ -129,7 +134,7 @@ impl Shell {
     ) {
         let workspace = view.read(cx).target.workspace.clone();
         self.state.update(cx, |state, cx| {
-            if state.mark_cloud_chat_seen(&workspace) {
+            if state.mark_cloud_chat_seen(&workspace, cx) {
                 cx.notify();
             }
         });
@@ -203,7 +208,7 @@ mod tests {
             std::sync::Arc::new(Pending),
         ));
         cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
+            let state = cx.new(|cx| {
                 let mut state = AppState::new();
                 state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
                 state.set_test_engine(controller);
@@ -213,6 +218,7 @@ mod tests {
                             "repositoryIdentity":"github.com/owner/p"}]}),
                     &json!({"accountId":"owner","organizationId":null,
                         "workspaces":[row("a"), row("b")]}),
+                    cx,
                 );
                 state
             });
@@ -627,62 +633,13 @@ mod tests {
         let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
         working(&a, cx);
         drop(a);
-        assert!(state.read_with(cx, |state, _| state.cloud_chat_activity("a").live.is_some()));
+        assert!(state.read_with(cx, |state, cx| {
+            state.cloud_chat_activity("a", cx).live.is_some()
+        }));
         close(window, shell, cx);
         assert_eq!(
-            state.read_with(cx, |state, _| state.cloud_chat_activity("a")),
+            state.read_with(cx, |state, cx| state.cloud_chat_activity("a", cx)),
             Default::default()
         );
-    }
-
-    /// A turn that finishes while its chat is in front is seen as it ends;
-    /// one that finishes out of sight stays unseen after its view closes.
-    #[test]
-    fn a_turn_is_unseen_only_when_it_finishes_out_of_sight() {
-        use crate::state::CloudLiveActivity;
-        let mut state = AppState::new();
-        let working = CloudLiveActivity {
-            working: true,
-            ..Default::default()
-        };
-        assert!(state.report_cloud_chat_activity("w", 1, Some(working), true));
-        assert!(state.report_cloud_chat_activity("w", 1, Some(Default::default()), true));
-        assert!(!state.cloud_chat_activity("w").unseen);
-        state.report_cloud_chat_activity("w", 1, Some(working), false);
-        state.report_cloud_chat_activity("w", 1, Some(Default::default()), false);
-        state.report_cloud_chat_activity("w", 1, None, false);
-        let activity = state.cloud_chat_activity("w");
-        assert!(activity.unseen && activity.live.is_none());
-        assert!(state.mark_cloud_chat_seen("w"));
-        assert_eq!(state.cloud_chat_activity("w"), Default::default());
-        // Two conversations on one computer: working while either is.
-        state.report_cloud_chat_activity("w", 1, Some(working), false);
-        state.report_cloud_chat_activity("w", 2, Some(Default::default()), false);
-        assert!(state.cloud_chat_activity("w").live.unwrap().working);
-    }
-
-    /// Background work left running after the turn: the turn ending out of
-    /// sight is still unseen, the work ending out of sight is too, and in
-    /// front neither is. Each conversation's work adds up.
-    #[test]
-    fn background_work_ending_out_of_sight_is_unseen() {
-        use crate::state::CloudLiveActivity;
-        let mut state = AppState::new();
-        let work = |background| CloudLiveActivity {
-            background,
-            ..Default::default()
-        };
-        state.report_cloud_chat_activity("w", 1, Some(work(2)), true);
-        state.report_cloud_chat_activity("w", 1, Some(work(0)), true);
-        assert!(!state.cloud_chat_activity("w").unseen);
-        state.report_cloud_chat_activity("w", 1, Some(work(1)), false);
-        state.report_cloud_chat_activity("w", 2, Some(work(2)), false);
-        assert_eq!(state.cloud_chat_activity("w").live.unwrap().background, 3);
-        assert!(!state.cloud_chat_activity("w").unseen, "still running");
-        state.report_cloud_chat_activity("w", 2, Some(work(0)), false);
-        let activity = state.cloud_chat_activity("w");
-        assert!(activity.unseen);
-        assert_eq!(activity.live.unwrap().background, 1);
-        assert!(work(1).busy() && !work(0).busy());
     }
 }

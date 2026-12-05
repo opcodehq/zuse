@@ -92,7 +92,7 @@ mod cloud_plan;
 mod cloud_sidebar;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
-pub(crate) use cloud_sidebar::{CloudLiveActivity, CloudSidebarScope, ProjectLabels};
+pub(crate) use cloud_sidebar::{CloudLiveActivity, ProjectLabels};
 #[cfg(test)]
 mod attention_tests;
 mod remote_connection;
@@ -1028,7 +1028,8 @@ pub struct AppState {
     pub auth: Option<AuthState>,
     /// Account identity for cloud features, independent of device/workspace auth.
     pub cloud_account: Option<serde_json::Value>,
-    cloud_sidebar: cloud_sidebar::Catalog,
+    /// This computer's way into the app's shared cloud catalogs.
+    cloud_feed: cloud_sidebar::Feed,
     /// The signed-in account's Cloud subscription; see [`Self::cloud_access`].
     cloud_plan: cloud_plan::Plan,
     pub devices: Vec<Device>,
@@ -1314,7 +1315,7 @@ impl AppState {
             workspace_scope: None,
             auth: None,
             cloud_account: None,
-            cloud_sidebar: Default::default(),
+            cloud_feed: Default::default(),
             cloud_plan: Default::default(),
             devices: Vec::new(),
             project_creations: HashMap::new(),
@@ -4654,12 +4655,12 @@ impl AppState {
             return true;
         }
         if let Some(workspace) = cloud {
-            if self.cloud_sidebar_workspace(workspace).is_some() {
+            if self.cloud_sidebar_workspace(workspace, cx).is_some() {
                 self.pending_deep_link = None;
                 self.cloud_deep_link = Some(workspace.to_owned());
                 return true;
             }
-            if self.cloud_sidebar_stale() || self.cloud_sidebar_loading() {
+            if self.cloud_sidebar_stale(cx) || self.cloud_sidebar_loading() {
                 return false;
             }
         }
@@ -9224,9 +9225,10 @@ impl AppState {
         client: RpcClient,
         context: &serde_json::Value,
         list: &serde_json::Value,
+        cx: &mut Context<Self>,
     ) -> bool {
         self.engine = Some(EngineHandle::from_test_client(client));
-        self.apply_cloud_sidebar_catalog(context, list)
+        self.apply_cloud_sidebar_catalog(context, list, cx)
     }
     pub fn fixture_attachment_engine(&mut self, engine: EngineHandle) {
         self.engine = Some(engine);

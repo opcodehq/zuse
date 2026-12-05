@@ -2299,9 +2299,6 @@ pub struct Shell {
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
-    /// Another connection already contributes this account's cloud catalog
-    /// to the shared sidebar. Keep its stale copies out of rows and navigation.
-    sidebar_cloud_catalog_owner: Option<crate::state::CloudSidebarScope>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -2965,7 +2962,10 @@ impl Shell {
                         == Some(account.as_str())
                         && this.state.read(cx).cloud_organization_id() == organization.as_deref();
                     if current_account {
-                        this.note_admitted_cloud_workspace(workspace, launch, cx);
+                        this.state.update(cx, |state, cx| {
+                            state.note_created_cloud_workspace(workspace, launch, cx);
+                            cx.notify();
+                        });
                     }
                     let controller = this
                         .state
@@ -3381,7 +3381,6 @@ impl Shell {
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
-            sidebar_cloud_catalog_owner: None,
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -7583,7 +7582,7 @@ impl Shell {
         };
         let state = self.state.read(cx);
         let listed = match chat_id.strip_prefix(CLOUD_ROW_PREFIX) {
-            Some(workspace) => state.cloud_sidebar_workspace(workspace).is_some(),
+            Some(workspace) => state.cloud_sidebar_workspace(workspace, cx).is_some(),
             None => state
                 .chats
                 .iter()
@@ -9981,7 +9980,7 @@ impl Shell {
         let setup_chat = sidebar
             && id
                 .strip_prefix(CLOUD_ROW_PREFIX)
-                .and_then(|workspace| state.cloud_sidebar_workspace(workspace))
+                .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx))
                 .is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
         let cloud_online = id
             .strip_prefix(CLOUD_ROW_PREFIX)
@@ -13905,7 +13904,10 @@ impl Shell {
                     .find(|c| c.id == chat_id)
                     .and_then(|c| c.title.clone())
                     .or_else(|| {
-                        let row = self.state.read(cx).cloud_sidebar_workspace(workspace?)?;
+                        let row = self
+                            .state
+                            .read(cx)
+                            .cloud_sidebar_workspace(workspace?, cx)?;
                         row["title"].as_str().map(str::to_owned)
                     })
                     .unwrap_or_else(|| "New session".into()),
@@ -14244,7 +14246,7 @@ impl Shell {
         let _ = (text, border);
         let has_selection = self.state.read(cx).selected_chat.is_some();
         let has_spaces = !self.state.read(cx).spaces.is_empty()
-            || !self.state.read(cx).cloud_sidebar_projects().is_empty();
+            || !self.state.read(cx).cloud_sidebar_projects(cx).is_empty();
         let cloud_starting = !has_selection && self.composer.read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.composer.read(cx).staged_appshots().is_empty();
         let no_project = self.state.read(cx).no_project;

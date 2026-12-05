@@ -100,7 +100,7 @@ impl Shell {
                     .w_full()
                     .max_w(px(320.));
                 let mut count = 0;
-                for row in self.state.read(cx).cloud_sidebar_workspaces() {
+                for row in self.state.read(cx).cloud_sidebar_workspaces(cx) {
                     let Some(target) = self.cloud_row_target(&row, cx) else {
                         continue;
                     };

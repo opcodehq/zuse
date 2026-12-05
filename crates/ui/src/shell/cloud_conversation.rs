@@ -2239,7 +2239,7 @@ impl Shell {
         if let Some(project) = project_id.and_then(|id| {
             self.state
                 .read(cx)
-                .cloud_sidebar_projects()
+                .cloud_sidebar_projects(cx)
                 .into_iter()
                 .find(|project| project["projectId"].as_str() == Some(id.as_str()))
         }) && let Some(object) = row.as_object_mut()
@@ -2595,12 +2595,12 @@ mod tests {
             default_harness: zuse_protocol::HarnessId::Mock,
         }
     }
-    fn account(state: &mut AppState) -> Value {
+    fn account(state: &mut AppState, cx: &mut gpui::Context<AppState>) -> Value {
         state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
         let project = json!({"projectId":"project","accountId":"owner","repositoryIdentity":"github.com/owner/repo","displayName":"repo"});
         assert!(state.apply_cloud_sidebar_catalog(
             &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[project]}),
-            &json!({"accountId":"owner","organizationId":null,"workspaces":[]})));
+            &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx));
         project
     }
     struct PreparationLogController {
@@ -3954,14 +3954,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         cx.update(initialize);
         let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
+            let state = cx.new(|cx| {
                 let mut state = AppState::new();
-                let valid=account(&mut state);
+                let valid=account(&mut state, cx);
                 let unavailable=json!({"projectId":"unavailable","accountId":"owner","canCreate":false,"repositoryIdentity":"github.com/owner/unavailable"});
                 state.cloud_project=Some(unavailable.clone());
                 assert!(state.apply_cloud_sidebar_catalog(
                     &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[unavailable,valid]}),
-                    &json!({"accountId":"owner","organizationId":null,"workspaces":[]})));
+                    &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx));
                 state
             });
             Shell::new(state, boot(dir.path()), cx)
@@ -3982,7 +3982,7 @@ mod tests {
                     shell.state.read(cx).cloud_project.as_ref().unwrap()["projectId"],
                     "project"
                 );
-                assert_eq!(shell.state.read(cx).cloud_sidebar_projects().len(), 2);
+                assert_eq!(shell.state.read(cx).cloud_sidebar_projects(cx).len(), 2);
                 assert!(shell.cloud_conversation.is_none());
             })
             .unwrap();
@@ -4006,9 +4006,9 @@ mod tests {
             std::sync::Arc::new(PendingController),
         ));
         let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
+            let state = cx.new(|cx| {
                 let mut state = AppState::new();
-                account(&mut state);
+                account(&mut state, cx);
                 state
             });
             state.update(cx, |state, _| state.set_test_engine(controller.clone()));
@@ -4140,9 +4140,9 @@ mod tests {
         let controller = crate::state::EngineHandle::from_test_client(controller_rpc.client());
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state.local_device_id = Some("desktop".into());
                     state.set_test_engine(controller.clone());
                     state
@@ -4266,9 +4266,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -4365,9 +4365,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -4488,9 +4488,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -4678,9 +4678,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -5332,9 +5332,9 @@ mod tests {
         };
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -5441,9 +5441,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -5567,9 +5567,9 @@ mod tests {
         let controller =
             crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
         let (shell, cx) = cx.add_window_view(|_, cx| {
-            let state = cx.new(|_| {
+            let state = cx.new(|cx| {
                 let mut state = AppState::new();
-                account(&mut state);
+                account(&mut state, cx);
                 state.connection = ConnectionStatus::Ready;
                 state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
                 state
@@ -5714,9 +5714,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);
@@ -5807,9 +5807,9 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
-                    account(&mut state);
+                    account(&mut state, cx);
                     state
                 });
                 let mut shell = Shell::new(state, boot(directory.path()), cx);

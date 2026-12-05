@@ -398,11 +398,14 @@ impl Shell {
                         let state = self.state.read(cx);
                         (!state.cloud_access().withholds_cloud())
                             .then(|| {
-                                state.cloud_sidebar_projects().into_iter().find(|project| {
-                                    project["canCreate"] != false
-                                        && project["projectId"] == row["projectId"]
-                                        && project["accountId"] == row["accountId"]
-                                })
+                                state
+                                    .cloud_sidebar_projects(cx)
+                                    .into_iter()
+                                    .find(|project| {
+                                        project["canCreate"] != false
+                                            && project["projectId"] == row["projectId"]
+                                            && project["accountId"] == row["accountId"]
+                                    })
                             })
                             .flatten()
                     };
@@ -433,7 +436,7 @@ impl Shell {
                 // Only launch choices filter unavailable repositories. The
                 // sidebar retains all projects and their existing history.
                 let projects: Vec<_> = state
-                    .cloud_sidebar_projects()
+                    .cloud_sidebar_projects(cx)
                     .into_iter()
                     .filter(|project| project["canCreate"] != false)
                     .collect();

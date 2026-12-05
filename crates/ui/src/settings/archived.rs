@@ -140,12 +140,12 @@ pub struct ArchivedPage {
 impl ArchivedPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let owner = cloud_owner(state.read(cx));
-        let cloud_revision = state.read(cx).cloud_sidebar_workspaces_revision();
+        let cloud_revision = state.read(cx).cloud_sidebar_workspaces_revision(cx);
         let observe = cx.observe(&state, |page: &mut Self, state, cx| {
             // A `workspace` account event refreshed the cloud task list (or a
             // task was archived from the sidebar): reload archived tasks on
             // the next paint instead of polling for them.
-            let revision = state.read(cx).cloud_sidebar_workspaces_revision();
+            let revision = state.read(cx).cloud_sidebar_workspaces_revision(cx);
             if revision != page.cloud_revision {
                 page.cloud_revision = revision;
                 page.cloud_stale = true;
@@ -915,7 +915,7 @@ impl ArchivedPage {
         cx: &App,
     ) -> std::collections::BTreeMap<(String, String), Vec<ArchiveRow>> {
         let state = self.state.read(cx);
-        let cloud_projects = state.cloud_sidebar_projects();
+        let cloud_projects = state.cloud_sidebar_projects(cx);
         let labels = state.project_labels(&cloud_projects);
         let cloud_groups = cloud_projects
             .iter()
@@ -1825,7 +1825,16 @@ mod tests {
             gpui_base::init(cx);
             cx.set_global(crate::theme::Theme::default());
         });
-        let state = cx.new(|_| AppState::new());
+        let state = cx.new(|cx| {
+            let mut state = AppState::new();
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
+            assert!(state.apply_cloud_sidebar_catalog(
+                &serde_json::json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[]}),
+                &serde_json::json!({"accountId":"owner","organizationId":null,"workspaces":[]}),
+                cx,
+            ));
+            state
+        });
         let page = cx.new(|cx| ArchivedPage::new(state.clone(), cx));
         page.update(cx, |page, _| page.cloud_loaded = true);
         // An unrelated state change keeps the loaded archive.

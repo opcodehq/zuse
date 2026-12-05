@@ -1540,7 +1540,7 @@ impl Composer {
             return true;
         }
         if self.cloud.request.is_none() {
-            let refreshed = state.cloud_sidebar_projects().into_iter().find(|row| {
+            let refreshed = state.cloud_sidebar_projects(cx).into_iter().find(|row| {
                 row["projectId"] == project["projectId"] && row["accountId"] == project["accountId"]
             });
             let access = refreshed.as_ref().unwrap_or(&project);

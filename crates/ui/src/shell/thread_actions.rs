@@ -149,7 +149,7 @@ impl Shell {
     ) -> Option<(&'a str, &'static str)> {
         let state = self.state.read(cx);
         if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
-            let row = state.cloud_sidebar_workspace(workspace)?;
+            let row = state.cloud_sidebar_workspace(workspace, cx)?;
             Some((
                 row["title"].as_str().unwrap_or("Cloud chat"),
                 icons::DITHER_CLOUD,
@@ -258,7 +258,7 @@ impl Shell {
         cx: &App,
     ) -> Option<(crate::state::CloudTarget, serde_json::Value)> {
         let state = self.state.read(cx);
-        let row = state.cloud_sidebar_workspace(workspace)?.clone();
+        let row = state.cloud_sidebar_workspace(workspace, cx)?.clone();
         Some((self.cloud_row_target(&row, cx)?, row))
     }
 
@@ -419,7 +419,7 @@ impl Shell {
                             if state.cloud_user_id() == Some(target.subject.as_str())
                                 && state.cloud_organization_id() == target.organization.as_deref()
                             {
-                                state.begin_cloud_sidebar_archive(&target.workspace);
+                                state.begin_cloud_sidebar_archive(&target.workspace, cx);
                                 state.acknowledge_cloud_sidebar_archive(&target.workspace, cx);
                                 cx.notify();
                             }

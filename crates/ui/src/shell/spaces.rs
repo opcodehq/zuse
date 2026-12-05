@@ -6392,7 +6392,7 @@ impl Shell {
         let cloud_groups = self.cloud_sidebar_groups(cx);
         let group_labels = {
             let state = self.state.read(cx);
-            state.project_labels(&state.cloud_sidebar_projects())
+            state.project_labels(&state.cloud_sidebar_projects(cx))
         };
         let now = Utc::now();
         let filter = self.settings.space_filter.clone();

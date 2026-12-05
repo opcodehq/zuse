@@ -692,7 +692,7 @@ fn native_mixed_window(
     cx: &mut gpui::App,
 ) -> gpui::AnyWindowHandle {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
-    let state=cx.new(|_|{
+    let state=cx.new(|cx|{
         let mut s=state::AppState::new();
         s.connection=if offline{zuse_protocol::view::ConnectionStatus::Failed("Local engine is offline".into())}else{zuse_protocol::view::ConnectionStatus::Ready};
         s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
@@ -704,7 +704,7 @@ fn native_mixed_window(
         }).unwrap()];
         s.chats=vec![serde_json::from_value(json!({"id":"mixed-local-chat","deviceId":"fixture-local","spaceId":"mixed-space","title":"Tidy the settings layout","archived":false,"createdAt":"2026-10-30T12:00:00Z","config":{"harness":"codex","model":"gpt-5.5","sandbox":"workspace-write"}})).unwrap()];s.selected_chat=Some("mixed-local-chat".into());s.selected_space=Some("mixed-space".into());
         let mut workspace=computer_seed()["workspace"].clone();workspace["projectId"]=json!("cloud-only-project");
-        assert!(s.fixture_cloud_sidebar_catalog(client,&context,&json!({"accountId":"fixture-owner","organizationId":null,"workspaces":[workspace]})));
+        assert!(s.fixture_cloud_sidebar_catalog(client,&context,&json!({"accountId":"fixture-owner","organizationId":null,"workspaces":[workspace]}), cx));
         if subscribed {s.fixture_cloud_subscription(true);}
         s
     });

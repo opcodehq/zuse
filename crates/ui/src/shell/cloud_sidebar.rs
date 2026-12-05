@@ -15,7 +15,7 @@ impl Shell {
         let state = self.state.read(cx);
         matches!(state.connection, ConnectionStatus::Failed(_))
             && state.engine().is_some()
-            && !state.cloud_sidebar_projects().is_empty()
+            && !state.cloud_sidebar_projects(cx).is_empty()
     }
     /// Account navigation stays available while the local execution lane fails.
     /// This never changes its connection state or installs a local composer.
@@ -130,16 +130,21 @@ impl Shell {
             )
             .into_any_element()
     }
+    /// Computers signed in to one cloud account read its one catalog; one
+    /// of them lists its chats, so each chat has one row and one computer
+    /// it opens on.
+    pub(super) fn lists_cloud_catalog(&self, cx: &App) -> bool {
+        self.state
+            .read(cx)
+            .cloud_catalog_lister(cx)
+            .is_none_or(|lister| lister == self.state.entity_id())
+    }
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
-        let shared_catalog = self
-            .sidebar_cloud_catalog_owner
-            .as_ref()
-            .is_some_and(|scope| state.cloud_sidebar_catalog_scope().as_ref() == Some(scope));
-        let mut workspaces = if shared_catalog {
-            Vec::new()
+        let mut workspaces = if self.lists_cloud_catalog(cx) {
+            state.cloud_sidebar_workspaces(cx)
         } else {
-            state.cloud_sidebar_workspaces()
+            Vec::new()
         };
         // Snoozed and settled cloud workspaces leave the sidebar; they keep
         // running and stay reachable from search and links.
@@ -167,7 +172,7 @@ impl Shell {
             .and_then(|id| self.sidebar_filter_space(id, cx))
             .as_ref()
             .map(zuse_protocol::view::project_key);
-        let projects = state.cloud_sidebar_projects();
+        let projects = state.cloud_sidebar_projects(cx);
         let labels = state.project_labels(&projects);
         let catalog = projects.clone();
         projects
@@ -246,7 +251,7 @@ impl Shell {
         let row = self
             .state
             .read(cx)
-            .cloud_sidebar_workspaces()
+            .cloud_sidebar_workspaces(cx)
             .into_iter()
             .find(|row| row["workspaceId"].as_str() == Some(workspace));
         let Some(row) = row else { return };
@@ -269,7 +274,7 @@ impl Shell {
         let row = self
             .state
             .read(cx)
-            .cloud_sidebar_workspaces()
+            .cloud_sidebar_workspaces(cx)
             .into_iter()
             .find(|row| row["workspaceId"].as_str() == Some(workspace));
         let Some(target) = row.and_then(|row| self.cloud_row_target(&row, cx)) else {
@@ -290,7 +295,7 @@ impl Shell {
         // The row leaves at once and stays out of every list, including one
         // read before the server records the archive, until it is confirmed.
         self.state.update(cx, |state, cx| {
-            if state.begin_cloud_sidebar_archive(&workspace) {
+            if state.begin_cloud_sidebar_archive(&workspace, cx) {
                 cx.notify();
             }
         });
@@ -313,7 +318,7 @@ impl Shell {
                     }
                     Err(error) => {
                         this.state.update(cx, |state, cx| {
-                            if state.fail_cloud_sidebar_archive(&workspace) {
+                            if state.fail_cloud_sidebar_archive(&workspace, cx) {
                                 cx.notify();
                             }
                         });
@@ -458,7 +463,7 @@ impl Shell {
         let activity = row["workspaceId"]
             .as_str()
             .filter(|_| row["pendingLaunch"].is_null())
-            .map(|workspace| self.state.read(cx).cloud_chat_activity(workspace))
+            .map(|workspace| self.state.read(cx).cloud_chat_activity(workspace, cx))
             .unwrap_or_default();
         let live = activity.live.unwrap_or_default();
         let settled = if activity.unseen {
@@ -483,7 +488,7 @@ impl Shell {
         row["workspaceId"]
             .as_str()
             .filter(|_| row["pendingLaunch"].is_null())
-            .and_then(|workspace| self.state.read(cx).cloud_chat_activity(workspace).live)
+            .and_then(|workspace| self.state.read(cx).cloud_chat_activity(workspace, cx).live)
             .map_or(0, |live| live.background)
     }
     #[cfg(test)]
@@ -497,7 +502,7 @@ impl Shell {
     pub(super) fn cloud_row_project_name(&self, row: &Value, cx: &App) -> String {
         let state = self.state.read(cx);
         let project_id = row["projectId"].as_str().unwrap_or_default();
-        let catalog = state.cloud_sidebar_projects();
+        let catalog = state.cloud_sidebar_projects(cx);
         catalog
             .iter()
             .find(|project| project["projectId"].as_str() == Some(project_id))
@@ -654,13 +659,13 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
                     state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
                     state.set_cloud_subscription_for_test(true);
                     assert!(state.apply_cloud_sidebar_catalog(
                         &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"project-zuse","displayName":"opcodehq/zuse","repositoryIdentity":"github.com/opcodehq/zuse","canCreate":true}]}),
-                        &json!({"accountId":"owner","organizationId":null,"workspaces":[]})
+                        &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx
                     ));
                     state.spaces.push(zuse_protocol::Space {
                         id: "space-zuse".into(),
@@ -741,7 +746,7 @@ mod tests {
         ));
         let (host,cx)=cx.add_window_view(|_,cx| {
             let shell=cx.new(|cx| {
-                let state=cx.new(|_| {
+                let state=cx.new(|cx| {
                     let mut state=AppState::new();
                     state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
                     let rows=(1..=2).map(|n| {
@@ -757,7 +762,7 @@ mod tests {
                     }).collect::<Vec<_>>();
                     assert!(state.apply_cloud_sidebar_catalog(
                         &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"project","displayName":"Cloud repo","repositoryIdentity":"github.com/owner/repo","canCreate":true}]}),
-                        &json!({"accountId":"owner","organizationId":null,"workspaces":rows})));
+                        &json!({"accountId":"owner","organizationId":null,"workspaces":rows}), cx));
                     state
                 });
                 state.update(cx,|state,_|state.set_test_engine(controller));
@@ -768,7 +773,7 @@ mod tests {
                 shell.reduced_motion=true;
                 shell.settings.sidebar_organization=SidebarOrganization::ByProject;
                 shell.sidebar_collapsed_groups.clear();
-                let project=shell.state.read(cx).cloud_sidebar_projects()[0].clone();
+                let project=shell.state.read(cx).cloud_sidebar_projects(cx)[0].clone();
                 shell.open_new_cloud_session(project,cx);
                 let groups=shell.cloud_sidebar_groups(cx);
                 assert_eq!(groups.len(),1);assert_eq!(groups[0].rows.len(),2);
@@ -834,7 +839,7 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let shell = cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
                     state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
                     state.local_device_id = Some("mac".into());
@@ -873,7 +878,7 @@ mod tests {
                         &json!({"accountId":"owner","organizationId":null,"workspaces":[
                             workspace("workspace_37ce54a9", "nice finally we can work on cloud", 2),
                             workspace("workspace_6d270d98", "yo", 1),
-                        ]})
+                        ]}), cx
                     ));
                     for (id, path) in [
                         ("space-startups", "/Users/owner/Developer/startups/zuse"),
@@ -952,7 +957,10 @@ mod tests {
             let groups = shell.cloud_sidebar_groups(cx);
             // No listed workspace is left without a group.
             let shown: usize = groups.iter().map(|group| group.rows.len()).sum();
-            assert_eq!(shown, shell.state.read(cx).cloud_sidebar_workspaces().len());
+            assert_eq!(
+                shown,
+                shell.state.read(cx).cloud_sidebar_workspaces(cx).len()
+            );
             let group = |id: &str| {
                 groups
                     .iter()
@@ -1093,7 +1101,7 @@ mod tests {
             crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(archiver.clone()));
         let (host,cx)=cx.add_window_view(|_,cx| {
             let shell=cx.new(|cx| {
-                let state=cx.new(|_| {
+                let state=cx.new(|cx| {
                     let mut state=AppState::new();
                     state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":"org-team"}));
                     let rows=(1..=2).map(|n| json!({
@@ -1104,7 +1112,7 @@ mod tests {
                     })).collect::<Vec<_>>();
                     assert!(state.apply_cloud_sidebar_catalog(
                         &json!({"accountId":"owner","organizationId":"org-team","ownerId":"organization:org-team","projects":[{"projectId":"project","displayName":"Cloud repo","repositoryIdentity":"github.com/owner/repo","canCreate":true}]}),
-                        &json!({"accountId":"owner","organizationId":"org-team","workspaces":rows})));
+                        &json!({"accountId":"owner","organizationId":"org-team","workspaces":rows}), cx));
                     state
                 });
                 state.update(cx,|state,_|state.set_test_engine(controller));
@@ -1140,7 +1148,7 @@ mod tests {
         settle(&runtime, &archiver, 1, cx);
         assert!(archiver.calls.lock().unwrap().is_empty());
         shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.state.read(cx).cloud_sidebar_workspaces().len(), 2);
+            assert_eq!(shell.state.read(cx).cloud_sidebar_workspaces(cx).len(), 2);
         });
     }
     #[gpui::test]
@@ -1170,7 +1178,7 @@ mod tests {
             crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(archiver.clone()));
         let (host,cx)=cx.add_window_view(|_,cx| {
             let shell=cx.new(|cx| {
-                let state=cx.new(|_| {
+                let state=cx.new(|cx| {
                     let mut state=AppState::new();
                     state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
                     let rows=(1..=2).map(|n| json!({
@@ -1181,7 +1189,7 @@ mod tests {
                     })).collect::<Vec<_>>();
                     assert!(state.apply_cloud_sidebar_catalog(
                         &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"project","displayName":"Cloud repo","repositoryIdentity":"github.com/owner/repo","canCreate":true}]}),
-                        &json!({"accountId":"owner","organizationId":null,"workspaces":rows})));
+                        &json!({"accountId":"owner","organizationId":null,"workspaces":rows}), cx));
                     state
                 });
                 state.update(cx,|state,_|state.set_test_engine(controller));
@@ -1229,7 +1237,7 @@ mod tests {
             );
         }
         shell.read_with(cx, |shell, cx| {
-            let rows = shell.state.read(cx).cloud_sidebar_workspaces();
+            let rows = shell.state.read(cx).cloud_sidebar_workspaces(cx);
             assert_eq!(rows.len(), 1, "the archived task leaves Threads");
             assert_eq!(rows[0]["workspaceId"], "task-2");
         });
@@ -1253,7 +1261,7 @@ mod tests {
         assert_eq!(archiver.calls.lock().unwrap().len(), 2);
         assert_eq!(archiver.calls.lock().unwrap()[1]["workspaceId"], "task-2");
         shell.read_with(cx, |shell, cx| {
-            assert!(shell.state.read(cx).cloud_sidebar_workspaces().is_empty());
+            assert!(shell.state.read(cx).cloud_sidebar_workspaces(cx).is_empty());
             assert!(
                 shell.cloud_conversation.is_none(),
                 "archiving does not open the task"
@@ -1290,7 +1298,7 @@ mod tests {
             crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(archiver.clone()));
         let (host,cx)=cx.add_window_view(|_,cx| {
             let shell=cx.new(|cx| {
-                let state=cx.new(|_| {
+                let state=cx.new(|cx| {
                     let mut state=AppState::new();
                     state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
                     assert!(state.apply_cloud_sidebar_catalog(
@@ -1300,7 +1308,7 @@ mod tests {
                             "chatId":"session-1","initialSessionId":"session-1",
                             "title":"Cloud chat 1","state":"paused","desiredState":"paused",
                             "createdAt":1,"updatedAt":1
-                        }]})));
+                        }]}), cx));
                     state
                 });
                 state.update(cx,|state,_|state.set_test_engine(controller));
@@ -1320,12 +1328,12 @@ mod tests {
         // The row leaves the moment Archive is clicked, before any reply.
         shell.update(cx, |shell, cx| {
             shell.archive_cloud_sidebar_row("cloud:task-1", cx);
-            assert!(shell.state.read(cx).cloud_sidebar_workspaces().is_empty());
+            assert!(shell.state.read(cx).cloud_sidebar_workspaces(cx).is_empty());
         });
         settle(&runtime, &archiver, 1, cx);
         assert_eq!(archiver.calls.lock().unwrap().len(), 1);
         shell.read_with(cx, |shell, cx| {
-            let rows = shell.state.read(cx).cloud_sidebar_workspaces();
+            let rows = shell.state.read(cx).cloud_sidebar_workspaces(cx);
             assert_eq!(rows.len(), 1, "a failed archive puts the row back");
             assert_eq!(rows[0]["workspaceId"], "task-1");
             assert!(
@@ -1389,7 +1397,7 @@ mod tests {
         ));
         let (host, cx) = cx.add_window_view(|_, cx| {
             FullSidebar(cx.new(|cx| {
-                let state = cx.new(|_| {
+                let state = cx.new(|cx| {
                     let mut state = AppState::new();
                     state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
                     state.local_device_id = Some("local".into());
@@ -1407,7 +1415,7 @@ mod tests {
                             "chatId":"session-1","initialSessionId":"session-1",
                             "title":"Cloud chat","agent":"codex","branch":"task/cloud","state":"ready","desiredState":"ready",
                             "createdAt":1,"updatedAt":1
-                        }]})
+                        }]}), cx
                     ));
                     state.spaces = vec![
                         serde_json::from_value(json!({
@@ -1866,7 +1874,7 @@ impl Shell {
         // Background refreshes stay silent: the rows are already on screen
         // and update in place. Only a failure the user can act on shows.
         let loading = false;
-        let label = state.cloud_sidebar_error()?.to_owned();
+        let label = state.cloud_sidebar_error(cx)?.to_owned();
         Some(
             div()
                 .id("cloud-sidebar-sync-status")

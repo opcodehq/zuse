@@ -759,7 +759,7 @@ impl Shell {
                     let row = self
                         .state
                         .read(cx)
-                        .cloud_sidebar_workspace(&view.target.workspace);
+                        .cloud_sidebar_workspace(&view.target.workspace, cx);
                     row.filter(|row| row["initialSessionId"] == view.target.initial_session)
                         .and_then(|row| row["renamedTitle"].as_str())
                         .map(str::to_owned)
@@ -770,7 +770,7 @@ impl Shell {
                     view.tab_brand(
                         self.state
                             .read(cx)
-                            .cloud_sidebar_workspace(&view.target.workspace),
+                            .cloud_sidebar_workspace(&view.target.workspace, cx),
                         cx,
                     )
                 };
@@ -920,7 +920,7 @@ impl Shell {
             None => self
                 .state
                 .read(cx)
-                .cloud_sidebar_workspace(workspace)
+                .cloud_sidebar_workspace(workspace, cx)
                 .is_some_and(super::chat_peek::cloud_row_online),
         }
     }
@@ -932,7 +932,7 @@ impl Shell {
         // their reports, working when any is and online when any sees it up.
         self.state
             .read(cx)
-            .cloud_chat_activity(workspace)
+            .cloud_chat_activity(workspace, cx)
             .live
             .map(|live| (live.working, live.online))
     }
@@ -1048,7 +1048,7 @@ mod tests {
             crate::app_menus::init(cx);
         });
         cx.add_window(|_,cx| {
-            let state=cx.new(|_| {let mut state=AppState::new();state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));state.apply_cloud_sidebar_catalog(&json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"p","accountId":"owner","providerId":"boxd","repositoryIdentity":"github.com/owner/p"},{"projectId":"q","accountId":"owner","providerId":"e2b","repositoryIdentity":"github.com/owner/q"}]}),&json!({"accountId":"owner","organizationId":null,"workspaces":[]}));state});
+            let state=cx.new(|cx| {let mut state=AppState::new();state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));state.apply_cloud_sidebar_catalog(&json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"p","accountId":"owner","providerId":"boxd","repositoryIdentity":"github.com/owner/p"},{"projectId":"q","accountId":"owner","providerId":"e2b","repositoryIdentity":"github.com/owner/q"}]}),&json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx);state});
             Shell::new(state,EngineBootConfig{target:None,data_dir:dir.into(),ipc_port:0,edge_url:"http://127.0.0.1:1".into(),edge_token:None,org_id:None,workos_client_id:None,default_harness:zuse_protocol::HarnessId::Mock},cx)
         })
     }
@@ -1842,12 +1842,12 @@ mod tests {
             std::sync::Arc::new(Pending),
         ));
         let window = cx.add_window(|_,cx| {
-            let state = cx.new(|_| {
+            let state = cx.new(|cx| {
                 let mut state = AppState::new();
                 state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
                 state.apply_cloud_sidebar_catalog(
                     &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"p","accountId":"owner","repositoryIdentity":"github.com/owner/repo"}]}),
-                    &json!({"accountId":"owner","organizationId":null,"workspaces":[]}));
+                    &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx);
                 state
             });
             Shell::new(state,EngineBootConfig {
@@ -2444,10 +2444,10 @@ mod tests {
             .flat_map(|group| group.rows)
             .collect()
     }
-    fn catalog(state: &mut AppState, workspaces: Value) {
+    fn catalog(state: &mut AppState, workspaces: Value, cx: &mut gpui::Context<AppState>) {
         assert!(state.apply_cloud_sidebar_catalog(
             &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"p","accountId":"owner","providerId":"boxd","repositoryIdentity":"github.com/owner/p"}]}),
-            &json!({"accountId":"owner","organizationId":null,"workspaces":workspaces}),
+            &json!({"accountId":"owner","organizationId":null,"workspaces":workspaces}), cx,
         ));
     }
     /// The owner's report: New thread → a cloud project → Send. While the
@@ -2480,9 +2480,9 @@ mod tests {
         let first = "yooo so what's cooking?";
         window
             .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
+                shell.state.update(cx, |state, cx| {
                     state.set_test_engine(controller.clone());
-                    catalog(state, listed.clone());
+                    catalog(state, listed.clone(), cx);
                 });
                 shell.open_new_session(None, cx);
                 shell.track_current_cloud_canvas(cx);
@@ -2580,12 +2580,12 @@ mod tests {
                 // A list read before the server had it keeps the row.
                 shell
                     .state
-                    .update(cx, |state, _| catalog(state, listed.clone()));
+                    .update(cx, |state, cx| catalog(state, listed.clone(), cx));
                 assert!(
                     shell
                         .state
                         .read(cx)
-                        .cloud_sidebar_workspace("fresh")
+                        .cloud_sidebar_workspace("fresh", cx)
                         .is_some(),
                     "a list without the new chat yet does not drop it"
                 );
@@ -2597,7 +2597,7 @@ mod tests {
                 );
                 shell
                     .state
-                    .update(cx, |state, _| catalog(state, Value::Array(with_new)));
+                    .update(cx, |state, cx| catalog(state, Value::Array(with_new), cx));
                 let rows = sidebar_rows(shell, cx);
                 assert_eq!(rows.len(), 5, "one row for the new chat");
                 let fresh: Vec<_> = rows
@@ -2642,9 +2642,9 @@ mod tests {
         };
         let view = window
             .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
+                shell.state.update(cx, |state, cx| {
                     state.set_test_engine(controller.clone());
-                    catalog(state, json!([row.clone()]));
+                    catalog(state, json!([row.clone()]), cx);
                 });
                 shell.open_cloud_conversation(
                     crate::state::CloudTarget {
@@ -2745,9 +2745,9 @@ mod tests {
         let file = window
             .update(cx, |shell, window, cx| {
                 shell.reduced_motion = true;
-                shell.state.update(cx, |state, _| {
+                shell.state.update(cx, |state, cx| {
                     state.set_test_engine(controller.clone());
-                    catalog(state, json!([row.clone()]));
+                    catalog(state, json!([row.clone()]), cx);
                 });
                 shell.open_cloud_conversation(
                     crate::state::CloudTarget {
@@ -2854,7 +2854,7 @@ mod tests {
         };
         let view = window
             .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
+                shell.state.update(cx, |state, cx| {
                     state.set_test_engine(controller.clone());
                     catalog(
                         state,
@@ -2863,6 +2863,7 @@ mod tests {
                             row("up", "ready", "online"),
                             row("stale", "ready", "online"),
                         ]),
+                        cx,
                     );
                 });
                 assert!(!shell.cloud_row_online("asleep", cx), "paused: muted");

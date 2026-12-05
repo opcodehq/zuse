@@ -197,7 +197,7 @@ impl Shell {
     ) -> Option<ChatPeek> {
         match id.strip_prefix(CLOUD_ROW_PREFIX) {
             Some(workspace) => {
-                let row = self.state.read(cx).cloud_sidebar_workspace(workspace)?;
+                let row = self.state.read(cx).cloud_sidebar_workspace(workspace, cx)?;
                 let project = Some(self.cloud_row_project_name(row, cx));
                 Some(cloud_peek(row, project, status, time_ago))
             }
