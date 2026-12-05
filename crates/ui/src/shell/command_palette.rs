@@ -284,7 +284,7 @@ impl Command {
 enum RowKind {
     Command(Command),
     Chat(String),
-    ComputerChat(super::remote_workspaces::ComputerChat),
+    ComputerChat(super::sidebar_model::ComputerRow),
     /// A path in the focused chat's workspace.
     File {
         path: String,
@@ -314,7 +314,7 @@ impl PaletteRow {
             RowKind::Command(command) => format!("command:{}", command.label()),
             RowKind::Chat(id) => format!("chat:{id}"),
             RowKind::ComputerChat(target) => {
-                format!("computer-chat:{}:{}", target.computer, target.chat)
+                format!("computer-chat:{}:{}", target.computer, target.row.key())
             }
             RowKind::File { path, .. } => format!("file:{path}"),
             RowKind::Content(found) => {
@@ -1148,7 +1148,10 @@ impl Shell {
                     .into_iter()
                     .find(|source| source.key == target.computer)?;
                 let state = source.state.read(cx);
-                let chat = state.chats.iter().find(|chat| chat.id == target.chat)?;
+                let chat = state
+                    .chats
+                    .iter()
+                    .find(|chat| Some(chat.id.as_str()) == target.row.chat())?;
                 let title = chat.title.as_deref().unwrap_or("New session").to_owned();
                 let mut detail = format!(
                     "{} · {}",

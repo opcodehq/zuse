@@ -2,13 +2,14 @@
 //! account task rows, never synthetic local chats or guest connections; the
 //! one exception is a new cloud chat still being created, shown from its
 //! tab's pending launch until the account's list has it.
+use super::sidebar_model::{self, CloudRow};
 use super::*;
 use serde_json::Value;
 
 pub(super) struct CloudSidebarGroup {
     pub group: Option<(String, String)>,
     pub project: Value,
-    pub rows: Vec<Value>,
+    pub rows: Vec<CloudRow>,
 }
 impl Shell {
     pub(super) fn has_offline_cloud_navigation(&self, cx: &App) -> bool {
@@ -60,30 +61,45 @@ impl Shell {
                         })),
                 );
             // Each project previews its first threads, like the online sidebar.
-            let openable: Vec<&Value> = group
+            let sort = self.settings.sidebar_sort;
+            let mut openable: Vec<(&CloudRow, zuse_protocol::ChatIndicator)> = group
                 .rows
                 .iter()
-                .filter(|row| {
-                    row["pendingLaunch"].is_string() || self.cloud_row_target(row, cx).is_some()
+                .filter(|row| row.launch().is_some() || self.cloud_row_target(row, cx).is_some())
+                .map(|row| (row, self.cloud_row_status(row, cx)))
+                .collect();
+            openable.sort_by_key(|(row, _)| std::cmp::Reverse(row.sort_time(sort)));
+            let listed: Vec<sidebar_model::Row> = openable
+                .iter()
+                .map(|(row, status)| sidebar_model::Row {
+                    id: row.id.clone(),
+                    time: row.sort_time(sort),
+                    status: *status,
                 })
                 .collect();
-            let page = self.thread_page_with(
+            let keep = openable
+                .iter()
+                .filter(|(row, _)| self.cloud_row_selected(row, cx))
+                .map(|(row, _)| row.id.clone())
+                .collect();
+            let (shown, toggle) = sidebar_model::page(
                 Some((
                     format!("offline-cloud:{id}"),
-                    spaces::PROJECT_THREAD_PREVIEW,
+                    sidebar_model::PROJECT_PREVIEW,
                 )),
-                std::iter::empty(),
-                &openable,
-                cx,
+                &self.sidebar_threads_expanded,
+                &listed,
+                &keep,
             );
             let mut rows = Vec::new();
-            for row in page.clouds {
-                if let Some((_, _, row)) = self.render_cloud_sidebar_row(row, None, &theme, cx) {
+            for (row, status) in openable.into_iter().take(shown) {
+                if let Some((_, _, row)) =
+                    self.render_cloud_sidebar_row(row, status, None, &theme, cx)
+                {
                     rows.push(row)
                 }
             }
-            let toggle = page
-                .toggle
+            let toggle = toggle
                 .map(|(key, expanded)| self.render_sidebar_show_more(key, expanded, &theme, cx));
             elements.push(
                 div()
@@ -141,28 +157,28 @@ impl Shell {
     }
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
-        let mut workspaces = if self.lists_cloud_catalog(cx) {
-            state.cloud_sidebar_workspaces(cx)
+        let mut workspaces: Vec<CloudRow> = if self.lists_cloud_catalog(cx) {
+            state
+                .cloud_sidebar_workspaces(cx)
+                .iter()
+                .filter_map(CloudRow::parse)
+                .collect()
         } else {
             Vec::new()
         };
         // Snoozed and settled cloud workspaces leave the sidebar; they keep
         // running and stay reachable from search and links.
         let now = Utc::now();
-        workspaces.retain(|row| {
-            row["workspaceId"].as_str().is_none_or(|id| {
-                !zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
-            })
-        });
-        // New chats still being created show at once, like a local chat
-        // does, until the account's list has them.
         let quiet = |id: &str| {
             zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
         };
+        workspaces.retain(|row| !quiet(&row.workspace));
+        // New chats still being created show at once, like a local chat
+        // does, until the account's list has them.
         let now = Utc::now().timestamp_millis();
         for launch in self.composer.read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &workspaces, quiet) {
-                workspaces.push(pending_launch_row(&launch, now));
+                workspaces.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
         }
         let filter_key = self
@@ -196,17 +212,12 @@ impl Shell {
                     }
                     SidebarOrganization::InOneList => None,
                 };
-                let mut rows: Vec<_> = workspaces
+                let mut rows: Vec<CloudRow> = workspaces
                     .iter()
-                    .filter(|row| row["projectId"].as_str() == Some(identity.project_id.as_str()))
+                    .filter(|row| row.project == identity.project_id)
                     .cloned()
                     .collect();
-                rows.sort_by(|a, b| {
-                    b["updatedAt"]
-                        .as_i64()
-                        .unwrap_or_default()
-                        .cmp(&a["updatedAt"].as_i64().unwrap_or_default())
-                });
+                rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at.unwrap_or_default()));
                 Some(CloudSidebarGroup {
                     group,
                     project,
@@ -218,45 +229,38 @@ impl Shell {
     /// The conversation target for a cloud task row, when it can open.
     pub(super) fn cloud_row_target(
         &self,
-        row: &Value,
+        row: &CloudRow,
         cx: &App,
     ) -> Option<crate::state::CloudTarget> {
-        let workspace = row["workspaceId"].as_str().filter(|id| !id.is_empty())?;
-        let session = row["initialSessionId"]
-            .as_str()
-            .filter(|id| !id.is_empty())?;
+        if row.launch().is_some() || row.workspace.is_empty() {
+            return None;
+        }
+        let session = row.session.clone()?;
         let state = self.state.read(cx);
         Some(crate::state::CloudTarget {
             controller: state.engine()?.controller(),
             subject: state.cloud_user_id()?.to_owned(),
             organization: state.cloud_organization_id().map(str::to_owned),
-            workspace: workspace.to_owned(),
-            initial_session: session.to_owned(),
+            workspace: row.workspace.clone(),
+            initial_session: session,
         })
     }
-    /// Open the cloud task behind a `cloud:<workspace>` sidebar row.
-    pub(super) fn open_cloud_sidebar_row(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(workspace) = id.strip_prefix(super::CLOUD_ROW_PREFIX) else {
-            return;
-        };
-        if let Some(key) = workspace.strip_prefix(PENDING_LAUNCH_PREFIX) {
-            self.select_cloud_launch(key, cx);
-            return;
-        }
+    /// The listed cloud chat of `workspace`.
+    pub(super) fn cloud_sidebar_row(&self, workspace: &str, cx: &App) -> Option<CloudRow> {
+        CloudRow::parse(self.state.read(cx).cloud_sidebar_workspace(workspace, cx)?)
+    }
+    /// Open a cloud chat from its sidebar row, a link or a jump.
+    pub(super) fn open_cloud_workspace(&mut self, workspace: &str, cx: &mut Context<Self>) {
         self.sync_cloud_tab_scope(cx);
         if let Some(index) = self.cloud_tabs.preferred_chat_tab(workspace, cx) {
             self.select_cloud_tab(index, cx);
             return;
         }
-        let row = self
-            .state
-            .read(cx)
-            .cloud_sidebar_workspaces(cx)
-            .into_iter()
-            .find(|row| row["workspaceId"].as_str() == Some(workspace));
-        let Some(row) = row else { return };
+        let Some(row) = self.cloud_sidebar_row(workspace, cx) else {
+            return;
+        };
         if let Some(target) = self.cloud_row_target(&row, cx) {
-            self.open_cloud_conversation(target, row, serde_json::json!({}), cx);
+            self.open_cloud_conversation(target, row.raw, serde_json::json!({}), cx);
         }
     }
     /// Archive the cloud task behind a `cloud:<workspace>` row. Its computer
@@ -264,19 +268,15 @@ impl Shell {
     /// in Settings → Archived, where restoring it brings a computer back.
     pub(super) fn archive_cloud_sidebar_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.close_chat_menu(cx);
-        let Some(workspace) = id.strip_prefix(super::CLOUD_ROW_PREFIX) else {
+        let row = RowId::parse(id);
+        let Some(workspace) = row.workspace() else {
             return;
         };
         motion::set_hover(&format!("chat-{id}-hover"), false, true);
         if self.cloud_archiving.contains(workspace) {
             return;
         }
-        let row = self
-            .state
-            .read(cx)
-            .cloud_sidebar_workspaces(cx)
-            .into_iter()
-            .find(|row| row["workspaceId"].as_str() == Some(workspace));
+        let row = self.cloud_sidebar_row(workspace, cx);
         let Some(target) = row.and_then(|row| self.cloud_row_target(&row, cx)) else {
             return;
         };
@@ -341,18 +341,16 @@ impl Shell {
     /// Whether a cloud row is the thread in front: its open conversation,
     /// or for a chat still being created, the composer tab creating it.
     /// Rendering and paging share this so a selected row is never paged away.
-    pub(super) fn cloud_row_selected(&self, row: &Value, cx: &App) -> bool {
+    pub(super) fn cloud_row_selected(&self, row: &CloudRow, cx: &App) -> bool {
         let state = self.state.read(cx);
-        match row["pendingLaunch"].as_str() {
+        match row.launch() {
             Some(key) => {
                 self.cloud_conversation.is_none()
                     && state.selected_chat.is_none()
                     && self.composer.read(cx).current_key == key
             }
             None => {
-                let Some(workspace) = row["workspaceId"].as_str() else {
-                    return false;
-                };
+                let workspace = row.workspace.as_str();
                 self.cloud_conversation
                     .as_ref()
                     .is_some_and(|view| view.read(cx).target.workspace == workspace)
@@ -367,32 +365,23 @@ impl Shell {
 
     pub(super) fn render_cloud_sidebar_row(
         &self,
-        row: &Value,
+        row: &CloudRow,
+        status: zuse_protocol::ChatIndicator,
         jump_label: Option<SharedString>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<(String, f32, AnyElement)> {
-        let pending = row["pendingLaunch"].as_str().map(str::to_owned);
-        if pending.is_none() {
+        if row.launch().is_none() {
             self.cloud_row_target(row, cx)?;
         }
-        let workspace = row["workspaceId"].as_str()?.to_owned();
+        let workspace = row.workspace.clone();
         let selected = self.cloud_row_selected(row, cx);
-        let state = self.state.read(cx);
         let title = transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
-            row["title"]
-                .as_str()
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or("New session"),
+            row.title.as_deref().unwrap_or("New session"),
         ));
         let now = Utc::now();
-        let updated = row["updatedAt"]
-            .as_i64()
-            .or_else(|| row["createdAt"].as_i64())
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .unwrap_or(now);
+        let updated = chrono::DateTime::from_timestamp_millis(row.updated()).unwrap_or(now);
         let time_ago = zuse_protocol::view::format_time_ago(updated, now);
-        let status = self.cloud_row_status(row, cx);
         let background = self.cloud_row_background(row, cx);
         let harness = self
             .settings
@@ -402,8 +391,8 @@ impl Shell {
                     .as_ref()
                     .map(|view| view.read(cx))
                     .filter(|view| view.target.workspace == workspace)
-                    .and_then(|view| view.tab_brand(Some(row), cx))
-                    .or_else(|| super::cloud_conversation::cloud_harness(row))
+                    .and_then(|view| view.tab_brand(Some(&row.raw), cx))
+                    .or_else(|| super::cloud_conversation::cloud_harness(&row.raw))
                     .or_else(|| settings::remembered_cloud_agent(&workspace, cx))
             })
             .flatten();
@@ -414,16 +403,14 @@ impl Shell {
             self.sidebar_project_labels(),
             project_group,
         );
-        let id = format!("{}{workspace}", super::CLOUD_ROW_PREFIX);
+        let id = row.id.key();
         // Under a project heading, the card names its branch, as local
         // cards do, while Branch is shown.
         let description = project_group.then(|| {
-            ["branch", "branchName", "headBranch"]
-                .into_iter()
+            row.branch
+                .clone()
                 .filter(|_| self.settings.sidebar_show_branch)
-                .find_map(|key| row[key].as_str().map(str::trim))
                 .unwrap_or_default()
-                .to_owned()
         });
         let project = description.unwrap_or_else(|| self.cloud_row_project_name(row, cx));
         let element = self.render_chat_row(
@@ -450,62 +437,50 @@ impl Shell {
         );
         Some((id, height, element))
     }
-    /// A cloud chat row's status. Starting and resuming read as activity,
-    /// like a local run; an idle or sleeping computer shows its age, like
-    /// any idle chat. The chat's live status knows more than the last list
-    /// read, whichever chat is open: its agent mid-turn spins, like a local
-    /// chat's row, a turn waiting on the user asks for input, a turn that
-    /// finished out of sight reads done until the chat is opened, and a
-    /// computer seen online is idle even while the listed row still reads
-    /// starting.
-    pub(super) fn cloud_row_status(&self, row: &Value, cx: &App) -> zuse_protocol::ChatIndicator {
-        use zuse_protocol::ChatIndicator;
-        let activity = row["workspaceId"]
-            .as_str()
-            .filter(|_| row["pendingLaunch"].is_null())
-            .map(|workspace| self.state.read(cx).cloud_chat_activity(workspace, cx))
+    /// A cloud chat row's status: [`CloudRow::status`] from the chat's
+    /// live activity across the app.
+    pub(super) fn cloud_row_status(
+        &self,
+        row: &CloudRow,
+        cx: &App,
+    ) -> zuse_protocol::ChatIndicator {
+        let activity = row
+            .launch()
+            .is_none()
+            .then(|| self.state.read(cx).cloud_chat_activity(&row.workspace, cx))
             .unwrap_or_default();
-        let live = activity.live.unwrap_or_default();
-        let settled = if activity.unseen {
-            ChatIndicator::Completed
-        } else {
-            ChatIndicator::Idle
-        };
-        match row["state"].as_str() {
-            _ if live.working => ChatIndicator::Working,
-            _ if live.awaiting_input => ChatIndicator::AwaitingInput,
-            _ if live.online => settled,
-            Some("ready" | "paused" | "pausing" | "archived") => settled,
-            Some("failed" | "error" | "blocked") => ChatIndicator::Errored,
-            _ => ChatIndicator::Working,
-        }
+        row.status(&activity)
     }
     /// Background work a cloud chat's agent left running, as its open
     /// conversations (in front, in a tab, or kept running in the background)
     /// report it. A chat no conversation here has open reports none: the
     /// account's chat list does not carry it.
-    pub(super) fn cloud_row_background(&self, row: &Value, cx: &App) -> u32 {
-        row["workspaceId"]
-            .as_str()
-            .filter(|_| row["pendingLaunch"].is_null())
-            .and_then(|workspace| self.state.read(cx).cloud_chat_activity(workspace, cx).live)
+    pub(super) fn cloud_row_background(&self, row: &CloudRow, cx: &App) -> u32 {
+        row.launch()
+            .is_none()
+            .then(|| {
+                self.state
+                    .read(cx)
+                    .cloud_chat_activity(&row.workspace, cx)
+                    .live
+            })
+            .flatten()
             .map_or(0, |live| live.background)
     }
     #[cfg(test)]
-    pub(super) fn pending_launch_rows(&self, cx: &App) -> Vec<Value> {
+    pub(super) fn pending_launch_rows(&self, cx: &App) -> Vec<CloudRow> {
         self.cloud_sidebar_groups(cx)
             .into_iter()
             .flat_map(|group| group.rows)
-            .filter(|row| row["pendingLaunch"].is_string())
+            .filter(|row| row.launch().is_some())
             .collect()
     }
-    pub(super) fn cloud_row_project_name(&self, row: &Value, cx: &App) -> String {
+    pub(super) fn cloud_row_project_name(&self, row: &CloudRow, cx: &App) -> String {
         let state = self.state.read(cx);
-        let project_id = row["projectId"].as_str().unwrap_or_default();
         let catalog = state.cloud_sidebar_projects(cx);
         catalog
             .iter()
-            .find(|project| project["projectId"].as_str() == Some(project_id))
+            .find(|project| project["projectId"].as_str() == Some(row.project.as_str()))
             .and_then(|project| {
                 zuse_protocol::presentation::cloud_project_group(project, &catalog, &state.spaces)
                     .map(|group| group.name)
@@ -521,20 +496,15 @@ impl Shell {
 /// its Retry and Delete remain one click away.
 fn launch_takes_a_row(
     launch: &crate::composer::cloud::CloudLaunchSummary,
-    listed: &[Value],
+    listed: &[CloudRow],
     quiet: impl Fn(&str) -> bool,
 ) -> bool {
     let Some(id) = launch.workspace.as_deref() else {
         return true;
     };
-    !listed
-        .iter()
-        .any(|row| row["workspaceId"].as_str() == Some(id))
-        && (launch.failed || !quiet(id))
+    !listed.iter().any(|row| row.workspace == id) && (launch.failed || !quiet(id))
 }
 
-/// Sidebar ids of new chats still being created: `cloud:launch:<draft key>`.
-pub(super) const PENDING_LAUNCH_PREFIX: &str = "launch:";
 /// The sidebar row of a new chat before the server lists it: its first
 /// message as the title, starting (or failed) like a starting computer.
 fn pending_launch_row(launch: &crate::composer::cloud::CloudLaunchSummary, now: i64) -> Value {
@@ -543,7 +513,7 @@ fn pending_launch_row(launch: &crate::composer::cloud::CloudLaunchSummary, now: 
         .map(|at| now - at.elapsed().as_millis() as i64)
         .unwrap_or(now);
     serde_json::json!({
-        "workspaceId": format!("{PENDING_LAUNCH_PREFIX}{}", launch.key),
+        "workspaceId": format!("launch:{}", launch.key),
         "pendingLaunch": launch.key,
         "projectId": launch.project_id,
         "title": launch.first_message,
@@ -575,7 +545,7 @@ mod tests {
                 failed,
                 started_at: None,
             };
-        let listed = [json!({"workspaceId": "listed"})];
+        let listed = [CloudRow::parse(&json!({"workspaceId": "listed"})).unwrap()];
         let quiet = |id: &str| id == "parked";
         assert!(
             launch_takes_a_row(&launch(None, false), &listed, quiet),
@@ -777,7 +747,7 @@ mod tests {
                 shell.open_new_cloud_session(project,cx);
                 let groups=shell.cloud_sidebar_groups(cx);
                 assert_eq!(groups.len(),1);assert_eq!(groups[0].rows.len(),2);
-                assert_eq!(groups[0].rows[0]["workspaceId"],"task-2");
+                assert_eq!(groups[0].rows[0].workspace,"task-2");
                 shell
             });
             ProjectList {shell,_directory:directory}
@@ -1507,7 +1477,7 @@ mod tests {
                     "chat-cloud-mark-cloud:task-1",
                 ),
             ] {
-                let cloud = id.starts_with(CLOUD_ROW_PREFIX);
+                let cloud = RowId::parse(id).is_cloud();
                 let row = cx
                     .debug_bounds(row_selector)
                     .unwrap_or_else(|| panic!("{id} paints in {layout:?}"));
@@ -1708,6 +1678,53 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (shell, cx) = mixed_sidebar(cx, &runtime, directory.path(), None);
         assert_rows_offer_archive(&shell, cx, false);
+    }
+
+    /// The sidebar draws exactly the model's rows, top to bottom in its
+    /// navigation order, so a jump or cycle always lands on the row it
+    /// names: pinned, local and cloud rows in every layout.
+    #[gpui::test]
+    fn the_drawn_rows_follow_the_model_in_every_layout(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let (shell, cx) = mixed_sidebar(cx, &runtime, directory.path(), None);
+        for layout in [
+            SidebarOrganization::ByProject,
+            SidebarOrganization::InOneList,
+            SidebarOrganization::ByDevice,
+        ] {
+            shell.update(cx, |shell, cx| {
+                shell.settings.sidebar_organization = layout;
+                shell.sidebar_collapsed_groups.clear();
+                shell.pinned_open = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            let order = shell.update(cx, |shell, cx| shell.sidebar_visible_order(cx));
+            assert_eq!(
+                order,
+                ["local-pin", "local-1", "cloud:task-1"].map(RowId::from)
+            );
+            let tops: Vec<_> = order
+                .iter()
+                .map(|row| {
+                    let selector: &'static str =
+                        Box::leak(format!("chat-{}", row.key()).into_boxed_str());
+                    cx.debug_bounds(selector)
+                        .unwrap_or_else(|| panic!("{row:?} paints in {layout:?}"))
+                        .top()
+                })
+                .collect();
+            assert!(
+                tops.windows(2).all(|pair| pair[0] < pair[1]),
+                "{layout:?}: rows paint in navigation order"
+            );
+        }
     }
 
     #[gpui::test]

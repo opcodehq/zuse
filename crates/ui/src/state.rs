@@ -92,7 +92,7 @@ mod cloud_plan;
 mod cloud_sidebar;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
-pub(crate) use cloud_sidebar::{CloudLiveActivity, ProjectLabels};
+pub(crate) use cloud_sidebar::{CloudChatActivity, CloudLiveActivity, ProjectLabels};
 #[cfg(test)]
 mod attention_tests;
 mod remote_connection;

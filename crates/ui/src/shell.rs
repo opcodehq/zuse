@@ -119,6 +119,7 @@ mod side_chats;
 mod sidebar_background_tests;
 mod sidebar_controls;
 mod sidebar_fit;
+mod sidebar_model;
 mod sidebar_pins;
 mod sidebar_sections;
 mod slack_link;
@@ -134,6 +135,7 @@ mod zapper_forms;
 mod zapper_sidebar_tests;
 mod zappers;
 use side_chats::SideChatTab;
+use sidebar_model::RowId;
 mod cloud_activity;
 mod cloud_conversation;
 mod cloud_info;
@@ -1229,8 +1231,6 @@ impl Shell {
     }
 }
 
-/// Sidebar row ids for cloud tasks: `cloud:<workspace id>`.
-pub(crate) const CLOUD_ROW_PREFIX: &str = "cloud:";
 /// The engine's stable code for a rejected attention precondition.
 pub(crate) const ATTENTION_CONFLICT_CODE: &str = "attention.conflict";
 
@@ -1591,7 +1591,7 @@ struct SharedProjectRows {
     key: String,
     title: String,
     header: AnyElement,
-    rows: Vec<(i64, SidebarKeyedRow)>,
+    rows: Vec<(RowId, AnyElement)>,
 }
 
 struct SidebarSessionRows {
@@ -1600,6 +1600,8 @@ struct SidebarSessionRows {
     rows: Vec<SidebarKeyedRow>,
     pinned_count: usize,
     moving_row: Option<(AnyElement, f32)>,
+    /// What the rows draw, in order.
+    model: sidebar_model::Model,
 }
 
 /// One computer's rendered session list, its in-flight drag row, and
@@ -2293,8 +2295,9 @@ fn dismiss_update_prompt(cx: &mut App) {
 
 pub struct Shell {
     computer_registry: remote_workspaces::Registry,
-    computer_navigation: Vec<remote_workspaces::ComputerChat>,
-    computer_jump_slots: Option<std::collections::HashMap<String, usize>>,
+    /// Jump slots the multi-computer sidebar hands this computer's rows
+    /// for the frame it draws.
+    computer_jump_slots: Option<std::collections::HashMap<RowId, usize>>,
     computer_jump_hints: bool,
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
@@ -3375,7 +3378,6 @@ impl Shell {
             import_task: None,
             import_current: None,
             computer_registry: Default::default(),
-            computer_navigation: Vec::new(),
             computer_jump_slots: None,
             computer_jump_hints: false,
             remote_workspaces: Vec::new(),
@@ -3645,7 +3647,7 @@ impl Shell {
             self.thread_conversation_creating = false;
         }
         if let Some(workspace) = state.update(cx, |state, cx| state.take_cloud_deep_link(cx)) {
-            self.open_cloud_sidebar_row(&format!("{CLOUD_ROW_PREFIX}{workspace}"), cx);
+            self.open_cloud_workspace(&workspace, cx);
         }
         if let Some(notice) = state.update(cx, |state, _| state.take_deep_link_notice()) {
             self.show_notice(crate::toast::ToastKind::Info, notice, cx);
@@ -6664,7 +6666,7 @@ impl Shell {
     fn copy_zuse_conversation_link(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let link = {
             let state = self.state.read(cx);
-            let workspace = if chat_id.starts_with(CLOUD_ROW_PREFIX) {
+            let workspace = if RowId::parse(chat_id).is_cloud() {
                 state.cloud_user_id().map(|account| {
                     crate::links::cloud_workspace_locator(account, state.cloud_organization_id())
                 })
@@ -7581,9 +7583,10 @@ impl Shell {
             return;
         };
         let state = self.state.read(cx);
-        let listed = match chat_id.strip_prefix(CLOUD_ROW_PREFIX) {
-            Some(workspace) => state.cloud_sidebar_workspace(workspace, cx).is_some(),
-            None => state
+        let listed = match RowId::parse(chat_id) {
+            RowId::Cloud(workspace) => state.cloud_sidebar_workspace(&workspace, cx).is_some(),
+            RowId::Launch(_) => false,
+            RowId::Chat(_) => state
                 .chats
                 .iter()
                 .any(|chat| chat.id == chat_id && !chat.archived),
@@ -7801,7 +7804,7 @@ impl Shell {
     ) {
         // Cloud task rows archive through the account control plane; they
         // are restored from Settings → Archived, never from the sidebar.
-        if chat_id.starts_with(CLOUD_ROW_PREFIX) {
+        if RowId::parse(&chat_id).is_cloud() {
             if archived {
                 self.archive_cloud_sidebar_row(&chat_id, cx);
             }
@@ -7871,11 +7874,11 @@ impl Shell {
         if self.navigate_computer_chat(true, Some(slot), cx) {
             return;
         }
-        let Some(chat_id) = self.sidebar_visible_order(cx).into_iter().nth(slot) else {
+        let Some(row) = self.sidebar_visible_order(cx).into_iter().nth(slot) else {
             return;
         };
         // Same path a click on that row takes.
-        self.open_chat(chat_id, cx);
+        self.open_sidebar_row(row, cx);
     }
 
     /// Whether an overlay that owns the keyboard is up — the add-space
@@ -9969,21 +9972,20 @@ impl Shell {
         });
         // A cloud task row opens its account conversation. Pending launches
         // have no workspace yet, and organization tasks have no restore list.
-        let cloud = id.starts_with(CLOUD_ROW_PREFIX);
-        let pending_cloud = id
-            .strip_prefix(CLOUD_ROW_PREFIX)
-            .is_some_and(|workspace| workspace.starts_with(cloud_sidebar::PENDING_LAUNCH_PREFIX));
+        let row = RowId::parse(&id);
+        let cloud = row.is_cloud();
+        let pending_cloud = matches!(row, RowId::Launch(_));
         let cloud_locked = cloud && (pending_cloud || state.cloud_organization_id().is_some());
         // The cloud mark is green only while the computer is up. Prefer
         // an open conversation's live state, then the state in the account list.
         // A setup chat can change the account's machine image: a quiet mark.
         let setup_chat = sidebar
-            && id
-                .strip_prefix(CLOUD_ROW_PREFIX)
+            && row
+                .workspace()
                 .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx))
                 .is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
-        let cloud_online = id
-            .strip_prefix(CLOUD_ROW_PREFIX)
+        let cloud_online = row
+            .workspace()
             .is_some_and(|workspace| self.cloud_row_online(workspace, cx));
         let reading_thread = selected
             && matches!(self.route, Route::Chat)
@@ -10396,7 +10398,7 @@ impl Shell {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     if cloud {
-                        this.open_cloud_sidebar_row(&select_id, cx);
+                        this.open_sidebar_row(RowId::parse(&select_id), cx);
                         return;
                     }
                     // The palette's copy of the row only opens; the sidebar's
@@ -13738,7 +13740,7 @@ impl Shell {
                 menu
             } else if menu_state.sidebar_actions {
                 menu.children(self.render_sidebar_thread_actions(&chat_id, &theme, cx))
-            } else if chat_id.starts_with(CLOUD_ROW_PREFIX) {
+            } else if RowId::parse(&chat_id).is_cloud() {
                 // Cloud tasks archive through the account control plane;
                 // deleting one stays in its Computer menu.
                 let archive =
@@ -13894,7 +13896,8 @@ impl Shell {
         overlays.extend(self.render_snooze_dialog(viewport, cx));
 
         if let Some(chat_id) = self.delete_confirm.clone() {
-            let workspace = chat_id.strip_prefix(CLOUD_ROW_PREFIX);
+            let row = RowId::parse(&chat_id);
+            let workspace = row.workspace();
             let title = transcript::single_line(
                 &self
                     .state
@@ -13952,7 +13955,7 @@ impl Shell {
                                 .id("delete-chat-confirm")
                                 .opacity(if self.deleting_chat { 0.5 } else { 1. })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(workspace) = chat_id.strip_prefix(CLOUD_ROW_PREFIX) {
+                                    if let Some(workspace) = RowId::parse(&chat_id).workspace() {
                                         this.delete_cloud_sidebar_thread(workspace, cx);
                                     } else {
                                         this.delete_chat(chat_id.clone(), cx);

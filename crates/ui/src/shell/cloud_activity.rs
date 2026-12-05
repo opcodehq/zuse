@@ -168,6 +168,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::sidebar_model::CloudRow;
     use gpui::{AppContext, TestAppContext};
     use serde_json::{Value, json};
     use zuse_protocol::ChatIndicator;
@@ -308,7 +309,9 @@ mod tests {
         );
     }
     fn status(shell: &Entity<Shell>, workspace: &str, cx: &mut TestAppContext) -> ChatIndicator {
-        shell.read_with(cx, |shell, cx| shell.cloud_row_status(&row(workspace), cx))
+        shell.read_with(cx, |shell, cx| {
+            shell.cloud_row_status(&CloudRow::parse(&row(workspace)).unwrap(), cx)
+        })
     }
     fn front(shell: &Entity<Shell>, cx: &mut TestAppContext) -> Option<String> {
         shell.read_with(cx, |shell, cx| {
@@ -319,9 +322,7 @@ mod tests {
         })
     }
     fn open(shell: &Entity<Shell>, workspace: &str, cx: &mut TestAppContext) {
-        shell.update(cx, |shell, cx| {
-            shell.open_cloud_sidebar_row(&format!("{CLOUD_ROW_PREFIX}{workspace}"), cx)
-        });
+        shell.update(cx, |shell, cx| shell.open_cloud_workspace(workspace, cx));
         assert_eq!(front(shell, cx).as_deref(), Some(workspace));
     }
 
@@ -421,7 +422,7 @@ mod tests {
     }
     fn background_count(shell: &Entity<Shell>, workspace: &str, cx: &mut TestAppContext) -> u32 {
         shell.read_with(cx, |shell, cx| {
-            shell.cloud_row_background(&row(workspace), cx)
+            shell.cloud_row_background(&CloudRow::parse(&row(workspace)).unwrap(), cx)
         })
     }
     /// The shell's sidebar on its own, as the app paints it.
@@ -443,7 +444,7 @@ mod tests {
             .unwrap();
         // Selectors are looked up by `&'static str`.
         let selector: &'static str =
-            Box::leak(format!("chat-{CLOUD_ROW_PREFIX}{workspace}-background").into_boxed_str());
+            Box::leak(format!("chat-cloud:{workspace}-background").into_boxed_str());
         let marked = gpui::VisualTestContext::from_window(host.into(), cx)
             .debug_bounds(selector)
             .is_some();

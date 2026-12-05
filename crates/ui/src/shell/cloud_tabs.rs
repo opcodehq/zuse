@@ -722,7 +722,7 @@ impl Shell {
             {
                 Some(next) => self.select_cloud_tab(*next, cx),
                 None => {
-                    let id = format!("{CLOUD_ROW_PREFIX}{workspace}");
+                    let id = RowId::cloud_key(&workspace);
                     if !self.close_sidebar_thread_tab(&id, cx) {
                         self.open_new_session(None, cx);
                     }
@@ -1415,8 +1415,8 @@ mod tests {
             });
             let rows=shell.pending_launch_rows(cx);
             assert_eq!(rows.len(),1,"the new chat is in the sidebar at once");
-            assert_eq!(rows[0]["title"],"Keep this task");
-            assert_eq!(rows[0]["projectId"],"p");
+            assert_eq!(rows[0].title.as_deref(),Some("Keep this task"));
+            assert_eq!(rows[0].project,"p");
             // New thread: a standalone canvas for another new chat.
             shell.open_new_session(None,cx);
             assert!(shell.render_cloud_tabs(cx).is_none(),"no strip holds the pending chat");
@@ -1437,9 +1437,9 @@ mod tests {
             assert!(shell.composer.read(cx).has_cloud_launch(&key),"the launch survives");
             let rows=shell.pending_launch_rows(cx);
             assert_eq!(rows.len(),1,"its sidebar row stays");
-            assert_eq!(rows[0]["title"],"Keep this task");
+            assert_eq!(rows[0].title.as_deref(),Some("Keep this task"));
             // The sidebar row brings it back alone, with its request.
-            shell.open_cloud_sidebar_row(&format!("{}launch:{key}",crate::shell::CLOUD_ROW_PREFIX),cx);
+            shell.open_sidebar_row(RowId::Launch(key.clone()),cx);
             assert!(shell.render_cloud_tabs(cx).is_none());
             assert!(shell.cloud_conversation.is_none());
             let c=shell.composer.read(cx);
@@ -1961,27 +1961,27 @@ mod tests {
                 );
                 // Sidebar navigation returns to the last selected tab of
                 // each chat, including a repeated click on the active row.
-                shell.open_cloud_sidebar_row("cloud:task1", cx);
+                shell.open_cloud_workspace("task1", cx);
                 assert_eq!(shell.active_chat, added);
                 assert!(shell.right_pane_open(cx));
                 assert!(shell.right_pane_expanded);
-                shell.open_cloud_sidebar_row("cloud:task1", cx);
+                shell.open_cloud_workspace("task1", cx);
                 assert_eq!(shell.active_chat, added);
                 assert_eq!(strip(shell, cx), vec!["session1".to_owned(), added.clone()]);
-                shell.open_cloud_sidebar_row("cloud:task2", cx);
+                shell.open_cloud_workspace("task2", cx);
                 assert_eq!(shell.active_chat, second_tabs[1]);
-                shell.open_cloud_sidebar_row("cloud:task1", cx);
+                shell.open_cloud_workspace("task1", cx);
                 // Explicit selection still opens the requested tab and
                 // becomes the next sidebar destination.
                 shell.select_cloud_tab(0, cx);
-                shell.open_cloud_sidebar_row("cloud:task2", cx);
-                shell.open_cloud_sidebar_row("cloud:task1", cx);
+                shell.open_cloud_workspace("task2", cx);
+                shell.open_cloud_workspace("task1", cx);
                 assert_eq!(shell.active_chat, "session1");
                 // Closing the active tab remembers its surviving neighbour.
                 shell.select_cloud_tab(1, cx);
                 shell.close_cloud_tab(1, cx);
-                shell.open_cloud_sidebar_row("cloud:task2", cx);
-                shell.open_cloud_sidebar_row("cloud:task1", cx);
+                shell.open_cloud_workspace("task2", cx);
+                shell.open_cloud_workspace("task1", cx);
                 assert_eq!(shell.active_chat, "session1");
                 shell.restore_cloud_conversation(added, cx);
                 shell.open_cloud_conversation(
@@ -2440,6 +2440,7 @@ mod tests {
             .cloud_sidebar_groups(cx)
             .into_iter()
             .flat_map(|group| group.rows)
+            .map(|row| row.raw)
             .collect()
     }
     fn catalog(state: &mut AppState, workspaces: Value, cx: &mut gpui::Context<AppState>) {

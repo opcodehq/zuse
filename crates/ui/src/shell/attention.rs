@@ -104,7 +104,7 @@ pub(crate) fn classify_reply(
 impl Shell {
     /// The stable target a sidebar row's attention controls act on.
     pub(super) fn attention_target_for_row(&self, id: &str, cx: &App) -> Option<AttentionTarget> {
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
+        if let Some(workspace) = RowId::parse(id).workspace() {
             return Some(AttentionTarget::CloudWorkspace {
                 workspace_id: workspace.to_owned(),
             });

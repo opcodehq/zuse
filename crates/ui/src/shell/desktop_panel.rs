@@ -101,7 +101,9 @@ impl Shell {
                     .max_w(px(320.));
                 let mut count = 0;
                 for row in self.state.read(cx).cloud_sidebar_workspaces(cx) {
-                    let Some(target) = self.cloud_row_target(&row, cx) else {
+                    let Some(target) = sidebar_model::CloudRow::parse(&row)
+                        .and_then(|typed| self.cloud_row_target(&typed, cx))
+                    else {
                         continue;
                     };
                     if self.desktop_panel.choices.get(&key) == Some(&target.workspace) {

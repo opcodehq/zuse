@@ -316,7 +316,7 @@ impl Shell {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(workspace) = chat_id.strip_prefix(super::CLOUD_ROW_PREFIX) {
+        if let Some(workspace) = super::RowId::parse(chat_id).workspace() {
             let project = {
                 let state = self.state.read(cx);
                 state

@@ -79,11 +79,11 @@ fn conversation_tab_title(title: Option<&str>) -> &str {
 /// the end it would have wrapped to: the first row going forward, the last
 /// going back. A selection that has since left the list (archived from another
 /// device mid-cycle) is treated the same way rather than dead-ending.
-pub(super) fn cycle_target(
-    order: &[String],
-    selected: Option<&str>,
+pub(super) fn cycle_target<T: Clone + PartialEq<S>, S: ?Sized>(
+    order: &[T],
+    selected: Option<&S>,
     forward: bool,
-) -> Option<String> {
+) -> Option<T> {
     if order.is_empty() {
         return None;
     }
@@ -301,11 +301,11 @@ impl Shell {
             return;
         }
         // The same list `render_active_rows` draws and the jump shortcuts
-        // count — one function, so neither can drift from the screen.
+        // count — one model, so neither can drift from the screen.
         let order = self.sidebar_visible_order(cx);
-        let selected = self.current_sidebar_thread(cx);
-        if let Some(target) = cycle_target(&order, selected.as_deref(), forward) {
-            self.open_chat(target, cx);
+        let selected = self.current_sidebar_thread(cx).map(|id| RowId::parse(&id));
+        if let Some(target) = cycle_target(&order, selected.as_ref(), forward) {
+            self.open_sidebar_row(target, cx);
         }
     }
 
@@ -333,11 +333,22 @@ impl Shell {
         }
     }
 
+    /// Open a sidebar row: a local chat, a cloud chat, or a new cloud chat
+    /// still being created.
+    pub(super) fn open_sidebar_row(&mut self, row: RowId, cx: &mut Context<Self>) {
+        match row {
+            RowId::Chat(id) => self.open_chat(id, cx),
+            RowId::Cloud(workspace) => self.open_cloud_workspace(&workspace, cx),
+            RowId::Launch(key) => self.select_cloud_launch(&key, cx),
+        }
+    }
+
     /// Open a session from the sidebar: select it, the main area follows.
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        // Keyboard navigation reaches cloud rows through the same order.
-        if chat_id.starts_with(CLOUD_ROW_PREFIX) {
-            self.open_cloud_sidebar_row(&chat_id, cx);
+        // A cloud row's id opens its cloud chat.
+        let row = RowId::parse(&chat_id);
+        if row.is_cloud() {
+            self.open_sidebar_row(row, cx);
             return;
         }
         // Leaving the new-chat canvas notes it as it is, for New thread.
@@ -1925,8 +1936,14 @@ mod cycle_tests {
     #[test]
     fn no_selection_enters_the_list_from_the_matching_end() {
         let list = order(&["a", "b", "c"]);
-        assert_eq!(cycle_target(&list, None, true).as_deref(), Some("a"));
-        assert_eq!(cycle_target(&list, None, false).as_deref(), Some("c"));
+        assert_eq!(
+            cycle_target(&list, None::<&str>, true).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            cycle_target(&list, None::<&str>, false).as_deref(),
+            Some("c")
+        );
         assert_eq!(
             cycle_target(&list, Some("gone"), true).as_deref(),
             Some("a")
@@ -1939,8 +1956,8 @@ mod cycle_tests {
 
     #[test]
     fn an_empty_list_has_nothing_to_select() {
-        assert_eq!(cycle_target(&[], None, true), None);
-        assert_eq!(cycle_target(&[], Some("a"), true), None);
+        assert_eq!(cycle_target::<String, str>(&[], None, true), None);
+        assert_eq!(cycle_target::<String, str>(&[], Some("a"), true), None);
     }
 
     // Cycling walks the rows the sidebar is drawing, not every chat: that

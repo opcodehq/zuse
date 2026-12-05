@@ -354,9 +354,10 @@ impl Shell {
         let space = selected
             .and_then(|chat| chat.space_id.clone())
             .or_else(|| state.selected_space.clone());
-        let order: Vec<_> = self
+        let order: Vec<String> = self
             .sidebar_visible_order(cx)
             .into_iter()
+            .filter_map(|row| row.chat().map(str::to_owned))
             .filter(|id| {
                 state
                     .chats

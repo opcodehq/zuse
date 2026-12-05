@@ -94,7 +94,7 @@ impl Shell {
     fn project_activity_entries(
         &self,
         tracker: &mut zuse_protocol::activity::ActivityTracker,
-        cx: &Context<Self>,
+        cx: &App,
     ) -> Vec<ActivityEntry> {
         let now = Utc::now();
         let pins = self.active_sidebar_pins(cx);
@@ -181,19 +181,26 @@ impl Shell {
         entries
     }
 
-    pub(super) fn activity_visible_order(&self, cx: &Context<Self>) -> Vec<String> {
+    pub(super) fn activity_visible_order(&self, cx: &App) -> Vec<RowId> {
+        let entries = self.project_activity_entries(&mut self.activity_tracker.clone(), cx);
+        self.activity_order(&entries, cx)
+    }
+
+    /// The rows a jump or cycle reaches: every open shelf's, and the open
+    /// thread under a collapsed one.
+    fn activity_order(&self, entries: &[ActivityEntry], cx: &App) -> Vec<RowId> {
         let selected = self
             .state
             .read(cx)
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned());
-        self.project_activity_entries(&mut self.activity_tracker.clone(), cx)
-            .into_iter()
+        entries
+            .iter()
             .filter(|entry| {
                 !self.shelf_collapsed(entry.shelf)
                     || selected.as_deref() == Some(entry.chat.id.as_str())
             })
-            .map(|entry| entry.chat.id)
+            .map(|entry| RowId::Chat(entry.chat.id.clone()))
             .collect()
     }
 
@@ -315,14 +322,10 @@ impl Shell {
             .read(cx)
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned());
-        let visible_order: Vec<String> = entries
-            .iter()
-            .filter(|entry| {
-                !self.shelf_collapsed(entry.shelf)
-                    || selected.as_deref() == Some(entry.chat.id.as_str())
-            })
-            .map(|entry| entry.chat.id.clone())
-            .collect();
+        let slots = self
+            .computer_jump_slots
+            .clone()
+            .unwrap_or_else(|| sidebar_model::jump_slots(&self.activity_order(&entries, cx)));
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let profile_key = self.active_sidebar_pin_profile_key(cx);
         let filter = self.settings.space_filter.clone();
@@ -390,17 +393,7 @@ impl Shell {
                 // Only the first JUMP_SLOTS rows can wear a hint, and none
                 // while hints are hidden.
                 let jump_label = jump_hints
-                    .then(|| {
-                        self.computer_jump_slots
-                            .as_ref()
-                            .map(|slots| slots.get(&chat.id).copied())
-                            .unwrap_or_else(|| {
-                                visible_order
-                                    .iter()
-                                    .take(JUMP_SLOTS)
-                                    .position(|id| id == &chat.id)
-                            })
-                    })
+                    .then(|| slots.get(&RowId::Chat(chat.id.clone())).copied())
                     .flatten()
                     .and_then(|slot| {
                         let combo = self.settings.keymap.get(ShortcutId::JumpSession(slot));
@@ -580,6 +573,7 @@ impl Shell {
             rows: rendered,
             pinned_count: 0,
             moving_row: None,
+            model: Default::default(),
         }
     }
 }

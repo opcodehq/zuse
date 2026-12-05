@@ -195,13 +195,14 @@ impl Shell {
         time_ago: &str,
         cx: &App,
     ) -> Option<ChatPeek> {
-        match id.strip_prefix(CLOUD_ROW_PREFIX) {
-            Some(workspace) => {
-                let row = self.state.read(cx).cloud_sidebar_workspace(workspace, cx)?;
-                let project = Some(self.cloud_row_project_name(row, cx));
-                Some(cloud_peek(row, project, status, time_ago))
+        match RowId::parse(id) {
+            RowId::Cloud(workspace) => {
+                let row = self.cloud_sidebar_row(&workspace, cx)?;
+                let project = Some(self.cloud_row_project_name(&row, cx));
+                Some(cloud_peek(&row.raw, project, status, time_ago))
             }
-            None => {
+            RowId::Launch(_) => None,
+            RowId::Chat(_) => {
                 let mut peek = local_peek(self.state.read(cx), id, status, time_ago)?;
                 if self.sidebar_owner.is_some() {
                     let state = self.state.read(cx);

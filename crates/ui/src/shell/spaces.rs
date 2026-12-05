@@ -22,25 +22,6 @@ use zuse_protocol::{
     HomeFolderSearchResult, SearchHomeFoldersRequest, Space,
 };
 
-/// Promote the user's ordered pins above the untouched activity projection.
-/// Every unpinned id keeps exactly the relative order supplied by recency.
-pub(super) fn project_pinned_first(recency_ids: &[String], pinned_ids: &[String]) -> Vec<String> {
-    let active: HashSet<&str> = recency_ids.iter().map(String::as_str).collect();
-    let pinned: HashSet<&str> = pinned_ids.iter().map(String::as_str).collect();
-    let mut seen = HashSet::new();
-    pinned_ids
-        .iter()
-        .filter(|id| active.contains(id.as_str()))
-        .chain(
-            recency_ids
-                .iter()
-                .filter(|id| !pinned.contains(id.as_str())),
-        )
-        .filter(|id| seen.insert(id.as_str()))
-        .cloned()
-        .collect()
-}
-
 /// Move only the dragged pin. Every other pin, including hidden/archived pins,
 /// keeps its relative order; no other position needs to be written.
 pub(super) fn reorder_visible_pins(
@@ -187,7 +168,7 @@ mod pinned_session_tests {
     }
     use super::{
         pinned_drag_scroll_delta, pinned_drag_scroll_step, pinned_drag_snapshot_is_valid,
-        project_pinned_first, reorder_visible_pins, retain_known_pins,
+        reorder_visible_pins, retain_known_pins,
     };
     use std::collections::HashSet;
 
@@ -1045,7 +1026,7 @@ mod pinned_session_tests {
             });
             assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active"]));
             assert_eq!(
-                shell.sidebar_visible_order_for_projects(true, cx),
+                shell.sidebar_listing(None, cx).model.navigation(),
                 ids(&["pin", "active", "running"])
             );
             shell.state.update(cx, |state, _| { state.selected_chat = Some("later".into()); });
@@ -1388,15 +1369,6 @@ mod pinned_session_tests {
                 assert!(!shell.state.read(cx).sidebar_preferences.initialized);
             })
             .unwrap();
-    }
-
-    #[test]
-    fn pins_lead_without_changing_unpinned_recency() {
-        let recency = ids(&["newest", "p2", "middle", "p1", "oldest"]);
-        assert_eq!(
-            project_pinned_first(&recency, &ids(&["p1", "p2"])),
-            ids(&["p1", "p2", "newest", "middle", "oldest"])
-        );
     }
 
     #[test]
@@ -2315,15 +2287,6 @@ mod pinned_session_tests {
     }
 
     #[test]
-    fn missing_duplicate_and_archived_pins_do_not_disturb_regular_rows() {
-        let recency = ids(&["b", "a", "c"]);
-        assert_eq!(
-            project_pinned_first(&recency, &ids(&["archived", "a", "a"])),
-            ids(&["a", "b", "c"])
-        );
-    }
-
-    #[test]
     fn filtered_pin_reorder_preserves_every_other_pins_relative_order() {
         let saved = ids(&["a1", "b1", "a2", "archived", "b2"]);
         let visible = ids(&["a1", "a2"]);
@@ -2504,37 +2467,12 @@ pub(super) struct ActiveChatRow {
     pub(super) folder: String,
     pub(super) branch: Option<String>,
     pub(super) change_request: Option<zuse_protocol::ChangeRequestSummary>,
-    group: Option<(String, String)>,
 }
 
-/// Threads a project shows before "Show more".
-pub(super) const PROJECT_THREAD_PREVIEW: usize = 4;
 /// Threads the single list shows before its first measure; after that it
 /// shows as many as fit above the sidebar footer ([`super::sidebar_fit`]).
 const ALL_THREAD_PREVIEW: usize = 7;
-const ALL_THREADS_KEY: &str = "all";
 pub(super) const SHOW_MORE_THREADS_HEIGHT: f32 = 32.0;
-
-fn cloud_thread_sort_time(sort: SidebarSort, row: &serde_json::Value) -> i64 {
-    let field = match sort {
-        SidebarSort::Created => "createdAt",
-        SidebarSort::LastUpdated => "updatedAt",
-    };
-    row[field]
-        .as_i64()
-        .or_else(|| row["createdAt"].as_i64())
-        .unwrap_or_default()
-}
-
-type CloudThreadGroups<'a> = std::collections::HashMap<Option<&'a str>, Vec<&'a serde_json::Value>>;
-
-pub(super) struct SidebarThreadPage<'a> {
-    pub(super) local_count: usize,
-    pub(super) clouds: Vec<&'a serde_json::Value>,
-    /// The list's key and whether it is expanded, when it is long enough
-    /// to offer "Show more" / "Show less".
-    pub(super) toggle: Option<(String, bool)>,
-}
 
 /// The time a chat sorts by in the sidebar, in epoch milliseconds.
 fn sidebar_sort_time(sort: SidebarSort, chat: &zuse_protocol::Chat) -> i64 {
@@ -2545,19 +2483,14 @@ fn sidebar_sort_time(sort: SidebarSort, chat: &zuse_protocol::Chat) -> i64 {
     .timestamp_millis()
 }
 
-pub(super) fn compare_sidebar_chats(
-    sort: SidebarSort,
-    left: &zuse_protocol::Chat,
-    right: &zuse_protocol::Chat,
-) -> std::cmp::Ordering {
-    let primary = match sort {
-        SidebarSort::Created => right.created_at.cmp(&left.created_at),
-        SidebarSort::LastUpdated => right
-            .last_message_at
-            .unwrap_or(right.created_at)
-            .cmp(&left.last_message_at.unwrap_or(left.created_at)),
-    };
-    primary.then_with(|| left.id.cmp(&right.id))
+/// What the Standard sidebar lists: its [`sidebar_model::Model`] and the
+/// chats and cloud rows the model names.
+pub(super) struct SidebarListing {
+    pub(super) model: sidebar_model::Model,
+    pub(super) chats: std::collections::HashMap<String, (ChatIndicator, zuse_protocol::Chat)>,
+    pub(super) clouds: std::collections::HashMap<RowId, sidebar_model::CloudRow>,
+    pub(super) cloud_groups: Vec<super::cloud_sidebar::CloudSidebarGroup>,
+    pub(super) sections: Vec<zuse_protocol::SidebarSection>,
 }
 
 /// The space-filter dropdown, `Some` while open. The same searchable-menu
@@ -2752,29 +2685,6 @@ fn organization_for(row: SidebarViewRow) -> SidebarOrganization {
         SidebarViewRow::ByDevice => SidebarOrganization::ByDevice,
         SidebarViewRow::InOneList => SidebarOrganization::InOneList,
         _ => SidebarOrganization::ByProject,
-    }
-}
-
-/// Put this machine's device group first without disturbing the recency-based
-/// order of any remote groups. A targeted promotion is more truthful than a
-/// full name sort: local context leads, then the user's chosen chat sort wins.
-fn promote_local_device_group<T>(
-    groups: &mut Vec<(Option<(String, String)>, Vec<T>)>,
-    local_device_id: Option<&str>,
-) {
-    let Some(local_device_id) = local_device_id else {
-        return;
-    };
-    let Some(index) = groups.iter().position(|(group, _)| {
-        group
-            .as_ref()
-            .is_some_and(|(device_id, _)| device_id == local_device_id)
-    }) else {
-        return;
-    };
-    if index > 0 {
-        let local = groups.remove(index);
-        groups.insert(0, local);
     }
 }
 
@@ -4222,12 +4132,18 @@ impl Shell {
             .filter(|gap| gap.group == group && !section.collapsed);
         let (after, before) = match gap {
             Some(gap) => {
-                let visible: HashSet<String> = self.sidebar_visible_order(cx).into_iter().collect();
-                let shown: Vec<&String> = section
-                    .session_ids
-                    .iter()
-                    .filter(|member| visible.contains(*member))
-                    .collect();
+                let model = self.sidebar_listing(None, cx).model;
+                let shown: Vec<String> = model
+                    .section(id)
+                    .map(|section| {
+                        section
+                            .rows
+                            .iter()
+                            .filter_map(|row| row.id.chat().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let shown: Vec<&String> = shown.iter().collect();
                 let mut index = gap.index;
                 if let Some(source) = shown.iter().position(|member| *member == chat)
                     && index > source
@@ -5855,149 +5771,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn sidebar_cloud_thread_groups<'a>(
-        &self,
-        groups: &'a [super::cloud_sidebar::CloudSidebarGroup],
-        cx: &App,
-    ) -> CloudThreadGroups<'a> {
-        let mut indexed = CloudThreadGroups::new();
-        for group in groups {
-            let key = group.group.as_ref().map(|(key, _)| key.as_str());
-            indexed
-                .entry(key)
-                .or_default()
-                .extend(group.rows.iter().filter(|row| {
-                    row["pendingLaunch"].is_string() || self.cloud_row_target(row, cx).is_some()
-                }));
-        }
-        indexed
-    }
-
-    /// The rows a thread list shows: a short preview of the combined
-    /// local/cloud order, or all of it once expanded. Each source keeps a
-    /// prefix of its own sorted rows, so drag indices don't change.
-    fn sidebar_thread_page<'a, 'b>(
-        &self,
-        key: Option<&str>,
-        local: impl IntoIterator<Item = (i64, &'b str)>,
-        cloud: &[&'a serde_json::Value],
-        cx: &App,
-    ) -> SidebarThreadPage<'a> {
-        let page = match self.settings.sidebar_organization {
-            SidebarOrganization::InOneList => Some((
-                ALL_THREADS_KEY.to_owned(),
-                self.sidebar_fit.limit(ALL_THREAD_PREVIEW),
-            )),
-            // Projects and devices preview their first few threads.
-            SidebarOrganization::ByProject | SidebarOrganization::ByDevice => {
-                key.map(|key| (self.sidebar_group_collapse_key(key), PROJECT_THREAD_PREVIEW))
-            }
-        };
-        self.thread_page_with(page, local, cloud, cx)
-    }
-
-    /// [`Self::sidebar_thread_page`] for an explicit `(list key, preview
-    /// size)`; `None` shows every row with no toggle.
-    pub(super) fn thread_page_with<'a, 'b>(
-        &self,
-        page: Option<(String, usize)>,
-        local: impl IntoIterator<Item = (i64, &'b str)>,
-        cloud: &[&'a serde_json::Value],
-        cx: &App,
-    ) -> SidebarThreadPage<'a> {
-        let fit_list = page.as_ref().is_some_and(|(key, _)| key == ALL_THREADS_KEY);
-        let mut clouds = cloud.to_vec();
-        clouds.sort_by_key(|row| {
-            std::cmp::Reverse(cloud_thread_sort_time(self.settings.sidebar_sort, row))
-        });
-        let local = local.into_iter().collect::<Vec<_>>();
-        let total = local.len() + clouds.len();
-        let (key, limit) = match page {
-            Some((key, limit)) if total > limit => (key, limit),
-            _ => {
-                if fit_list {
-                    self.sidebar_fit.record(total, total, false);
-                }
-                return SidebarThreadPage {
-                    local_count: local.len(),
-                    clouds,
-                    toggle: None,
-                };
-            }
-        };
-        if self.sidebar_threads_expanded.contains(&key) {
-            if fit_list {
-                self.sidebar_fit.record(total, total, true);
-            }
-            return SidebarThreadPage {
-                local_count: local.len(),
-                clouds,
-                toggle: Some((key, true)),
-            };
-        }
-
-        let state = self.state.read(cx);
-        let selected = state.selected_chat_row().map(|chat| chat.thread_id());
-        let drag = self
-            .sidebar_session_transfer
-            .as_ref()
-            .or_else(|| {
-                self.sidebar_session_return
-                    .as_ref()
-                    .map(|ret| &ret.transfer)
-            })
-            .map(|drag| drag.payload.chat_id.as_str());
-        let rename = self
-            .chat_rename
-            .as_ref()
-            .map(|rename| rename.chat_id.as_str());
-        let keep_local = |id: &str| [selected, drag, rename].contains(&Some(id));
-
-        let mut merged = local.iter().peekable();
-        let mut remote = clouds.iter().peekable();
-        let mut local_count = 0;
-        let mut cloud_count = 0;
-        let mut shown = limit;
-        for index in 0..total {
-            let next_local = match (merged.peek(), remote.peek()) {
-                (Some((time, _)), Some(row)) => {
-                    *time >= cloud_thread_sort_time(self.settings.sidebar_sort, row)
-                }
-                (Some(_), None) => true,
-                _ => false,
-            };
-            let keep = if next_local {
-                let &(_, id) = merged.next().expect("local row");
-                keep_local(id)
-            } else {
-                let row = remote.next().expect("cloud row");
-                self.cloud_row_selected(row, cx)
-            };
-            if index < shown {
-                if next_local {
-                    local_count += 1;
-                } else {
-                    cloud_count += 1;
-                }
-            } else if keep {
-                // Include the whole prefix so other rows stay in place when
-                // search, keyboard navigation or a drag reveals an older chat.
-                shown = index + 1;
-                local_count = local.len() - merged.len();
-                cloud_count = shown - local_count;
-            }
-        }
-        clouds.truncate(cloud_count);
-        if fit_list {
-            self.sidebar_fit.record(shown.min(total), total, false);
-        }
-        SidebarThreadPage {
-            local_count,
-            clouds,
-            toggle: (shown < total).then_some((key, false)),
-        }
-    }
-
     pub(super) fn render_sidebar_show_more(
         &self,
         key: String,
@@ -6040,168 +5813,175 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Flat top-to-bottom chat ids exactly as [`Self::render_active_rows`]
-    /// draws them: pins first, then the user's sort, device grouping,
-    /// and local-device promotion. Jump shortcuts and session cycling read
-    /// this projection so keyboard order never drifts from the screen.
-    pub(super) fn sidebar_visible_order(&self, cx: &Context<Self>) -> Vec<String> {
-        if self.sidebar_activity() {
-            return self.activity_visible_order(cx);
-        }
-        self.sidebar_visible_order_for_projects(false, cx)
-    }
-
-    pub(super) fn sidebar_visible_order_for_projects(
-        &self,
-        shared: bool,
-        cx: &Context<Self>,
-    ) -> Vec<String> {
-        let filter = self.settings.space_filter.clone();
+    /// The pin order a pinned row's drag froze, while that drag lasts in
+    /// the same filter and profile.
+    fn frozen_sidebar_pins(&self, cx: &App) -> Option<std::sync::Arc<Vec<String>>> {
         let profile_key = self.active_sidebar_pin_profile_key(cx);
-        let saved_pins = self.active_sidebar_pins(cx);
-        let frozen_pinned = self
-            .pinned_session_drag
+        self.pinned_session_drag
             .as_ref()
             .filter(|drag| {
-                drag.filter == filter && profile_key.as_deref() == Some(&drag.profile_key)
+                drag.filter == self.settings.space_filter
+                    && profile_key.as_deref() == Some(&drag.profile_key)
             })
-            .map(|drag| drag.visible_ids.clone());
-        let pinned_order = frozen_pinned
-            .as_ref()
-            .map_or(saved_pins.as_slice(), |ids| ids.as_slice());
-        let state = self.state.read(cx);
-        let mut chats: Vec<&zuse_protocol::Chat> = self
-            .computer_sidebar_chats(state, Utc::now(), filter.as_deref(), cx)
-            .into_iter()
-            .map(|(_, chat)| chat)
-            .collect();
-        chats.sort_by(|left, right| compare_sidebar_chats(self.settings.sidebar_sort, left, right));
-        let (pinned_chats, chats): (Vec<_>, Vec<_>) = chats
-            .into_iter()
-            .partition(|chat| pinned_order.contains(&chat.id));
-        let custom_sections = self.active_sidebar_sections(cx);
-        let mut custom_order = Vec::new();
-        let listed: HashSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
-        for section in &custom_sections {
-            if !section.collapsed {
-                custom_order.extend(
-                    section
-                        .session_ids
-                        .iter()
-                        .filter(|id| listed.contains(id.as_str()))
-                        .cloned(),
-                );
-            }
-        }
-        let chats: Vec<_> = chats
-            .into_iter()
-            .filter(|chat| {
-                !custom_sections
-                    .iter()
-                    .any(|section| section.session_ids.contains(&chat.id))
-            })
-            .collect();
-        let cloud_groups = self.cloud_sidebar_groups(cx);
-        let cloud = self.sidebar_cloud_thread_groups(&cloud_groups, cx);
-        let mut groups: Vec<(Option<(String, String)>, Vec<&zuse_protocol::Chat>)> = Vec::new();
-        let mut indices = std::collections::HashMap::new();
-        for chat in chats {
-            let group = self.sidebar_group_key(state, chat);
-            let index = *indices.entry(group.clone()).or_insert_with(|| {
-                let index = groups.len();
-                groups.push((group.map(|key| (key, String::new())), Vec::new()));
-                index
-            });
-            groups[index].1.push(chat);
-        }
-        // Groups holding only cloud threads follow, as the sidebar draws them.
-        for cloud_group in &cloud_groups {
-            let key = cloud_group.group.as_ref().map(|(key, _)| key.clone());
-            let openable = cloud
-                .get(&key.as_deref())
-                .is_some_and(|rows| !rows.is_empty());
-            if openable && !indices.contains_key(&key) {
-                indices.insert(key.clone(), groups.len());
-                groups.push((key.map(|key| (key, String::new())), Vec::new()));
-            }
-        }
-        if self.settings.sidebar_organization == SidebarOrganization::ByDevice {
-            promote_local_device_group(&mut groups, state.local_device_id.as_deref());
-        }
-        let ordered = groups.into_iter().flat_map(|(group, rows)| {
-            let key = group.as_ref().map(|(key, _)| key.as_str());
-            if !shared
-                && key.is_some_and(|key| {
-                    self.sidebar_collapsed_groups
-                        .contains(&self.sidebar_group_collapse_key(key))
-                })
-            {
-                return Vec::new();
-            }
-            let page = self.sidebar_thread_page(
-                key,
-                rows.iter().map(|chat| {
-                    (
-                        sidebar_sort_time(self.settings.sidebar_sort, chat),
-                        chat.id.as_str(),
-                    )
-                }),
-                cloud.get(&key).map_or(&[], Vec::as_slice),
-                cx,
-            );
-            // Local and cloud rows interleave by time, as the group draws them.
-            let sort = self.settings.sidebar_sort;
-            let mut ids: Vec<(i64, String)> = rows
-                .into_iter()
-                .take(page.local_count)
-                .map(|chat| (sidebar_sort_time(sort, chat), chat.id.clone()))
-                .collect();
-            ids.extend(page.clouds.iter().filter_map(|row| {
-                let workspace = row["workspaceId"].as_str()?;
-                Some((
-                    cloud_thread_sort_time(sort, row),
-                    format!("{CLOUD_ROW_PREFIX}{workspace}"),
-                ))
-            }));
-            ids.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-            ids.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
-        });
-        let ordered = pinned_chats
-            .into_iter()
-            .map(|chat| chat.id.clone())
-            .chain(custom_order.iter().cloned())
-            .chain(ordered)
-            .collect::<Vec<_>>();
-        let mut visible = project_pinned_first(&ordered, pinned_order);
-        if !self.pinned_open {
-            let pins: HashSet<&str> = pinned_order.iter().map(String::as_str).collect();
-            visible.retain(|id| !pins.contains(id.as_str()));
-        }
-        visible
+            .map(|drag| drag.visible_ids.clone())
     }
 
-    /// The group a chat's row sits under when the sidebar groups by device or
-    /// by project; `None` in one list.
-    pub(super) fn sidebar_group_key(
+    /// The group a chat's row sits under, as (key, label), when the sidebar
+    /// groups by device or by project; `None` in one list.
+    pub(super) fn sidebar_group(
         &self,
         state: &AppState,
         chat: &zuse_protocol::Chat,
-    ) -> Option<String> {
+    ) -> Option<(String, String)> {
         match self.settings.sidebar_organization {
-            SidebarOrganization::ByDevice => Some(chat.device_id.clone()),
-            SidebarOrganization::ByProject => Some(sidebar_project_group(state, chat).0),
+            SidebarOrganization::ByDevice => Some((
+                chat.device_id.clone(),
+                state
+                    .device_name(&chat.device_id)
+                    .unwrap_or("Unknown device")
+                    .to_owned(),
+            )),
+            SidebarOrganization::ByProject => Some(sidebar_project_group(state, chat)),
             SidebarOrganization::InOneList => None,
         }
     }
 
+    /// What the Standard sidebar lists, in order. `shared` is the
+    /// multi-computer project layout's collapsed and expanded projects.
+    pub(super) fn sidebar_listing(
+        &self,
+        shared: Option<SharedProjectView<'_>>,
+        cx: &App,
+    ) -> SidebarListing {
+        use sidebar_model::Entry;
+        let now = Utc::now();
+        let sort = self.settings.sidebar_sort;
+        let organization = self.settings.sidebar_organization;
+        let filter = self.settings.space_filter.clone();
+        let pins = self.active_sidebar_pins(cx);
+        let frozen_pins = self.frozen_sidebar_pins(cx);
+        let sections = self.active_sidebar_sections(cx);
+        let cloud_groups = self.cloud_sidebar_groups(cx);
+        let state = self.state.read(cx);
+        let mut chats = std::collections::HashMap::new();
+        let mut entries = Vec::new();
+        for (status, chat) in self.computer_sidebar_chats(state, now, filter.as_deref(), cx) {
+            entries.push(Entry {
+                id: RowId::Chat(chat.id.clone()),
+                time: sidebar_sort_time(sort, chat),
+                status,
+                group: self.sidebar_group(state, chat),
+            });
+            chats.insert(chat.id.clone(), (status, chat.clone()));
+        }
+        let mut clouds = std::collections::HashMap::new();
+        let mut cloud_entries = Vec::new();
+        for group in &cloud_groups {
+            // A cloud project with no chats to open stays out of the
+            // sidebar, like a local project without sessions.
+            for row in group
+                .rows
+                .iter()
+                .filter(|row| row.launch().is_some() || self.cloud_row_target(row, cx).is_some())
+            {
+                cloud_entries.push(Entry {
+                    id: row.id.clone(),
+                    time: row.sort_time(sort),
+                    status: self.cloud_row_status(row, cx),
+                    group: group.group.clone(),
+                });
+                clouds.insert(row.id.clone(), row.clone());
+            }
+        }
+        let drag = self
+            .sidebar_session_transfer
+            .as_ref()
+            .or_else(|| {
+                self.sidebar_session_return
+                    .as_ref()
+                    .map(|ret| &ret.transfer)
+            })
+            .map(|drag| drag.payload.chat_id.clone());
+        let mut keep: HashSet<RowId> = state
+            .selected_chat_row()
+            .map(|chat| chat.thread_id().to_owned())
+            .into_iter()
+            .chain(drag)
+            .chain(
+                self.chat_rename
+                    .as_ref()
+                    .map(|rename| rename.chat_id.clone()),
+            )
+            .map(RowId::Chat)
+            .collect();
+        keep.extend(
+            clouds
+                .values()
+                .filter(|row| self.cloud_row_selected(row, cx))
+                .map(|row| row.id.clone()),
+        );
+        let filtered_group = (organization == SidebarOrganization::ByProject)
+            .then(|| filtered_project_group(state, filter.as_deref()))
+            .flatten();
+        let (collapsed, expanded) = match shared {
+            Some(view) => (view.collapsed, view.expanded),
+            None => (
+                &self.sidebar_collapsed_groups,
+                &self.sidebar_threads_expanded,
+            ),
+        };
+        let shared_expanded = shared.map(|view| {
+            entries
+                .iter()
+                .chain(&cloud_entries)
+                .filter_map(|entry| entry.group.as_ref().map(|(key, _)| key))
+                .chain(filtered_group.as_ref().map(|(key, _)| key))
+                .filter(|key| {
+                    view.expanded.contains(&format!(
+                        "shared:{}",
+                        remote_workspaces::merged_project_key(state, key)
+                    ))
+                })
+                .cloned()
+                .collect::<HashSet<_>>()
+        });
+        let model = sidebar_model::Model::new(sidebar_model::Input {
+            organization,
+            chats: entries,
+            clouds: cloud_entries,
+            pins: &pins,
+            frozen_pins: frozen_pins.as_deref().map(Vec::as_slice),
+            pinned_open: self.pinned_open,
+            sections: &sections,
+            collapsed,
+            expanded,
+            list_limit: self.sidebar_fit.limit(ALL_THREAD_PREVIEW),
+            keep: &keep,
+            local_device: state.local_device_id.as_deref(),
+            filtered_group,
+            shared: shared_expanded.as_ref(),
+        });
+        SidebarListing {
+            model,
+            chats,
+            clouds,
+            cloud_groups,
+            sections,
+        }
+    }
+
+    /// Every row a jump or cycle reaches, top to bottom, exactly as the
+    /// sidebar draws them.
+    pub(super) fn sidebar_visible_order(&self, cx: &App) -> Vec<RowId> {
+        if self.sidebar_activity() {
+            return self.activity_visible_order(cx);
+        }
+        self.sidebar_listing(None, cx).model.navigation()
+    }
+
     /// A device/project group's key in `sidebar_collapsed_groups`.
     pub(super) fn sidebar_group_collapse_key(&self, group: &str) -> String {
-        let organization = match self.settings.sidebar_organization {
-            SidebarOrganization::ByDevice => "device",
-            SidebarOrganization::ByProject => "project",
-            SidebarOrganization::InOneList => "list",
-        };
-        format!("{organization}:{group}")
+        sidebar_model::collapse_key(self.settings.sidebar_organization, group)
     }
 
     /// Open whatever hides `chat_id`'s sidebar row — the sidebar itself, the
@@ -6271,7 +6051,7 @@ impl Shell {
                 }
                 self.queue_sidebar_reveal(&format!("custom:{}", section.id));
             }
-        } else if let Some(group) = self.sidebar_group_key(self.state.read(cx), &chat) {
+        } else if let Some((group, _)) = self.sidebar_group(self.state.read(cx), &chat) {
             let collapse_key = self.sidebar_group_collapse_key(&group);
             if self.sidebar_collapsed_groups.remove(&collapse_key) {
                 self.queue_sidebar_reveal(&format!("group:{collapse_key}"));
@@ -6342,18 +6122,12 @@ impl Shell {
             .change_request_for_chat(&chat)
             .cloned()
             .filter(|_| self.settings.sidebar_show_pull_request);
-        let group = match self.settings.sidebar_organization {
-            SidebarOrganization::ByDevice => Some((chat.device_id.clone(), device)),
-            SidebarOrganization::ByProject => Some(sidebar_project_group(state, &chat)),
-            SidebarOrganization::InOneList => None,
-        };
         ActiveChatRow {
             status,
-            chat: chat.clone(),
+            chat,
             folder,
             branch,
             change_request,
-            group,
         }
     }
 
@@ -6389,57 +6163,25 @@ impl Shell {
             return self.render_activity_rows(theme, cx);
         }
         let mut projects = std::collections::HashMap::new();
-        let cloud_groups = self.cloud_sidebar_groups(cx);
+        let SidebarListing {
+            model,
+            mut chats,
+            clouds,
+            cloud_groups,
+            sections: custom_sections,
+            ..
+        } = self.sidebar_listing(shared_projects, cx);
         let group_labels = {
             let state = self.state.read(cx);
             state.project_labels(&state.cloud_sidebar_projects(cx))
         };
+        let organization = self.settings.sidebar_organization;
         let now = Utc::now();
         let filter = self.settings.space_filter.clone();
         let profile_key = self.active_sidebar_pin_profile_key(cx);
-        let saved_pins = self.active_sidebar_pins(cx);
-        let frozen_pinned = self
-            .pinned_session_drag
-            .as_ref()
-            .filter(|drag| {
-                drag.filter == filter && profile_key.as_deref() == Some(&drag.profile_key)
-            })
-            .map(|drag| drag.visible_ids.clone());
-        let mut rows = {
-            let state = self.state.read(cx);
-            let mut chats = self.computer_sidebar_chats(state, now, filter.as_deref(), cx);
-            chats.sort_by(|left, right| {
-                compare_sidebar_chats(self.settings.sidebar_sort, &left.1, &right.1)
-            });
-            chats
-                .into_iter()
-                .map(|(status, chat)| self.sidebar_chat_data(status, chat.clone(), state))
-                .collect::<Vec<_>>()
-        };
-        let pinned_order = frozen_pinned
-            .as_ref()
-            .map_or(saved_pins.as_slice(), |ids| ids.as_slice());
-        let base_ids: Vec<String> = rows.iter().map(|row| row.chat.id.clone()).collect();
-        let ordered_ids = project_pinned_first(&base_ids, pinned_order);
-        let rank: std::collections::HashMap<&str, usize> = ordered_ids
-            .iter()
-            .enumerate()
-            .map(|(ix, id)| (id.as_str(), ix))
-            .collect();
-        rows.sort_by_key(|row| {
-            rank.get(row.chat.id.as_str())
-                .copied()
-                .unwrap_or(usize::MAX)
-        });
-        let active: HashSet<&str> = base_ids.iter().map(String::as_str).collect();
-        let pinned_count = pinned_order
-            .iter()
-            .filter(|id| active.contains(id.as_str()))
-            .collect::<HashSet<_>>()
-            .len();
-        let regular_rows = rows.split_off(pinned_count);
-        let pinned_rows = rows;
-        self.sidebar_pinned_heights = pinned_rows
+        let pinned_count = model.pinned.len();
+        self.sidebar_pinned_heights = model
+            .pinned
             .iter()
             .map(|_| {
                 sidebar_row_height(
@@ -6450,85 +6192,53 @@ impl Shell {
             })
             .collect();
         let visible_pinned_ids = std::sync::Arc::new(
-            pinned_rows
+            model
+                .pinned
                 .iter()
-                .map(|row| row.chat.id.clone())
+                .filter_map(|row| row.id.chat().map(str::to_owned))
                 .collect::<Vec<_>>(),
         );
-
-        let custom_sections = self.active_sidebar_sections(cx);
         let custom_count = custom_sections.len();
-        let mut custom_groups: Vec<_> = custom_sections
-            .iter()
-            .map(|section| {
-                (
-                    Some((format!("section:{}", section.id), section.name.clone())),
-                    Vec::new(),
-                )
-            })
-            .collect();
-        let mut regular_groups: Vec<(Option<(String, String)>, Vec<ActiveChatRow>)> = Vec::new();
-        for row in regular_rows {
-            if let Some(index) = custom_sections
-                .iter()
-                .position(|section| section.session_ids.contains(&row.chat.id))
-            {
-                custom_groups[index].1.push(row);
-                continue;
-            }
-            if let Some((_, existing)) = regular_groups
-                .iter_mut()
-                .find(|(group, _)| group == &row.group)
-            {
-                existing.push(row);
-            } else {
-                regular_groups.push((row.group.clone(), vec![row]));
-            }
+
+        // Pinned, then the user's sections, then the groups, as the model
+        // orders them.
+        struct Part<'m> {
+            drag_group: String,
+            pinned: bool,
+            section: Option<usize>,
+            group: Option<&'m sidebar_model::Group>,
+            rows: &'m [sidebar_model::Row],
         }
-        // A cloud project with no chats to open stays out of the sidebar, like
-        // a local project without sessions; the project pickers still list it.
-        let cloud_by_group = self.sidebar_cloud_thread_groups(&cloud_groups, cx);
-        for cloud in &cloud_groups {
-            let key = cloud.group.as_ref().map(|(key, _)| key.as_str());
-            if cloud_by_group
-                .get(&key)
-                .is_some_and(|rows| !rows.is_empty())
-                && !regular_groups
-                    .iter()
-                    .any(|(group, _)| match (group, &cloud.group) {
-                        (Some((a, _)), Some((b, _))) => a == b,
-                        (None, None) => true,
-                        _ => false,
-                    })
-            {
-                regular_groups.push((cloud.group.clone(), Vec::new()));
-            }
+        let mut parts = Vec::new();
+        if pinned_count > 0 {
+            parts.push(Part {
+                drag_group: "pinned".into(),
+                pinned: true,
+                section: None,
+                group: None,
+                rows: &model.pinned,
+            });
         }
-        if self.settings.sidebar_organization == SidebarOrganization::ByProject {
-            let state = self.state.read(cx);
-            // A filtered project's heading remains visible even without chats.
-            if let Some((key, name)) = filtered_project_group(state, filter.as_deref())
-                && !regular_groups
-                    .iter()
-                    .any(|(existing, _)| existing.as_ref().is_some_and(|(id, _)| id == &key))
-            {
-                regular_groups.push((Some((key, name)), Vec::new()));
-            }
+        for (index, section) in model.sections.iter().enumerate() {
+            parts.push(Part {
+                drag_group: format!("regular:section:{}", section.id),
+                pinned: false,
+                section: Some(index),
+                group: None,
+                rows: &section.rows,
+            });
         }
-        // Sections keep their placed order, as Pinned does, not activity order.
-        for ((_, rows), section) in custom_groups.iter_mut().zip(&custom_sections) {
-            rows.sort_by_key(|row| section.session_ids.iter().position(|id| id == &row.chat.id));
+        for group in &model.groups {
+            parts.push(Part {
+                drag_group: group
+                    .name()
+                    .map_or_else(|| "regular".into(), |key| format!("regular:{key}")),
+                pinned: false,
+                section: None,
+                group: Some(group),
+                rows: &group.rows,
+            });
         }
-        if self.settings.sidebar_organization == SidebarOrganization::ByDevice {
-            let local_device_id = self.state.read(cx).local_device_id.clone();
-            promote_local_device_group(&mut regular_groups, local_device_id.as_deref());
-        }
-        let mut sections = Vec::with_capacity(regular_groups.len() + usize::from(pinned_count > 0));
-        if !pinned_rows.is_empty() {
-            sections.push((None, pinned_rows));
-        }
-        sections.extend(custom_groups);
-        sections.extend(regular_groups);
 
         let returning = self.sidebar_session_transfer.is_none();
         let (flat_compact, nested_compact) = (
@@ -6542,26 +6252,21 @@ impl Shell {
                 .map(|state| &mut state.transfer)
         });
         if let Some(drag) = transfer {
-            for (section_index, (group, rows)) in sections.iter().enumerate() {
-                let Some(index) = rows
+            let dragged = RowId::Chat(drag.payload.chat_id.clone());
+            for part in &parts {
+                // Drag indices count a group's local chats only.
+                let Some(index) = part
+                    .rows
                     .iter()
-                    .position(|row| row.chat.id == drag.payload.chat_id)
+                    .filter(|row| row.id.chat().is_some())
+                    .position(|row| row.id == dragged)
                 else {
                     continue;
                 };
-                drag.source_group = if section_index == 0 && pinned_count > 0 {
-                    "pinned".into()
-                } else {
-                    group
-                        .as_ref()
-                        .map_or_else(|| "regular".into(), |(key, _)| format!("regular:{key}"))
-                };
+                drag.source_group = part.drag_group.clone();
                 drag.source_index = index;
-                let nested = !(section_index == 0 && pinned_count > 0)
-                    && self.settings.sidebar_organization != SidebarOrganization::InOneList
-                    && group
-                        .as_ref()
-                        .is_some_and(|(key, _)| !key.starts_with("section:"));
+                let nested = part.group.is_some_and(|group| group.key.is_some())
+                    && organization != SidebarOrganization::InOneList;
                 let compact = if nested { nested_compact } else { flat_compact };
                 drag.row_height = sidebar_row_height(compact, project_labels, nested);
                 // Move the vacant slot to the destination instead of keeping two
@@ -6573,7 +6278,7 @@ impl Shell {
                         .is_some_and(|gap| gap.group != drag.source_group);
                 let target = if collapse {
                     drag.row_height
-                        + if rows.len() > 1 {
+                        + if part.rows.len() > 1 {
                             SIDEBAR_LIST_GAP
                         } else {
                             0.0
@@ -6638,100 +6343,77 @@ impl Shell {
         // not on the next modifier event — the jumps are suppressed under it.
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let keymap = self.settings.keymap.clone();
-        // Flat top-to-bottom slot across groups: the same order
-        // `sidebar_visible_order` hands the jump shortcuts and cycling, so a
-        // chip always names the key that opens its row.
-        let visible_slots: std::collections::HashMap<_, _> = if jump_hints {
-            self.computer_jump_slots.clone().unwrap_or_else(|| {
-                self.sidebar_visible_order(cx)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, id)| (id, index))
-                    .collect()
-            })
+        // A chip names the key that opens its row: the model's navigation
+        // order, or the slot the multi-computer sidebar handed down.
+        let visible_slots: std::collections::HashMap<RowId, usize> = if jump_hints {
+            self.computer_jump_slots
+                .clone()
+                .unwrap_or_else(|| sidebar_model::jump_slots(&model.navigation()))
         } else {
             Default::default()
+        };
+        let jump_label = |slot: Option<usize>| -> Option<SharedString> {
+            let slot = slot?;
+            let combo = keymap.get(ShortcutId::JumpSession(slot));
+            (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
+                .then(|| badge_combo(combo).into())
         };
         let mut slot = 0usize;
         let mut rendered = Vec::new();
         let mut moving_row = None;
-        for (section_index, (group, rows)) in sections.into_iter().enumerate() {
-            let pinned_group = section_index == 0 && pinned_count > 0;
-            let drag_group = if pinned_group {
-                "pinned".to_owned()
-            } else {
-                group
-                    .as_ref()
-                    .map_or_else(|| "regular".to_owned(), |(key, _)| format!("regular:{key}"))
-            };
+        for part in &parts {
+            let pinned_group = part.pinned;
+            let drag_group = part.drag_group.clone();
+            let group = part.group.and_then(|group| group.key.clone());
+            let key = group.as_ref().map(|(key, _)| key.as_str());
             // A project group wears the project icon on its header instead
             // of repeating it on every row.
-            let project_group = self.settings.sidebar_organization
-                == SidebarOrganization::ByProject
-                && group
-                    .as_ref()
-                    .is_some_and(|(key, _)| !key.starts_with("section:"));
+            let project_group = organization == SidebarOrganization::ByProject
+                && part.group.is_some()
+                && key.is_some();
             // Rows under a project or device heading share one shape; only
             // project headings carry the avatar and actions.
-            let nested_rows = (project_group
-                || self.settings.sidebar_organization == SidebarOrganization::ByDevice)
-                && group
-                    .as_ref()
-                    .is_some_and(|(key, _)| !key.starts_with("section:"));
+            let nested_rows = part.group.is_some()
+                && key.is_some()
+                && (project_group || organization == SidebarOrganization::ByDevice);
             let header_icon_chat = (project_group && self.settings.sidebar_show_project_icon)
-                .then(|| rows.first().map(|row| row.chat.id.clone()))
-                .flatten();
-            let key = group.as_ref().map(|(key, _)| key.as_str());
-            let custom = key.is_some_and(|key| key.starts_with("section:"));
-            let page = (!pinned_group && !custom).then(|| {
-                let shared = shared_projects.filter(|_| project_group).map(|view| {
-                    let shared_key = self
-                        .state
-                        .read(cx)
-                        .spaces
+                .then(|| {
+                    part.rows
                         .iter()
-                        .find(|space| Some(zuse_protocol::view::project_key(space).as_str()) == key)
-                        .map(super::remote_workspaces::shared_project_key)
-                        .unwrap_or_else(|| key.unwrap_or_default().to_owned());
-                    let expanded = view.expanded.contains(&format!("shared:{shared_key}"));
-                    (!expanded).then(|| ("shared-preview".to_owned(), PROJECT_THREAD_PREVIEW))
-                });
-                let page = shared.unwrap_or_else(|| match self.settings.sidebar_organization {
-                    SidebarOrganization::InOneList => Some((
-                        ALL_THREADS_KEY.to_owned(),
-                        self.sidebar_fit.limit(ALL_THREAD_PREVIEW),
-                    )),
-                    _ => key
-                        .map(|key| (self.sidebar_group_collapse_key(key), PROJECT_THREAD_PREVIEW)),
-                });
-                self.thread_page_with(
-                    page,
-                    rows.iter().map(|row| {
-                        (
-                            sidebar_sort_time(self.settings.sidebar_sort, &row.chat),
-                            row.chat.id.as_str(),
-                        )
-                    }),
-                    cloud_by_group.get(&key).map_or(&[], Vec::as_slice),
-                    cx,
-                )
-            });
-            let total_rows = rows.len()
-                + cloud_by_group
-                    .get(&key)
-                    .filter(|_| page.is_some())
-                    .map_or(0, Vec::len);
-            let local_count = page.as_ref().map_or(rows.len(), |page| page.local_count);
-            let mut rendered_rows = Vec::with_capacity(local_count);
-            for (group_index, row) in rows.into_iter().take(local_count).enumerate() {
+                        .find_map(|row| row.id.chat().map(str::to_owned))
+                })
+                .flatten();
+            let total_rows = part.group.map_or(part.rows.len(), |group| group.total);
+            let mut rendered_rows: Vec<SidebarKeyedRow> = Vec::with_capacity(part.rows.len());
+            let mut row_ids: Vec<RowId> = Vec::with_capacity(part.rows.len());
+            let mut group_index = 0;
+            for model_row in part.rows {
+                let RowId::Chat(chat_id) = &model_row.id else {
+                    let Some(cloud) = clouds.get(&model_row.id) else {
+                        continue;
+                    };
+                    let label = jump_label(visible_slots.get(&model_row.id).copied());
+                    if let Some(row) =
+                        self.render_cloud_sidebar_row(cloud, model_row.status, label, theme, cx)
+                    {
+                        rendered_rows.push(row);
+                        row_ids.push(model_row.id.clone());
+                    }
+                    continue;
+                };
+                let Some((status, chat)) = chats.remove(chat_id) else {
+                    continue;
+                };
                 let ActiveChatRow {
                     status,
                     chat,
                     folder,
                     branch,
                     change_request,
-                    group: _,
-                } = row;
+                } = {
+                    let state = self.state.read(cx);
+                    self.sidebar_chat_data(status, chat, state)
+                };
                 let time_ago: SharedString =
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now).into();
                 let is_selected = selected.as_deref() == Some(chat.id.as_str());
@@ -6759,13 +6441,7 @@ impl Shell {
                 );
                 // Only rows a jump slot can reach wear a chip; row 10 onward
                 // keeps its time-ago.
-                let jump_slot = visible_slots.get(&chat.id).copied();
-                let jump_label: Option<SharedString> = if jump_hints && let Some(slot) = jump_slot {
-                    let combo = keymap.get(ShortcutId::JumpSession(slot));
-                    (slot < JUMP_SLOTS && !combo.is_empty()).then(|| badge_combo(combo).into())
-                } else {
-                    None
-                };
+                let jump_label = jump_label(visible_slots.get(&model_row.id).copied());
                 let drag = (self.pinned_open || slot >= pinned_count)
                     .then(|| {
                         profile_key.as_ref().map(|profile_key| SidebarSessionDrag {
@@ -6843,6 +6519,7 @@ impl Shell {
                 // The hit region stays at the natural slot while its content slides;
                 // preview movement must not move its own insertion thresholds.
                 let target_group = drag_group.clone();
+                let row_index = group_index;
                 let element = div()
                     .id(SharedString::from(format!("session-slot-{}", chat.id)))
                     .debug_selector({
@@ -6866,7 +6543,7 @@ impl Shell {
                                 return;
                             };
                             let after = event.event.position.y >= event.bounds.center().y;
-                            let index = group_index + usize::from(after);
+                            let index = row_index + usize::from(after);
                             let mut top = f32::from(
                                 if after {
                                     event.bounds.bottom() + px(SIDEBAR_LIST_GAP)
@@ -6887,55 +6564,56 @@ impl Shell {
                         },
                     ))
                     .into_any_element();
-                rendered_rows.push((
-                    sidebar_sort_time(self.settings.sidebar_sort, &chat),
-                    (format!("c:{}", chat.id), slot_height, element),
-                ));
+                group_index += 1;
+                rendered_rows.push((format!("c:{}", chat.id), slot_height, element));
+                row_ids.push(model_row.id.clone());
             }
-            let mut show_more = None;
-            if let Some(page) = page {
-                for row in page.clouds {
-                    let jump_label = row["workspaceId"].as_str().and_then(|workspace| {
-                        let slot = visible_slots
-                            .get(&format!("{CLOUD_ROW_PREFIX}{workspace}"))
-                            .copied()?;
-                        let combo = keymap.get(ShortcutId::JumpSession(slot));
-                        (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
-                            .then(|| badge_combo(combo).into())
+            if let Some(group) = part.group
+                && organization == SidebarOrganization::InOneList
+                && group.key.is_none()
+            {
+                self.sidebar_fit.record(
+                    group.rows.len(),
+                    group.total,
+                    group.toggle.as_ref().is_some_and(|(_, expanded)| *expanded),
+                );
+            }
+            let show_more =
+                part.group
+                    .and_then(|group| group.toggle.clone())
+                    .map(|(key, expanded)| {
+                        // The single list's collapsed button sits on the footer line.
+                        let margin = if key == sidebar_model::ALL_THREADS_KEY && !expanded {
+                            self.sidebar_fit.toggle_margin()
+                        } else {
+                            0.
+                        };
+                        (
+                            format!("more:{key}"),
+                            SHOW_MORE_THREADS_HEIGHT + margin,
+                            div()
+                                .w_full()
+                                .pt(px(margin))
+                                .child(self.render_sidebar_show_more(key, expanded, theme, cx))
+                                .into_any_element(),
+                        )
                     });
-                    if let Some(row_element) =
-                        self.render_cloud_sidebar_row(row, jump_label, theme, cx)
-                    {
-                        rendered_rows.push((
-                            cloud_thread_sort_time(self.settings.sidebar_sort, row),
-                            row_element,
-                        ));
-                    }
+            if let Some(index) = part.section {
+                let section = &custom_sections[index];
+                // A section emptied only by snoozed/settled members hides
+                // its heading; membership and order stay for their return.
+                if rendered_rows.is_empty() && self.section_hidden_by_attention(section, cx) {
+                    continue;
                 }
-                rendered_rows.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-                show_more = page.toggle.map(|(key, expanded)| {
-                    // The single list's collapsed button sits on the footer line.
-                    let margin = if key == ALL_THREADS_KEY && !expanded {
-                        self.sidebar_fit.toggle_margin()
-                    } else {
-                        0.
-                    };
-                    (
-                        format!("more:{key}"),
-                        SHOW_MORE_THREADS_HEIGHT + margin,
-                        div()
-                            .w_full()
-                            .pt(px(margin))
-                            .child(self.render_sidebar_show_more(key, expanded, theme, cx))
-                            .into_any_element(),
-                    )
-                });
+                rendered.push(self.render_custom_sidebar_section(
+                    section.clone(),
+                    rendered_rows,
+                    drag_group,
+                    theme,
+                    cx,
+                ));
+                continue;
             }
-            let row_times: std::collections::HashMap<_, _> = rendered_rows
-                .iter()
-                .map(|(time, (id, _, _))| (id.clone(), *time))
-                .collect();
-            let mut rendered_rows: Vec<_> = rendered_rows.into_iter().map(|(_, row)| row).collect();
             rendered_rows.extend(show_more);
             // Two repositories with one name read as `owner/repo`.
             let group = group.map(|(key, label)| {
@@ -6960,23 +6638,6 @@ impl Shell {
                 }
                 continue;
             };
-            if let Some(id) = key.strip_prefix("section:") {
-                if let Some(section) = custom_sections.iter().find(|section| section.id == id) {
-                    // A section emptied only by snoozed/settled members hides
-                    // its heading; membership and order stay for their return.
-                    if rendered_rows.is_empty() && self.section_hidden_by_attention(section, cx) {
-                        continue;
-                    }
-                    rendered.push(self.render_custom_sidebar_section(
-                        section.clone(),
-                        rendered_rows,
-                        drag_group,
-                        theme,
-                        cx,
-                    ));
-                    continue;
-                }
-            }
             let collapse_key = self.sidebar_group_collapse_key(&key);
             let motion_key = format!("group:{collapse_key}");
             let collapsed = !(shared_projects.is_some() && project_group)
@@ -6991,8 +6652,15 @@ impl Shell {
                     .sum::<f32>()
                 + SIDEBAR_LIST_GAP * row_count.saturating_sub(1) as f32;
             self.begin_queued_sidebar_reveal(&motion_key, !collapsed, body_height);
-            let shared_rows = (shared_projects.is_some() && project_group)
-                .then(|| std::mem::take(&mut rendered_rows));
+            // The multi-computer layout draws the rows under its merged
+            // project, and its own "Show more".
+            let shared_rows = (shared_projects.is_some() && project_group).then(|| {
+                row_ids
+                    .into_iter()
+                    .zip(std::mem::take(&mut rendered_rows))
+                    .map(|(id, (_, _, element))| (id, element))
+                    .collect::<Vec<_>>()
+            });
             let body = div()
                 .w_full()
                 .flex()
@@ -7008,14 +6676,7 @@ impl Shell {
                             .mb(px((extra_gap - SIDEBAR_LIST_GAP).min(0.0))),
                     )
                 });
-            let shared_key = self
-                .state
-                .read(cx)
-                .spaces
-                .iter()
-                .find(|space| zuse_protocol::view::project_key(space) == key)
-                .map(super::remote_workspaces::shared_project_key)
-                .unwrap_or_else(|| key.clone());
+            let shared_key = remote_workspaces::merged_project_key(self.state.read(cx), &key);
             let header_collapsed = shared_projects.map_or(collapsed, |groups| {
                 groups.collapsed.contains(&format!("shared:{shared_key}"))
             });
@@ -7209,11 +6870,7 @@ impl Shell {
                         key: shared_key,
                         title: label.clone(),
                         header: header.into_any_element(),
-                        rows: shared_rows
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|row| (row_times.get(&row.0).copied().unwrap_or(i64::MIN), row))
-                            .collect(),
+                        rows: shared_rows.unwrap_or_default(),
                     },
                 );
                 rendered.push((
@@ -7255,6 +6912,7 @@ impl Shell {
             rows: rendered,
             pinned_count,
             moving_row,
+            model,
         }
     }
 
@@ -9136,77 +8794,6 @@ impl Shell {
         }
 
         overlays
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::{TimeZone as _, Utc};
-
-    use super::{compare_sidebar_chats, promote_local_device_group};
-    use crate::settings::SidebarSort;
-
-    fn group(device: &str, value: u8) -> (Option<(String, String)>, Vec<u8>) {
-        (Some((device.into(), device.into())), vec![value])
-    }
-
-    fn chat(id: &str) -> zuse_protocol::Chat {
-        zuse_protocol::Chat {
-            id: id.into(),
-            device_id: "device".into(),
-            title: None,
-            archived: false,
-            cwd: None,
-            branch: None,
-            checkout_id: None,
-            source_context: None,
-            config: None,
-            last_message_preview: None,
-            last_message_at: Some(Utc.timestamp_opt(10, 0).unwrap()),
-            created_at: Utc.timestamp_opt(5, 0).unwrap(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            parent_chat_id: None,
-            thread_id: None,
-            space_id: None,
-            last_seen_at: None,
-            room_gen: None,
-        }
-    }
-
-    #[test]
-    fn equal_sidebar_timestamps_sort_by_stable_chat_id() {
-        let alpha = chat("alpha");
-        let beta = chat("beta");
-        assert!(compare_sidebar_chats(SidebarSort::Created, &alpha, &beta).is_lt());
-        assert!(compare_sidebar_chats(SidebarSort::LastUpdated, &alpha, &beta).is_lt());
-    }
-
-    #[test]
-    fn current_device_is_promoted_without_resorting_remote_groups() {
-        let mut groups = vec![
-            group("recent-remote", 1),
-            group("local", 2),
-            group("older-remote", 3),
-        ];
-
-        promote_local_device_group(&mut groups, Some("local"));
-
-        let order: Vec<_> = groups
-            .iter()
-            .map(|(group, _)| group.as_ref().unwrap().0.as_str())
-            .collect();
-        assert_eq!(order, ["local", "recent-remote", "older-remote"]);
-    }
-
-    #[test]
-    fn missing_current_device_leaves_group_order_untouched() {
-        let mut groups = vec![group("first", 1), group("second", 2)];
-        let before = groups.clone();
-
-        promote_local_device_group(&mut groups, Some("not-present"));
-
-        assert_eq!(groups, before);
     }
 }
 
