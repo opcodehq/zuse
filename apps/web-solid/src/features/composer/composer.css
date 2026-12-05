@@ -125,6 +125,7 @@ button.cmp-pill-body { cursor: pointer; }
 }
 /* Hidden by opacity, not display, so Tab still reaches it. */
 .cmp-thumb:hover .cmp-thumb-remove, .cmp-thumb-remove:focus-visible { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .cmp-thumb-remove { opacity: 1; } }
 .cmp-thumb-file .cmp-thumb-remove { position: static; opacity: 1; background: transparent; color: var(--text-muted); }
 
 /* Queue rows: crates/ui/src/queue.rs. */
@@ -452,6 +453,11 @@ button.cmp-pill-body { cursor: pointer; }
   color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0;
 }
 .cmp-list-row:hover .cmp-list-delete { opacity: 1; }
+/* Touch: show the delete button and keep the time clear of it. */
+@media (hover: none), (pointer: coarse) {
+  .cmp-list-row { padding-right: 36px; }
+  .cmp-list-delete { opacity: 1; }
+}
 .cmp-list-delete:hover { background: var(--hover); }
 .cmp-keycap {
   height: 16px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--border); background: var(--hover);
