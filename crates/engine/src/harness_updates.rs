@@ -859,6 +859,7 @@ impl HarnessUpdateCoordinator {
             status.progress = None;
             status.error = None;
         });
+        zuse_providers::install::invalidate_versions(harness);
         let executable = match self.executable(harness) {
             Ok(path) => path,
             Err(error) => {
@@ -1217,6 +1218,7 @@ impl HarnessUpdateCoordinator {
         if !current.can_apply {
             return Err("this provider requires a manual update".into());
         }
+        zuse_providers::install::invalidate_versions(harness);
         let executable = self.executable(harness)?;
         let plan = update_plan(harness, &executable)?;
         // A request queued behind a check must inherit shutdown even if it
@@ -1368,10 +1370,15 @@ impl HarnessUpdateCoordinator {
             intent.finish();
             return Err(error);
         }
+        let updater_output = applied.unwrap_or_default();
         self.mutate(harness, |status| status.progress = None);
         self.mutate(harness, |status| {
             status.phase = HarnessUpdatePhase::Verifying
         });
+        // Native installers can move a launcher while an older npm copy stays
+        // on PATH. Cached versions (including failed probes) must not decide
+        // which installation verification or the next session will launch.
+        zuse_providers::install::invalidate_versions(harness);
         let verified = match self.executable(harness) {
             Ok(executable) => {
                 run_version_command(harness, &executable, provider(harness).version_args)
@@ -1382,6 +1389,9 @@ impl HarnessUpdateCoordinator {
         };
         let result = match verified {
             Ok((version, executable)) => {
+                self.mutate(harness, |status| {
+                    status.installed_version = Some(version.clone())
+                });
                 let expected = current.latest_version.as_deref();
                 if let Some(latest) = expected.filter(|latest| version_is_newer(latest, &version)) {
                     let lag = current
@@ -1397,7 +1407,10 @@ impl HarnessUpdateCoordinator {
                             "Homebrew upgrade left the CLI on {version}, older than expected {latest}"
                         ),
                         None => {
-                            format!("verification returned {version}, older than expected {latest}")
+                            format!(
+                                "verification returned {version}, older than expected {latest}; executable: {}",
+                                executable.display()
+                            )
                         }
                     })
                 } else {
@@ -1414,6 +1427,13 @@ impl HarnessUpdateCoordinator {
             }
             Err(error) => Err(format!("post-update verification failed: {error}")),
         };
+        let result = result.map_err(|error| {
+            if updater_output.trim().is_empty() {
+                error
+            } else {
+                format!("{error}\nUpdater output:\n{}", updater_output.trim())
+            }
+        });
         if harness == HarnessId::Antigravity && result.is_ok() {
             // pruning runs under the update lease, so none of this engine's
             // sessions can be launching the superseded server meanwhile.
@@ -1478,12 +1498,12 @@ impl HarnessUpdateCoordinator {
         current: &HarnessUpdateStatus,
         plan: UpdatePlan,
         cancel: &CancellationToken,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         match plan {
-            UpdatePlan::Command { executable, args } => match self.begin_install(harness, cancel) {
-                Ok(()) => run_command(&executable, args, UPDATE_TIMEOUT).await,
-                Err(error) => Err(error),
-            },
+            UpdatePlan::Command { executable, args } => {
+                self.begin_install(harness, cancel)?;
+                run_command_output_env_inner(&executable, args, UPDATE_TIMEOUT, &[], true).await
+            }
             UpdatePlan::AntigravityArchive => {
                 let release = lock(&self.inner.antigravity_release)
                     .clone()
@@ -1492,25 +1512,23 @@ impl HarnessUpdateCoordinator {
                     Some(release) => match self.begin_install(harness, cancel) {
                         Ok(()) => zuse_providers::acp::install_antigravity_release(&release)
                             .await
-                            .map(drop)
+                            .map(|_| String::new())
                             .map_err(|error| error.to_string()),
                         Err(error) => Err(error),
                     },
                     None => Err("the Antigravity release changed; check for updates again".into()),
                 }
             }
-            UpdatePlan::CodexStandalone(install) => {
-                self.install_codex_standalone(harness, current, install, cancel)
-                    .await
-            }
+            UpdatePlan::CodexStandalone(install) => self
+                .install_codex_standalone(harness, current, install, cancel)
+                .await
+                .map(|()| String::new()),
             UpdatePlan::MuseInstaller { dir } => match self.begin_install(harness, cancel) {
                 Ok(()) => {
                     let (program, args, env) = muse_installer(&dir);
                     let env: Vec<(&str, &str)> =
                         env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                    run_command_output_env(&program, &args, UPDATE_TIMEOUT, &env)
-                        .await
-                        .map(drop)
+                    run_command_output_env_inner(&program, &args, UPDATE_TIMEOUT, &env, true).await
                 }
                 Err(error) => Err(error),
             },
@@ -1519,9 +1537,14 @@ impl HarnessUpdateCoordinator {
                     let args = package.upgrade_args();
                     match self.begin_install(harness, cancel) {
                         Ok(()) => {
-                            run_command_output_env(&brew, &args, UPDATE_TIMEOUT, BREW_UPGRADE_ENV)
-                                .await
-                                .map(drop)
+                            run_command_output_env_inner(
+                                &brew,
+                                &args,
+                                UPDATE_TIMEOUT,
+                                BREW_UPGRADE_ENV,
+                                true,
+                            )
+                            .await
                         }
                         Err(error) => Err(error),
                     }
@@ -2603,6 +2626,17 @@ async fn run_command_output_env(
     timeout: Duration,
     env: &[(&str, &str)],
 ) -> Result<String, String> {
+    run_command_output_env_inner(executable, args, timeout, env, false).await
+}
+
+/// Installer diagnostics need both streams; JSON/version probes must keep stdout clean.
+async fn run_command_output_env_inner(
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+    env: &[(&str, &str)],
+    include_stderr: bool,
+) -> Result<String, String> {
     let mut command = Command::new(executable);
     command
         .args(args)
@@ -2672,7 +2706,14 @@ async fn run_command_output_env(
                 .unwrap_or_default()
         ));
     }
-    Ok(if stdout.is_empty() { stderr } else { stdout })
+    if !include_stderr && !stdout.is_empty() {
+        return Ok(stdout);
+    }
+    Ok(match (stdout.is_empty(), stderr.is_empty()) {
+        (true, _) => stderr,
+        (_, true) => stdout,
+        _ => format!("{stdout}\n{stderr}"),
+    })
 }
 
 fn version_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -4142,6 +4183,44 @@ esac
         })
         .await
         .unwrap();
+        assert!(!registry.update_pending(HarnessId::ClaudeCode));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verification_failure_preserves_installer_output_and_actual_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("claude");
+        std::fs::write(&executable, "#!/bin/sh\ncase $1 in\n --version) echo 2.1.204 ;;\n update) echo 'Installation moved to the native launcher'; echo 'Check PATH for another installation' >&2 ;;\nesac\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ExecutableHarness(
+            executable,
+            HarnessId::ClaudeCode,
+        )));
+        let coordinator = super::HarnessUpdateCoordinator::new(temp.path(), registry.clone());
+        coordinator.mutate(HarnessId::ClaudeCode, |status| {
+            status.installed_version = Some("2.1.100".into());
+            status.latest_version = Some("2.1.337".into());
+            status.phase = HarnessUpdatePhase::Available;
+        });
+        let error = coordinator.apply(HarnessId::ClaudeCode).await.unwrap_err();
+        assert!(
+            error.contains("Installation moved to the native launcher"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Check PATH for another installation"),
+            "{error}"
+        );
+        let status = coordinator.status(HarnessId::ClaudeCode);
+        assert_eq!(status.phase, HarnessUpdatePhase::Failed);
+        assert_eq!(status.installed_version.as_deref(), Some("2.1.204"));
+        assert_eq!(
+            status.error.unwrap().code,
+            HarnessUpdateFailureCode::VerificationFailed
+        );
         assert!(!registry.update_pending(HarnessId::ClaudeCode));
     }
 

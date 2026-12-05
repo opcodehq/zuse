@@ -122,6 +122,8 @@ pub enum HarnessUpdateFailureCode {
     Permission,
     DiskFull,
     TimedOut,
+    /// The active CLI could not be verified against the requested release.
+    VerificationFailed,
     #[default]
     #[serde(other)]
     Unknown,
@@ -155,6 +157,9 @@ impl HarnessUpdateFailureCode {
             Self::DiskFull => "Your disk is full. Free up space and try again.",
             Self::TimedOut if check => "The check took too long and was stopped. Try again.",
             Self::TimedOut => "The update took too long and was stopped. Try again.",
+            Self::VerificationFailed => {
+                "Couldn’t verify the requested update. Check the update details."
+            }
             Self::Unknown if check => "Couldn’t check for updates.",
             Self::Unknown => "The update didn’t finish.",
         }
@@ -211,6 +216,8 @@ impl HarnessUpdateFailureCode {
             "sigterm",
         ]) {
             Self::Interrupted
+        } else if any(&["older than expected", "post-update verification failed:"]) {
+            Self::VerificationFailed
         } else if text.contains("timed out") {
             Self::TimedOut
         } else {
@@ -1510,6 +1517,14 @@ mod tests {
             (
                 "update ended before verification; inspect the CLI installation",
                 HarnessUpdateFailureCode::Interrupted,
+            ),
+            (
+                "verification returned 2.1.204, older than expected 2.1.337",
+                HarnessUpdateFailureCode::VerificationFailed,
+            ),
+            (
+                "post-update verification failed: command returned no recognizable version",
+                HarnessUpdateFailureCode::VerificationFailed,
             ),
             (
                 "/usr/local/bin/claude timed out",
