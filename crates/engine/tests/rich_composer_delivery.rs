@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
 use tokio::sync::mpsc;
 use zuse_doc::{MessagePart, MessageRole};
-use zuse_engine::doc_host::{BeginQueueEditOutcome, FinishQueueEditAction, FinishQueueEditOutcome};
 use zuse_engine::{EngineCore, HarnessRegistry, SteerOutcome};
+use zuse_protocol::chat_queue::{BeginEditOutcome, Finish, FinishEditOutcome, QueuedText};
 use zuse_protocol::invocation::Invocation;
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
@@ -397,7 +397,7 @@ async fn queue_edits_preserve_reselected_skills_until_delivery_for_every_harness
         };
         let (old, _) = rich_text("old");
         let queued = core.doc_host.queue_message(CHAT, &old, vec![]).unwrap();
-        let BeginQueueEditOutcome::Acquired {
+        let BeginEditOutcome::Acquired {
             lease_id,
             base_text_hash,
             ..
@@ -416,13 +416,17 @@ async fn queue_edits_preserve_reselected_skills_until_delivery_for_every_harness
                     CHAT,
                     &queued,
                     &lease_id,
-                    FinishQueueEditAction::Commit,
-                    Some(&edited),
-                    Some(&base_text_hash)
+                    Finish::Commit {
+                        expected_version: base_text_hash.clone(),
+                        content: QueuedText {
+                            text: edited.as_str().into(),
+                            attachments: None,
+                        },
+                    }
                 )
                 .await
                 .unwrap(),
-            FinishQueueEditOutcome::Committed
+            FinishEditOutcome::Committed
         ));
         let queue = core
             .doc_host

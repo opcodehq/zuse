@@ -22,7 +22,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use base64::Engine as _;
-use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -30,10 +29,11 @@ use tokio_util::task::TaskTracker;
 
 use zuse_doc::{
     COMMAND_DEFAULT_TTL_MS, CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
-    MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
+    MessagePart, MessageRole, MessageStatus, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command, join_continuation_entries,
 };
+use zuse_protocol::chat_queue::{self, QueueDeliveryGate, QueueError};
 use zuse_protocol::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zuse_sync::DocsStore;
 
@@ -577,63 +577,6 @@ fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
 
 fn queue_text_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum BeginQueueEditOutcome {
-    Acquired {
-        lease_id: String,
-        text: String,
-        attachments: Vec<String>,
-        base_text_hash: String,
-        expires_at_ms: i64,
-    },
-    Locked {
-        owner_device_id: String,
-        expires_at_ms: i64,
-    },
-    Missing,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum RenewQueueEditOutcome {
-    Renewed { expires_at_ms: i64 },
-    Lost,
-    Missing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinishQueueEditAction {
-    Commit,
-    Cancel,
-    Discard,
-    ReleaseUnchanged,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum FinishQueueEditOutcome {
-    Committed,
-    Cancelled,
-    Discarded,
-    Released,
-    Conflict { current_text: String },
-    Lost,
-    Missing,
 }
 
 /// Content and its historical presentation cutoff travel atomically, even
@@ -2033,7 +1976,7 @@ impl DocHost {
                 if row.delivery_gate.is_none() {
                     doc.set_queued_delivery_gate(
                         &row.id,
-                        Some(&zuse_doc::QueueDeliveryGate::ReviewRequired {
+                        Some(&QueueDeliveryGate::ReviewRequired {
                             previous_lease_id: format!("runtime-recovery:{}", row.id),
                             owner_device_id: self.inner.config.device_id.clone(),
                             since_ms: now_ms(),
@@ -4029,7 +3972,7 @@ impl DocHost {
                 .doc
                 .set_queued_run_context(&id, Some(&request), false)?;
         }
-        handle.doc.push_queued(&QueuedMessage {
+        let row = QueuedMessage {
             id: id.clone(),
             text: text.to_string(),
             attachments,
@@ -4038,7 +3981,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
-        })?;
+        };
+        run_queue(chat_queue::queue(&mut DocQueue::new(&handle), row))?;
         handle.publish_queue();
         self.nudge_remote_host(chat_id);
         Ok(id)
@@ -4053,7 +3997,16 @@ impl DocHost {
         text: &str,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
-        let changed = handle.doc.set_queued_text(id, text, now_ms())?;
+        let edit = chat_queue::QueuedText {
+            text: text.into(),
+            attachments: None,
+        };
+        let changed = run_queue(chat_queue::update(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            edit,
+        ))?;
         if changed {
             handle.publish_queue();
         }
@@ -4068,11 +4021,26 @@ impl DocHost {
         to_index: usize,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
-        let changed = handle.doc.move_queued(id, to_index)?;
+        let changed = run_queue(chat_queue::move_to(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            to_index,
+        ))?;
         if changed {
             handle.publish_queue();
         }
         Ok(changed)
+    }
+
+    fn require_host(&self, chat_id: &str) -> Result<(), EngineError> {
+        if self.is_host(chat_id) {
+            return Ok(());
+        }
+        Err(EngineError::Other(format!(
+            "device {} does not host chat {chat_id}",
+            self.inner.config.device_id
+        )))
     }
 
     /// Cancel one queued message at the chat host. Removal shares the same
@@ -4083,18 +4051,11 @@ impl DocHost {
         chat_id: &str,
         id: &str,
     ) -> Result<bool, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let removed = handle.doc.remove_queued(id)?;
+        let removed = run_queue(chat_queue::remove(&mut DocQueue::new(&handle), id, None))?;
         if removed {
-            handle.doc.set_queued_run_request(id, None)?;
-            lock(&handle.held_sends).remove(id);
             handle.publish_queue();
         }
         Ok(removed)
@@ -4109,63 +4070,31 @@ impl DocHost {
         id: &str,
         owner_device_id: &str,
         owner_instance_id: &str,
-    ) -> Result<BeginQueueEditOutcome, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+    ) -> Result<chat_queue::BeginEditOutcome, EngineError> {
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let now = now_ms();
-        let Some(item) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
-            return Ok(BeginQueueEditOutcome::Missing);
-        };
-        if let Some(QueueDeliveryGate::Editing {
+        let outcome = run_queue(chat_queue::begin_edit(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
             owner_device_id,
+            owner_instance_id,
+            now_ms(),
+        ))?;
+        if let chat_queue::BeginEditOutcome::Acquired {
+            lease_id,
             expires_at_ms,
             ..
-        }) = &item.delivery_gate
-            && *expires_at_ms > now
+        } = &outcome
         {
-            return Ok(BeginQueueEditOutcome::Locked {
-                owner_device_id: owner_device_id.clone(),
-                expires_at_ms: *expires_at_ms,
-            });
+            handle.publish_queue();
+            // A crash immediately after the client sees Acquired must not reopen
+            // the row as sendable from a pre-lease snapshot.
+            self.save_snapshot(&handle);
+            self.arm_queue_edit_expiry(&handle, id, lease_id, *expires_at_ms);
         }
-
-        let lease_id = new_id();
-        let expires_at_ms = now + QUEUE_EDIT_LEASE_MS;
-        let gate = QueueDeliveryGate::Editing {
-            lease_id: lease_id.clone(),
-            owner_device_id: owner_device_id.to_string(),
-            owner_instance_id: owner_instance_id.to_string(),
-            acquired_at_ms: now,
-            expires_at_ms,
-            base_text_hash: queue_text_hash(&item.text),
-        };
-        let base_text_hash = queue_text_hash(&item.text);
-        if !handle.doc.set_queued_delivery_gate(id, Some(&gate))? {
-            return Ok(BeginQueueEditOutcome::Missing);
-        }
-        handle.publish_queue();
-        // A crash immediately after the client sees Acquired must not reopen
-        // the row as sendable from a pre-lease snapshot.
-        self.save_snapshot(&handle);
-        self.arm_queue_edit_expiry(&handle, id, &lease_id, expires_at_ms);
-        Ok(BeginQueueEditOutcome::Acquired {
-            lease_id,
-            text: item.text,
-            attachments: item.attachments,
-            base_text_hash,
-            expires_at_ms,
-        })
+        Ok(outcome)
     }
 
     /// Extend an edit lease. An already-expired generation is never revived;
@@ -4175,71 +4104,29 @@ impl DocHost {
         chat_id: &str,
         id: &str,
         lease_id: &str,
-    ) -> Result<RenewQueueEditOutcome, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+    ) -> Result<chat_queue::RenewEditOutcome, EngineError> {
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let now = now_ms();
-        let Some(item) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
-            return Ok(RenewQueueEditOutcome::Missing);
-        };
-        let QueueDeliveryGate::Editing {
-            lease_id: current,
-            owner_device_id,
-            owner_instance_id,
-            acquired_at_ms,
-            expires_at_ms,
-            base_text_hash,
-        } = item
-            .delivery_gate
-            .unwrap_or(QueueDeliveryGate::ReviewRequired {
-                previous_lease_id: String::new(),
-                owner_device_id: String::new(),
-                since_ms: now,
-                base_text_hash: String::new(),
-            })
-        else {
-            return Ok(RenewQueueEditOutcome::Lost);
-        };
-        if current != lease_id || expires_at_ms <= now {
-            if current == lease_id && expires_at_ms <= now {
-                let review = QueueDeliveryGate::ReviewRequired {
-                    previous_lease_id: current,
-                    owner_device_id,
-                    since_ms: now,
-                    base_text_hash,
-                };
-                let _ = handle.doc.set_queued_delivery_gate(id, Some(&review));
+        let outcome = run_queue(chat_queue::renew_edit(
+            &mut DocQueue::new(&handle),
+            id,
+            lease_id,
+            now_ms(),
+        ))?;
+        match &outcome {
+            chat_queue::RenewEditOutcome::Renewed { expires_at_ms } => {
+                handle.publish_queue();
+                self.arm_queue_edit_expiry(&handle, id, lease_id, *expires_at_ms);
+            }
+            // An expired lease may just have turned into the review gate.
+            chat_queue::RenewEditOutcome::Lost => {
                 handle.publish_queue();
                 self.save_snapshot(&handle);
             }
-            return Ok(RenewQueueEditOutcome::Lost);
+            chat_queue::RenewEditOutcome::Missing => {}
         }
-        let expires_at_ms = now + QUEUE_EDIT_LEASE_MS;
-        let renewed = QueueDeliveryGate::Editing {
-            lease_id: current,
-            owner_device_id,
-            owner_instance_id,
-            acquired_at_ms,
-            expires_at_ms,
-            base_text_hash,
-        };
-        if !handle.doc.set_queued_delivery_gate(id, Some(&renewed))? {
-            return Ok(RenewQueueEditOutcome::Missing);
-        }
-        handle.publish_queue();
-        self.arm_queue_edit_expiry(&handle, id, lease_id, expires_at_ms);
-        Ok(RenewQueueEditOutcome::Renewed { expires_at_ms })
+        Ok(outcome)
     }
 
     /// Resolve an edit lease. A late finish may still resolve the matching
@@ -4249,106 +4136,25 @@ impl DocHost {
         chat_id: &str,
         id: &str,
         lease_id: &str,
-        action: FinishQueueEditAction,
-        text: Option<&str>,
-        expected_text_hash: Option<&str>,
-    ) -> Result<FinishQueueEditOutcome, EngineError> {
-        self.finish_queued_message_edit_with_attachments(
-            chat_id,
-            id,
-            lease_id,
-            action,
-            text,
-            expected_text_hash,
-            None,
-        )
-        .await
-    }
-
-    pub async fn finish_queued_message_edit_with_attachments(
-        &self,
-        chat_id: &str,
-        id: &str,
-        lease_id: &str,
-        action: FinishQueueEditAction,
-        text: Option<&str>,
-        expected_text_hash: Option<&str>,
-        attachments: Option<&[String]>,
-    ) -> Result<FinishQueueEditOutcome, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
-        if action == FinishQueueEditAction::Commit
-            && (text.is_none() || expected_text_hash.is_none())
-        {
-            return Err(EngineError::Other(
-                "commit requires text and expectedTextHash".into(),
-            ));
-        }
+        finish: chat_queue::Finish<chat_queue::QueuedText>,
+    ) -> Result<chat_queue::FinishEditOutcome, EngineError> {
+        use chat_queue::FinishEditOutcome::*;
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let outcome = {
             let _drain = handle.drain_lock.lock().await;
-            let Some(item) = handle
-                .doc
-                .read_queue()?
-                .into_iter()
-                .find(|item| item.id == id)
-            else {
-                return Ok(FinishQueueEditOutcome::Missing);
-            };
-            let (current_lease, base_text_hash) = match &item.delivery_gate {
-                Some(QueueDeliveryGate::Editing {
-                    lease_id,
-                    base_text_hash,
-                    ..
-                }) => (lease_id, base_text_hash),
-                Some(QueueDeliveryGate::ReviewRequired {
-                    previous_lease_id,
-                    base_text_hash,
-                    ..
-                }) => (previous_lease_id, base_text_hash),
-                None => return Ok(FinishQueueEditOutcome::Lost),
-            };
-            if current_lease != lease_id {
-                return Ok(FinishQueueEditOutcome::Lost);
-            }
-            if action == FinishQueueEditAction::Commit
-                && (expected_text_hash != Some(base_text_hash.as_str())
-                    || queue_text_hash(&item.text) != *base_text_hash)
-            {
-                return Ok(FinishQueueEditOutcome::Conflict {
-                    current_text: item.text,
-                });
-            }
-
-            let replacement = match action {
-                FinishQueueEditAction::Commit => Some(text.unwrap_or_default()),
-                FinishQueueEditAction::Cancel | FinishQueueEditAction::ReleaseUnchanged => None,
-                FinishQueueEditAction::Discard => Some(""),
-            };
-            if !handle.doc.finish_queued_edit_with_attachments(
+            let outcome = run_queue(chat_queue::finish_edit(
+                &mut DocQueue::new(&handle),
                 id,
-                replacement,
-                if action == FinishQueueEditAction::Commit {
-                    attachments
-                } else {
-                    None
-                },
-                now_ms(),
-            )? {
-                return Ok(FinishQueueEditOutcome::Missing);
+                lease_id,
+                finish,
+            ))?;
+            if !matches!(outcome, Committed | Cancelled | Discarded | Released) {
+                return Ok(outcome);
             }
             handle.publish_queue();
             self.save_snapshot(&handle);
-            match action {
-                FinishQueueEditAction::Commit => FinishQueueEditOutcome::Committed,
-                FinishQueueEditAction::Cancel => FinishQueueEditOutcome::Cancelled,
-                FinishQueueEditAction::Discard => FinishQueueEditOutcome::Discarded,
-                FinishQueueEditAction::ReleaseUnchanged => FinishQueueEditOutcome::Released,
-            }
+            outcome
         };
         // Turn-end may already have happened while the edit was open.
         self.drain_queue(&handle).await;
@@ -4390,9 +4196,8 @@ impl DocHost {
         });
     }
 
-    /// Expire exactly the lease generation that scheduled this wake. A stale
-    /// timer from before a renewal observes a different deadline and no-ops;
-    /// timers for other rows are completely independent.
+    /// Expire exactly the lease generation that scheduled this wake; timers
+    /// for other rows are completely independent.
     async fn expire_queued_message_edit(
         &self,
         handle: &Arc<ChatDocHandle>,
@@ -4400,50 +4205,24 @@ impl DocHost {
         lease_id: &str,
         scheduled_expires_at_ms: i64,
     ) {
-        let changed = {
+        {
             let _drain = handle.drain_lock.lock().await;
-            let Ok(queue) = handle.doc.read_queue() else {
-                return;
-            };
-            let Some(item) = queue.into_iter().find(|item| item.id == id) else {
-                return;
-            };
-            let Some(QueueDeliveryGate::Editing {
-                lease_id: current_lease_id,
-                owner_device_id,
-                expires_at_ms,
-                base_text_hash,
-                ..
-            }) = item.delivery_gate
-            else {
-                return;
-            };
-            if current_lease_id != lease_id
-                || expires_at_ms != scheduled_expires_at_ms
-                || expires_at_ms > now_ms()
-            {
+            let expired = chat_queue::ready(chat_queue::expire_edit(
+                &mut DocQueue::new(handle),
+                id,
+                lease_id,
+                scheduled_expires_at_ms,
+                now_ms(),
+            ));
+            if !matches!(expired, Ok(true)) {
                 return;
             }
-            let review = QueueDeliveryGate::ReviewRequired {
-                previous_lease_id: current_lease_id,
-                owner_device_id,
-                since_ms: now_ms(),
-                base_text_hash,
-            };
-            let Ok(changed) = handle.doc.set_queued_delivery_gate(id, Some(&review)) else {
-                return;
-            };
-            if changed {
-                handle.publish_queue();
-                self.save_snapshot(handle);
-            }
-            changed
-        };
-        if changed {
-            // If this was the head, the drain now observes ReviewRequired. If
-            // it was not, publishing still updates every client's row state.
-            self.drain_queue(handle).await;
+            handle.publish_queue();
+            self.save_snapshot(handle);
         }
+        // If this was the head, the drain now observes ReviewRequired. If it
+        // was not, publishing still updates every client's row state.
+        self.drain_queue(handle).await;
     }
 
     /// "Send this one now": take it out of the queue and put it in front of the
@@ -4452,28 +4231,20 @@ impl DocHost {
     /// only when the selected provider cannot steer the row. `false` when
     /// another device already took it.
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         // Sending one now sends ONE: the lock keeps the flush out of the idle
         // window the interrupt opens, and out of the take itself.
         let _drain = handle.drain_lock.lock().await;
-        let Some(candidate) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
+        if run_queue(chat_queue::claimable(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            false,
+        ))?
+        .is_none()
+        {
             return Ok(false);
-        };
-        if candidate.delivery_gate.is_some() {
-            return Err(EngineError::Other(
-                "queued message is blocked for editing or review".into(),
-            ));
         }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
@@ -4501,31 +4272,18 @@ impl DocHost {
     /// it starts normally as the next turn. Turn-boundary providers retain it
     /// in their mailbox until ready. Attachment-bearing rows stay untouched.
     pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let Some(candidate) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
+        if run_queue(chat_queue::claimable(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            true,
+        ))?
+        .is_none()
+        {
             return Ok(false);
-        };
-        if !candidate.attachments.is_empty() {
-            return Err(EngineError::Other(
-                "messages with attachments cannot be steered mid-turn".into(),
-            ));
-        }
-        if candidate.delivery_gate.is_some() {
-            return Err(EngineError::Other(
-                "queued message is blocked for editing or review".into(),
-            ));
         }
         if self
             .sessions()
@@ -4602,39 +4360,28 @@ impl DocHost {
             if sessions.execution_admission().is_closed() {
                 return;
             }
-            let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
-                return;
-            };
-            match &head.delivery_gate {
-                Some(QueueDeliveryGate::Editing {
+            let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));
+            let head = match head {
+                Ok(chat_queue::Head::Ready(row)) => row.stored,
+                Ok(chat_queue::Head::Editing {
+                    id,
                     lease_id,
-                    owner_device_id,
                     expires_at_ms,
-                    base_text_hash,
-                    ..
-                }) if *expires_at_ms <= now_ms() => {
-                    let review = QueueDeliveryGate::ReviewRequired {
-                        previous_lease_id: lease_id.clone(),
-                        owner_device_id: owner_device_id.clone(),
-                        since_ms: now_ms(),
-                        base_text_hash: base_text_hash.clone(),
-                    };
-                    let _ = handle.doc.set_queued_delivery_gate(&head.id, Some(&review));
+                }) => {
+                    self.arm_queue_edit_expiry(handle, &id, &lease_id, expires_at_ms);
+                    return;
+                }
+                Ok(chat_queue::Head::ReviewRequired { expired_now: true }) => {
                     handle.publish_queue();
                     self.save_snapshot(handle);
                     return;
                 }
-                Some(QueueDeliveryGate::Editing {
-                    lease_id,
-                    expires_at_ms,
-                    ..
-                }) => {
-                    self.arm_queue_edit_expiry(handle, &head.id, lease_id, *expires_at_ms);
-                    return;
-                }
-                Some(QueueDeliveryGate::ReviewRequired { .. }) => return,
-                None => {}
-            }
+                Ok(
+                    chat_queue::Head::ReviewRequired { expired_now: false }
+                    | chat_queue::Head::Empty,
+                )
+                | Err(_) => return,
+            };
             // In flight, not just Working: an agent parked on a question owns
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
@@ -8599,6 +8346,21 @@ mod sync_lifecycle_tests;
 
 #[path = "doc_host_delivery.rs"]
 mod remote_delivery;
+
+#[path = "doc_host_queue.rs"]
+mod queue_store;
+use queue_store::DocQueue;
+
+/// Run a queue verb on a doc store, which never waits. A rule's refusal
+/// reads as an engine error.
+fn run_queue<T>(
+    verb: impl std::future::Future<Output = Result<T, QueueError<DocError>>>,
+) -> Result<T, EngineError> {
+    chat_queue::ready(verb).map_err(|error| match error {
+        QueueError::Store(error) => error.into(),
+        refusal => EngineError::Other(refusal.to_string()),
+    })
+}
 
 #[cfg(test)]
 mod tool_result_tests {

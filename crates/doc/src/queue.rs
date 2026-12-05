@@ -17,6 +17,7 @@
 
 use loro::ToJson;
 use serde::{Deserialize, Serialize};
+use zuse_protocol::chat_queue::QueueDeliveryGate;
 
 use crate::schema::{DocError, SessionDoc};
 
@@ -49,32 +50,6 @@ pub struct QueuedMessage {
     /// `ReviewRequired`; they never silently become sendable again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_gate: Option<QueueDeliveryGate>,
-}
-
-/// Why a queued row is not currently eligible for automatic or explicit
-/// delivery. Kept on the row so moves preserve it and deleting the row cannot
-/// leave an orphaned lease behind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum QueueDeliveryGate {
-    Editing {
-        lease_id: String,
-        owner_device_id: String,
-        owner_instance_id: String,
-        acquired_at_ms: i64,
-        expires_at_ms: i64,
-        base_text_hash: String,
-    },
-    ReviewRequired {
-        previous_lease_id: String,
-        owner_device_id: String,
-        since_ms: i64,
-        base_text_hash: String,
-    },
 }
 
 fn is_false(value: &bool) -> bool {

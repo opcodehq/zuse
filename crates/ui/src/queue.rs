@@ -14,7 +14,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::*, px,
 };
 
-use zuse_doc::{QueueDeliveryGate, QueuedMessage};
+use zuse_doc::QueuedMessage;
+use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_rpc::methods;
 
 use crate::composer::Composer;

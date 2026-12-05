@@ -79,6 +79,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use zuse_doc::{MessagePart, SessionCommandPayload};
+use zuse_protocol::chat_queue;
 use zuse_protocol::{
     AgentEvent, ChatConfig, CreateWorktreeOutcome, EngineInfo, HarnessId, HarnessUpdatePolicy,
     ProjectActionDraft, Space, ToolCall, WorkspaceScope,
@@ -187,76 +188,6 @@ struct RelayCommandParams {
 struct TakeProjectActionSetupParams {
     chat_id: String,
     command_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueueMessageParams {
-    chat_id: String,
-    text: String,
-    #[serde(default)]
-    attachments: Vec<String>,
-    /// Keep this row visible during the current turn even when the harness
-    /// supports mid-turn steering.
-    #[serde(default)]
-    hold_for_turn_end: bool,
-    /// See [`QueueCommandParams::automated`].
-    #[serde(default)]
-    automated: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueuedMessageParams {
-    chat_id: String,
-    id: String,
-    /// Present for UpdateQueuedMessage only; empty text deletes the row.
-    #[serde(default)]
-    text: String,
-    /// Present for MoveQueuedMessage only.
-    #[serde(default)]
-    to_index: usize,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BeginQueuedMessageEditParams {
-    chat_id: String,
-    id: String,
-    editor_device_id: String,
-    editor_instance_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RenewQueuedMessageEditParams {
-    chat_id: String,
-    id: String,
-    lease_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum FinishQueuedMessageEditAction {
-    Commit,
-    Cancel,
-    Discard,
-    ReleaseUnchanged,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FinishQueuedMessageEditParams {
-    chat_id: String,
-    id: String,
-    lease_id: String,
-    action: FinishQueuedMessageEditAction,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    expected_text_hash: Option<String>,
-    #[serde(default)]
-    attachments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5189,7 +5120,7 @@ impl EngineRpc {
                 ))
             }
             methods::QUEUE_MESSAGE => {
-                let p: QueueMessageParams = parse_params(params)?;
+                let p: chat_queue::QueueMessageParams = parse_params(params)?;
                 let id = self
                     .doc_host
                     .queue_message_with_behavior(
@@ -5203,18 +5134,18 @@ impl EngineRpc {
                 if !p.automated {
                     self.reopen_for_human_message(&p.chat_id);
                 }
-                RpcReply::value(&serde_json::json!({ "id": id }))
+                RpcReply::value(&chat_queue::Queued { id })
             }
             methods::UPDATE_QUEUED_MESSAGE => {
-                let p: QueuedMessageParams = parse_params(params)?;
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
                 let changed = self
                     .doc_host
                     .update_queued_message(&p.chat_id, &p.id, &p.text)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "changed": changed }))
+                RpcReply::value(&chat_queue::Changed { changed })
             }
             methods::BEGIN_QUEUED_MESSAGE_EDIT => {
-                let p: BeginQueuedMessageEditParams = parse_params(params)?;
+                let p: chat_queue::BeginEditParams = parse_params(params)?;
                 let outcome = self
                     .doc_host
                     .begin_queued_message_edit(
@@ -5225,88 +5156,57 @@ impl EngineRpc {
                     )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(
-                    &serde_json::to_value(outcome).map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                RpcReply::value(&outcome)
             }
             methods::RENEW_QUEUED_MESSAGE_EDIT => {
-                let p: RenewQueuedMessageEditParams = parse_params(params)?;
+                let p: chat_queue::RenewEditParams = parse_params(params)?;
                 let outcome = self
                     .doc_host
                     .renew_queued_message_edit(&p.chat_id, &p.id, &p.lease_id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(
-                    &serde_json::to_value(outcome).map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                RpcReply::value(&outcome)
             }
             methods::FINISH_QUEUED_MESSAGE_EDIT => {
-                let p: FinishQueuedMessageEditParams = parse_params(params)?;
-                let action = match p.action {
-                    FinishQueuedMessageEditAction::Commit => {
-                        crate::doc_host::FinishQueueEditAction::Commit
-                    }
-                    FinishQueuedMessageEditAction::Cancel => {
-                        crate::doc_host::FinishQueueEditAction::Cancel
-                    }
-                    FinishQueuedMessageEditAction::Discard => {
-                        crate::doc_host::FinishQueueEditAction::Discard
-                    }
-                    FinishQueuedMessageEditAction::ReleaseUnchanged => {
-                        crate::doc_host::FinishQueueEditAction::ReleaseUnchanged
-                    }
-                };
+                let p: chat_queue::FinishEditParams = parse_params(params)?;
+                let finish = p.finish().map_err(|e| RpcError::Failed(e.into()))?;
                 let outcome = self
                     .doc_host
-                    .finish_queued_message_edit_with_attachments(
-                        &p.chat_id,
-                        &p.id,
-                        &p.lease_id,
-                        action,
-                        p.text.as_deref(),
-                        p.expected_text_hash.as_deref(),
-                        p.attachments.as_deref(),
-                    )
+                    .finish_queued_message_edit(&p.chat_id, &p.id, &p.lease_id, finish)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(
-                    &serde_json::to_value(outcome).map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                RpcReply::value(&outcome)
             }
             methods::MOVE_QUEUED_MESSAGE => {
-                let p: QueuedMessageParams = parse_params(params)?;
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
                 let changed = self
                     .doc_host
                     .move_queued_message(&p.chat_id, &p.id, p.to_index)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "changed": changed }))
+                RpcReply::value(&chat_queue::Changed { changed })
             }
             methods::REMOVE_QUEUED_MESSAGE => {
-                let p: QueuedMessageParams = parse_params(params)?;
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
                 let removed = self
                     .doc_host
                     .remove_queued_message(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "removed": removed }))
+                RpcReply::value(&chat_queue::Removed { removed })
             }
-            methods::SEND_QUEUED_MESSAGE_NOW => {
-                let p: QueuedMessageParams = parse_params(params)?;
-                let sent = self
-                    .doc_host
-                    .send_queued_now(&p.chat_id, &p.id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
-            }
-            methods::STEER_QUEUED_MESSAGE_NOW => {
-                let p: QueuedMessageParams = parse_params(params)?;
-                let sent = self
-                    .doc_host
-                    .steer_queued_now(&p.chat_id, &p.id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
+            methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => {
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
+                let sent = if method == methods::SEND_QUEUED_MESSAGE_NOW {
+                    self.doc_host.send_queued_now(&p.chat_id, &p.id).await
+                } else {
+                    self.doc_host.steer_queued_now(&p.chat_id, &p.id).await
+                }
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&chat_queue::Sent {
+                    sent,
+                    command_id: None,
+                    durably_admitted: None,
+                })
             }
             methods::PROBE_SYNC => {
                 // Focus probes remain cheap. An explicit Retry may also allow

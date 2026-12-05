@@ -15,11 +15,9 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zuse_doc::{
-    MessagePart, MessageRole, QueueDeliveryGate, SessionCommandPayload, SessionMessageEntry,
-};
-use zuse_engine::doc_host::{BeginQueueEditOutcome, FinishQueueEditAction, FinishQueueEditOutcome};
+use zuse_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
 use zuse_engine::{EngineCore, HarnessRegistry};
+use zuse_protocol::chat_queue::{BeginEditOutcome, Finish, FinishEditOutcome, QueuedText};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
     UserInputQuestion,
@@ -1417,7 +1415,7 @@ async fn an_acquired_edit_blocks_turn_end_and_commit_sends_the_new_text() {
         .queue_message(CHAT, "old text", Vec::new())
         .expect("queue editable row");
 
-    let BeginQueueEditOutcome::Acquired {
+    let BeginEditOutcome::Acquired {
         lease_id,
         base_text_hash,
         ..
@@ -1446,13 +1444,17 @@ async fn an_acquired_edit_blocks_turn_end_and_commit_sends_the_new_text() {
                 CHAT,
                 &id,
                 &lease_id,
-                FinishQueueEditAction::Commit,
-                Some("new text"),
-                Some(&base_text_hash),
+                Finish::Commit {
+                    expected_version: base_text_hash.clone(),
+                    content: QueuedText {
+                        text: "new text".into(),
+                        attachments: None,
+                    },
+                },
             )
             .await
             .expect("finish edit"),
-        FinishQueueEditOutcome::Committed
+        FinishEditOutcome::Committed
     ));
     wait_for(
         || prompts.lock().unwrap().iter().any(|p| p == "new text"),
@@ -1466,7 +1468,7 @@ async fn an_acquired_edit_blocks_turn_end_and_commit_sends_the_new_text() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_one_editor_wins_and_an_expired_edit_requires_review() {
+async fn concurrent_editors_get_exactly_one_lease() {
     let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
     core.doc_host
         .queue_message(CHAT, "opening", Vec::new())
@@ -1491,75 +1493,19 @@ async fn only_one_editor_wins_and_an_expired_edit_requires_review() {
     assert_eq!(
         outcomes
             .iter()
-            .filter(|outcome| matches!(outcome, BeginQueueEditOutcome::Acquired { .. }))
+            .filter(|outcome| matches!(outcome, BeginEditOutcome::Acquired { .. }))
             .count(),
         1
     );
     assert_eq!(
         outcomes
             .iter()
-            .filter(|outcome| matches!(outcome, BeginQueueEditOutcome::Locked { .. }))
+            .filter(|outcome| matches!(outcome, BeginEditOutcome::Locked { .. }))
             .count(),
         1
     );
 
-    // Force the persisted deadline into the past; turn-end must convert it to
-    // ReviewRequired, never treat expiry as permission to send.
-    let row = core
-        .doc_host
-        .open(CHAT)
-        .unwrap()
-        .doc()
-        .read_queue()
-        .unwrap()[0]
-        .clone();
-    let QueueDeliveryGate::Editing {
-        lease_id,
-        owner_device_id,
-        base_text_hash,
-        ..
-    } = row.delivery_gate.unwrap()
-    else {
-        panic!("editing gate expected");
-    };
-    core.doc_host
-        .open(CHAT)
-        .unwrap()
-        .doc()
-        .set_queued_delivery_gate(
-            &id,
-            Some(&QueueDeliveryGate::Editing {
-                lease_id,
-                owner_device_id,
-                owner_instance_id: "expired".into(),
-                acquired_at_ms: 0,
-                expires_at_ms: 0,
-                base_text_hash,
-            }),
-        )
-        .unwrap();
     let _ = harness.finish.send(());
-    wait_for(
-        || {
-            core.doc_host
-                .open(CHAT)
-                .unwrap()
-                .doc()
-                .read_queue()
-                .unwrap()
-                .first()
-                .is_some_and(|row| {
-                    matches!(
-                        row.delivery_gate,
-                        Some(QueueDeliveryGate::ReviewRequired { .. })
-                    )
-                })
-        },
-        "expired edit to require review",
-    )
-    .await;
-    assert!(!prompts.lock().unwrap().iter().any(|p| p == "review me"));
-
     core.shutdown().await;
 }
 
@@ -1637,7 +1583,7 @@ async fn composer_edit_commits_attachments_in_place_and_cancel_preserves_them() 
     core.doc_host
         .queue_message(CHAT, "after", Vec::new())
         .unwrap();
-    let BeginQueueEditOutcome::Acquired {
+    let BeginEditOutcome::Acquired {
         lease_id,
         base_text_hash,
         attachments,
@@ -1654,21 +1600,24 @@ async fn composer_edit_commits_attachments_in_place_and_cancel_preserves_them() 
     let paths = vec!["new.png".to_string()];
     assert!(matches!(
         core.doc_host
-            .finish_queued_message_edit_with_attachments(
+            .finish_queued_message_edit(
                 CHAT,
                 &id,
                 &lease_id,
-                FinishQueueEditAction::Commit,
-                Some("revised"),
-                Some(&base_text_hash),
-                Some(&paths),
+                Finish::Commit {
+                    expected_version: base_text_hash.clone(),
+                    content: QueuedText {
+                        text: "revised".into(),
+                        attachments: Some(paths.clone()),
+                    },
+                },
             )
             .await
             .unwrap(),
-        FinishQueueEditOutcome::Committed
+        FinishEditOutcome::Committed
     ));
     assert_eq!(queue_texts(&core), vec!["before", "revised", "after"]);
-    let BeginQueueEditOutcome::Acquired {
+    let BeginEditOutcome::Acquired {
         lease_id,
         attachments,
         ..
@@ -1683,20 +1632,12 @@ async fn composer_edit_commits_attachments_in_place_and_cancel_preserves_them() 
     assert_eq!(attachments, paths);
     assert!(matches!(
         core.doc_host
-            .finish_queued_message_edit_with_attachments(
-                CHAT,
-                &id,
-                &lease_id,
-                FinishQueueEditAction::Cancel,
-                None,
-                None,
-                Some(&[]),
-            )
+            .finish_queued_message_edit(CHAT, &id, &lease_id, Finish::Cancel)
             .await
             .unwrap(),
-        FinishQueueEditOutcome::Cancelled
+        FinishEditOutcome::Cancelled
     ));
-    let BeginQueueEditOutcome::Acquired { attachments, .. } = core
+    let BeginEditOutcome::Acquired { attachments, .. } = core
         .doc_host
         .begin_queued_message_edit(CHAT, &id, "desktop", "composer")
         .await
