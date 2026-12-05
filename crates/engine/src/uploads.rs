@@ -57,17 +57,6 @@ pub fn parse_pending_ref(path: &str) -> Option<(&str, &str)> {
     (!id.is_empty() && !name.is_empty()).then_some((id, name))
 }
 
-/// One queued attachment a `QueueCommand` asks the engine to deliver: the
-/// bytes are already committed to THIS device's uploads dir under
-/// `{id8}-{sanitize(file_name)}`; the transfer pushes them to the chat's
-/// host device by upload identity (never by arbitrary path).
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachmentTransfer {
-    pub upload_id: String,
-    pub file_name: String,
-}
-
 /// Pending refs listed on a text's attachment-ref lines (`- pending://…`).
 /// Line-wise so file names with spaces survive intact.
 pub fn pending_refs_in(text: &str) -> Vec<String> {

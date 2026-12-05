@@ -3781,6 +3781,9 @@ mod tests {
         let (method, params) = writes.last().expect("a queued command");
         assert_eq!(method, methods::QUEUE_COMMAND);
         assert_eq!(params["chatId"], "chat-alpha-1");
+        // Agent tooling never reopens a thread, and sends no transfers.
+        assert_eq!(params["automated"], true);
+        assert!(params.get("transfers").is_none());
         assert_eq!(params["command"]["kind"], "run");
         let prompt = params["command"]["request"]["prompt"].as_str().unwrap();
         assert!(
@@ -3792,6 +3795,43 @@ mod tests {
         assert_eq!(params["command"]["request"]["cwd"], "/repo/zuse");
         assert_eq!(params["command"]["request"]["harness"], "claude-code");
         assert_eq!(params["command"]["request"]["model"], "opus");
+    }
+
+    /// Older hosts read exactly these fields; a held message must not
+    /// reopen a settled thread, and its queue id comes back to the caller.
+    #[tokio::test]
+    async fn queued_send_keeps_the_wire_older_hosts_read() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-beta-2".into()),
+                device_id: Some("dev-local".into()),
+            },
+        );
+        let sent = tools
+            .call(
+                "send_message",
+                json!({ "chat": "alpha", "text": "after this turn", "mode": "queue" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["sent"]["delivery"], "queue");
+        assert_eq!(sent["sent"]["id"], "q-1");
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes.last().expect("a queued message");
+        assert_eq!(method, methods::QUEUE_MESSAGE);
+        let text = params["text"].as_str().unwrap();
+        assert!(text.ends_with("after this turn"), "{text}");
+        assert_eq!(
+            *params,
+            json!({
+                "chatId": "chat-alpha-1",
+                "text": text,
+                "holdForTurnEnd": true,
+                "automated": true,
+            })
+        );
     }
 
     #[tokio::test]

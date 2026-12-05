@@ -16,6 +16,8 @@ use tokio::sync::Mutex;
 use zuse_doc::{
     SessionCommandPayload, SessionMessageEntry, TranscriptFrame, apply_transcript_frame,
 };
+use zuse_protocol::chat_queue::{QueueMessageParams, Queued};
+use zuse_protocol::session_commands::{QueueCommandParams, QueuedCommand};
 use zuse_protocol::{
     Chat, Device, HarnessId, Model, ReasoningLevel, Session, SessionStatus, Space, SteeringMode,
 };
@@ -208,6 +210,17 @@ impl Zuse {
 
     /// Unary call with one reconnect on a closed socket (the engine
     /// restarted underneath a long-lived agent session).
+    /// A call whose params and reply have protocol types.
+    async fn call_typed<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> anyhow::Result<R> {
+        let params = serde_json::to_value(params).with_context(|| format!("{method}: params"))?;
+        let reply = self.call(method, params).await?;
+        serde_json::from_value(reply).with_context(|| format!("{method}: unexpected reply"))
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
         let client = self.client().await?;
         match client.call(method, params.clone()).await {
@@ -402,34 +415,28 @@ impl Zuse {
         chat_id: &str,
         payload: &SessionCommandPayload,
     ) -> anyhow::Result<String> {
-        let command = serde_json::to_value(payload).context("serialize command")?;
-        let reply = self
-            .call(
-                methods::QUEUE_COMMAND,
-                json!({ "chatId": chat_id, "command": command, "automated": true }),
-            )
-            .await?;
-        Ok(reply
-            .get("commandId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        let params = QueueCommandParams {
+            chat_id: chat_id.to_owned(),
+            command: payload.clone(),
+            transfers: Vec::new(),
+            automated: true,
+        };
+        let reply: QueuedCommand = self.call_typed(methods::QUEUE_COMMAND, &params).await?;
+        Ok(reply.command_id)
     }
 
     /// Queue-row send for a busy chat whose harness cannot steer mid-turn:
     /// the host promotes it when the live turn ends.
     pub async fn queue_message(&self, chat_id: &str, text: &str) -> anyhow::Result<String> {
-        let reply = self
-            .call(
-                methods::QUEUE_MESSAGE,
-                json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true, "automated": true }),
-            )
-            .await?;
-        Ok(reply
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        let params = QueueMessageParams {
+            chat_id: chat_id.to_owned(),
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            hold_for_turn_end: true,
+            automated: true,
+        };
+        let reply: Queued = self.call_typed(methods::QUEUE_MESSAGE, &params).await?;
+        Ok(reply.id)
     }
 
     // ---- resolution --------------------------------------------------------

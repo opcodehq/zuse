@@ -69,12 +69,12 @@ impl QueueDeliveryGate {
 // ---- RPC params ----
 
 /// `QueueMessage`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueMessageParams {
     pub chat_id: String,
     pub text: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
     /// Keep this row visible during the current turn even when the harness
     /// supports mid-turn steering.

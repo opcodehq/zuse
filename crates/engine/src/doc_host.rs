@@ -408,7 +408,9 @@ fn stop_target_is_past(
 
 /// The queued-attachment transfers a command's `pending://` refs imply —
 /// shared by the retry escort and the retry re-issue.
-fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::AttachmentTransfer> {
+fn command_transfers(
+    entry: &SessionCommandEntry,
+) -> Vec<zuse_protocol::session_commands::AttachmentTransfer> {
     let refs: Vec<String> = match &entry.payload {
         SessionCommandPayload::Run { request, .. } => request
             .attachments
@@ -422,7 +424,7 @@ fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::Attachm
     refs.iter()
         .filter_map(|r| crate::uploads::parse_pending_ref(r))
         .map(
-            |(upload_id, file_name)| crate::uploads::AttachmentTransfer {
+            |(upload_id, file_name)| zuse_protocol::session_commands::AttachmentTransfer {
                 upload_id: upload_id.to_string(),
                 file_name: file_name.to_string(),
             },
@@ -3854,7 +3856,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         payload: SessionCommandPayload,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
         self.queue_identified_command(chat_id, payload, transfers, new_id())
     }
@@ -3863,7 +3865,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         payload: SessionCommandPayload,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
         id: String,
     ) -> Result<String, EngineError> {
         self.reject_opaque_cloud_command()?;
@@ -4699,7 +4701,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         entry: SessionCommandEntry,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
     ) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return; // bare sync callers (unit tests) skip rather than panic
@@ -4763,7 +4765,7 @@ impl DocHost {
     async fn deliver_attachments(
         &self,
         chat: &str,
-        transfers: &[crate::uploads::AttachmentTransfer],
+        transfers: &[zuse_protocol::session_commands::AttachmentTransfer],
     ) -> bool {
         let mut wake = zuse_sync::wake::subscribe();
         let mut online = zuse_sync::wake::subscribe_online();
@@ -5421,7 +5423,7 @@ impl DocHost {
     async fn push_attachments(
         &self,
         target: &str,
-        transfers: &[crate::uploads::AttachmentTransfer],
+        transfers: &[zuse_protocol::session_commands::AttachmentTransfer],
     ) -> Result<(), TransferError> {
         use TransferError::{Permanent, Transient};
         let Some(links) = self.inner.links.get() else {

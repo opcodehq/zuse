@@ -160,22 +160,6 @@ struct SetHarnessUpdatePolicyParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct QueueCommandParams {
-    chat_id: String,
-    command: SessionCommandPayload,
-    /// Queued attachments (bytes already committed locally as `pending://`
-    /// refs) the engine delivers to a remote host AFTER the command is
-    /// durably queued — never as a gate in front of it.
-    #[serde(default)]
-    transfers: Vec<crate::uploads::AttachmentTransfer>,
-    /// Sent by agent tooling (the Zuse MCP server), not a person: it never
-    /// reopens a snoozed or settled thread.
-    #[serde(default)]
-    automated: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RelayCommandParams {
     chat_id: String,
     /// The full command entry, client-minted id included — the exactly-once
@@ -4373,7 +4357,8 @@ impl EngineRpc {
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
-                let mut p: QueueCommandParams = parse_params(params)?;
+                let mut p: zuse_protocol::session_commands::QueueCommandParams =
+                    parse_params(params)?;
                 if let SessionCommandPayload::Run { request, .. } = &mut p.command
                     && let Some(harness) = request.harness.as_mut()
                     && *harness == HarnessId::ClaudeProxy
@@ -4413,7 +4398,7 @@ impl EngineRpc {
                 if human_message {
                     self.reopen_for_human_message(&p.chat_id);
                 }
-                RpcReply::value(&serde_json::json!({ "commandId": command_id }))
+                RpcReply::value(&zuse_protocol::session_commands::QueuedCommand { command_id })
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
                 let p: TakeProjectActionSetupParams = parse_params(params)?;
