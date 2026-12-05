@@ -5519,6 +5519,7 @@ mod tests {
             "desiredState":"ready","statusCode":"resume-waking","startupPhase":"resuming","runtimeState":"offline"});
         *service.admissions.lock().unwrap() = json!([{"commandId":"send","sessionId":"session",
             "messageId":"sent","text":"was that recovered?","executionState":"queued","createdAt":2}]);
+        let asleep = watch_after_send["state"] == "paused";
         service.environment.send_replace(watch_after_send);
         {
             let _entered = fixture.runtime.enter();
@@ -5528,7 +5529,10 @@ mod tests {
         }
         fixture.pump(cx);
         fixture.view.read_with(cx, |view, cx| {
-            assert_eq!(view.computer_summary().label, "Starting…");
+            // A watch still holding what it read before the wake says
+            // asleep; otherwise the record's wake shows.
+            let label = if asleep { "Sleeping" } else { "Starting…" };
+            assert_eq!(view.computer_summary().label, label);
             assert!(!view.computer_online());
             assert!(!view.live_connected(cx));
         });
