@@ -82,6 +82,9 @@ impl Outbound {
                     Ok(out.clone())
                 }
             }
+            // A stopped connection never comes back on this client; saying it
+            // is "reconnecting" kept callers polling a dead client for hours.
+            Self::Reconnect(state) if state.is_stopped() => Err(RpcError::Closed),
             Self::Reconnect(state) => state.sender().ok_or_else(|| {
                 RpcError::Transport(
                     "The remote engine is reconnecting. This request was not sent.".into(),

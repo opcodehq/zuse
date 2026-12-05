@@ -38,6 +38,23 @@ pub(super) struct Policy {
 fn error(code: &'static str) -> ApiError {
     ApiError::conflict(code)
 }
+/// The first model option that isn't an option id and choice `model`'s cloud
+/// catalog offers, so a refusal can name it in the log.
+fn invalid_model_option<'a>(
+    model: &zuse_protocol::Model,
+    options: &'a serde_json::Map<String, Value>,
+) -> Option<&'a str> {
+    options
+        .iter()
+        .find(|(name, value)| {
+            !value.as_str().is_some_and(|choice| {
+                model.options.iter().any(|option| {
+                    option.id == **name && option.choices.iter().any(|v| v.id == choice)
+                })
+            })
+        })
+        .map(|(name, _)| name.as_str())
+}
 fn context(owner: &str, id: &str, session: &str, kind: &str, key: &str) -> String {
     format!("task-command-v2:{owner}:{id}:{session}:{kind}:{key}")
 }
@@ -52,3 +69,33 @@ fn authorized_actor(access: &Access) -> Option<Value> {
 }
 
 mod selection;
+
+#[cfg(test)]
+mod model_option_tests {
+    use super::*;
+
+    #[test]
+    fn names_the_first_option_the_catalog_does_not_offer() {
+        let catalog = crate::model_catalog::claude_code();
+        let model = catalog.resolve_model("claude-opus-5-5").unwrap();
+        let fast = model.options.iter().find(|o| o.id == "fastMode").unwrap();
+        let on = fast.choices.last().unwrap().id.clone();
+        let valid = json!({"fastMode": on}).as_object().unwrap().clone();
+        assert_eq!(invalid_model_option(model, &valid), None);
+        let local = json!({"fastMode": on, "zuseAgentAccount": "work"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            invalid_model_option(model, &local),
+            Some("zuseAgentAccount")
+        );
+        let unknown_choice = json!({"fastMode": "turbo"}).as_object().unwrap().clone();
+        assert_eq!(
+            invalid_model_option(model, &unknown_choice),
+            Some("fastMode")
+        );
+        let not_text = json!({"fastMode": true}).as_object().unwrap().clone();
+        assert_eq!(invalid_model_option(model, &not_text), Some("fastMode"));
+    }
+}

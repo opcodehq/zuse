@@ -200,7 +200,8 @@ pub fn installed(id: HarnessId) -> bool {
     }
 }
 
-fn invalidate_versions(id: HarnessId) {
+/// Refresh executable discovery after an installer or updater may have changed a CLI.
+pub fn invalidate_versions(id: HarnessId) {
     let (cli, _) = cli_and_dir(id);
     if id == HarnessId::Cursor {
         crate::executable::invalidate_versions(&[cli, "agent"]);

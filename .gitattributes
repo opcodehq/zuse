@@ -1,2 +1,5 @@
 # Preserve whitespace inside generated SDK template literals.
 crates/harness/bridge/model-bridge.mjs -whitespace linguist-generated=true
+
+# PDF fixtures contain format-required whitespace and binary document data.
+*.pdf binary

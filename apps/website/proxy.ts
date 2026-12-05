@@ -11,6 +11,12 @@ import { LEGAL_PAGE_PATHS } from "@/lib/legal-pages";
 import { hasLocalizedPage, splitLocalizedPath } from "@/lib/localized-pages";
 
 const MARKDOWN_ALTERNATE = '</home.md>; rel="alternate"; type="text/markdown"';
+const DOWNLOAD_ARCHITECTURE_HINT = "Sec-CH-UA-Arch";
+
+const withDownloadArchitectureHint = (response: NextResponse) => {
+	response.headers.set("Accept-CH", DOWNLOAD_ARCHITECTURE_HINT);
+	return response;
+};
 
 const knownLocalizedPage = (pathname: string) => {
 	const { locale, path } = splitLocalizedPath(pathname);
@@ -113,7 +119,9 @@ export function proxy(request: NextRequest) {
 		// English is always served at `/`. A dismissible language suggestion
 		// offers other locales in the page; `/en` still sets a cookie and
 		// redirects here. Do not vary or privatize this response for language.
-		return withNegotiationHeaders(NextResponse.next());
+		return withDownloadArchitectureHint(
+			withNegotiationHeaders(NextResponse.next()),
+		);
 	}
 
 	const isKnownRoute =
@@ -142,7 +150,7 @@ export function proxy(request: NextRequest) {
 		});
 	}
 
-	return NextResponse.next();
+	return withDownloadArchitectureHint(NextResponse.next());
 }
 
 export const config = {

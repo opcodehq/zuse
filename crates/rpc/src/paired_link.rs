@@ -508,9 +508,13 @@ impl Link {
                 Exit::Lost => {
                     current.channel.close();
                     self.publish(&current, LinkState::Reattaching);
+                    tracing::info!(route = ?current.route.kind, "paired link lost; reattaching");
                     let Some(next) = self.reattach().await else {
+                        // The client opens a new session from here.
+                        tracing::info!("paired link session could not be resumed; closing");
                         break;
                     };
+                    tracing::info!(route = ?next.route.kind, "paired link reattached");
                     current = next;
                 }
             }
@@ -772,6 +776,8 @@ impl Link {
         let deadline = Instant::now() + Duration::from_millis(session::CLIENT_RESUME_WINDOW_MS);
         let mut backoff = Duration::from_millis(100);
         let mut online = zuse_sync::wake::subscribe_online();
+        let mut woke = zuse_sync::wake::subscribe();
+        let mut network = zuse_sync::wake::subscribe_network_changed();
         while Instant::now() < deadline {
             let order = self.shared.table().dial_order(false);
             let attempt = async {
@@ -802,6 +808,10 @@ impl Link {
                 _ = self.cancel.cancelled() => return None,
                 _ = self.in_tx.closed() => return None,
                 _ = online.recv() => {},
+                // A wake or a new network re-reads the network and starts
+                // the backoff over: the old route may be gone for good.
+                _ = woke.recv() => { self.shared.refresh_network(); backoff = Duration::from_millis(50); },
+                _ = network.recv() => { self.shared.refresh_network(); backoff = Duration::from_millis(50); },
                 _ = tokio::time::sleep(backoff) => {},
             }
             backoff = (backoff * 2).min(MAX_REATTACH_BACKOFF);

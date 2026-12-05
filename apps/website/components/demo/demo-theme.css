@@ -26,6 +26,11 @@
 	--primary: var(--lime);
 	--elevated: var(--bg-elevated);
 	--heading: var(--foreground);
+	/* Desktop shell: a frosted sidebar around an inset main panel. */
+	--demo-sidebar: hsl(105 14% 93%);
+	--demo-main: var(--app-light-card);
+	--demo-main-border: hsl(110 13% 86%);
+	--demo-composer-border: hsl(110 12% 86%);
 }
 [data-zuse-demo][data-theme="dark"] {
 	color-scheme: dark;
@@ -53,6 +58,11 @@
 	--primary: var(--lime);
 	--elevated: var(--bg-elevated);
 	--heading: var(--foreground);
+	/* Desktop shell: a frosted sidebar around an inset main panel. */
+	--demo-sidebar: hsl(132 3% 13%);
+	--demo-main: hsl(132 3% 8%);
+	--demo-main-border: hsl(132 3% 17%);
+	--demo-composer-border: hsl(132 3% 19%);
 }
 
 [data-zuse-demo] .zuse-attached-toolbar {
@@ -66,4 +76,86 @@
 }
 [data-zuse-demo][data-theme="dark"] .zuse-composer-glass {
 	background: var(--app-dark-composer);
+}
+
+/* The landing's section heading scale must not reach the app's own heading. */
+[data-zuse-demo] .zuse-demo-heading {
+	font-size: 1.5rem;
+	line-height: 2rem;
+}
+
+/* Thin, quiet scrollbars: a faint thumb that only firms up on hover. */
+[data-zuse-demo] .zuse-demo-scroll {
+	scrollbar-width: thin;
+	scrollbar-color: transparent transparent;
+	scrollbar-gutter: stable;
+}
+[data-zuse-demo] .zuse-demo-scroll:hover {
+	scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent)
+		transparent;
+}
+[data-zuse-demo] .zuse-demo-scroll::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+[data-zuse-demo] .zuse-demo-scroll::-webkit-scrollbar-track {
+	background: transparent;
+}
+[data-zuse-demo] .zuse-demo-scroll::-webkit-scrollbar-thumb {
+	background: transparent;
+	border-radius: 999px;
+}
+[data-zuse-demo] .zuse-demo-scroll:hover::-webkit-scrollbar-thumb {
+	background: color-mix(in srgb, var(--foreground) 18%, transparent);
+}
+
+/* The reasoning slider's lime dither fill. */
+[data-zuse-demo] .zuse-dither-fill {
+	background-color: color-mix(in srgb, var(--primary) 55%, transparent);
+	background-image:
+		radial-gradient(
+			color-mix(in srgb, var(--primary) 100%, white 10%) 0.75px,
+			transparent 0.9px
+		);
+	background-size: 3px 3px;
+}
+
+/* "Working for…" shimmer and the step-by-step rise of a reply. */
+[data-zuse-demo] .zuse-demo-shimmer {
+	background: linear-gradient(
+			90deg,
+			var(--muted-foreground) 0%,
+			var(--foreground) 50%,
+			var(--muted-foreground) 100%
+		)
+		0 0 / 200% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: zuse-demo-shimmer 1.6s linear infinite;
+}
+@keyframes zuse-demo-shimmer {
+	to {
+		background-position: -200% 0;
+	}
+}
+[data-zuse-demo] .zuse-demo-rise {
+	animation: zuse-demo-rise 260ms ease-out both;
+}
+@keyframes zuse-demo-rise {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	[data-zuse-demo] .zuse-demo-spin,
+	[data-zuse-demo] .zuse-demo-shimmer,
+	[data-zuse-demo] .zuse-demo-rise {
+		animation: none;
+	}
+	[data-zuse-demo] .zuse-demo-shimmer {
+		color: var(--muted-foreground);
+		background: none;
+	}
 }

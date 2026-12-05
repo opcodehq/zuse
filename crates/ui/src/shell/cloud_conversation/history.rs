@@ -332,7 +332,12 @@ impl CloudConversation {
         cx.notify();
     }
     pub(super) fn project_saved_history(&mut self, head: &Head, cx: &mut Context<Self>) {
-        if self.state.read(cx).engine().is_some() {
+        // Only a flowing live transcript outranks saved history. An attached
+        // connection that is reconnecting (after a sleep, a lost network)
+        // delivers nothing, and holding saved history back left finished
+        // steps showing as running for as long as it stayed down. When it
+        // returns, its opening frame replaces these rows again.
+        if self.live_connected(cx) {
             return;
         }
         self.state.update(cx, |state, cx| {
@@ -446,6 +451,23 @@ mod tests {
             crate::cloud_history::CloudHistory::admission_rows(&head(&[], None), &more, transcript);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].id, "second");
+    }
+    /// A message its computer refused went back to the draft: no bubble.
+    #[test]
+    fn a_message_its_computer_refused_has_no_bubble() {
+        let admissions = vec![
+            json!({"commandId":"c1","messageId":"refused","text":"look at these",
+            "executionState":"failed","errorCode":"cloud_command_assets_too_large","createdAt":1}),
+            json!({"commandId":"c2","messageId":"waiting","text":"and this",
+            "executionState":"queued","createdAt":2}),
+        ];
+        let rows = crate::cloud_history::CloudHistory::admission_rows(
+            &head(&[], None),
+            &admissions,
+            Vec::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "waiting");
     }
     #[test]
     fn older_page_requires_same_projection_cursor_and_contiguous_unique_range() {

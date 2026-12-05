@@ -53,6 +53,17 @@ pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
 /// The computer accepts a run whose access mode differs from the one its task
 /// policy was bound with (each message may choose its own access mode).
 pub const MESSAGE_ACCESS_MODE_CAPABILITY: &str = "rust-message-access-mode-v1";
+/// The computer takes a run with up to [`crate::cloud_assets::MAX_ASSETS`]
+/// files and [`crate::cloud_assets::MAX_MESSAGE_BYTES`] of server-held files
+/// together (older runtimes: [`crate::cloud_assets::LEGACY_MAX_ASSETS`] and
+/// [`crate::cloud_assets::LEGACY_MAX_MESSAGE_BYTES`]).
+pub const MESSAGE_ATTACHMENTS_CAPABILITY: &str = "rust-message-attachments-20-v1";
+/// Whether a run with `files` files, `held_bytes` of them held by the server,
+/// needs [`MESSAGE_ATTACHMENTS_CAPABILITY`].
+pub fn needs_message_attachments_capability(files: usize, held_bytes: usize) -> bool {
+    files > crate::cloud_assets::LEGACY_MAX_ASSETS
+        || held_bytes > crate::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
+}
 /// The computer's guest runtime predates something this message needs; only
 /// recreating the computer (onto a current image) updates it.
 pub const RUNTIME_OUTDATED: &str = "cloud_computer_runtime_outdated";

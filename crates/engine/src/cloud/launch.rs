@@ -38,8 +38,13 @@ pub async fn create(
     let transfers: Vec<crate::uploads::AttachmentTransfer> =
         serde_json::from_value(params["attachmentTransfers"].clone())?;
     ensure!(
-        !transfers.is_empty() && transfers.len() <= wire::MAX_ASSETS,
-        "Attach up to eight files to a cloud message."
+        !transfers.is_empty(),
+        "Attach a file to this cloud message."
+    );
+    ensure!(
+        transfers.len() <= wire::MAX_ASSETS,
+        "{}",
+        wire::too_many_message(wire::MAX_ASSETS)
     );
     params
         .as_object_mut()

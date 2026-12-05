@@ -18,6 +18,9 @@ pub(super) struct Manager(
     Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     /// Where each upload's chunks go.
     Mutex<std::collections::HashMap<Key, Route>>,
+    /// Held while an upload's links are being asked for, so the chunks sent
+    /// side by side share one request instead of each making their own.
+    Mutex<std::collections::HashMap<Key, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 );
 /// Where an upload's chunks go.
 #[derive(Clone)]
@@ -30,12 +33,16 @@ enum Route {
     /// Through the cloud service (one without links).
     Service,
 }
+const TOO_LARGE: &str = "Cloud attachments must be 20 MB or smaller.";
 /// Links are asked for again this long before they expire.
 const LINK_MARGIN_MS: i64 = 60_000;
 /// One sealed part's PUT or GET to object storage.
 const PART_TIMEOUT: Duration = Duration::from_secs(60);
 struct Upload {
     parts: BTreeMap<usize, Zeroizing<Vec<u8>>>,
+    /// Parts object storage already accepted: a resend (a retry after a
+    /// dropped connection) skips them instead of uploading them again.
+    landed: std::collections::BTreeSet<usize>,
     at: i64,
     shared_budget: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     reserved: usize,
@@ -67,7 +74,16 @@ impl Manager {
                     .clone(),
             ),
             Mutex::default(),
+            Mutex::default(),
         )
+    }
+    /// The gate `k`'s link requests take turns through.
+    fn gate(&self, k: &Key) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut all = self.3.lock().unwrap_or_else(|e| e.into_inner());
+        if all.len() >= 256 {
+            all.retain(|_, gate| std::sync::Arc::strong_count(gate) > 1);
+        }
+        all.entry(k.clone()).or_default().clone()
     }
     fn route(&self, k: &Key) -> Option<Route> {
         let now = chrono::Utc::now().timestamp_millis();
@@ -131,6 +147,7 @@ impl Manager {
         );
         let u = all.entry(k).or_insert_with(|| Upload {
             parts: BTreeMap::new(),
+            landed: Default::default(),
             at: now,
             shared_budget: self.1.clone(),
             reserved: 0,
@@ -138,7 +155,7 @@ impl Manager {
         ensure!(
             u.parts.values().map(|p| p.len()).sum::<usize>() + bytes.len()
                 <= zuse_protocol::cloud_assets::MAX_BYTES,
-            "Cloud attachments must be20MB or smaller."
+            TOO_LARGE
         );
         if let Some(budget) = &u.shared_budget {
             ensure!(
@@ -158,6 +175,25 @@ impl Manager {
         u.parts.insert(seq, Zeroizing::new(bytes));
         u.at = now;
         Ok(())
+    }
+    /// Whether object storage already holds part `seq` of `k`.
+    fn landed(&self, k: &Key, seq: usize) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|all| all.get(k).is_some_and(|u| u.landed.contains(&seq)))
+    }
+    fn set_landed(&self, k: &Key, seq: usize) {
+        if let Ok(mut all) = self.0.lock()
+            && let Some(u) = all.get_mut(k)
+        {
+            u.landed.insert(seq);
+        }
+    }
+    /// Drop `k`'s links (storage refused one): the next try asks for fresh ones.
+    fn forget_route(&self, k: &Key) {
+        if let Ok(mut all) = self.2.lock() {
+            all.remove(k);
+        }
     }
     fn assembled(&self, k: &Key) -> Result<Zeroizing<Vec<u8>>> {
         let all = self
@@ -183,6 +219,9 @@ impl Manager {
         if let Ok(mut all) = self.2.lock() {
             all.remove(k);
         }
+        if let Ok(mut all) = self.3.lock() {
+            all.remove(k);
+        }
     }
     pub(super) fn revoke(&self, account: &str, organization: Option<&str>, workspace: &str) {
         let other =
@@ -191,6 +230,9 @@ impl Manager {
             all.retain(|k, _| other(k));
         }
         if let Ok(mut all) = self.2.lock() {
+            all.retain(|k, _| other(k));
+        }
+        if let Ok(mut all) = self.3.lock() {
             all.retain(|k, _| other(k));
         }
     }
@@ -221,6 +263,12 @@ async fn route(
     k: &Key,
     size: usize,
 ) -> Result<Route> {
+    if let Some(route) = api.task_commands.uploads.route(k) {
+        return Ok(route);
+    }
+    // Chunks sent side by side wait for the first one's links.
+    let gate = api.task_commands.uploads.gate(k);
+    let _turn = gate.lock().await;
     if let Some(route) = api.task_commands.uploads.route(k) {
         return Ok(route);
     }
@@ -459,22 +507,32 @@ pub(in crate::cloud) async fn forward(
             .as_str()
             .filter(|s| s.len() <= zuse_protocol::cloud_assets::CHUNK_BYTES * 4 / 3 + 8)
             .ok_or_else(|| anyhow::anyhow!("Invalid cloud upload chunk."))?;
+        // Apps that send the file's size get it stored without this service
+        // ever holding the bytes. A file over the limit stops here: it never
+        // goes through the service either.
+        let size = p["size"]
+            .as_u64()
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        ensure!(size.is_none_or(|n| n <= wire::MAX_BYTES), TOO_LARGE);
+        let size = size.filter(|n| *n > 0);
         let bytes = Zeroizing::new(STANDARD.decode(data)?);
         api.task_commands
             .uploads
             .part(k.clone(), seq, bytes.to_vec())?;
-        // Apps that send the file's size get it stored without this service
-        // ever holding the bytes.
-        let size = p["size"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| *n > 0 && *n <= wire::MAX_BYTES);
         if let Some(size) = size
             && let Route::Direct { start, size } =
                 route(api, &token, organization, workspace, &upload, &k, size).await?
         {
             scoped(auth, account, organization)?;
-            put_part(api, &start, size, seq, &bytes).await?;
+            if !api.task_commands.uploads.landed(&k, seq) {
+                if let Err(error) = put_part(api, &start, size, seq, &bytes).await {
+                    // Links storage refuses (expired by its clock) are not
+                    // reused: the retry gets fresh ones.
+                    api.task_commands.uploads.forget_route(&k);
+                    return Err(error);
+                }
+                api.task_commands.uploads.set_landed(&k, seq);
+            }
             scoped(auth, account, organization)?;
             return Ok(json!({"workspaceId":workspace,"assetId":start.asset_id,"seq":seq}));
         }
@@ -534,6 +592,10 @@ mod tests {
         /// PUTs that arrived; PUTs that saw `together` in flight.
         arrived: std::sync::atomic::AtomicUsize,
         overlapped: std::sync::atomic::AtomicUsize,
+        /// Link sets handed out; storage refuses the first set when
+        /// `refuse_first_links` (expired by its clock).
+        starts: std::sync::atomic::AtomicUsize,
+        refuse_first_links: bool,
     }
 
     /// A cloud service (`links`: one that hands out part links) and its
@@ -545,13 +607,23 @@ mod tests {
         links: bool,
         together: usize,
     ) -> (Arc<Service>, String, tokio::task::JoinHandle<()>) {
+        serve_service(
+            links,
+            Service {
+                together,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+    async fn serve_service(
+        links: bool,
+        service: Service,
+    ) -> (Arc<Service>, String, tokio::task::JoinHandle<()>) {
         use std::sync::atomic::Ordering::SeqCst;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let service = Arc::new(Service {
-            together,
-            ..Default::default()
-        });
+        let service = Arc::new(service);
         let key = [5u8; 32];
         let record = |service: Arc<Service>, path: &'static str| {
             move |Json(body): Json<Value>| async move {
@@ -564,47 +636,54 @@ mod tests {
             }
         };
         let base = "/v1/cloud/workspaces/workspace-a/assets";
-        let mut app =
-            Router::new()
-                .route(
-                    &format!("{base}/chunks"),
-                    post({
-                        let record = record(service.clone(), "chunks");
-                        move |body| async move {
-                            let body = record(body).await;
-                            Json(json!({"seq":body["seq"]}))
+        let mut app = Router::new()
+            .route(
+                &format!("{base}/chunks"),
+                post({
+                    let record = record(service.clone(), "chunks");
+                    move |body| async move {
+                        let body = record(body).await;
+                        Json(json!({"seq":body["seq"]}))
+                    }
+                }),
+            )
+            .route(
+                "/objects/{seq}",
+                put({
+                    let service = service.clone();
+                    move |Path(seq): Path<usize>,
+                          axum::extract::Query(link): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >,
+                          headers: HeaderMap,
+                          body: axum::body::Bytes| async move {
+                        assert_eq!(headers["if-none-match"], "*");
+                        if service.refuse_first_links
+                            && link.get("set").map(String::as_str) == Some("0")
+                        {
+                            return StatusCode::FORBIDDEN;
                         }
-                    }),
-                )
-                .route(
-                    "/objects/{seq}",
-                    put({
-                        let service = service.clone();
-                        move |Path(seq): Path<usize>,
-                              headers: HeaderMap,
-                              body: axum::body::Bytes| async move {
-                            assert_eq!(headers["if-none-match"], "*");
-                            // Each part waits (a while at most) for the others:
-                            // only parts sent side by side all get through.
-                            service.arrived.fetch_add(1, SeqCst);
-                            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-                            while service.arrived.load(SeqCst) < service.together
-                                && tokio::time::Instant::now() < deadline
-                            {
-                                tokio::time::sleep(Duration::from_millis(5)).await;
-                            }
-                            if service.arrived.load(SeqCst) >= service.together {
-                                service.overlapped.fetch_add(1, SeqCst);
-                            }
-                            let mut objects = service.objects.lock().unwrap();
-                            if objects.contains_key(&seq) {
-                                return StatusCode::PRECONDITION_FAILED;
-                            }
-                            objects.insert(seq, body.to_vec());
-                            StatusCode::OK
+                        // Each part waits (a while at most) for the others:
+                        // only parts sent side by side all get through.
+                        service.arrived.fetch_add(1, SeqCst);
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                        while service.arrived.load(SeqCst) < service.together
+                            && tokio::time::Instant::now() < deadline
+                        {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
                         }
-                    }),
-                );
+                        if service.arrived.load(SeqCst) >= service.together {
+                            service.overlapped.fetch_add(1, SeqCst);
+                        }
+                        let mut objects = service.objects.lock().unwrap();
+                        if objects.contains_key(&seq) {
+                            return StatusCode::PRECONDITION_FAILED;
+                        }
+                        objects.insert(seq, body.to_vec());
+                        StatusCode::OK
+                    }
+                }),
+            );
         let commit = {
             let service = service.clone();
             move |Json(body): Json<Value>| async move {
@@ -646,11 +725,12 @@ mod tests {
                     &format!("{base}/uploads"),
                     post(move |Json(body): Json<Value>| async move {
                         service.requests.lock().unwrap().push(("start".into(), body.clone()));
+                        let set = service.starts.fetch_add(1, SeqCst);
                         let size = body["sizeBytes"].as_u64().unwrap() as usize;
                         Json(json!({
                             "assetId":"asset_direct",
                             "key":wire::cipher::encode_key(&key),
-                            "parts":(0..wire::part_count(size)).map(|seq| json!({"seq":seq,"url":format!("{objects}/objects/{seq}")})).collect::<Vec<_>>(),
+                            "parts":(0..wire::part_count(size)).map(|seq| json!({"seq":seq,"url":format!("{objects}/objects/{seq}?set={set}")})).collect::<Vec<_>>(),
                             "expiresAt":chrono::Utc::now().timestamp_millis()+600_000,
                         }))
                     }),
@@ -708,6 +788,28 @@ mod tests {
         .unwrap()
     }
 
+    /// One chunk the way the app sends it.
+    async fn chunk(api: &CloudApi, auth: &Auth, bytes: &[u8], seq: usize) -> Result<Value> {
+        let account = auth.user_id().unwrap();
+        let part = bytes.chunks(wire::CHUNK_BYTES).nth(seq).unwrap();
+        forward(
+            api,
+            auth,
+            &account,
+            None,
+            "workspace-a",
+            methods::UPLOAD_CHUNK,
+            json!({"uploadId":"upload-1","seq":seq,"size":bytes.len(),"data":STANDARD.encode(part)}),
+        )
+        .await
+    }
+    fn dev_auth(origin: &str) -> (Auth, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::auth::AuthConfig::new(origin, root.path());
+        config.workos_client_id = None;
+        (Auth::new(config), root)
+    }
+
     fn file() -> Vec<u8> {
         (0..wire::CHUNK_BYTES * 2 + 1234)
             .map(|i| (i * 7 % 253) as u8)
@@ -751,6 +853,92 @@ mod tests {
             8,
             "every part was in flight with all the others"
         );
+        server.abort();
+    }
+
+    /// A retry after a dropped connection resends every chunk of the file;
+    /// the parts storage already accepted are not uploaded again.
+    #[tokio::test]
+    async fn a_resent_chunk_already_in_storage_is_not_uploaded_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (service, origin, server) = serve(true).await;
+        let (auth, _root) = dev_auth(&origin);
+        let api = CloudApi::new(&origin).unwrap();
+        let bytes = file();
+        chunk(&api, &auth, &bytes, 0).await.unwrap();
+        chunk(&api, &auth, &bytes, 1).await.unwrap();
+        assert_eq!(service.arrived.load(SeqCst), 2);
+        // The retry: every chunk again, then the commit.
+        for seq in 0..wire::part_count(bytes.len()) {
+            chunk(&api, &auth, &bytes, seq).await.unwrap();
+        }
+        assert_eq!(
+            service.arrived.load(SeqCst),
+            3,
+            "only the missing part went up"
+        );
+        server.abort();
+    }
+
+    /// Links storage refuses (expired by its clock while the app's clock
+    /// says otherwise) are not reused: the next try gets fresh ones.
+    #[tokio::test]
+    async fn links_storage_refuses_are_replaced_on_the_next_try() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (service, origin, server) = serve_service(
+            true,
+            Service {
+                refuse_first_links: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let (auth, _root) = dev_auth(&origin);
+        let api = CloudApi::new(&origin).unwrap();
+        let bytes = file();
+        assert!(chunk(&api, &auth, &bytes, 0).await.is_err());
+        chunk(&api, &auth, &bytes, 0).await.unwrap();
+        assert_eq!(service.starts.load(SeqCst), 2);
+        assert_eq!(service.objects.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    /// A file's chunks go out side by side; they share one link request.
+    #[tokio::test]
+    async fn chunks_sent_side_by_side_share_one_link_request() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (service, origin, server) = serve_with(true, 8).await;
+        let bytes: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 249) as u8).collect();
+        send(&origin, &bytes).await;
+        assert_eq!(service.starts.load(SeqCst), 1);
+        server.abort();
+    }
+
+    /// A file over the limit is refused up front: its bytes go neither to
+    /// object storage nor through the service.
+    #[tokio::test]
+    async fn a_file_over_the_limit_never_goes_through_the_service() {
+        let (service, origin, server) = serve(true).await;
+        let (auth, _root) = dev_auth(&origin);
+        let api = CloudApi::new(&origin).unwrap();
+        let account = auth.user_id().unwrap();
+        let error = forward(
+            &api,
+            &auth,
+            &account,
+            None,
+            "workspace-a",
+            methods::UPLOAD_CHUNK,
+            json!({"uploadId":"upload-1","seq":0,"size":wire::MAX_BYTES + 1,"data":STANDARD.encode([7u8; 1024])}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cloud attachments must be 20 MB or smaller."
+        );
+        assert!(service.requests.lock().unwrap().is_empty());
+        assert!(service.objects.lock().unwrap().is_empty());
         server.abort();
     }
 

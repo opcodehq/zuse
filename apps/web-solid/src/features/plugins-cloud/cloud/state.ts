@@ -1,4 +1,6 @@
-import { createEffect, createRoot } from "solid-js";
+import { toast } from "@/ui/primitives";
+import { rememberSidebarUndo } from "@/features/sidebar/undo";
+import { createEffect, createRoot, snapshot } from "solid-js";
 import { createStore, reconcile } from "solid-js";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -54,6 +56,20 @@ interface Repositories {
   error: string | null;
   notice: string | null;
 }
+/** One GitHub connection in progress: authorize in a browser tab, pick an installation, then confirm. */
+export interface GithubOperation {
+  operationId: string;
+  state: string;
+  expiresAt?: number | null;
+  user?: { login?: string } | null;
+  installations?: { installationId: number; accountLogin: string; suspended?: boolean }[];
+  installUrl?: string | null;
+}
+interface GithubConnect {
+  operation: GithubOperation | null;
+  busy: "start" | "status" | "select" | "confirm" | "cancel" | null;
+  error: string | null;
+}
 interface Image {
   value: AccountImage | null;
   loading: boolean;
@@ -72,8 +88,11 @@ interface Workspaces {
 }
 export interface Launch {
   key: string;
+  createdAt?: number;
   text: string;
   repository: string;
+  /** The repository's cloud project, so the sidebar can list the chat under it before the cloud accepts it. */
+  projectId: string;
   state: "sending" | "accepted" | "failed" | "uncertain";
   message: string | null;
   workspaceId: string | null;
@@ -117,6 +136,7 @@ const initial = () => ({
   } as Billing,
   repos: { loaded: false, projects: [], github: null, listing: false, githubLoading: false, connecting: [], removing: null, error: null, notice: null } as Repositories,
   image: { value: null, loading: false, building: false, deleting: false, error: null } as Image,
+  githubConnect: { operation: null, busy: null, error: null } as GithubConnect,
   workspaces: { loaded: false, loading: false, rows: [], error: null, pending: {}, rowError: null } as Workspaces,
   context: { loaded: false, loading: false, projects: [], agents: [], capabilities: null, error: null } as Context,
   launches: [] as Launch[],
@@ -127,6 +147,8 @@ const [cloud, setCloud] = createStore(initial());
 export { cloud };
 
 let generation = 0;
+// Ignore catalog rows older than a confirmed workspace change.
+const workspaceWrites = new Map<string, { row: Workspace; until: number }>();
 // A refresh must not overwrite a cap the user is still editing.
 let capEdited = false;
 const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -140,6 +162,7 @@ const later = (ms: number, run: () => void) => {
 
 function reset() {
   generation++;
+  workspaceWrites.clear();
   capEdited = false;
   for (const timer of timers) clearTimeout(timer);
   timers.clear();
@@ -159,6 +182,7 @@ onConnected(() => {
     (() => { Object.assign(draft["workspaces"], { loading: false, pending: {} }); })();
     (() => { draft["context"]["loading"] = false; })();
     (() => { draft["history"]["loading"] = false; })();
+    (() => { draft["githubConnect"]["busy"] = null; })();
   });
 });
 
@@ -215,7 +239,7 @@ export async function loadBilling(more = false) {
   });
 }
 
-async function loadSubscription() {
+export async function loadSubscription() {
   const who = owner();
   if (!who || cloud.billing.subscriptionLoading) return;
   setCloud(draft => { draft["billing"]["subscriptionLoading"] = true; });
@@ -352,7 +376,17 @@ export async function loadWorkspaces() {
   }
   // Titles arrive with saved history; keep ones already read when the list omits them.
   const titles = new Map(cloud.workspaces.rows.map((row) => [row.workspaceId, row.title]));
-  const rows = reply.workspaces.map((row) => (row.title == null && titles.get(row.workspaceId) ? { ...row, title: titles.get(row.workspaceId) } : row));
+  const rows = reply.workspaces.map(raw => {
+    const saved = workspaceWrites.get(raw.workspaceId);
+    const agrees = saved && raw.revision >= saved.row.revision && isArchived(raw) === isArchived(saved.row);
+    const newer = saved && raw.revision > saved.row.revision;
+    if (saved && (newer || saved.until <= Date.now())) workspaceWrites.delete(raw.workspaceId);
+    const row = saved && !newer && !agrees && saved.until > Date.now() ? saved.row : raw;
+    return row.title == null && titles.get(row.workspaceId) ? { ...row, title: titles.get(row.workspaceId) } : row;
+  });
+  for (const [id, saved] of workspaceWrites) {
+    if (saved.until > Date.now() && !isArchived(saved.row) && !rows.some(row => row.workspaceId === id)) rows.push(saved.row);
+  }
   setCloud(draft => {
     (() => { (() => { const next = rows; if (draft["workspaces"]["rows"] == null) draft["workspaces"]["rows"] = next; else reconcile(next, "workspaceId")(draft["workspaces"]["rows"]); })(); })();
     // An accepted first message leaves the queue once its workspace has started; the chats list carries it from there.
@@ -380,12 +414,12 @@ function updateRow(row: Workspace) {
 
 // One command id per workspace action, kept until it resolves, so a retry repeats the same request.
 const commands = new Map<string, string>();
-export type WorkspaceAction = "restore" | "delete" | "cleanup" | "pause";
+export type WorkspaceAction = "archive" | "restore" | "delete" | "cleanup" | "pause";
 export const workspaceBusy = () => Object.values(cloud.workspaces.pending).some(Boolean);
 async function workspaceAction(id: string, action: WorkspaceAction) {
   const who = owner();
   if (!who || cloud.workspaces.pending[id]) return;
-  const method = { restore: M.CLOUD_UNARCHIVE, delete: M.CLOUD_DELETE, cleanup: M.CLOUD_CLEANUP_MIRROR, pause: M.CLOUD_PAUSE }[action];
+  const method = { archive: M.CLOUD_ARCHIVE, restore: M.CLOUD_UNARCHIVE, delete: M.CLOUD_DELETE, cleanup: M.CLOUD_CLEANUP_MIRROR, pause: M.CLOUD_PAUSE }[action];
   const commandKey = `${action}:${id}`;
   let command = commands.get(commandKey);
   if (!command) commands.set(commandKey, (command = newId()));
@@ -393,15 +427,35 @@ async function workspaceAction(id: string, action: WorkspaceAction) {
   setCloud(draft => { draft["workspaces"]["pending"][id] = action; });
   const params = action === "cleanup" ? { workspaceId: id } : { workspaceId: id, commandId: command };
   const result = await call<{ workspace?: Workspace }>(method, params, who, false);
-  if (!result) return;
+  if (!result) return false;
   // Store setters merge objects, so a removed key must be cleared explicitly.
   setCloud(draft => { draft["workspaces"]["pending"][id] = undefined; });
-  if ("error" in result) return setCloud(draft => { draft["workspaces"]["rowError"] = { id, message: result.error }; });
-  commands.delete(commandKey);
+  if ("error" in result) { setCloud(draft => { draft["workspaces"]["rowError"] = { id, message: result.error }; }); return false; }
   const workspace = (result.value as { workspace?: Workspace } | null)?.workspace;
-  if (workspace && typeof workspace.workspaceId === "string") updateRow(workspace);
+  if ((action === "archive" || action === "restore") && (!boundReply(result.value, who) || workspace?.workspaceId !== id)) {
+    setCloud(draft => { draft.workspaces.rowError = { id, message: "The workspace change could not be verified. Refresh to check its state." }; });
+    return false;
+  }
+  commands.delete(commandKey);
+  if (workspace && typeof workspace.workspaceId === "string") {
+    if (action === "archive" || action === "restore") workspaceWrites.set(id, { row: structuredClone(snapshot(workspace)), until: Date.now() + 60_000 });
+    updateRow(workspace);
+  }
   if (action === "restore" && cloud.history.workspaceId === id) closeHistory();
   void loadWorkspaces();
+  return true;
+}
+
+export function archiveWorkspace(id: string) {
+  const who = owner();
+  if (!who || who.organizationId || cloud.workspaces.pending[id]) return;
+  const mine = generation;
+  const valid = () => generation === mine && ownerKey(owner()) === ownerKey(who);
+  const pending = workspaceAction(id, "archive");
+  void pending.then(applied => { if (!applied && valid()) toast(cloud.workspaces.rowError?.message ?? "Could not archive this cloud chat", "danger"); });
+  rememberSidebarUndo("Cloud chat archived", () => {
+    void pending.then(applied => { if (applied && valid()) void workspaceAction(id, "restore").then(restored => { if (!restored && valid()) toast(cloud.workspaces.rowError?.message ?? "Could not restore this cloud chat", "danger"); }); });
+  }, valid);
 }
 
 export const restoreWorkspace = (id: string) => workspaceAction(id, "restore");
@@ -463,6 +517,8 @@ export interface LaunchDraft {
   branch: string;
   runtimeMode: "approval-required" | "auto" | "full-access";
   text: string;
+  /** A setup chat configures the account's machine image (crates/protocol machine_setup.rs PURPOSE). */
+  purpose?: "machine-setup";
 }
 const drafts = new Map<string, Record<string, unknown>>();
 
@@ -490,9 +546,10 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
       runtimeMode: draft.runtimeMode,
       idempotencyKey: key,
       firstMessage: draft.text,
+      ...(draft.purpose ? { purpose: draft.purpose } : {}),
     });
     setCloud(storeDraft => { storeDraft["launches"] = ((list) => [
-      { key: key!, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", state: "sending", message: "Accepting first message…", workspaceId: null },
+      { key: key!, createdAt: Date.now(), projectId: project.projectId, text: draft.text, repository: project.displayName ?? project.name ?? "Repository", state: "sending", message: "Accepting first message…", workspaceId: null },
       ...list,
     ])(storeDraft["launches"]); });
   } else {
@@ -522,8 +579,19 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
 }
 
 export function dismissLaunch(key: string) {
+  const row = cloud.launches.find(row => row.key === key);
+  if (!row || row.state === "sending") return;
+  const saved = structuredClone(snapshot(row));
+  const body = drafts.get(key);
+  const mine = generation;
   drafts.delete(key);
-  setCloud(draft => { draft["launches"] = ((list) => list.filter((row) => row.key !== key))(draft["launches"]); });
+  setCloud(draft => { draft.launches = draft.launches.filter(row => row.key !== key); });
+  // eslint-disable-next-line solid/reactivity -- Undo restores this snapshot only when the user invokes it.
+  rememberSidebarUndo("Draft dismissed", () => {
+    if (cloud.launches.some(row => row.key === key)) return;
+    if (body) drafts.set(key, body);
+    setCloud(draft => { draft.launches = [saved, ...draft.launches]; });
+  }, () => generation === mine);
 }
 
 // Repositories and image -------------------------------------------------------------------------
@@ -673,3 +741,160 @@ export async function deleteImage(snapshotId: string) {
 
 export const clearRepoNotice = () => setCloud(draft => { Object.assign(draft["repos"], { notice: null, error: null }); });
 export const clearBillingNotice = () => setCloud(draft => { Object.assign(draft["billing"], { notice: null, error: null }); });
+
+// GitHub connection ------------------------------------------------------------------------------
+
+const operationLive = (op: GithubOperation | null) => !!op && ["created", "authorizing", "exchanging"].includes(op.state);
+function pollGithub() {
+  const mine = generation;
+  later(2000, () => {
+    if (mine !== generation || !operationLive(cloud.githubConnect.operation)) return;
+    const expiry = cloud.githubConnect.operation?.expiresAt;
+    if (typeof expiry === "number" && expiry <= Date.now()) return setCloud(draft => { if (draft["githubConnect"]["operation"]) draft["githubConnect"]["operation"]["state"] = "expired"; });
+    void githubAction("status");
+  });
+}
+
+/** Opens GitHub in a new tab; the operation then moves through authorizing, choosing and confirming. */
+export async function connectGithub() {
+  const who = owner();
+  if (!who || cloud.githubConnect.busy || !canManageRepositories()) return;
+  setCloud(draft => { Object.assign(draft["githubConnect"], { busy: "start", error: null, operation: null }); });
+  const result = await call<unknown>(M.CLOUD_GITHUB_INSTALL, {}, who);
+  if (!result) return;
+  setCloud(draft => { draft["githubConnect"]["busy"] = null; });
+  if ("error" in result) return setCloud(draft => { draft["githubConnect"]["error"] = result.error; });
+  const reply = data<{ url?: unknown; operationId?: unknown; expiresAt?: unknown }>(result.value);
+  if (typeof reply?.url !== "string" || !reply.url.startsWith("https://")) return setCloud(draft => { draft["githubConnect"]["error"] = "GitHub returned an invalid connection link. Try again."; });
+  openExternal(reply.url);
+  if (typeof reply.operationId === "string") {
+    const operation: GithubOperation = { operationId: reply.operationId, state: "authorizing", expiresAt: typeof reply.expiresAt === "number" ? reply.expiresAt : null };
+    setCloud(draft => { draft["githubConnect"]["operation"] = operation; });
+    pollGithub();
+  }
+}
+
+export async function githubAction(action: "status" | "select" | "confirm" | "cancel", extra: { installationId?: number; confirmationCode?: string } = {}) {
+  const who = owner();
+  const operation = cloud.githubConnect.operation;
+  if (!who || !operation || (cloud.githubConnect.busy && cloud.githubConnect.busy !== "status")) return;
+  if (action === "confirm" && !extra.confirmationCode?.trim()) return setCloud(draft => { draft["githubConnect"]["error"] = "Enter the code shown in the GitHub tab."; });
+  setCloud(draft => { Object.assign(draft["githubConnect"], { busy: action, error: null }); });
+  const result = await call<unknown>(M.CLOUD_GITHUB_INSTALL, { action, operationId: operation.operationId, installationId: extra.installationId ?? null, ...(extra.confirmationCode ? { confirmationCode: extra.confirmationCode.trim() } : {}) }, who);
+  if (!result) return;
+  // A status reply that lands after a cancel (or a newer connection) describes an operation that is gone.
+  if (action === "status" && cloud.githubConnect.operation?.operationId !== operation.operationId) return;
+  setCloud(draft => { if (draft["githubConnect"]["busy"] === action) draft["githubConnect"]["busy"] = null; });
+  if ("error" in result) {
+    setCloud(draft => { draft["githubConnect"]["error"] = result.error; });
+    if (action === "status") pollGithub();
+    return;
+  }
+  if (action !== "status") {
+    setCloud(draft => { draft["githubConnect"]["operation"] = null; });
+    if (action !== "cancel") void loadRepositories();
+    return;
+  }
+  const next = data<GithubOperation>(result.value);
+  if (!next || next.operationId !== operation.operationId) return;
+  if (next.state === "complete") {
+    setCloud(draft => { draft["githubConnect"]["operation"] = null; });
+    void loadRepositories();
+    return;
+  }
+  setCloud(draft => { draft["githubConnect"]["operation"] = next; });
+  if (operationLive(next)) pollGithub();
+}
+
+export const dismissGithubOperation = () => setCloud(draft => { Object.assign(draft["githubConnect"], { operation: null, error: null }); });
+
+// Agent connections -------------------------------------------------------------------------------
+
+export type AgentId = "claude" | "codex" | "grok";
+export interface AgentConnection { connectionId: string; agent: AgentId; method: string; state: string; accountLabel?: string | null; errorCode?: string | null }
+export interface AgentLogin { operationId: string; connectionId: string; agent: AgentId; state: string; verificationUrl?: string | null; verificationCode?: string | null; expiresAt: number; errorCode?: string | null }
+const [agentState, setAgentState] = createStore({
+  loaded: false,
+  loading: false,
+  connections: [] as AgentConnection[],
+  login: null as AgentLogin | null,
+  busy: null as AgentId | null,
+  error: null as string | null,
+});
+export { agentState };
+createRoot(() => {
+  createEffect(() => ownerKey(owner()), (key, previous) => {
+    if (key !== previous) setAgentState(draft => { Object.assign(draft, { loaded: false, loading: false, connections: [], login: null, busy: null, error: null }); });
+  });
+});
+export const agentConnected = (agent?: AgentId) => agentState.connections.some(row => row.state === "connected" && (!agent || row.agent === agent));
+
+export async function loadAgents() {
+  const who = owner();
+  if (!who || agentState.loading) return;
+  setAgentState(draft => { Object.assign(draft, { loaded: true, loading: true }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_CONNECTIONS, {}, who);
+  if (!result) return;
+  setAgentState(draft => { draft.loading = false; });
+  if ("error" in result) return setAgentState(draft => { draft.error = result.error; });
+  const rows = data<{ connections?: AgentConnection[] }>(result.value)?.connections;
+  if (!Array.isArray(rows)) return setAgentState(draft => { draft.error = "Agent connections could not be verified. Refresh to retry."; });
+  setAgentState(draft => { draft.connections = rows.filter(row => row.state !== "revoked"); draft.error = null; });
+}
+
+const loginLive = (login: AgentLogin | null) => !!login && ["queued", "authorizing"].includes(login.state);
+function pollAgentLogin() {
+  const mine = generation;
+  later(2000, async () => {
+    const login = agentState.login;
+    const who = owner();
+    if (mine !== generation || !who || !loginLive(login)) return;
+    const result = await call<unknown>(M.CLOUD_AGENT_LOGIN_STATUS, { operationId: login!.operationId }, who);
+    // A reply for a login that was cancelled or replaced meanwhile is ignored.
+    if (!result || agentState.login?.operationId !== login!.operationId) return;
+    if ("error" in result) { setAgentState(draft => { draft.error = result.error; }); return pollAgentLogin(); }
+    const next = data<AgentLogin>(result.value);
+    if (!next || next.operationId !== login!.operationId) return;
+    setAgentState(draft => { draft.login = next; });
+    if (next.state === "connected") { setAgentState(draft => { draft.login = null; }); void loadAgents(); }
+    else if (loginLive(next)) pollAgentLogin();
+  });
+}
+
+/** Device-code sign-in (Codex, Grok): the reply carries the code and the page where it is approved. */
+export async function startAgentLogin(agent: AgentId) {
+  const who = owner();
+  if (!who || agentState.busy) return;
+  setAgentState(draft => { Object.assign(draft, { busy: agent, error: null, login: null }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_LOGIN, { agent, connectionId: null, idempotencyKey: newId() }, who);
+  if (!result) return;
+  setAgentState(draft => { draft.busy = null; });
+  if ("error" in result) return setAgentState(draft => { draft.error = result.error; });
+  const login = data<AgentLogin>(result.value);
+  if (!login?.operationId) return setAgentState(draft => { draft.error = "The sign-in could not be started. Try again."; });
+  setAgentState(draft => { draft.login = login; });
+  if (loginLive(login)) pollAgentLogin();
+  else if (login.state === "connected") { setAgentState(draft => { draft.login = null; }); void loadAgents(); }
+}
+
+export async function cancelAgentLogin() {
+  const who = owner();
+  const login = agentState.login;
+  setAgentState(draft => { Object.assign(draft, { login: null, error: null }); });
+  if (who && login && loginLive(login)) await call<unknown>(M.CLOUD_AGENT_LOGIN_CANCEL, { operationId: login.operationId }, who);
+}
+
+/** Token sign-in (Claude setup token, or any agent's API key). */
+export async function configureAgent(agent: AgentId, method: "setup-token" | "api-key", secret: string) {
+  const who = owner();
+  const value = method === "setup-token" ? secret.replace(/\s+/g, "") : secret.trim();
+  if (!who || agentState.busy || !value) return false;
+  setAgentState(draft => { Object.assign(draft, { busy: agent, error: null }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_CONFIGURE, { agent, method, secret: value, connectionId: null, idempotencyKey: newId() }, who);
+  if (!result) return false;
+  setAgentState(draft => { draft.busy = null; });
+  if ("error" in result) { setAgentState(draft => { draft.error = result.error; }); return false; }
+  void loadAgents();
+  return true;
+}
+export const clearAgentError = () => setAgentState(draft => { draft.error = null; });

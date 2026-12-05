@@ -36,8 +36,6 @@ export interface TableCopy {
 	sortLabel: string;
 	column: string;
 	hideStale: string;
-	onlyShow: string;
-	clear: string;
 	/** "{shown}" and "{total}" are replaced. */
 	showing: string;
 	categoriesAria: string;
@@ -59,6 +57,13 @@ export interface TableCopy {
 	};
 	/** Sentence end after a list, e.g. "." */
 	period: string;
+	featuresGroup: string;
+	platformsGroup: string;
+	resetAll: string;
+	clearSearch: string;
+	emptyTitle: string;
+	emptyBody: string;
+	stats: { tools: string; hand: string; categories: string; checked: string };
 }
 
 const EN: TableCopy = {
@@ -110,8 +115,8 @@ const EN: TableCopy = {
 	notVerified: "not verified",
 	openSourceFilter: "Open source",
 	freeCloudTier: "Free cloud tier",
-	handTitle: "Every cell checked by hand",
-	hand: "Hand-checked",
+	handTitle: "Pricing and features from the product's own site",
+	hand: "From the vendor",
 	anyAcpSuffix: ", any ACP agent",
 	anyAcp: "Any ACP agent",
 	details: "Details",
@@ -126,8 +131,6 @@ const EN: TableCopy = {
 	sortLabel: "Sort",
 	column: "Column",
 	hideStale: "Hide archived, inactive and shut down",
-	onlyShow: "Only show:",
-	clear: "Clear",
 	showing: "Showing {shown} of {total}",
 	categoriesAria: "Categories",
 	tableAria: "Comparison table, scrolls sideways",
@@ -147,6 +150,18 @@ const EN: TableCopy = {
 		notes: "Notes",
 	},
 	period: ".",
+	featuresGroup: "Features",
+	platformsGroup: "Platforms",
+	resetAll: "Reset all",
+	clearSearch: "Clear search",
+	emptyTitle: "No products match",
+	emptyBody: "Try fewer filters or a shorter search.",
+	stats: {
+		tools: "Tools compared",
+		hand: "From the vendor",
+		categories: "Categories",
+		checked: "Updated",
+	},
 };
 
 const ZH_HANS: TableCopy = {
@@ -194,8 +209,8 @@ const ZH_HANS: TableCopy = {
 	notVerified: "未核实",
 	openSourceFilter: "开源",
 	freeCloudTier: "免费云端套餐",
-	handTitle: "每个单元格都经过人工核对",
-	hand: "人工核对",
+	handTitle: "价格和功能来自产品自己的网站",
+	hand: "来自官网",
 	anyAcpSuffix: "，以及任何 ACP 智能体",
 	anyAcp: "任何 ACP 智能体",
 	details: "详情",
@@ -210,8 +225,6 @@ const ZH_HANS: TableCopy = {
 	sortLabel: "排序",
 	column: "列",
 	hideStale: "隐藏已归档、不活跃和已关闭的产品",
-	onlyShow: "只显示：",
-	clear: "清除",
 	showing: "显示 {shown} / {total} 个",
 	categoriesAria: "类别",
 	tableAria: "对比表，可横向滚动",
@@ -231,6 +244,18 @@ const ZH_HANS: TableCopy = {
 		notes: "备注",
 	},
 	period: "。",
+	featuresGroup: "功能",
+	platformsGroup: "平台",
+	resetAll: "全部重置",
+	clearSearch: "清除搜索",
+	emptyTitle: "没有匹配的产品",
+	emptyBody: "试试减少筛选条件或缩短搜索词。",
+	stats: {
+		tools: "收录工具",
+		hand: "来自官网",
+		categories: "类别",
+		checked: "最近更新",
+	},
 };
 
 const ZH_HANT: TableCopy = {
@@ -278,8 +303,8 @@ const ZH_HANT: TableCopy = {
 	notVerified: "未查證",
 	openSourceFilter: "開源",
 	freeCloudTier: "免費雲端方案",
-	handTitle: "每個儲存格都經過人工核對",
-	hand: "人工核對",
+	handTitle: "價格和功能來自產品自己的網站",
+	hand: "來自官網",
 	anyAcpSuffix: "，以及任何 ACP 代理",
 	anyAcp: "任何 ACP 代理",
 	details: "詳細資訊",
@@ -294,8 +319,6 @@ const ZH_HANT: TableCopy = {
 	sortLabel: "排序",
 	column: "欄位",
 	hideStale: "隱藏已封存、不活躍和已關閉的產品",
-	onlyShow: "只顯示：",
-	clear: "清除",
 	showing: "顯示 {shown} / {total} 個",
 	categoriesAria: "類別",
 	tableAria: "比較表，可橫向捲動",
@@ -315,6 +338,18 @@ const ZH_HANT: TableCopy = {
 		notes: "備註",
 	},
 	period: "。",
+	featuresGroup: "功能",
+	platformsGroup: "平台",
+	resetAll: "全部重設",
+	clearSearch: "清除搜尋",
+	emptyTitle: "沒有符合的產品",
+	emptyBody: "試試減少篩選條件或縮短搜尋詞。",
+	stats: {
+		tools: "收錄工具",
+		hand: "來自官網",
+		categories: "類別",
+		checked: "最近更新",
+	},
 };
 
 export const TABLE_COPY: Record<TableLocale, TableCopy> = {

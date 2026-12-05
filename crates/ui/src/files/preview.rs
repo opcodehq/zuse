@@ -1176,7 +1176,7 @@ impl FilesSurface {
             self.read_file(path, cx);
         } else if self.preview.documents.get(&path).is_some_and(|d| {
             d.image.is_none()
-                && (super::image_preview::is_image(&path)
+                && (super::image_preview::supported(&path)
                     || (d.file.is_none() && d.read_task.is_none()))
         }) {
             self.read_file(path, cx);
@@ -1202,7 +1202,7 @@ impl FilesSurface {
     }
 
     fn read_file(&mut self, path: String, cx: &mut Context<Self>) {
-        if super::image_preview::is_image(&path) {
+        if super::image_preview::supported(&path) {
             self.read_image_file(path, cx);
             return;
         }
@@ -1778,7 +1778,7 @@ impl FilesSurface {
     }
 
     pub(super) fn reconcile_document(&mut self, path: String, cx: &mut Context<Self>) {
-        if super::image_preview::is_image(&path)
+        if super::image_preview::supported(&path)
             && !self.preview.documents.get(&path).is_some_and(|d| {
                 d.is_dirty() || d.pending_save.is_some() || matches!(d.phase, DocumentPhase::Saving)
             })
@@ -1950,7 +1950,7 @@ impl FilesSurface {
         let image_renames: HashSet<_> = renames
             .iter()
             .filter(|(old, new)| {
-                super::image_preview::is_image(old) || super::image_preview::is_image(new)
+                super::image_preview::supported(old) || super::image_preview::supported(new)
             })
             .map(|(_, new)| new.clone())
             .collect();
@@ -1971,6 +1971,7 @@ impl FilesSurface {
             document.reconcile_task = None;
             document.pending_save = None;
             document.key.path = new_document_path.clone();
+            document.download = None;
             document.inline_diff = None;
             let was_markdown = super::markdown_preview::is_markdown(old_document_path);
             let is_markdown = super::markdown_preview::is_markdown(new_document_path);
@@ -2456,6 +2457,35 @@ impl FilesSurface {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let download = if !self.target_change_pending {
+            if let (Some(context), Some(engine)) = (
+                self.request_context.clone(),
+                self.state.read(cx).engine().cloned(),
+            ) {
+                self.preview.documents.get_mut(path).map(|document| {
+                    document
+                        .download
+                        .get_or_insert_with(|| {
+                            let checkout = (!super::path_is_outside(path))
+                                .then(|| context.checkout_id.clone())
+                                .flatten();
+                            let client = WorkspaceFilesClient::new(engine, context);
+                            cx.new(|_| {
+                                super::download::FileDownload::new(
+                                    path.to_string(),
+                                    client,
+                                    checkout,
+                                )
+                            })
+                        })
+                        .clone()
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let markdown = super::markdown_preview::is_markdown(path);
         let showing_markdown = self
             .preview
@@ -2537,6 +2567,7 @@ impl FilesSurface {
             .border_b_1()
             .border_color(theme.border)
             .child(crumbs)
+            .when_some(download, |el, download| el.child(download))
             .when(
                 super::web_preview::is_html(path) && web_preview_available,
                 |el| {
@@ -2572,7 +2603,7 @@ impl FilesSurface {
             // Diff/Edit only means something for a text file git can compare:
             // images, untracked files and files without changes leave it out.
             .when(
-                !super::image_preview::is_image(path)
+                !super::image_preview::supported(path)
                     && self
                         .git_decoration(path, false, cx)
                         .is_some_and(|decoration| decoration.has_history()),
@@ -2882,7 +2913,7 @@ impl FilesSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.target_change_pending && super::image_preview::is_image(path) {
+        if self.target_change_pending && super::image_preview::supported(path) {
             return centered_state(
                 "Workspace changed. Image preview suspended.",
                 theme.text_muted,
