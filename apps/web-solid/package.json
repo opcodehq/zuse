@@ -45,6 +45,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.4.17",
     "marked": "^18.2.0",
+    "pdfjs-dist": "^6.5.438",
     "posthog-js": "^1.449.2",
     "shiki": "^4.6.0",
     "solid-js": "^2.0.3"
