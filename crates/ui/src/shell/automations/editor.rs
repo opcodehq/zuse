@@ -1011,26 +1011,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ladder = reasoning_levels(models, config.agent.model.as_deref());
-        if ladder.is_empty()
-            || config
-                .agent
-                .reasoning
-                .is_some_and(|level| !ladder.contains(&level))
-        {
+        if ladder.is_empty() {
             return disabled_select(theme, &unavailable_reasoning(config.agent.reasoning));
         }
-        let mut options = vec![SelectOption::new("Default")];
-        options.extend(
-            ladder
-                .iter()
-                .map(|level| SelectOption::new(crate::pickers::reasoning_label(*level))),
-        );
-        let selected = config
-            .agent
-            .reasoning
-            .and_then(|level| ladder.iter().position(|l| *l == level))
-            .map(|i| i + 1)
+        let saved = config.agent.reasoning;
+        let choices = reasoning_choices(&ladder, saved);
+        let selected = choices
+            .iter()
+            .position(|(level, _)| *level == saved)
             .unwrap_or(0);
+        let options = choices
+            .iter()
+            .map(|(_, label)| SelectOption::new(label.clone()))
+            .collect();
+        let levels: Vec<_> = choices.into_iter().map(|(level, _)| level).collect();
         self.editor_select(
             theme,
             "reasoning".into(),
@@ -1038,7 +1032,9 @@ impl Shell {
             options,
             selected,
             move |this, index, _, cx| {
-                let level = index.checked_sub(1).and_then(|i| ladder.get(i).copied());
+                let Some(level) = levels.get(index).copied() else {
+                    return;
+                };
                 this.update_editor(cx, move |e, _| e.config.agent.reasoning = level)
             },
             cx,
@@ -1679,6 +1675,28 @@ fn reasoning_levels(
         .unwrap_or_default()
 }
 
+/// The Reasoning dropdown's rows: Default (no explicit level), then the
+/// model's ladder. A saved level the ladder doesn't offer stays listed last
+/// as unavailable, so it's visible and kept until the user picks another row.
+fn reasoning_choices(
+    ladder: &[zuse_protocol::ReasoningLevel],
+    saved: Option<zuse_protocol::ReasoningLevel>,
+) -> Vec<(Option<zuse_protocol::ReasoningLevel>, String)> {
+    let mut choices = vec![(None, "Default".to_owned())];
+    choices.extend(ladder.iter().map(|level| {
+        (
+            Some(*level),
+            crate::pickers::reasoning_label(*level).to_owned(),
+        )
+    }));
+    if let Some(level) = saved
+        && !ladder.contains(&level)
+    {
+        choices.push((Some(level), unavailable_reasoning(Some(level))));
+    }
+    choices
+}
+
 fn unavailable_reasoning(reasoning: Option<zuse_protocol::ReasoningLevel>) -> String {
     reasoning
         .map(|level| format!("{} (unavailable)", crate::pickers::reasoning_label(level)))
@@ -1740,6 +1758,32 @@ mod tests {
             "High (unavailable)"
         );
         assert_eq!(unavailable_reasoning(None), "Default");
+    }
+
+    #[test]
+    fn unsupported_saved_reasoning_keeps_the_ladder_selectable() {
+        use zuse_protocol::ReasoningLevel;
+
+        let ladder = [ReasoningLevel::High];
+        // A saved Medium the model doesn't offer: Default and High stay
+        // pickable, and Medium is listed as unavailable rather than lost.
+        assert_eq!(
+            reasoning_choices(&ladder, Some(ReasoningLevel::Medium)),
+            [
+                (None, "Default".to_owned()),
+                (Some(ReasoningLevel::High), "High".to_owned()),
+                (
+                    Some(ReasoningLevel::Medium),
+                    "Medium (unavailable)".to_owned()
+                ),
+            ]
+        );
+        // Supported or absent levels add no extra row.
+        assert_eq!(
+            reasoning_choices(&ladder, Some(ReasoningLevel::High)).len(),
+            2
+        );
+        assert_eq!(reasoning_choices(&ladder, None).len(), 2);
     }
 
     #[test]
