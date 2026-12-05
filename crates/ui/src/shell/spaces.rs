@@ -5614,9 +5614,11 @@ impl Shell {
             && self.settings.sidebar_show_project_filter)
             .then(|| self.render_spaces_filter_button(theme, cx));
         let view_trigger = self.render_sidebar_view_trigger(theme, cx);
+        // "…" leads, then the project filter, then new: the filter sits in
+        // the middle of the heading's actions.
         sidebar_section_heading(theme, label, "sidebar-view-label")
-            .children(filter_button)
             .child(view_trigger)
+            .children(filter_button)
             .when(projects, |el| {
                 el.child(
                     sidebar_header_button("sidebar-new-project", icons::FOLDER_WITH_FILES, theme)
