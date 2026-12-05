@@ -648,15 +648,14 @@ impl RuntimeControl {
             {
                 return Err(error("cloud_task_model_reasoning_invalid"));
             }
-            for (name, value) in &request.model_options {
-                let choice = value
-                    .as_str()
-                    .ok_or_else(|| error("cloud_task_model_option_invalid"))?;
-                if !model.options.iter().any(|option| {
-                    option.id == *name && option.choices.iter().any(|v| v.id == choice)
-                }) {
-                    return Err(error("cloud_task_model_option_invalid"));
-                }
+            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
+                tracing::warn!(
+                    agent = ?harness,
+                    model = %model.id,
+                    option = %name,
+                    "Run refused a model option the cloud catalog does not offer"
+                );
+                return Err(error("cloud_task_model_option_invalid"));
             }
             // An older guest runtime fails on a run carrying computer file
             // paths, leaving the command's outcome unknown and the chat
@@ -669,6 +668,19 @@ impl RuntimeControl {
             {
                 return Err(self
                     .demand_runtime_update(tx, row, wire::DIRECT_UPLOADS_CAPABILITY, now)
+                    .await);
+            }
+            // Older runtimes refuse more than eight files, or more than
+            // 20 MB of server-held files together, only after delivery
+            // (after every upload finished). Hold such a message for an
+            // update instead, before anything is enqueued.
+            if wire::needs_message_attachments_capability(
+                request.attachments.len() + assets.len(),
+                validation::held_bytes(assets),
+            ) && !crate::runtime::runtime_capable(row, wire::MESSAGE_ATTACHMENTS_CAPABILITY)
+            {
+                return Err(self
+                    .demand_runtime_update(tx, row, wire::MESSAGE_ATTACHMENTS_CAPABILITY, now)
                     .await);
             }
             let (sandbox, auto) = match policy.runtime_mode {

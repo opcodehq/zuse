@@ -55,7 +55,20 @@ pub(super) fn input(input: &wire::Input) -> Result<(), ApiError> {
     }) {
         return Err(ApiError::bad_request("cloud_task_asset_invalid"));
     }
+    if !held_within_total(&input.attachments) {
+        return Err(ApiError::bad_request("cloud_task_assets_too_large"));
+    }
     Ok(())
+}
+/// A message's server-held files fit
+/// [`zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES`] together.
+pub(super) fn held_within_total(assets: &[zuse_protocol::cloud_assets::Asset]) -> bool {
+    held_bytes(assets) <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES
+}
+pub(super) fn held_bytes(assets: &[zuse_protocol::cloud_assets::Asset]) -> usize {
+    assets
+        .iter()
+        .fold(0usize, |sum, a| sum.saturating_add(a.size_bytes))
 }
 pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
     if !id(&request.command_id) || !id(&request.session_id) {
@@ -135,6 +148,9 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
             if !id(message_id) || attachments.len() > zuse_protocol::cloud_assets::MAX_ASSETS {
                 return Err(ApiError::bad_request("cloud_task_message_invalid"));
             }
+            if !held_within_total(attachments) {
+                return Err(ApiError::bad_request("cloud_task_assets_too_large"));
+            }
             if let zuse_protocol::session_commands::SessionCommandPayload::Run {
                 request,
                 message_id: inner,
@@ -149,6 +165,11 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
                     || !computer_files(&request.attachments)
                 {
                     return Err(ApiError::bad_request("cloud_task_runtime_binding_required"));
+                }
+                if attachments.len() + request.attachments.len()
+                    > zuse_protocol::cloud_assets::MAX_ASSETS
+                {
+                    return Err(ApiError::bad_request("cloud_task_message_invalid"));
                 }
             }
         }
@@ -192,7 +213,8 @@ mod computer_file_tests {
         assert!(!super::computer_files(&[
             "/home/zuse/../../etc/passwd".into()
         ]));
-        assert!(!super::computer_files(&vec!["/u/a".to_owned(); 9]));
+        assert!(super::computer_files(&vec!["/u/a".to_owned(); 20]));
+        assert!(!super::computer_files(&vec!["/u/a".to_owned(); 21]));
     }
 
     fn queued(attachments: usize, computer_files: Vec<String>) -> super::wire::Input {
@@ -223,8 +245,28 @@ mod computer_file_tests {
         assert!(super::input(&queued(0, vec!["shot.png".into()])).is_err());
         assert!(super::input(&queued(0, vec!["/a/../../etc/passwd".into()])).is_err());
         // Computer files and server-bound files share the per-message limit.
-        assert!(super::input(&queued(4, vec![path.clone(); 4])).is_ok());
-        assert!(super::input(&queued(4, vec![path; 5])).is_err());
+        assert!(super::input(&queued(10, vec![path.clone(); 10])).is_ok());
+        assert!(super::input(&queued(10, vec![path.clone(); 11])).is_err());
+        assert!(super::input(&queued(20, vec![])).is_ok());
+        assert!(super::input(&queued(0, vec![path; 20])).is_ok());
+        assert!(super::input(&queued(21, vec![])).is_err());
+    }
+
+    #[test]
+    fn server_held_files_stay_within_the_message_total() {
+        let mut twenty = queued(20, vec![]);
+        // Twenty shrunk screenshots fit.
+        for a in &mut twenty.attachments {
+            a.size_bytes = 3 * 1024 * 1024;
+        }
+        assert!(super::input(&twenty).is_ok());
+        for a in &mut twenty.attachments {
+            a.size_bytes = zuse_protocol::cloud_assets::MAX_BYTES;
+        }
+        assert_eq!(
+            super::input(&twenty).unwrap_err().code,
+            "cloud_task_assets_too_large"
+        );
     }
 
     #[test]

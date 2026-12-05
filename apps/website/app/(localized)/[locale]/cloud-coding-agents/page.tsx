@@ -11,7 +11,6 @@ import {
 	CATEGORIES,
 	CHECKED_ON,
 	CORRECTIONS_EMAIL,
-	DIRECTORY_META,
 	REPUTATION_MAX,
 	toTableRow,
 } from "@/lib/cloud-agents";
@@ -128,13 +127,8 @@ export default async function LocalizedCloudCodingAgentsPage({
 				<div className="agents-method-grid">
 					<div>
 						<h3>{copy.levelsTitle}</h3>
-						<p>{fill(copy.levels1, { ...values, hand })}</p>
-						<p>
-							{fill(copy.levels2, {
-								...values,
-								other: AGENT_ROWS.length - hand,
-							})}
-						</p>
+						<p>{fill(copy.levels1, values)}</p>
+						<p>{fill(copy.levels2, values)}</p>
 						<p>{copy.levels3}</p>
 					</div>
 					<div>
@@ -180,8 +174,6 @@ export default async function LocalizedCloudCodingAgentsPage({
 				</div>
 				<p className="agents-footnote">
 					{fill(copy.footLeftOut, {
-						count: DIRECTORY_META.excluded.length,
-						ids: DIRECTORY_META.excluded.map((e) => e.id).join(", "),
 						categories: CATEGORIES.map((c) => table.categories[c]).join("、"),
 					})}{" "}
 					<a href="https://orble.tech/sandboxes" rel="noopener">

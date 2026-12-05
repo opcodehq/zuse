@@ -1,4 +1,31 @@
 {
+	"0.27.16": {
+		"summary": "Cloud attachments in seconds",
+		"scene": "fast-attachments",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "bolt",
+				"title": "Fast cloud attachments",
+				"body": "Files upload straight to storage, all at once, and screenshots shrink first. Eight Mac screenshots reach the cloud computer in about 4 seconds instead of 20."
+			},
+			{
+				"icon": "chat",
+				"title": "20 files, and nothing lost",
+				"body": "A cloud message takes up to 20 files. If the computer refuses one, its text and files go back into your draft with the reason, ready to fix or split."
+			},
+			{
+				"icon": "cloud",
+				"title": "Cloud chats that keep up",
+				"body": "Cloud chats stay current after your Mac sleeps, and opening Files or Terminal wakes a sleeping computer."
+			},
+			{
+				"icon": "folder",
+				"title": "PDFs and downloads",
+				"body": "Preview PDFs in Files, and download files from cloud and connected computers to this one."
+			}
+		]
+	},
 	"0.27.15": {
 		"summary": "Chats that don't get stuck",
 		"scene": "steady-chat",

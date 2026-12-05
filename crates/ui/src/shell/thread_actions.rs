@@ -13,6 +13,170 @@ pub(super) const SIDEBAR_ACTIONS_MENU_WIDTH: f32 = 176.0;
 const SIDEBAR_ACTIONS_MENU_OFFSET: f32 = 4.0;
 
 impl Shell {
+    pub(super) fn render_sidebar_row_actions(
+        &self,
+        id: &str,
+        archived: bool,
+        menu_target: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = id.to_owned();
+        let row_id = format!("chat-{id}");
+        let cloud = id.starts_with(CLOUD_ROW_PREFIX);
+        let archive_allowed =
+            !cloud || (!archived && self.state.read(cx).cloud_organization_id().is_none());
+        let activity_target =
+            (self.sidebar_activity() && !archived && self.state.read(cx).attention_supported())
+                .then(|| self.attention_target_for_row(&id, cx))
+                .flatten();
+        let quiet = activity_target.as_ref().is_some_and(|target| {
+            self.state
+                .read(cx)
+                .attention_policy(target)
+                .is_some_and(|policy| policy.quiet(Utc::now()))
+        });
+        let action = |suffix: &str, glyph: &'static str, label: &'static str| {
+            let selector = format!("chat-{suffix}-{id}");
+            div()
+                .id(SharedString::from(format!("{row_id}-{suffix}")))
+                .debug_selector(move || selector.clone())
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .tip_above(label)
+                .cursor_pointer()
+                .size(px(SIDEBAR_ROW_ACTION_SIZE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .hover(|style| style.bg(crate::theme::wash(0.10)))
+                .child(icon(glyph).size(px(13.)).text_color(theme.text_muted))
+        };
+        let archive_button = (activity_target.is_none() && archive_allowed).then(|| {
+            let id = id.clone();
+            action(
+                "archive",
+                if archived {
+                    icons::ARCHIVE_UP_MINIMALISTIC
+                } else {
+                    icons::ARCHIVE_MINIMALISTIC
+                },
+                if archived { "Unarchive" } else { "Archive" },
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.chat_hover_resync = true;
+                this.set_chat_archived(id.clone(), !archived, cx);
+            }))
+        });
+        let more_button = {
+            let press_id = id.clone();
+            let id = id.clone();
+            let anchor = self.sidebar_more_anchor.clone();
+            action("more", icons::MORE_HORIZONTAL, "More actions")
+                .relative()
+                // Where the button is, so the menu opens under it.
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| anchor.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .aria_expanded(menu_target && self.chat_menu.is_open())
+                .when(menu_target, |el| el.bg(crate::theme::wash(0.10)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        this.chat_menu.note_trigger_press_matching(|menu| {
+                            menu.sidebar_actions && menu.chat_id == press_id
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.chat_menu.take_press_was_open() {
+                        this.close_chat_menu(cx);
+                        return;
+                    }
+                    this.activate_sidebar_computer(cx);
+                    let position = this.sidebar_actions_menu_position(event.position());
+                    this.chat_menu.open(ChatMenuState {
+                        chat_id: id.clone(),
+                        tab: None,
+                        position,
+                        page: ChatMenuPage::Root,
+                        sidebar_actions: true,
+                    });
+                    cx.notify();
+                }))
+        };
+        let attention_buttons = activity_target.map(|target| {
+            let snooze_id = id.clone();
+            div()
+                .flex()
+                .gap(px(SIDEBAR_ROW_ACTION_GAP))
+                .when(!quiet, |el| {
+                    el.child(
+                        action("snooze", icons::CLOCK_CIRCLE, "Snooze")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.activate_sidebar_computer(cx);
+                                let position = this.sidebar_actions_menu_position(event.position());
+                                this.chat_menu.open(ChatMenuState {
+                                    chat_id: snooze_id.clone(),
+                                    tab: None,
+                                    position,
+                                    page: ChatMenuPage::Snooze,
+                                    sidebar_actions: true,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    action(
+                        if quiet { "wake" } else { "settle" },
+                        if quiet {
+                            icons::ARROW_UP_RIGHT
+                        } else {
+                            icons::CHECK_CIRCLE
+                        },
+                        if quiet { "Wake" } else { "Settle" },
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.change_attention(
+                            target.clone(),
+                            if quiet {
+                                zuse_protocol::AttentionRequest::Active
+                            } else {
+                                zuse_protocol::AttentionRequest::Settled
+                            },
+                            cx,
+                        );
+                    })),
+                )
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(SIDEBAR_ROW_ACTION_GAP))
+            .children(attention_buttons)
+            .children(archive_button)
+            .child(more_button)
+            .into_any_element()
+    }
+
     /// Opens the actions menu under the "…" button, right edges aligned;
     /// falls back to the pointer before the button has been drawn.
     pub(super) fn sidebar_actions_menu_position(&self, pointer: Point<Pixels>) -> Point<Pixels> {
@@ -35,7 +199,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let pinned = self.active_sidebar_pins(cx).iter().any(|pin| pin == id);
         let actions = [
+            ("pin", if pinned { "Unpin" } else { "Pin" }, icons::PIN),
             ("share", "Share", icons::BROWSER_LINK),
             ("new-tab", "Open in new tab", icons::ARROW_UP_RIGHT),
             ("rename", "Rename", icons::PEN),
@@ -76,6 +242,7 @@ impl Shell {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
                         match action {
+                            "pin" => this.set_chat_pinned(id.clone(), !pinned, cx),
                             "share" => this.copy_zuse_conversation_link(&id, cx),
                             "new-tab" => this.open_sidebar_thread_tab(id.clone(), cx),
                             "rename" => {

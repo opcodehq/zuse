@@ -19,7 +19,7 @@ faq:
   - q: "Which agents can I switch between in Zuse after a usage limit?"
     a: "Any built-in agent to any other built-in agent, for example Claude Code to Codex. Each agent still needs to be installed and signed in. It works in local worktree threads and in cloud threads."
   - q: "What carries over when I switch provider in Zuse?"
-    a: "The conversation transcript, passed to the new agent's fresh session as historical context within a 64,000-byte budget, with the rest readable through Zuse's read_chat tool. The thread's checkout stays the same, so the files, branch and uncommitted changes are unchanged."
+    a: "The earlier conversation, given to the new agent as context. On very long chats it gets the most important parts. If the agent has access to conversation-history tools, you can ask it to read the rest; otherwise, restate the key points. The thread's checkout stays the same, so the files, branch and uncommitted changes are unchanged."
   - q: "What stays provider-specific when I switch?"
     a: "The provider session itself, the previous agent's reasoning and internal state, and each provider's sign-in, account, models, slash commands and usage limits. Switching back to an earlier provider starts a new session for it rather than resuming the old one."
 ---
@@ -61,9 +61,9 @@ Do not use the **+** beside the conversation tabs for this. It starts a new conv
 
 ## What carries over
 
-- **The conversation transcript.** The new agent starts its own session and receives the earlier conversation as context. Zuse labels it as historical data, not new instructions, tells the agent not to replay completed actions, and tells it to inspect unresolved or failed work before continuing.
+- **The conversation transcript.** The new agent starts its own session and receives the earlier conversation as context. It is asked to treat that as earlier work — not to redo what is already done — and to look at anything still unfinished or failing before it continues.
 - **What is in that context.** Messages, tool calls with their recorded output, errors, and image references (file path, name, and type) are included.
-- **A size limit.** The context has a 64,000-byte budget. Zuse picks the first request, the latest request, and the latest agent reply first, then adds the newest earlier messages that fit. A single message too large for the budget is left out. If anything is left out, the context says how many messages were omitted and tells the agent to use Zuse's `read_chat` tool to read the rest of the saved chat.
+- **How much context.** The new agent gets the earlier conversation as context. On very long chats it gets the most important parts. If the agent has access to conversation-history tools, you can ask it to read the rest; otherwise, restate the key points.
 - **The checkout.** A thread owns one checkout and every conversation in it works against the same worktree, so a provider change in the same thread keeps the same files, branch, and uncommitted changes. A fork into a new thread gets its own worktree instead.
 
 ## What stays provider-specific
@@ -87,7 +87,7 @@ git log -3 --oneline
 
 ## Troubleshooting and limits
 
-- **The new agent seems to have missed early details:** the context has a size limit. Ask it to read the earlier conversation with the `read_chat` tool, or restate the key constraints in your message.
+- **The new agent seems to have missed early details:** the earlier conversation may have been shortened. If the agent has access to conversation-history tools, ask it to read the earlier conversation; otherwise, restate the key constraints in your message.
 - **The new agent repeats finished work:** point it at the current **Diff** and ask it to continue from the first failing check.
 - **The agent is not listed:** install it and sign in first ([provider setup](https://docs.zuse.sh/providers/setup/)). In a cloud thread, connect its account under **Settings → Cloud computer → Agent accounts**.
 - **You want a clean branch of the old conversation:** fork it before switching, as described above.

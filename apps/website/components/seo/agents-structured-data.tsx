@@ -1,21 +1,27 @@
 import type { AgentRow } from "@/lib/cloud-agents";
 import { CHECKED_ON } from "@/lib/cloud-agents";
 import { siteConfig } from "@/lib/seo";
+import { GITHUB_URL } from "@/lib/site";
+
+/** The comparison table is published from this repository, which is AGPL-3.0-only. */
+export const DATASET_LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
+
+type AgentsStructuredDataInput = {
+	rows: Array<Pick<AgentRow, "name" | "url">>;
+	path: string;
+	title: string;
+	description: string;
+};
 
 /** ItemList + Dataset JSON-LD for the cloud coding agents directory. */
-export function AgentsStructuredData({
+export function createAgentsStructuredData({
 	rows,
 	path,
 	title,
 	description,
-}: {
-	rows: AgentRow[];
-	path: string;
-	title: string;
-	description: string;
-}) {
+}: AgentsStructuredDataInput) {
 	const url = new URL(path, siteConfig.url).toString();
-	const data = {
+	return {
 		"@context": "https://schema.org",
 		"@graph": [
 			{
@@ -24,6 +30,7 @@ export function AgentsStructuredData({
 				name: title,
 				description,
 				url,
+				license: DATASET_LICENSE_URL,
 				dateModified: CHECKED_ON,
 				creator: {
 					"@type": "Organization",
@@ -59,12 +66,27 @@ export function AgentsStructuredData({
 			},
 		],
 	};
+}
+
+export function AgentsStructuredData({
+	rows,
+	path,
+	title,
+	description,
+}: {
+	rows: AgentRow[];
+	path: string;
+	title: string;
+	description: string;
+}) {
 	return (
 		<script
 			type="application/ld+json"
 			// biome-ignore lint/security/noDangerouslySetInnerHtml: static JSON-LD
 			dangerouslySetInnerHTML={{
-				__html: JSON.stringify(data).replace(/</g, "\\u003c"),
+				__html: JSON.stringify(
+					createAgentsStructuredData({ rows, path, title, description }),
+				).replace(/</g, "\\u003c"),
 			}}
 		/>
 	);

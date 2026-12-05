@@ -7,8 +7,8 @@ import { openCloudWorkspace } from "@/features/connection/cloud";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { owner } from "../account";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { owner, ownerKey } from "../account";
 import { Action, Badge, Group, Row, type BadgeTone } from "../ui";
 import { archiveVisible } from "./Archives";
 import { cloud, dismissLaunch, launch, loadContext, loadWorkspaces, openHistory, pauseWorkspace, workspaceLabel, type Launch, type LaunchDraft } from "./state";
@@ -21,9 +21,10 @@ const MODES: { value: LaunchDraft["runtimeMode"]; label: string }[] = [
 ];
 
 export function Chats() {
-  onSettled(() => {
-    if (!cloud.context.loaded) void loadContext();
-    if (!cloud.workspaces.loaded) void loadWorkspaces();
+  createEffect(() => [ownerKey(owner()), cloud.context.loaded, cloud.workspaces.loaded] as const, ([key, contextLoaded, workspacesLoaded]) => {
+    if (!key) return;
+    if (!contextLoaded) void loadContext();
+    if (!workspacesLoaded) void loadWorkspaces();
   });
   return (
     <div class="pc-stack">

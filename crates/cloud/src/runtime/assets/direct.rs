@@ -18,8 +18,9 @@ use wire::cipher;
 
 /// The manifest version of a directly uploaded file.
 pub(super) const DIRECT_VERSION: u64 = 3;
-/// Part reads and checks in flight at once.
-const PARALLEL: usize = 8;
+/// Part checks in flight at once: every part of the largest file, so a
+/// commit costs one storage round trip (~0.25 s) however many parts it has.
+const PARALLEL: usize = wire::MAX_BYTES.div_ceil(wire::PART_BYTES);
 
 fn part_key(workspace: &str, asset: &str, seq: usize) -> String {
     format!("{}/{seq}.part", prefix(workspace, asset))
@@ -100,7 +101,7 @@ impl RuntimeControl {
         }
         let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND state='uploading'").bind(id).fetch_one(&mut *tx).await?;
         let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2)").bind(id).bind(&asset).fetch_one(&mut *tx).await?;
-        if pending >= 16 && !exists {
+        if pending >= 2 * wire::MAX_ASSETS as i64 && !exists {
             return Err(ApiError::conflict("cloud_task_upload_limit"));
         }
         sqlx::query("INSERT INTO zuse_rust_launch_assets(workspace_id,asset_id,state,created_at,updated_at) VALUES($1,$2,'uploading',$3,$3) ON CONFLICT DO NOTHING").bind(id).bind(&asset).bind(now).execute(&mut *tx).await?;

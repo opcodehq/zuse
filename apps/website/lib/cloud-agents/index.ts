@@ -13,14 +13,14 @@ import {
 
 export * from "./types";
 
-/** Date every row on the page was checked against its sources. */
+/** Date shown as "Updated" on the directory page. */
 export const CHECKED_ON = "2026-12-02";
 export const CHECKED_ON_LABEL = "2 December 2026";
 export const CORRECTIONS_EMAIL = "hi@zuse.sh";
 
 /** Search-result description; kept under the ~160 characters engines display. */
 export function directoryMetaDescription(count: number): string {
-	return `${count} cloud coding agents, workspaces and CLIs compared on cloud and self-hosted runs, MCP, plugins, platforms, license and price. Checked ${CHECKED_ON_LABEL}.`;
+	return `${count} cloud coding agents, workspaces and CLIs compared on cloud and self-hosted runs, MCP, plugins, platforms, license and price. Updated ${CHECKED_ON_LABEL}.`;
 }
 
 interface DirectoryFile {

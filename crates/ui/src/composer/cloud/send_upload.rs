@@ -30,6 +30,14 @@ pub(super) const CONNECT_WAIT: Duration = Duration::from_secs(5);
 /// server storage (the server wakes it for the message anyway).
 pub(super) const WAKE_WAIT: Duration = Duration::from_secs(45);
 
+/// Files going straight to a connected computer at once. Each file waits a
+/// round trip for its chunk and another for its commit, so screenshots
+/// (one chunk each since they go as JPEGs) overlap those waits; with each
+/// file's 3 chunks in flight this keeps at most 12 chunks (~8 MB) queued in
+/// the connection's relay, whose shared buffer closes connections that
+/// overfill it.
+const COMPUTER_FILES_AT_ONCE: usize = 4;
+
 /// The files of the message being sent, while they upload.
 #[derive(Clone)]
 pub(in crate::composer) struct Upload {
@@ -243,7 +251,8 @@ async fn connected_computer(
     Ok(None)
 }
 
-/// Upload straight to the connected computer, two files at a time. Stops
+/// Upload straight to the connected computer, [`COMPUTER_FILES_AT_ONCE`]
+/// files at a time. Stops
 /// with an error when it fails or makes no progress for [`STALL`].
 async fn to_computer(
     this: &gpui::WeakEntity<Composer>,
@@ -275,7 +284,7 @@ async fn to_computer(
                 path
             }
         })
-        .buffered(2)
+        .buffered(COMPUTER_FILES_AT_ONCE)
         .try_collect::<Vec<_>>();
     futures::pin_mut!(upload);
     let mut seen = (progress.sent(), done.get());

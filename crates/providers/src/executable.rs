@@ -591,6 +591,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn update_refreshes_a_previously_unreadable_native_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let native = dir.path().join("native/claude");
+        let npm = dir.path().join("npm/claude");
+        let ready = dir.path().join("ready");
+        for path in [&native, &npm] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            &native,
+            format!("#!/bin/sh\n[ -f '{}' ] && echo 2.1.337\n", ready.display()),
+        )
+        .unwrap();
+        std::fs::write(&npm, "#!/bin/sh\necho 2.1.204\n").unwrap();
+        for path in [&native, &npm] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            newest_candidate(vec![npm.clone(), native.clone()]),
+            Some(npm.clone())
+        );
+        // The native launcher is now ready, without any change to its metadata.
+        std::fs::write(ready, "").unwrap();
+        assert_eq!(
+            newest_candidate(vec![npm.clone(), native.clone()]),
+            Some(npm.clone())
+        );
+        crate::install::invalidate_versions(zuse_protocol::HarnessId::ClaudeCode);
+        assert_eq!(newest_candidate(vec![npm, native.clone()]), Some(native));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn newest_binary_deduplicates_caches_and_invalidates() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();

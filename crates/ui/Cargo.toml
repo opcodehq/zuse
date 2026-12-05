@@ -98,6 +98,10 @@ name = "zapper-turn-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
+name = "failed-message-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
 name = "workflow-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
@@ -181,6 +185,10 @@ html5ever = "0.39"
 alacritty_terminal.workspace = true
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "pnm", "qoi", "tga", "hdr", "exr"] }
+# Cloud screenshots: SIMD scaling and a compact JPEG encoder (optimized
+# Huffman tables, full-resolution color), both pure Rust.
+fast_image_resize = { version = "5", default-features = false, features = ["image"] }
+jpeg-encoder = "0.6"
 usvg = "0.46"
 # Screenshot markup: already in the tree through GPUI's SVG and path renderers.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }

@@ -177,11 +177,7 @@ impl EngineExecutor {
         // Files uploaded straight to this computer for this message: each
         // must be one of its own uploads. Together with files bound by the
         // server they stay within the per-message limit.
-        require(
-            request.attachments.len() + binding.attachments.len()
-                <= zuse_protocol::cloud_assets::MAX_ASSETS,
-            "cloud_command_assets_too_many",
-        )?;
+        message_files_fit(request.attachments.len(), &binding.attachments)?;
         let mut uploads = Vec::with_capacity(request.attachments.len());
         if !request.attachments.is_empty() {
             let dir = std::fs::canonicalize(self.core.uploads.dir())
@@ -196,14 +192,6 @@ impl EngineExecutor {
                 uploads.push(file.to_string_lossy().into_owned());
             }
         }
-        require(
-            binding
-                .attachments
-                .iter()
-                .try_fold(0usize, |sum, a| sum.checked_add(a.size_bytes))
-                .is_some_and(|total| total <= zuse_protocol::cloud_assets::MAX_BYTES),
-            "cloud_command_assets_too_large",
-        )?;
         Ok(Some(Checked {
             boot,
             cwd,
@@ -263,9 +251,16 @@ impl EngineExecutor {
         }
         self.conversation(&payload.session_id)?;
         let mut paths = run.uploads;
-        for asset in &binding.attachments {
-            let (verified, bytes) = context.authority.asset(&boot, asset).await?;
-            paths.push(self.core.uploads.import_cloud_asset(&verified, &bytes)?);
+        // Every file at once: each fetch mostly waits on object storage.
+        let fetched = futures::future::try_join_all(
+            binding
+                .attachments
+                .iter()
+                .map(|asset| context.authority.asset(&boot, asset)),
+        )
+        .await?;
+        for (verified, bytes) in &fetched {
+            paths.push(self.core.uploads.import_cloud_asset(verified, bytes)?);
         }
         request.prompt =
             zuse_protocol::message_attachments::with_attachments(&request.prompt, &paths);
@@ -291,5 +286,56 @@ mod tests {
         for path in [".", "src", "packages/app"] {
             assert!(relative(path));
         }
+    }
+}
+/// A run's files stay within one message's limits: `uploads` sent straight
+/// to this computer plus the server-held `held`, at most
+/// [`zuse_protocol::cloud_assets::MAX_ASSETS`] files, and the held ones at
+/// most [`zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES`] together.
+fn message_files_fit(uploads: usize, held: &[zuse_protocol::cloud_assets::Asset]) -> Result<()> {
+    require(
+        uploads + held.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
+        "cloud_command_assets_too_many",
+    )?;
+    require(
+        held.iter()
+            .try_fold(0usize, |sum, a| sum.checked_add(a.size_bytes))
+            .is_some_and(|total| total <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES),
+        "cloud_command_assets_too_large",
+    )
+}
+#[cfg(test)]
+mod message_file_tests {
+    use super::message_files_fit;
+    use zuse_protocol::cloud_assets::{Asset, MAX_ASSETS, MAX_MESSAGE_BYTES};
+    fn held(n: usize, size: usize) -> Vec<Asset> {
+        (0..n)
+            .map(|i| Asset {
+                asset_id: format!("a{i}"),
+                mime_type: "image/png".into(),
+                original_name: format!("shot-{i}.png"),
+                size_bytes: size,
+                sha256: String::new(),
+            })
+            .collect()
+    }
+    #[test]
+    fn twenty_files_run_and_a_twenty_first_does_not() {
+        assert_eq!(MAX_ASSETS, 20);
+        // Twenty screenshots, held by the server or uploaded here.
+        assert!(message_files_fit(0, &held(20, 8 * 1024 * 1024)).is_ok());
+        // Eight unshrunk Mac screenshots, about 34 MB together: more than
+        // older runtimes took (20 MB), well within the message total.
+        assert!(message_files_fit(0, &held(8, 4_400_000)).is_ok());
+        assert!(message_files_fit(20, &[]).is_ok());
+        assert!(message_files_fit(12, &held(8, 3 * 1024 * 1024)).is_ok());
+        assert!(message_files_fit(21, &[]).is_err());
+        assert!(message_files_fit(1, &held(20, 1)).is_err());
+    }
+    #[test]
+    fn held_files_stay_within_the_message_total() {
+        let per = MAX_MESSAGE_BYTES / 16;
+        assert!(message_files_fit(0, &held(16, per)).is_ok());
+        assert!(message_files_fit(0, &held(17, per)).is_err());
     }
 }

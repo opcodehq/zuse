@@ -115,8 +115,8 @@ const EN: TableCopy = {
 	notVerified: "not verified",
 	openSourceFilter: "Open source",
 	freeCloudTier: "Free cloud tier",
-	handTitle: "Every cell checked by hand",
-	hand: "Hand-checked",
+	handTitle: "Pricing and features from the product's own site",
+	hand: "From the vendor",
 	anyAcpSuffix: ", any ACP agent",
 	anyAcp: "Any ACP agent",
 	details: "Details",
@@ -158,9 +158,9 @@ const EN: TableCopy = {
 	emptyBody: "Try fewer filters or a shorter search.",
 	stats: {
 		tools: "Tools compared",
-		hand: "Hand-checked",
+		hand: "From the vendor",
 		categories: "Categories",
-		checked: "Last checked",
+		checked: "Updated",
 	},
 };
 
@@ -209,8 +209,8 @@ const ZH_HANS: TableCopy = {
 	notVerified: "未核实",
 	openSourceFilter: "开源",
 	freeCloudTier: "免费云端套餐",
-	handTitle: "每个单元格都经过人工核对",
-	hand: "人工核对",
+	handTitle: "价格和功能来自产品自己的网站",
+	hand: "来自官网",
 	anyAcpSuffix: "，以及任何 ACP 智能体",
 	anyAcp: "任何 ACP 智能体",
 	details: "详情",
@@ -252,9 +252,9 @@ const ZH_HANS: TableCopy = {
 	emptyBody: "试试减少筛选条件或缩短搜索词。",
 	stats: {
 		tools: "收录工具",
-		hand: "人工核对",
+		hand: "来自官网",
 		categories: "类别",
-		checked: "最近核对",
+		checked: "最近更新",
 	},
 };
 
@@ -303,8 +303,8 @@ const ZH_HANT: TableCopy = {
 	notVerified: "未查證",
 	openSourceFilter: "開源",
 	freeCloudTier: "免費雲端方案",
-	handTitle: "每個儲存格都經過人工核對",
-	hand: "人工核對",
+	handTitle: "價格和功能來自產品自己的網站",
+	hand: "來自官網",
 	anyAcpSuffix: "，以及任何 ACP 代理",
 	anyAcp: "任何 ACP 代理",
 	details: "詳細資訊",
@@ -346,9 +346,9 @@ const ZH_HANT: TableCopy = {
 	emptyBody: "試試減少篩選條件或縮短搜尋詞。",
 	stats: {
 		tools: "收錄工具",
-		hand: "人工核對",
+		hand: "來自官網",
 		categories: "類別",
-		checked: "最近核對",
+		checked: "最近更新",
 	},
 };
 

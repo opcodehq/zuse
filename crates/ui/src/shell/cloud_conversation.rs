@@ -22,6 +22,11 @@ const LIVE_DOWN_FIRST_READ: std::time::Duration = std::time::Duration::from_secs
 const LIVE_DOWN_POLL_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(super) enum CloudConversationEvent {
+    DraftCleared {
+        key: String,
+        text: String,
+        revision: u64,
+    },
     Sleep,
     Desktop,
     Terminal,
@@ -251,6 +256,15 @@ impl CloudConversation {
                 }
             }),
             cx.subscribe(&composer, |this: &mut Self, _, event, cx| match event {
+                ComposerEvent::DraftCleared {
+                    key,
+                    text,
+                    revision,
+                } => cx.emit(CloudConversationEvent::DraftCleared {
+                    key: key.clone(),
+                    text: text.clone(),
+                    revision: *revision,
+                }),
                 ComposerEvent::CloudLaunchChanged => this.refresh_history(cx),
                 ComposerEvent::CloudForegroundAdmitted => this.foreground_admitted(cx),
                 ComposerEvent::CloudStatusRetry => this.retry_failed_computer(cx),
@@ -305,6 +319,10 @@ impl CloudConversation {
                     this.composer.update(cx, |composer, cx| {
                         composer.remove_cloud_message_not_sent(cx)
                     });
+                }
+                crate::transcript::TranscriptEvent::FocusRefusedDraft => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
                 }
                 _ => {}
             }),
@@ -667,7 +685,12 @@ impl CloudConversation {
             }
         }
         let computer = self.computer_activity(cx);
-        let agent = self.agent_activity(cx);
+        // A message its computer refused went back to the draft, whose tray
+        // says why; the status row doesn't repeat it.
+        let refused = self.composer.read(cx).cloud_refused_note(cx);
+        let agent = self
+            .agent_activity(cx)
+            .filter(|activity| !refused || activity.busy);
         // Only issues (a failed stage, a message that needs checking) reach
         // the status line; startup phases are the environment card's.
         let status = activity::status_line(computer.as_ref(), agent.as_ref());
@@ -703,6 +726,7 @@ impl CloudConversation {
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_external_activity(line, cx);
             transcript.set_external_not_sent(not_sent, cx);
+            transcript.set_external_refused(refused && !not_sent, cx);
         });
     }
 
@@ -1373,6 +1397,8 @@ impl CloudConversation {
             self.learn_harness(cx);
         }
         self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
+        self.config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
+            value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD].clone();
         if let Some(registered) = registered {
             self.registered = registered;
         }
@@ -2132,38 +2158,55 @@ impl Shell {
             }));
         let conversation = view.clone();
         self.cloud_conversation_events =
-            Some(cx.subscribe(view, move |this, _, event, cx| match event {
-                CloudConversationEvent::Sleep => {
-                    this.sleep_cloud_computer(conversation.clone(), cx)
-                }
-                CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
-                CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
-                CloudConversationEvent::Skills => this.open_skills_page(cx),
-                CloudConversationEvent::Files => {
-                    this.pending_workspace_command = Some(crate::composer::WorkspaceCommand::Files);
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.clone());
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenPathIn(target, path) => {
-                    this.open_path_in(target.clone(), path.clone(), cx);
-                }
-                CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
-                CloudConversationEvent::OpenSubagent {
-                    chat_id,
-                    doc_id,
-                    title,
-                } => this.add_subagent_surface_in(
-                    state.clone(),
-                    chat_id.clone(),
-                    doc_id.clone(),
-                    title.clone(),
-                    false,
-                    cx,
-                ),
-            }));
+            Some(
+                cx.subscribe(view, move |this, view, event, cx| match event {
+                    CloudConversationEvent::DraftCleared {
+                        key,
+                        text,
+                        revision,
+                    } => this.remember_sidebar_change(
+                        super::sidebar_undo::Change::Draft {
+                            composer: view.read(cx).composer.downgrade(),
+                            key: key.clone(),
+                            text: text.clone(),
+                            revision: *revision,
+                        },
+                        "Draft cleared",
+                        cx,
+                    ),
+                    CloudConversationEvent::Sleep => {
+                        this.sleep_cloud_computer(conversation.clone(), cx)
+                    }
+                    CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
+                    CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
+                    CloudConversationEvent::Skills => this.open_skills_page(cx),
+                    CloudConversationEvent::Files => {
+                        this.pending_workspace_command =
+                            Some(crate::composer::WorkspaceCommand::Files);
+                        cx.notify();
+                    }
+                    CloudConversationEvent::OpenFile(path) => {
+                        this.pending_chip_file = Some(path.clone());
+                        cx.notify();
+                    }
+                    CloudConversationEvent::OpenPathIn(target, path) => {
+                        this.open_path_in(target.clone(), path.clone(), cx);
+                    }
+                    CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
+                    CloudConversationEvent::OpenSubagent {
+                        chat_id,
+                        doc_id,
+                        title,
+                    } => this.add_subagent_surface_in(
+                        state.clone(),
+                        chat_id.clone(),
+                        doc_id.clone(),
+                        title.clone(),
+                        false,
+                        cx,
+                    ),
+                }),
+            );
     }
     pub(super) fn open_cloud_conversation(
         &mut self,

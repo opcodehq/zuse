@@ -398,7 +398,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-effort-stops { left: 12px; right: 12px; top: 2px; height: 20px; display: flex; align-items: center; justify-content: space-between; }
 .cmp-effort-stops > span { width: 3px; height: 3px; border-radius: 50%; background: color-mix(in srgb, var(--text-muted) 50%, transparent); }
 .cmp-effort-rail { left: 12px; right: 12px; top: 0; height: 24px; }
-.cmp-effort-thumb { position: absolute; left: calc(var(--f) * 100%); top: 5px; margin-left: -11px; width: 22px; height: 14px; border-radius: 999px; background: var(--slider-knob); box-shadow: 0 1px 3px var(--scrim); }
+.cmp-effort-thumb { position: absolute; left: calc(var(--f) * 100%); top: 5px; margin-left: -11px; width: 22px; height: 14px; border-radius: 999px; background: var(--slider-knob); box-shadow: none; }
 .cmp-models-empty { flex: 1; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; color: var(--text-muted); font-size: var(--text-xs); }
 .cmp-models-empty strong { font-size: var(--text-sm); font-weight: 400; color: var(--text); }
 .cmp-skeleton { display: flex; flex-direction: column; gap: 6px; padding: 8px; }

@@ -99,6 +99,7 @@ mod pr_watch;
 mod project_setup;
 mod pull_request_links;
 mod remote_workspaces;
+mod sidebar_undo;
 mod ssh_open;
 mod update_notes;
 mod update_restart;
@@ -263,6 +264,7 @@ fn move_settings_focus(
 #[derive(Clone, Copy, PartialEq)]
 enum ChatMenuPage {
     Root,
+    Snooze,
     Copy,
     Slack,
 }
@@ -2292,6 +2294,8 @@ fn dismiss_update_prompt(cx: &mut App) {
 }
 
 pub struct Shell {
+    sidebar_undo: Option<sidebar_undo::Undo>,
+    sidebar_undoing: bool,
     computer_registry: remote_workspaces::Registry,
     computer_navigation: Vec<remote_workspaces::ComputerChat>,
     computer_jump_slots: Option<std::collections::HashMap<String, usize>>,
@@ -2509,6 +2513,8 @@ pub struct Shell {
     /// ([`zuse_protocol::activity::ActivityTracker`]) and the runtime
     /// generation it belongs to; reset whenever the scope is replaced.
     activity_tracker: zuse_protocol::activity::ActivityTracker,
+    activity_settled_limit: usize,
+    activity_list_inset: f32,
     activity_generation: u64,
     /// The single wake-up for the nearest Working exit deadline.
     activity_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
@@ -2621,7 +2627,7 @@ pub struct Shell {
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
-    cloud_archiving: std::collections::HashSet<String>,
+    cloud_archiving: std::collections::HashMap<String, u64>,
     /// Repaints the update strip and dialog as the app-level update
     /// lifecycle ([`crate::app_update`]) moves. `None` when the app runs
     /// without a desktop checker (tests).
@@ -2951,7 +2957,21 @@ impl Shell {
         // reply's space below it (notes-app parity).
         let composer_events = cx.subscribe(&composer, {
             let transcript = transcript.clone();
-            move |this: &mut Shell, _, event: &ComposerEvent, cx| match event {
+            move |this: &mut Shell, composer, event: &ComposerEvent, cx| match event {
+                ComposerEvent::DraftCleared {
+                    key,
+                    text,
+                    revision,
+                } => this.remember_sidebar_change(
+                    sidebar_undo::Change::Draft {
+                        composer: composer.downgrade(),
+                        key: key.clone(),
+                        text: text.clone(),
+                        revision: *revision,
+                    },
+                    "Draft cleared",
+                    cx,
+                ),
                 ComposerEvent::CloudAdmitted {
                     key,
                     workspace,
@@ -3290,6 +3310,8 @@ impl Shell {
             snooze_dialog: None,
             attention_wake: None,
             activity_tracker: Default::default(),
+            activity_settled_limit: 10,
+            activity_list_inset: 0.0,
             activity_generation: 0,
             activity_wake: None,
             chat_submenu: Default::default(),
@@ -3378,6 +3400,8 @@ impl Shell {
             computer_navigation: Vec::new(),
             computer_jump_slots: None,
             computer_jump_hints: false,
+            sidebar_undo: None,
+            sidebar_undoing: false,
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
@@ -5511,7 +5535,9 @@ impl Shell {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
             // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::RetryNotSent | TranscriptEvent::RemoveNotSent => {}
+            TranscriptEvent::RetryNotSent
+            | TranscriptEvent::RemoveNotSent
+            | TranscriptEvent::FocusRefusedDraft => {}
         }
     }
 
@@ -7741,12 +7767,13 @@ impl Shell {
         let Some(profile_key) = self.active_sidebar_pin_profile_key(cx) else {
             return;
         };
-        if !self
-            .state
-            .read(cx)
-            .chats
-            .iter()
-            .any(|chat| chat.id == chat_id)
+        if !chat_id.starts_with(CLOUD_ROW_PREFIX)
+            && !self
+                .state
+                .read(cx)
+                .chats
+                .iter()
+                .any(|chat| chat.id == chat_id)
         {
             return;
         }
@@ -7770,11 +7797,33 @@ impl Shell {
                 session_id: chat_id.clone(),
             }
         };
-        if self.apply_sidebar_pin_change(profile_key, change, cx)
-            && pinned
-            && self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local)
-        {
-            self.assign_sidebar_section(&chat_id, None, cx);
+        if self.apply_sidebar_pin_change(profile_key, change, cx) {
+            self.remember_sidebar_change(
+                sidebar_undo::Change::Pin {
+                    chat: chat_id.clone(),
+                    before: !pinned,
+                    after: pinned,
+                    position: pins
+                        .iter()
+                        .position(|id| id == &chat_id)
+                        .map(|index| {
+                            (
+                                index.checked_sub(1).and_then(|i| pins.get(i).cloned()),
+                                pins.get(index + 1).cloned(),
+                            )
+                        })
+                        .unwrap_or_default(),
+                },
+                if pinned {
+                    "Thread pinned"
+                } else {
+                    "Thread unpinned"
+                },
+                cx,
+            );
+            if pinned && self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+                self.assign_sidebar_section(&chat_id, None, cx);
+            }
         }
         cx.notify();
     }
@@ -7820,6 +7869,22 @@ impl Shell {
             cx.notify();
             return;
         };
+        let before = self.state.read(cx).chat_is_archived(&chat_id);
+        if before != archived {
+            self.remember_sidebar_change(
+                sidebar_undo::Change::Archive {
+                    chat: chat_id.clone(),
+                    before,
+                    after: archived,
+                },
+                if archived {
+                    "Thread archived"
+                } else {
+                    "Thread restored"
+                },
+                cx,
+            );
+        }
         let start = self.state.update(cx, |state, cx| {
             let start = state.begin_chat_archive(&chat_id, archived);
             cx.notify();
@@ -10504,102 +10569,10 @@ impl Shell {
             let unread = two_line && finished_unseen;
             let faint = theme.text_muted.opacity(0.6);
             let show_legend = compact_jump_label.is_some();
-            let actions_visible =
-                !show_legend && (corner_hovered || (sidebar && (row_hovered || menu_target)));
-            let actions_visible = actions_visible && !pending_cloud;
-            let show_more = actions_visible && sidebar;
-            let show_archive = actions_visible && !cloud_locked && !(cloud && archived);
-            let action = |suffix: &str, glyph: &'static str, label: &'static str| {
-                let selector = format!("chat-{suffix}-{id}");
-                div()
-                    .id(SharedString::from(format!("{row_id}-{suffix}")))
-                    .debug_selector(move || selector.clone())
-                    .role(gpui::Role::Button)
-                    .aria_label(label)
-                    .tip_above(label)
-                    .cursor_pointer()
-                    .size(px(SIDEBAR_ROW_ACTION_SIZE))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .hover(|style| style.bg(crate::theme::wash(0.10)))
-                    .child(icon(glyph).size(px(13.)).text_color(theme.text_muted))
-            };
-            let archive_button = show_archive.then(|| {
-                let id = id.clone();
-                action(
-                    "archive",
-                    if archived {
-                        icons::ARCHIVE_UP_MINIMALISTIC
-                    } else {
-                        icons::ARCHIVE_MINIMALISTIC
-                    },
-                    if archived { "Unarchive" } else { "Archive" },
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.chat_hover_resync = true;
-                    this.set_chat_archived(id.clone(), !archived, cx);
-                }))
-            });
-            let more_button = show_more.then(|| {
-                let press_id = id.clone();
-                let id = id.clone();
-                let anchor = self.sidebar_more_anchor.clone();
-                action("more", icons::MORE_HORIZONTAL, "More actions")
-                    .relative()
-                    // Where the button is, so the menu opens under it.
-                    .child(
-                        gpui::canvas(
-                            move |bounds, _, _| anchor.set(Some(bounds)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .aria_expanded(menu_target && self.chat_menu.is_open())
-                    .when(menu_target, |el| el.bg(crate::theme::wash(0.10)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            window.prevent_default();
-                            this.chat_menu.note_trigger_press_matching(|menu| {
-                                menu.sidebar_actions && menu.chat_id == press_id
-                            });
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        if this.chat_menu.take_press_was_open() {
-                            this.close_chat_menu(cx);
-                            return;
-                        }
-                        this.activate_sidebar_computer(cx);
-                        let position = this.sidebar_actions_menu_position(event.position());
-                        this.chat_menu.open(ChatMenuState {
-                            chat_id: id.clone(),
-                            tab: None,
-                            position,
-                            page: ChatMenuPage::Root,
-                            sidebar_actions: true,
-                        });
-                        cx.notify();
-                    }))
-            });
-            let hover_actions = archive_button.is_some() || more_button.is_some();
-            let row_actions = hover_actions.then(|| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(SIDEBAR_ROW_ACTION_GAP))
-                    .children(archive_button)
-                    .children(more_button)
-            });
+            let hover_actions =
+                !show_legend && (corner_hovered || row_hovered || menu_target) && !pending_cloud;
+            let row_actions = hover_actions
+                .then(|| self.render_sidebar_row_actions(&id, archived, menu_target, theme, cx));
             let text_hint = compact_jump_label
                 .as_ref()
                 .is_some_and(|label| label.chars().count() > 3);
@@ -10755,6 +10728,21 @@ impl Shell {
                 } else {
                     "Thread status or age"
                 })
+                .when(
+                    self.sidebar_activity()
+                        && self.active_sidebar_pins(cx).contains(&id)
+                        && !hover_actions
+                        && !show_legend,
+                    |el| {
+                        el.gap(px(4.0)).child(
+                            div()
+                                .id(SharedString::from(format!("chat-pin-{id}")))
+                                .role(gpui::Role::Image)
+                                .aria_label("Pinned")
+                                .child(icon(icons::PIN).size(px(11.0)).text_color(faint)),
+                        )
+                    },
+                )
                 .child(trailing_info);
             // Activity (working, input, done, failed) takes the lead glyph's
             // place; idle rows under a project wear their branch, tinted by
@@ -13504,6 +13492,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key == "z"
+            && (modifiers.control || modifiers.platform)
+            && !modifiers.shift
+            && !modifiers.alt
+            && self.undo_sidebar_change(cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         // The cloud computer menu and the app menu over it take their keys
         // before the composer sees them.
         if let Some(conversation) = self.cloud_conversation.clone()
@@ -13737,6 +13736,8 @@ impl Shell {
             let slack_open = menu_state.page == ChatMenuPage::Slack;
             let menu = if chat_id.is_empty() {
                 menu
+            } else if menu_state.page == ChatMenuPage::Snooze {
+                menu.children(self.render_attention_choices(&chat_id, true, &theme, cx))
             } else if menu_state.sidebar_actions {
                 menu.children(self.render_sidebar_thread_actions(&chat_id, &theme, cx))
             } else if chat_id.starts_with(CLOUD_ROW_PREFIX) {
@@ -16952,6 +16953,12 @@ impl Render for Shell {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, _, cx| this.navigate_forward(cx)),
             )
+            .capture_action(cx.listener(|this, _: &crate::composer::Undo, window, cx| {
+                this.capture_sidebar_undo(window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_base::input::Undo, window, cx| {
+                this.capture_sidebar_undo(window, cx)
+            }))
             .capture_key_down(cx.listener(Self::on_key_down_capture))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_drag_move(cx.listener(Self::on_sidebar_drag))

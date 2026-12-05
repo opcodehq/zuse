@@ -1130,6 +1130,60 @@ mod pinned_session_tests {
         cx.run_until_parked();
     }
 
+    #[gpui::test]
+    fn activity_settled_pages_keep_the_selected_thread_reachable(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use zuse_protocol::{
+            AttentionEntry, AttentionPolicy, AttentionTarget, SidebarPreferencesState,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let window = pin_test_shell(cx, dir.path());
+        window
+            .update(cx, |shell, _, cx| {
+                shell.settings.sidebar_layout = zuse_protocol::activity::SidebarLayout::Activity;
+                shell.settings.sidebar_collapsed_shelves.clear();
+                shell.state.update(cx, |state, _| {
+                    state.workspace_scope = Some(WorkspaceScope::Local);
+                    state.apply_chats(
+                        (0..40)
+                            .map(|index| {
+                                let mut chat = pin_test_chat(&format!("quiet-{index:02}"));
+                                chat.created_at = Utc::now() - chrono::Duration::minutes(index);
+                                chat
+                            })
+                            .collect(),
+                    );
+                    state.apply_sidebar_preferences(SidebarPreferencesState {
+                        initialized: true,
+                        attention: (0..40)
+                            .map(|index| AttentionEntry {
+                                target: AttentionTarget::thread(format!("quiet-{index:02}")),
+                                policy: AttentionPolicy::Settled {
+                                    change_id: format!("settled-{index}"),
+                                },
+                            })
+                            .collect(),
+                        ..Default::default()
+                    });
+                    state.selected_chat = Some("quiet-39".into());
+                });
+                let order = shell.activity_visible_order(cx);
+                assert_eq!(order.len(), 11);
+                assert!(order.contains(&"quiet-39".to_owned()));
+                shell.activity_settled_limit += 25;
+                assert_eq!(shell.activity_visible_order(cx).len(), 36);
+                shell.activity_settled_limit += 25;
+                assert_eq!(shell.activity_visible_order(cx).len(), 40);
+                shell
+                    .settings
+                    .sidebar_collapsed_shelves
+                    .push("settled".into());
+                assert_eq!(shell.activity_visible_order(cx), vec!["quiet-39"]);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
     /// The project filter only narrows what Activity shows: a thread it hides
     /// is still tracked, so a finish while hidden keeps its Working grace.
     #[gpui::test]
@@ -1157,6 +1211,8 @@ mod pinned_session_tests {
             shell.settings.space_filter = None;
             let entries = shell.activity_entries(cx);
             assert_eq!(entries[0].shelf, zuse_protocol::activity::ActivityShelf::Working);
+            shell.settings.sidebar_show_working = false;
+            assert_eq!(shell.activity_entries(cx)[0].shelf, zuse_protocol::activity::ActivityShelf::Active);
         }).unwrap();
         cx.run_until_parked();
     }
@@ -1220,7 +1276,7 @@ mod pinned_session_tests {
                     serde_json::to_value(&shell.settings.sidebar_sections_by_profile).unwrap();
                 let compact = shell.settings.sidebar_compact;
                 shell.activate_sidebar_view_row(SidebarViewRow::LayoutActivity, cx);
-                assert_eq!(sidebar_view_item_count(shell.settings.sidebar_layout), 2);
+                assert_eq!(sidebar_view_item_count(shell.settings.sidebar_layout), 3);
                 shell.activate_sidebar_view_row(SidebarViewRow::LayoutStandard, cx);
                 assert_eq!(shell.settings.sidebar_layout, SidebarLayout::Standard);
                 assert_eq!(sidebar_view_item_count(shell.settings.sidebar_layout), 9);
@@ -2602,6 +2658,7 @@ enum SidebarViewRow {
     /// The layout choice (device-local): the Standard tree or Activity.
     LayoutStandard,
     LayoutActivity,
+    ShowWorking,
     ByProject,
     Compact,
     ShowProjectIcon,
@@ -2674,15 +2731,15 @@ const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 10] = [
 /// The top-level row at `item` for this view. Projects and Devices shape
 /// their rows with the Density submenu; Threads keeps the Compact toggle.
 #[test]
-fn activity_view_menu_has_only_layout_choices_then_restores_standard_items() {
+fn activity_view_menu_keeps_layout_and_working_choices() {
     use zuse_protocol::activity::SidebarLayout;
-    assert_eq!(sidebar_view_item_count(SidebarLayout::Activity), 2);
+    assert_eq!(sidebar_view_item_count(SidebarLayout::Activity), 3);
     for organization in [
         SidebarOrganization::ByProject,
         SidebarOrganization::InOneList,
         SidebarOrganization::ByDevice,
     ] {
-        for index in 0..sidebar_view_item_count(SidebarLayout::Activity) {
+        for index in 0..2 {
             assert!(matches!(
                 sidebar_view_item(index, organization),
                 Some(SidebarViewItem::Row(
@@ -2704,9 +2761,21 @@ fn activity_view_menu_has_only_layout_choices_then_restores_standard_items() {
 
 fn sidebar_view_item_count(layout: zuse_protocol::activity::SidebarLayout) -> usize {
     if layout == zuse_protocol::activity::SidebarLayout::Activity {
-        2
+        3
     } else {
         SIDEBAR_VIEW_ITEMS.len()
+    }
+}
+
+fn activity_view_item(
+    item: usize,
+    organization: SidebarOrganization,
+    layout: zuse_protocol::activity::SidebarLayout,
+) -> Option<SidebarViewItem> {
+    if layout == zuse_protocol::activity::SidebarLayout::Activity && item == 2 {
+        Some(SidebarViewItem::Row(SidebarViewRow::ShowWorking))
+    } else {
+        sidebar_view_item(item, organization)
     }
 }
 
@@ -3588,6 +3657,7 @@ impl Shell {
     /// default is "the space you're looking at".
     pub(super) fn set_space_filter(&mut self, filter: Option<String>, cx: &mut Context<Self>) {
         if self.settings.space_filter != filter {
+            self.activity_settled_limit = 10;
             self.cancel_pinned_session_drag(cx);
         }
         self.settings.space_filter = filter.clone();
@@ -4673,6 +4743,10 @@ impl Shell {
                 self.close_sidebar_view_menu(cx);
                 self.set_sidebar_layout(zuse_protocol::activity::SidebarLayout::Activity, cx)
             }
+            SidebarViewRow::ShowWorking => {
+                self.settings.sidebar_show_working = !self.settings.sidebar_show_working;
+                self.sync_computer_sidebar_layout(cx);
+            }
             SidebarViewRow::ByProject => {
                 self.settings.sidebar_organization = SidebarOrganization::ByProject
             }
@@ -4853,7 +4927,7 @@ impl Shell {
                 } else {
                     let item = menu.active.unwrap_or(0);
                     let pressed = key != "right" && !event.is_held;
-                    match sidebar_view_item(item, organization)
+                    match activity_view_item(item, organization, self.settings.sidebar_layout)
                         .unwrap_or(SidebarViewItem::CreateSection)
                     {
                         SidebarViewItem::Group(_) => {
@@ -4940,7 +5014,7 @@ impl Shell {
         let mut items: Vec<AnyElement> = Vec::new();
         items.push(popover::menu_heading(theme, "Sidebar").into_any_element());
         for item in 0..sidebar_view_item_count(layout) {
-            let Some(entry) = sidebar_view_item(item, organization) else {
+            let Some(entry) = activity_view_item(item, organization, layout) else {
                 continue;
             };
             if let SidebarViewItem::Row(
@@ -5059,11 +5133,15 @@ impl Shell {
                             "Group by device",
                             organization == SidebarOrganization::ByDevice,
                         )
+                    } else if matches!(row, SidebarViewRow::ShowWorking) {
+                        ("Working section", self.settings.sidebar_show_working)
                     } else {
                         ("Compact", self.settings.sidebar_compact)
                     };
                     let toggle_id = if matches!(row, SidebarViewRow::ByDevice) {
                         "sidebar-view-by-device"
+                    } else if matches!(row, SidebarViewRow::ShowWorking) {
+                        "sidebar-view-working"
                     } else {
                         "sidebar-view-compact"
                     };
