@@ -3,19 +3,6 @@ use super::*;
 use serde_json::{Value, json};
 use zuse_protocol::simulators::{FrameEvent, Input, Target};
 
-pub(super) fn handles(method: &str) -> bool {
-    matches!(
-        method,
-        methods::SIMULATOR_STATE
-            | methods::CONFIGURE_SIMULATORS
-            | methods::OPEN_SIMULATOR
-            | methods::CLOSE_SIMULATOR
-            | methods::SIMULATOR_INPUT
-            | methods::SIMULATOR_SCREENSHOT
-            | methods::SIMULATOR_FRAMES
-            | methods::SIMULATOR_TOOL
-    )
-}
 impl EngineRpc {
     pub(super) async fn simulator_rpc(
         &self,
@@ -279,12 +266,6 @@ mod tests {
             panic!("configure must return state")
         };
         assert_eq!(updated["enabled"], false);
-        assert!(super::super::forwardable(methods::SIMULATOR_TOOL));
-        assert_eq!(
-            super::super::forward_deadline(methods::OPEN_SIMULATOR),
-            Duration::from_secs(480)
-        );
-        assert!(super::super::is_stream_method(methods::SIMULATOR_FRAMES));
     }
     struct Fixture;
     #[async_trait]

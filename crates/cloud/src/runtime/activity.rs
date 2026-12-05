@@ -16,7 +16,6 @@ struct RequestMetadata {
 }
 
 pub(crate) fn meaningful_rpc(payload: &zuse_protocol::cloud_gateway::Payload) -> bool {
-    use zuse_protocol::methods as m;
     let text = match payload {
         zuse_protocol::cloud_gateway::Payload::Text(text) => text.as_str(),
         zuse_protocol::cloud_gateway::Payload::Binary(bytes) => {
@@ -34,37 +33,10 @@ pub(crate) fn meaningful_rpc(payload: &zuse_protocol::cloud_gateway::Payload) ->
         .any(|request| {
             let _ = request.id;
             !request.cancel
-                && request.method.as_deref().is_some_and(|method| {
-                    matches!(
-                        method,
-                        m::QUEUE_COMMAND
-                            | m::RELAY_COMMAND
-                            | m::QUEUE_MESSAGE
-                            | m::UPDATE_QUEUED_MESSAGE
-                            | m::BEGIN_QUEUED_MESSAGE_EDIT
-                            | m::FINISH_QUEUED_MESSAGE_EDIT
-                            | m::MOVE_QUEUED_MESSAGE
-                            | m::REMOVE_QUEUED_MESSAGE
-                            | m::SEND_QUEUED_MESSAGE_NOW
-                            | m::STEER_QUEUED_MESSAGE_NOW
-                            | m::CREATE_THREAD_SESSION
-                            | m::FORK_SIDE_CHAT
-                            | m::FOCUS_CHAT
-                            | m::OPEN_TERMINAL
-                            | m::WRITE_TERMINAL
-                            | m::CLOSE_TERMINAL
-                            | m::WRITE_WORKSPACE_FILE
-                            | m::MOVE_WORKSPACE_ENTRY
-                            | m::DELETE_WORKSPACE_ENTRY
-                            | m::CREATE_WORKTREE
-                            | m::DELETE_WORKTREE
-                            | m::SWITCH_REF
-                            | m::FETCH_ALL
-                            | m::RUN_PROJECT_ACTION
-                            | m::POST_CHANGE_REQUEST_COMMENT
-                            | m::UPDATE_CHANGE_REQUEST
-                    )
-                })
+                && request
+                    .method
+                    .as_deref()
+                    .is_some_and(|method| zuse_protocol::methods::spec(method).activity)
         })
 }
 

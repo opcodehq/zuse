@@ -288,7 +288,7 @@ impl RpcService for Controller {
             methods::GET_TITLE_SETTINGS | methods::GET_WORKTREE_SETTINGS => RpcReply::value(&json!({"enabled":false}))?,
             methods::BROWSER_ACCESS_STATUS | methods::RELAY_ACCESS_STATUS => RpcReply::value(&json!({"running":false,"available":false}))?,
             methods::PLUGINS => RpcReply::value(&json!({"plugins":[],"available":false}))?,
-            _ if allowed(method) => {
+            _ if methods::spec(method).hosted => {
                 if before.0.is_none() { return Err(RpcError::Failed("Sign in to your Zuse account first.".into())); }
                 if params.get("targetDeviceId").is_some_and(|v| !v.is_null()) { return Err(RpcError::BadParams("Choose a cloud conversation on this controller.".into())); }
                 scoped = true;
@@ -313,62 +313,6 @@ impl RpcService for Controller {
         Ok(self.bounded(reply, permit, scoped.then_some(before)))
     }
 }
-fn allowed(method: &str) -> bool {
-    matches!(
-        method,
-        methods::CLOUD_CONTEXT
-            | methods::CLOUD_WORKSPACES
-            | methods::CLOUD_WORKSPACE
-            | methods::CLOUD_HISTORY
-            | methods::CLOUD_EVENTS
-            | methods::CLOUD_ENVIRONMENT
-            | methods::CLOUD_RPC
-            | methods::CLOUD_PAUSE
-            | methods::CLOUD_CREATE
-            | methods::CLOUD_DELETE
-            | methods::CLOUD_UNARCHIVE
-            | methods::CLOUD_ARCHIVE
-            | methods::CLOUD_TASK_COMMAND
-            | methods::CLOUD_TASK_ASSET
-            | methods::CLOUD_COMPUTER_RECREATION
-            | methods::CLOUD_RUNTIME_UPDATE_STATUS
-            | methods::CLOUD_ALLOCATION_RETRY
-            | methods::CLOUD_RUNTIME_REPAIR
-            | methods::CLOUD_PROJECTS
-            | methods::CLOUD_PROJECT_CONNECT
-            | methods::CLOUD_PROJECT_REMOVE
-            | methods::CLOUD_PROJECT_ENVIRONMENT
-            | methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
-            | methods::CLOUD_MACHINE
-            | methods::CLOUD_MACHINE_SAVE
-            | methods::CLOUD_MACHINE_REBUILD
-            | methods::CLOUD_MACHINE_SETUP_PROPOSAL
-            | methods::CLOUD_MACHINE_SETUP_APPLY
-            | methods::CLOUD_MACHINE_SETUP_DISCARD
-            | methods::CLOUD_PROJECT_SECRETS
-            | methods::CLOUD_PROJECT_SECRET_SAVE
-            | methods::CLOUD_PROJECT_SECRET_REVOKE
-            | methods::CLOUD_GITHUB
-            | methods::CLOUD_GITHUB_INSTALL
-            | methods::CLOUD_CAPABILITIES
-            | methods::CLOUD_AGENT_CONNECTIONS
-            | methods::CLOUD_AGENT_CONFIGURE
-            | methods::CLOUD_AGENT_LOGIN
-            | methods::CLOUD_AGENT_LOGIN_STATUS
-            | methods::CLOUD_AGENT_LOGIN_CANCEL
-            | methods::CLOUD_AGENT_DISCONNECT
-            | methods::CLOUD_BILLING_SUMMARY
-            | methods::CLOUD_BILLING_USAGE
-            | methods::CLOUD_AGENT_USAGE
-            | methods::CLOUD_BILLING_CAP
-            | methods::CLOUD_PREPAID_BALANCE
-            | methods::CLOUD_PREPAID_CHECKOUT
-            | methods::CLOUD_BILLING_ENTITLEMENTS
-            | methods::CLOUD_BILLING_CHECKOUT
-            | methods::CLOUD_BILLING_PORTAL
-    )
-}
-
 #[cfg(test)]
 #[path = "hosted_tests.rs"]
 mod hosted_tests;

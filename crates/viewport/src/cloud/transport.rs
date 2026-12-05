@@ -63,8 +63,11 @@ impl WorkspaceView {
         self.cloud.reconnect_transport |= self.cloud.target.is_some()
             && (self.cloud.status_request.is_some() || self.cloud.events.is_some());
         self.cloud.status_request = None;
-        let mut interrupted: Vec<_> = self.cloud.forwards.values()
-            .map(|(id, method)| json!({"id":id,"mutation":!methods::retryable_read(method,&Value::Null)}))
+        let mut interrupted: Vec<_> = self
+            .cloud
+            .forwards
+            .values()
+            .map(|(id, method)| json!({"id":id,"mutation":!methods::spec(method).retryable_read()}))
             .collect();
         interrupted.extend(
             self.cloud

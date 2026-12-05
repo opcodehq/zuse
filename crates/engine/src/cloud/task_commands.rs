@@ -165,22 +165,6 @@ pub(super) fn submit_query(params: &Value) -> Vec<(String, String)> {
         Vec::new()
     }
 }
-pub fn is_command_method(name: &str) -> bool {
-    matches!(
-        name,
-        methods::CREATE_THREAD_SESSION
-            | methods::QUEUE_COMMAND
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-    )
-}
 /// Whether `path` has the shape of a file uploaded to a cloud computer
 /// (`<data>/uploads/<id>-<name>`). The computer itself checks it is one of its
 /// own uploads before a run reads it.
@@ -787,16 +771,7 @@ pub(super) async fn maybe_forward(
     if computer_file_call(name, &p) {
         return Ok(None);
     }
-    let supported = is_command_method(name)
-        || matches!(
-            name,
-            methods::WATCH_QUEUE
-                | methods::UPLOAD_CHUNK
-                | methods::UPLOAD_COMMIT
-                | methods::READ_ATTACHMENT_CHUNK
-                | methods::CLOUD_TASK_COMMAND
-        );
-    if !supported {
+    if methods::spec(name).cloud == methods::CloudServer::Computer {
         return Ok(None);
     }
     let cleanup = (

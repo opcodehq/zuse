@@ -59,7 +59,9 @@ impl WorkspaceView {
     /// accepts the old names. Replies are still matched under the current
     /// name. Legacy, remove after one release.
     fn zapper_call(&mut self, method: &'static str, params: Value) -> u64 {
-        let wire = zuse_protocol::zappers::legacy::legacy_method(method).unwrap_or(method);
+        let wire = zuse_protocol::methods::spec(method)
+            .legacy
+            .unwrap_or(method);
         let id = self.call(
             wire,
             zuse_protocol::zappers::legacy::to_legacy_params(params),

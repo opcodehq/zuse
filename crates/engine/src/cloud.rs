@@ -348,20 +348,6 @@ fn beta_enabled_for(flag: Option<&str>) -> bool {
     )
 }
 
-/// Methods the beta switch covers: cloud computers, their projects, sync and
-/// history. The Zuse account and billing stay available everywhere.
-pub fn beta_gated(method: &str) -> bool {
-    method.starts_with("Cloud")
-        && !matches!(
-            method,
-            zuse_protocol::methods::CLOUD_ACCOUNT_STATUS
-                | zuse_protocol::methods::CLOUD_ACCOUNT_SIGN_IN
-                | zuse_protocol::methods::CLOUD_ACCOUNT_SIGN_OUT
-        )
-        && !method.starts_with("CloudBilling")
-        && !method.starts_with("CloudPrepaid")
-}
-
 const CREATE_LIMIT_REJECTED: &str =
     "This staging account has reached its computer limit. Your new message has not been queued.";
 const CREATE_REPOSITORY_REJECTED: &str = "This repository is not available through your connected GitHub App. Choose a connected repository. Your new message has not been queued.";
@@ -419,74 +405,6 @@ pub const CLEANUP_MIRROR: &str = zuse_protocol::methods::CLOUD_CLEANUP_MIRROR;
 pub const DELETE: &str = zuse_protocol::methods::CLOUD_DELETE;
 pub const UNARCHIVE: &str = zuse_protocol::methods::CLOUD_UNARCHIVE;
 pub const ARCHIVE: &str = zuse_protocol::methods::CLOUD_ARCHIVE;
-pub fn handles(method: &str) -> bool {
-    matches!(
-        method,
-        LIST | READ
-            | "CloudComputerControl"
-            | zuse_protocol::methods::SLACK_CONNECTIONS
-            | zuse_protocol::methods::SLACK_CONNECT
-            | zuse_protocol::methods::SLACK_DISCONNECT
-            | zuse_protocol::methods::SLACK_CONFIRM
-            | zuse_protocol::methods::CLOUD_LOCAL_TERMINAL
-            | zuse_protocol::methods::CLOUD_SYNC_STATUS
-            | zuse_protocol::methods::CLOUD_SYNC_CONFIGURE
-            | zuse_protocol::methods::CLOUD_SYNC_RETRY
-            | zuse_protocol::methods::CLOUD_COMPUTER_RECREATION
-            | zuse_protocol::methods::CLOUD_RUNTIME_UPDATE_STATUS
-            | zuse_protocol::methods::CLOUD_ALLOCATION_RETRY
-            | zuse_protocol::methods::CLOUD_RUNTIME_REPAIR
-            | zuse_protocol::methods::CLOUD_PAUSE
-            | zuse_protocol::methods::CLOUD_WORKSPACE
-            | zuse_protocol::methods::CLOUD_IMAGE
-            | zuse_protocol::methods::CLOUD_IMAGE_DELETE
-            | zuse_protocol::methods::CLOUD_IMAGE_BUILD
-            | zuse_protocol::methods::CLOUD_PROJECTS
-            | zuse_protocol::methods::CLOUD_PROJECT_CONNECT
-            | zuse_protocol::methods::CLOUD_PROJECT_REMOVE
-            | zuse_protocol::methods::CLOUD_GITHUB
-            | zuse_protocol::methods::CLOUD_GITHUB_INSTALL
-            | zuse_protocol::methods::CLOUD_CAPABILITIES
-            | zuse_protocol::methods::CLOUD_AGENT_CONNECTIONS
-            | zuse_protocol::methods::CLOUD_AGENT_CONFIGURE
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_STATUS
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CANCEL
-            | zuse_protocol::methods::CLOUD_AGENT_DISCONNECT
-            | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT
-            | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
-            | zuse_protocol::methods::CLOUD_MACHINE
-            | zuse_protocol::methods::CLOUD_MACHINE_SAVE
-            | zuse_protocol::methods::CLOUD_MACHINE_REBUILD
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_PROPOSAL
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_APPLY
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_DISCARD
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRETS
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_SAVE
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_REVOKE
-            | zuse_protocol::methods::CLOUD_CONTEXT
-            | zuse_protocol::methods::CLOUD_EVENTS
-            | zuse_protocol::methods::CLOUD_CREATE
-            | zuse_protocol::methods::CLOUD_TASK_COMMAND
-            | zuse_protocol::methods::CLOUD_TASK_ASSET
-            | zuse_protocol::methods::CLOUD_BILLING_SUMMARY
-            | zuse_protocol::methods::CLOUD_BILLING_USAGE
-            | zuse_protocol::methods::CLOUD_AGENT_USAGE
-            | zuse_protocol::methods::CLOUD_BILLING_CAP
-            | zuse_protocol::methods::CLOUD_PREPAID_BALANCE
-            | zuse_protocol::methods::CLOUD_PREPAID_CHECKOUT
-            | zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
-            | zuse_protocol::methods::CLOUD_BILLING_CHECKOUT
-            | zuse_protocol::methods::CLOUD_BILLING_PORTAL
-            | UNARCHIVE
-            | zuse_protocol::methods::CLOUD_WORKSPACE_RENAME
-            | ARCHIVE
-            | DELETE
-            | CLEANUP_MIRROR
-            | zuse_protocol::methods::CLOUD_ENVIRONMENT
-            | zuse_protocol::methods::CLOUD_RPC
-    )
-}
 pub struct CloudApi {
     account_events: events::Manager,
     task_commands: task_commands::Manager,
@@ -1068,7 +986,7 @@ impl CloudApi {
             self.syncs.hydrate(self, auth, &account)?;
         }
         let mut result = match method {
-            "CloudComputerControl" => {
+            zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
                 ensure!(
                     organization.is_none()
                         && params["expectedAccountId"].as_str() == Some(account.as_str()),
@@ -2525,29 +2443,6 @@ mod beta_tests {
         }
         for flag in ["0", " Off ", "false", "no"] {
             assert!(!beta_enabled_for(Some(flag)), "{flag}");
-        }
-    }
-    #[test]
-    fn the_account_and_billing_stay_outside_the_beta() {
-        use zuse_protocol::methods;
-        for method in [
-            methods::CLOUD_CREATE,
-            methods::CLOUD_WORKSPACES,
-            methods::CLOUD_CONTEXT,
-            methods::CLOUD_RPC,
-            methods::CLOUD_SYNC_STATUS,
-            methods::CLOUD_HISTORY,
-        ] {
-            assert!(beta_gated(method), "{method}");
-        }
-        for method in [
-            methods::CLOUD_ACCOUNT_STATUS,
-            methods::CLOUD_ACCOUNT_SIGN_IN,
-            methods::CLOUD_BILLING_SUMMARY,
-            methods::CLOUD_PREPAID_BALANCE,
-            methods::ENGINE_INFO,
-        ] {
-            assert!(!beta_gated(method), "{method}");
         }
     }
 }

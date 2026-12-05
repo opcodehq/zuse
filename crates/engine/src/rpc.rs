@@ -46,8 +46,8 @@
 //! the [`LinkCache`] — the remote engine sees its own id and handles locally, so the
 //! forward can never loop. Streaming methods are proxied by re-subscribing remotely and
 //! piping items. To make another method device-addressable, nothing per-method is needed
-//! beyond listing it in [`forwardable`] (and [`is_stream_method`] if it streams);
-//! handlers stay transport-agnostic. This includes the workspace file surface,
+//! beyond giving it a device route in [`methods::spec`]; handlers stay
+//! transport-agnostic. This includes the workspace file surface,
 //! whose checkout always lives on the routed target device.
 
 mod archive_review;
@@ -1374,44 +1374,24 @@ impl EngineRpc {
             )));
         };
         let client = links.client(target).await?;
+        let spec = methods::request(method, &params);
         // Legacy, remove after one release: the peer may predate the rename,
         // and every engine still reads the old Zapper names.
-        let (wire, params) = match zuse_protocol::zappers::legacy::legacy_method(method) {
+        let (wire, params) = match spec.legacy {
             Some(old) => (
                 old,
                 zuse_protocol::zappers::legacy::to_legacy_params(params),
             ),
             None => (method, params),
         };
-        if is_stream_method(method) {
+        let Some(deadline) = spec.forward_deadline() else {
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
-            // only unary calls below get the reply deadline.
-            if matches!(
-                method,
-                methods::OWN_VOICE_V2
-                    | methods::SIMULATOR_FRAMES
-                    | methods::WATCH_CHECKOUT_CHANGE_REQUEST
-                    | methods::WATCH_WORKSPACE_GIT_STATUS
-                    | methods::WATCH_GIT_WORKSPACE
-                    | methods::WATCH_CHANGE_REQUEST
-                    | methods::WATCH_HARNESS_UPDATES
-                    | methods::WATCH_CHAT_CONFIG
-            ) {
-                let rx = match client.subscribe_checked(wire, params).await {
-                    Ok(rx) => rx,
-                    Err(err) => {
-                        if should_invalidate_link(&err) {
-                            links.invalidate(target);
-                        }
-                        return Err(err);
-                    }
-                };
-                let stream = futures::stream::unfold((rx, client), |(mut rx, client)| async move {
-                    rx.recv().await.map(|item| (item, (rx, client)))
-                });
-                return Ok(RpcReply::Stream(stream.boxed()));
-            }
-            let rx = match client.subscribe_scoped(wire, params).await {
+            // only unary calls get the reply deadline.
+            let rx = match spec.reply {
+                methods::Reply::VersionedStream => client.subscribe_checked(wire, params).await,
+                _ => client.subscribe_scoped(wire, params).await,
+            };
+            let rx = match rx {
                 Ok(rx) => rx,
                 Err(err) => {
                     if should_invalidate_link(&err) {
@@ -1427,15 +1407,6 @@ impl EngineRpc {
                 rx.recv().await.map(|item| (item, (rx, client)))
             });
             return Ok(RpcReply::Stream(stream.boxed()));
-        }
-        let deadline = if method == methods::MUTATE
-            && matches!(
-                params["op"].as_str(),
-                Some("setChatArchived" | "forceDeleteChat")
-            ) {
-            std::time::Duration::from_secs(10 * 60)
-        } else {
-            forward_deadline(method)
         };
         match tokio::time::timeout(deadline, client.call(wire, params)).await {
             // Legacy, remove after one release: answered in the old shape.
@@ -1917,280 +1888,9 @@ where
         .map_err(|error| RpcError::Failed(error.to_string()))
 }
 
-fn forward_deadline(method: &str) -> std::time::Duration {
-    // Hub cold boots and the first agent XCTest preparation need room for
-    // discovery, native readiness checks and an already admitted operation.
-    if simulators::handles(method) {
-        return Duration::from_secs(8 * 60);
-    }
-    if method == methods::PREPARE_VOICE_V2 {
-        return Duration::from_secs(65);
-    }
-    if method == methods::NEGOTIATE_VOICE_V2 {
-        return Duration::from_secs(95);
-    }
-    use std::time::Duration;
-    match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
-            Duration::from_secs(15 * 60)
-        }
-        methods::REQUEST_PRIVATE_OPERATION => Duration::from_secs(11 * 60),
-        // The GitHub download may take its full 40 seconds, then the
-        // checkout's filesystem work and the relayed response follow.
-        methods::PROJECT_SKILL_CATALOG => Duration::from_secs(75),
-        methods::INSTALL_HARNESS => Duration::from_secs(15 * 60),
-        // A full fleet of enabled providers is checked two at a time; each
-        // provider may need both a CLI probe and a network request.
-        methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
-        // Leave headroom beyond the provider's 15-minute mutation timeout for
-        // queueing, verification, and the relayed response itself.
-        methods::APPLY_HARNESS_UPDATE => Duration::from_secs(20 * 60),
-        methods::GIT_WORKSPACE_ACTION | methods::GET_GIT_WORKSPACE => Duration::from_secs(180),
-        methods::CREATE_WORKTREE => Duration::from_secs(120),
-        // A best-effort fetch of the base, then several local reads.
-        methods::GET_BRANCH_GRAPH => Duration::from_secs(60),
-        zuse_protocol::creation_source::RESOLVE => Duration::from_secs(180),
-        // Allow the adapter discovery budget plus relay and shutdown overhead.
-        methods::LIST_MODELS
-        | methods::LIST_PROVIDER_MODELS
-        | methods::SET_PROVIDER_MODELS
-        | methods::LIST_COMMANDS => Duration::from_secs(100),
-        _ => Duration::from_secs(30),
-    }
-}
-
 /// How long this device forwards a remote login's callback at most — the
 /// running engine reaps an abandoned login after the same 15 minutes.
 const LOGIN_TUNNEL_TTL: Duration = Duration::from_secs(15 * 60);
-
-/// ControlRpc methods that honor `targetDeviceId` (feature-inventory §2.1). Extend this
-/// list (plus [`is_stream_method`] for streams) to make more of the surface
-/// device-addressable — the handlers themselves need no changes.
-fn forwardable_request(method: &str, params: &serde_json::Value) -> bool {
-    forwardable(method)
-        || (method == methods::MUTATE
-            && (matches!(
-                params["op"].as_str(),
-                Some("setChatArchived" | "forceDeleteChat")
-            ) || (params["op"] == "setChatConfig" && params.get("expectedConfig").is_some())))
-}
-
-fn forwardable(method: &str) -> bool {
-    if method == zuse_protocol::control::BIND_ZAPPER_WORKER {
-        return true;
-    }
-    if matches!(
-        method,
-        zuse_protocol::control::API_INFO
-            | zuse_protocol::control::ZAPPER_COMMAND
-            | zuse_protocol::control::WATCH_ZAPPERS
-            | zuse_protocol::control::ZAPPER_FILES
-            | zuse_protocol::control::ZAPPER_EVENTS
-            | zuse_protocol::control::ZAPPER_ISSUE
-            | zuse_protocol::control::ACK_ZAPPER_EVENTS
-    ) {
-        return true;
-    }
-    if zuse_protocol::automation::handles(method)
-        || simulators::handles(method)
-        || voice_remote::handles(method)
-    {
-        return true;
-    }
-    matches!(
-        method,
-        zuse_protocol::permission::LIST | zuse_protocol::permission::UPDATE | zuse_protocol::permission::REMOVE
-            | zuse_protocol::usage::OVERVIEW | zuse_protocol::usage::SESSIONS | zuse_protocol::usage::SUMMARY | zuse_protocol::usage::ZAPPER_SUMMARY
-            | zuse_protocol::creation_source::LIST | zuse_protocol::creation_source::RESOLVE
-            | zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT
-            | methods::OPEN_VISUAL | methods::CONTROL_VISUAL | methods::DRAW_VISUAL
-            | methods::FORK_SIDE_CHAT
-            | methods::CREATE_THREAD_SESSION
-            | methods::LIST_HARNESSES
-            | methods::INSTALL_HARNESS
-            | methods::CANCEL_INSTALL
-            | methods::GET_CUSTOM_ACP_AGENTS
-            | zuse_protocol::custom_acp::catalog::GET
-            | zuse_protocol::custom_acp::catalog::ICON
-            | methods::SET_CUSTOM_ACP_AGENT
-            | methods::DELETE_CUSTOM_ACP_AGENT
-            | methods::GET_USAGE_RESUME
-            | methods::SET_USAGE_RESUME
-            | methods::RESUME_USAGE_LIMIT
-            | methods::GET_TITLE_SETTINGS
-            | methods::GET_CHAT_ARCHIVE_STATUS
-            | methods::GET_THREAD_CONVERSATION
-            | methods::SET_TITLE_SETTINGS
-            | methods::SET_HARNESS_ENABLED
-            | methods::LIST_MODELS
-            | methods::LIST_PROVIDER_MODELS
-            | methods::SET_PROVIDER_MODELS
-            | methods::INSPECT_RECOVERY
-            | methods::RESOLVE_RECOVERY
-            | methods::LIST_SKILLS
-            | methods::PROJECT_SKILL_CATALOG
-            | methods::LIST_COMMANDS
-            | methods::QUEUE_COMMAND
-            | methods::SUBMIT_PRIVATE_SECRET
-            | methods::REQUEST_PRIVATE_OPERATION
-            | methods::TAKE_PROJECT_ACTION_SETUP
-            | methods::WATCH_DOC_MESSAGES
-            | methods::WATCH_CHAT_CONFIG
-            // The queue lives on the chat doc, and only its host may send from
-            // it — same addressing as the command ledger next door.
-            | methods::WATCH_QUEUE
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-            // Repos/worktrees/folders are device-local filesystem state.
-            | methods::LIST_REPOS
-            | methods::ADD_REPO
-            | methods::CLONE_REPO
-            | methods::CREATE_REPO
-            | methods::LIST_BRANCHES
-            | methods::GET_GIT_WORKSPACE
-            | methods::GIT_WORKSPACE_ACTION
-            | methods::LIST_REFS
-            | methods::LIST_GIT_HISTORY
-            | methods::GET_BRANCH_GRAPH
-            | methods::SEARCH_GIT_HISTORY
-            | methods::RESOLVE_GIT_AVATARS
-            | methods::FETCH_ALL
-            | methods::SWITCH_REF
-            | zuse_protocol::project_creation::GITHUB_STATUS
-            | zuse_protocol::project_creation::GITHUB_REPOS
-            | zuse_protocol::project_creation::DEFAULT_PARENT
-            | zuse_protocol::project_creation::START
-            | zuse_protocol::project_creation::LIST
-            | zuse_protocol::project_creation::WATCH
-            | zuse_protocol::project_creation::CANCEL
-            | zuse_protocol::project_creation::RETRY
-            | methods::LIST_FOLDERS
-            | methods::GET_WORKTREE_SETTINGS
-            | methods::SET_WORKTREE_SETTINGS
-            | methods::LIST_DRIVES
-            | methods::CREATE_FOLDER
-            | methods::SEARCH_HOME_FOLDERS
-            | methods::RELEASE_HOME_FOLDER_SEARCH
-            | methods::SEARCH_FILES
-            | methods::WORKSPACE_SYNC_SNAPSHOT
-            | zuse_protocol::handoff::EXPORT
-            | zuse_protocol::handoff::STAGE
-            | methods::LIST_WORKSPACE_DIRECTORY
-            | methods::SEARCH_WORKSPACE_FILES
-            | methods::WARM_WORKSPACE_SEARCH
-            | methods::SEARCH_WORKSPACE_CONTENT
-            | methods::READ_WORKSPACE_IMAGE
-            | methods::READ_WORKSPACE_FILE
-            | methods::READ_WORKSPACE_FILE_CHUNK
-            | methods::DELETE_WORKSPACE_ENTRY
-            | methods::MOVE_WORKSPACE_ENTRY
-            | methods::WRITE_WORKSPACE_FILE
-            | methods::WATCH_WORKSPACE_FILES
-            | methods::CREATE_WORKTREE
-            | methods::DELETE_WORKTREE
-            // Project Actions live in the owning engine's private profile store.
-            | methods::LIST_PROJECT_ACTIONS
-            | methods::UPSERT_PROJECT_ACTION
-            | methods::DELETE_PROJECT_ACTION
-            | methods::RUN_PROJECT_ACTION
-            // Checkout diffs are produced on the device holding the checkout.
-            | methods::WATCH_CHECKOUT_DIFFS
-            | methods::WATCH_WORKSPACE_GIT_STATUS
-                    | methods::WATCH_GIT_WORKSPACE
-                    | methods::WATCH_CHANGE_REQUEST
-            | methods::WATCH_CHECKOUT_CHANGE_REQUEST
-            | methods::LIST_CHANGE_REQUEST_PAGE
-            | methods::GET_CHANGE_REQUEST_REPOSITORY
-            | methods::GET_CHANGE_REQUEST
-            | methods::OBSERVE_PR_WATCH
-            | methods::SET_PR_WATCH
-            | methods::WATCH_PR_WATCHES
-            // Pull request ownership is kept by the engine hosting the chat.
-            | methods::WATCH_PULL_REQUEST_LINKS
-            | methods::CLAIM_PULL_REQUEST
-            | methods::RELEASE_PULL_REQUEST
-            | methods::SET_PULL_REQUEST_POLICY
-            | methods::GET_CHANGE_REQUEST_DIFF
-            | methods::POST_CHANGE_REQUEST_COMMENT
-            | methods::UPDATE_CHANGE_REQUEST
-            | methods::UPDATE_CHANGE_REQUEST_AT_HEAD
-            | methods::GET_CHECKOUT_DIFF
-            | methods::DISCARD_WORKING_TREE
-            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
-            // Terminals live on the chat's host device.
-            | methods::LIST_TERMINALS
-            | methods::OPEN_TERMINAL
-            | methods::SUBSCRIBE_TERMINAL
-            | methods::WRITE_TERMINAL
-            | methods::RESIZE_TERMINAL
-            | methods::CLOSE_TERMINAL
-            // Agent accounts are per-device CLI logins (the device switcher
-            // retargets which device's logins are shown).
-            | methods::LIST_AGENT_ACCOUNTS
-            | methods::ACTIVATE_AGENT_ACCOUNT
-            | methods::FORGET_AGENT_ACCOUNT
-            | methods::START_AGENT_LOGIN
-            | methods::COMPLETE_AGENT_LOGIN
-            | methods::POLL_AGENT_LOGIN
-            | methods::CANCEL_AGENT_LOGIN
-            | methods::GET_CLAUDE_CONNECTION
-            | methods::SET_CLAUDE_CONNECTION
-            // Zuse agent API keys are saved on the device that runs the agent.
-            | methods::GET_MODEL_API_KEYS
-            | methods::SET_MODEL_API_KEY
-            // Uploads/attachments target the chat's host device (the agent reads
-            // the committed file from that device's disk).
-            | methods::UPLOAD_CHUNK
-            | methods::UPLOAD_COMMIT
-            | methods::READ_ATTACHMENT_CHUNK
-            | methods::FETCH_TOOL_BLOB
-            // Updates report/apply on the device whose binary they concern.
-            | methods::UPDATE_STATUS
-            | methods::APPLY_UPDATE
-            | methods::WATCH_HARNESS_UPDATES
-            | methods::CHECK_HARNESS_UPDATES
-            | methods::APPLY_HARNESS_UPDATE
-            | methods::CANCEL_HARNESS_UPDATE
-            | methods::DISMISS_HARNESS_UPDATE
-            | methods::SET_HARNESS_UPDATE_POLICY
-    )
-}
-
-/// Forwardable methods whose reply is a stream (proxied item-by-item).
-fn is_stream_method(method: &str) -> bool {
-    if method == zuse_protocol::control::WATCH_ZAPPERS {
-        return true;
-    }
-    if method == methods::SIMULATOR_FRAMES || method == methods::OWN_VOICE_V2 {
-        return true;
-    }
-    matches!(
-        method,
-        methods::OPEN_VISUAL
-            | methods::WATCH_DOC_MESSAGES
-            | methods::WATCH_CHAT_CONFIG
-            | methods::WATCH_QUEUE
-            | methods::SUBSCRIBE_TERMINAL
-            | methods::WORKSPACE_SYNC_SNAPSHOT
-            | methods::WATCH_CHECKOUT_DIFFS
-            | methods::WATCH_WORKSPACE_GIT_STATUS
-            | methods::WATCH_GIT_WORKSPACE
-            | methods::WATCH_CHANGE_REQUEST
-            | methods::WATCH_CHECKOUT_CHANGE_REQUEST
-            | methods::WATCH_WORKSPACE_FILES
-            | methods::UPDATE_STATUS
-            | methods::WATCH_HARNESS_UPDATES
-            | methods::WATCH_PR_WATCHES
-            | methods::WATCH_PULL_REQUEST_LINKS
-    )
-}
 
 /// A watch receiver as a stream: current value first, then every change.
 fn watch_stream<T>(rx: watch::Receiver<T>) -> BoxStream<'static, serde_json::Value>
@@ -2528,26 +2228,19 @@ impl AuthRpc {
         self
     }
 
+    /// The account's cloud API and workspace sign-in.
     pub fn handles(method: &str) -> bool {
-        crate::cloud::handles(method)
-            || matches!(
-                method,
-                methods::AUTH_STATUS
-                    | methods::SIGN_IN
-                    | methods::SIGN_IN_HEADLESS
-                    | methods::COMPLETE_SIGN_IN
-                    | methods::SIGN_OUT
-                    | methods::LIST_ORGS
-                    | methods::CREATE_ORG
-                    | methods::SELECT_ORG
-            )
+        matches!(
+            methods::spec(method).route,
+            methods::Route::Cloud | methods::Route::Auth
+        )
     }
 }
 
 #[async_trait]
 impl RpcService for AuthRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if crate::cloud::beta_gated(method) && !crate::cloud::beta_enabled() {
+        if methods::spec(method).beta && !crate::cloud::beta_enabled() {
             return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
         }
         if method == methods::CLOUD_EVENTS {
@@ -2609,7 +2302,7 @@ impl RpcService for AuthRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
             return RpcReply::value(&value);
         }
-        if crate::cloud::handles(method) {
+        if methods::spec(method).route == methods::Route::Cloud {
             let result = crate::cloud::handle(&self.cloud, method, params)
                 .await
                 .map_err(crate::cloud::rpc_error)?;
@@ -2684,10 +2377,8 @@ impl RpcService for AuthRpc {
 }
 
 fn feature_rpc_refused(method: &str, reply: &RpcReply) -> bool {
-    matches!(
-        method,
-        methods::UPDATE_CHANGE_REQUEST | methods::UPDATE_CHANGE_REQUEST_AT_HEAD
-    ) && matches!(reply, RpcReply::Value(value) if value.get("refusal")
+    methods::spec(method).may_refuse
+        && matches!(reply, RpcReply::Value(value) if value.get("refusal")
             .and_then(serde_json::Value::as_str).is_some_and(|value| !value.trim().is_empty()))
 }
 
@@ -2697,7 +2388,7 @@ impl RpcService for EngineRpc {
         // Legacy, remove after one release: clients and peer engines from
         // before the rename call Zapper methods by their old names and fields.
         // Serve them as current calls, answering in the shape they read.
-        if let Some(current) = zuse_protocol::zappers::legacy::current_method(method) {
+        if let Some(current) = methods::current_name(method) {
             let params = zuse_protocol::zappers::legacy::from_legacy_params(params);
             return match self.handle(current, params).await? {
                 RpcReply::Value(events) if current == zuse_protocol::control::ZAPPER_EVENTS => Ok(
@@ -2707,14 +2398,8 @@ impl RpcService for EngineRpc {
             };
         }
         let mut params = params;
-        if !matches!(
-            method,
-            methods::LIST_MODELS
-                | methods::LIST_PROVIDER_MODELS
-                | methods::SET_PROVIDER_MODELS
-                | methods::SET_HARNESS_ENABLED
-                | methods::SET_TITLE_SETTINGS
-        ) && let Some(harness) = params.get_mut("harness")
+        if !methods::spec(method).keeps_claude_proxy
+            && let Some(harness) = params.get_mut("harness")
             && *harness == serde_json::json!(HarnessId::ClaudeProxy)
         {
             *harness = serde_json::json!(HarnessId::ClaudeCode);
@@ -2833,7 +2518,7 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if methods::retryable_read(method, &params) {
+        if methods::request(method, &params).retryable_read() {
             return self.handle_admitted(method, params).await;
         }
         let permit = self
@@ -3172,18 +2857,8 @@ impl EngineRpc {
         }
 
         let mut params = params;
-        if matches!(
-            method,
-            methods::GET_CHAT_ARCHIVE_STATUS
-                | methods::GET_USAGE_RESUME
-                | methods::SET_USAGE_RESUME
-                | methods::RESUME_USAGE_LIMIT
-        ) || (method == methods::MUTATE
-            && matches!(
-                params["op"].as_str(),
-                Some("setChatArchived" | "forceDeleteChat")
-            ))
-        {
+        let spec = methods::request(method, &params);
+        if spec.route == methods::Route::ChatHost {
             if let Some(id) = params["chatId"].as_str() {
                 if let Some(chat) = self.workspace.chat(id).map_err(failed)? {
                     if params["targetDeviceId"]
@@ -3217,8 +2892,7 @@ impl EngineRpc {
                 .unwrap_or_default();
             // Legacy, remove after one release: coordinators started before
             // the rename still send `zotId`.
-            let operation =
-                zuse_protocol::zappers::legacy::current_method(operation).unwrap_or(operation);
+            let operation = methods::current_name(operation).unwrap_or(operation);
             let mut operation_params = zuse_protocol::zappers::legacy::from_legacy_params(
                 params
                     .get("params")
@@ -3306,18 +2980,12 @@ impl EngineRpc {
             }
             return Box::pin(self.handle(operation, operation_params)).await;
         }
-        if forwardable_request(method, &params)
+        if spec.route.forwardable()
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
         {
             let target = target.to_string();
-            if matches!(
-                method,
-                methods::START_AGENT_LOGIN
-                    | methods::POLL_AGENT_LOGIN
-                    | methods::COMPLETE_AGENT_LOGIN
-                    | methods::CANCEL_AGENT_LOGIN
-            ) {
+            if spec.route == methods::Route::AgentLogin {
                 return self.forward_agent_login(&target, method, params).await;
             }
             return self.forward(&target, method, params).await;
@@ -3382,7 +3050,7 @@ impl EngineRpc {
                 | methods::CLOUD_CHECKOUT_SYNC_RESUME
                 | methods::CLOUD_CHECKOUT_SYNC_DELETE_FOLDER
         ) {
-            if !crate::cloud::beta_enabled() {
+            if spec.beta && !crate::cloud::beta_enabled() {
                 return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
             }
             let identity = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
@@ -3422,18 +3090,7 @@ impl EngineRpc {
         ) {
             return self.git_workspace(method, params).await;
         }
-        let _filesystem_admission = if matches!(
-            method,
-            methods::OPEN_TERMINAL
-                | methods::RUN_PROJECT_ACTION
-                | methods::WRITE_WORKSPACE_FILE
-                | methods::MOVE_WORKSPACE_ENTRY
-                | methods::DELETE_WORKSPACE_ENTRY
-                | methods::DISCARD_WORKING_TREE
-                | methods::CREATE_WORKTREE
-                | methods::DELETE_WORKTREE
-                | methods::SWITCH_REF
-        ) {
+        let _filesystem_admission = if spec.admission == methods::Admission::Filesystem {
             let lease = self.sessions.filesystem_admission().await;
             if let Some(id) = params["chatId"].as_str() {
                 if self
@@ -7476,7 +7133,6 @@ mod tests {
             }
             _ => unreachable!(),
         }
-        assert!(forwardable(methods::CANCEL_INSTALL));
         core.shutdown().await;
     }
 
@@ -7611,11 +7267,6 @@ mod tests {
             })
             .await
             .is_err()
-        );
-        assert!(forwardable(methods::INSTALL_HARNESS));
-        assert_eq!(
-            forward_deadline(methods::INSTALL_HARNESS),
-            std::time::Duration::from_secs(15 * 60)
         );
     }
 
@@ -7806,20 +7457,6 @@ mod tests {
     }
 
     #[test]
-    fn config_contract_routes_only_conditional_config_mutations() {
-        let conditional = serde_json::json!({"op":"setChatConfig","expectedConfig":{"deviceId":"remote","config":null}});
-        assert!(super::forwardable_request(methods::MUTATE, &conditional));
-        assert!(!super::forwardable_request(
-            methods::MUTATE,
-            &serde_json::json!({"op":"setChatConfig"})
-        ));
-        assert!(!super::forwardable_request(
-            methods::MUTATE,
-            &serde_json::json!({"op":"deleteChat","expectedConfig":{}})
-        ));
-    }
-
-    #[test]
     fn list_models_force_is_optional_and_backward_compatible() {
         let old: ListModelsParams =
             serde_json::from_value(serde_json::json!({"harness":"codex"})).unwrap();
@@ -7855,21 +7492,6 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: zuse_protocol::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
-    }
-
-    #[test]
-    fn local_device_is_not_forwardable() {
-        for method in [
-            methods::LOCAL_DEVICE,
-            methods::FOCUS_CHAT,
-            methods::ENGINE_INFO,
-            methods::ENGINE_READY,
-        ] {
-            assert!(!forwardable(method), "{method}");
-        }
-        assert!(forwardable(methods::QUEUE_COMMAND));
-        assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
-        assert!(!is_stream_method(methods::READ_WORKSPACE_FILE));
     }
 
     #[test]

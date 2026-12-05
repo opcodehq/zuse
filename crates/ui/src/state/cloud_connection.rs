@@ -250,13 +250,10 @@ async fn forward(
         return;
     };
     // Authentication, account scope and cloud administration belong to the controller.
-    let authority = AuthRpc::handles(&method)
-        || matches!(
-            method.as_str(),
-            methods::CLOUD_ACCOUNT_STATUS
-                | methods::CLOUD_ACCOUNT_SIGN_IN
-                | methods::CLOUD_ACCOUNT_SIGN_OUT
-        );
+    let authority = matches!(
+        methods::spec(&method).route,
+        methods::Route::Cloud | methods::Route::Auth | methods::Route::Account
+    );
     let local_chat = frame.params["targetDeviceId"]
         .as_str()
         .and_then(|s| s.strip_prefix(crate::terminal::panel::LOCAL_MIRROR_PREFIX));

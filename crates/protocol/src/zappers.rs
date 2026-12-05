@@ -21,8 +21,6 @@ pub fn worker_chat_id_for(chat_id: &str, command_id: &str) -> bool {
 /// coordinators, older clients and older peer engines still use them, so every
 /// reader accepts them. Legacy, remove after one release.
 pub mod legacy {
-    use crate::control;
-
     /// Advertised beside [`super::CAPABILITY`] so older clients still find Zappers.
     pub const CAPABILITY: &str = "zots.v1";
     /// The Zapper id field in commands, file/event/issue requests and events.
@@ -46,16 +44,6 @@ pub mod legacy {
         ("zot_issue", "zapper_issue"),
         ("zot_acknowledge", "zapper_acknowledge"),
     ];
-    /// Control methods before the rename, with their current names.
-    pub const METHODS: &[(&str, &str)] = &[
-        ("ZotCommand", control::ZAPPER_COMMAND),
-        ("WatchZots", control::WATCH_ZAPPERS),
-        ("ZotFiles", control::ZAPPER_FILES),
-        ("ZotEvents", control::ZAPPER_EVENTS),
-        ("ZotIssue", control::ZAPPER_ISSUE),
-        ("AckZotEvents", control::ACK_ZAPPER_EVENTS),
-        (BIND_WORKER, control::BIND_ZAPPER_WORKER),
-    ];
     /// Engine-internal request fields before the rename, with their current names.
     const FIELDS: &[(&str, &str)] = &[
         (ID_FIELD, "zapperId"),
@@ -70,21 +58,6 @@ pub mod legacy {
             .find(|(old, _)| *old == name)
             .map(|(_, new)| *new)
     }
-    /// The current name of a pre-rename control method.
-    pub fn current_method(name: &str) -> Option<&'static str> {
-        METHODS
-            .iter()
-            .find(|(old, _)| *old == name)
-            .map(|(_, new)| *new)
-    }
-    /// The pre-rename name of a current control method.
-    pub fn legacy_method(name: &str) -> Option<&'static str> {
-        METHODS
-            .iter()
-            .find(|(_, new)| *new == name)
-            .map(|(old, _)| *old)
-    }
-
     /// Rename pre-rename request fields to their current names. A legacy
     /// field never overrides a current one that is already present.
     pub fn from_legacy_params(mut params: serde_json::Value) -> serde_json::Value {
@@ -1563,14 +1536,6 @@ mod tests {
         assert!(worker_chat_id_for("zot-worker-c", "c"));
         assert!(worker_chat_id_for("zapper-worker-c", "c"));
         assert!(!worker_chat_id_for("zapper-worker-d", "c"));
-        assert_eq!(
-            legacy::current_method("WatchZots"),
-            Some(crate::control::WATCH_ZAPPERS)
-        );
-        assert_eq!(
-            legacy::legacy_method(crate::control::ZAPPER_COMMAND),
-            Some("ZotCommand")
-        );
         assert_eq!(legacy::current_tool("zot_command"), Some("zapper_command"));
     }
 

@@ -277,7 +277,7 @@ impl Shared {
         let controller = self.target.controller.clone();
         let events = self.events.clone();
         let mut params = frame["params"].clone();
-        if zuse_engine::cloud::handles(&method) {
+        if methods::spec(&method).route == methods::Route::Cloud {
             if params
                 .get("expectedAccountId")
                 .is_some_and(|v| v.as_str() != Some(self.target.subject.as_str()))

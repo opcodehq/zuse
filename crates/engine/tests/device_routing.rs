@@ -1708,6 +1708,50 @@ async fn workspace_file_surface_proxies_over_the_relay() {
     core_b.shutdown().await;
 }
 
+/// Project creation progress on another device used to be forwarded as a
+/// unary call, so the watch delivered at most one snapshot and then ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_creation_watch_on_another_device_stays_open() {
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let _host = core_b.start_host_relay(&relay_url);
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = zuse_rpc::memory_client(core_a.rpc_service());
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let (mut watch, first) = loop {
+        let mut watch = client
+            .subscribe(
+                zuse_protocol::project_creation::WATCH,
+                serde_json::json!({ "targetDeviceId": "device-b" }),
+            )
+            .await
+            .expect("stream request is accepted");
+        if let Ok(Some(first)) = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await {
+            break (watch, first);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "relay never came up"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(first, serde_json::json!([]));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), watch.recv())
+            .await
+            .is_err(),
+        "the remote watch must stay open for later progress"
+    );
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
 #[tokio::test]
 async fn remote_target_without_links_fails_clearly() {
     let dirs = tempfile::tempdir().expect("tempdir");

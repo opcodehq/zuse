@@ -1184,7 +1184,7 @@ impl WorkspaceView {
                     let ready = value["state"] == "ready";
                     let epoch = value["epoch"].as_u64().unwrap_or(0);
                     if !ready && self.cloud.connected_epoch.take().is_some() {
-                        let interrupted: Vec<_> = self.cloud.forwards.values().map(|(id,method)| json!({"id":id,"mutation":!methods::retryable_read(method,&Value::Null)})).collect();
+                        let interrupted: Vec<_> = self.cloud.forwards.values().map(|(id,method)| json!({"id":id,"mutation":!methods::spec(method).retryable_read()})).collect();
                         if let Some(events) = &self.cloud.events {
                             let _ = events.unbounded_send(
                                 json!({"connection":"retrying","interrupted":interrupted}),
@@ -1393,7 +1393,7 @@ impl WorkspaceView {
             self.cloud.status = json!({"state":"blocked"});
             self.cloud.connected_epoch = None;
             if let Some(events) = &self.cloud.events {
-                let interrupted:Vec<_>=self.cloud.forwards.values().map(|(id,method)|json!({"id":id,"mutation":!methods::retryable_read(method,&Value::Null)})).collect();
+                let interrupted:Vec<_>=self.cloud.forwards.values().map(|(id,method)|json!({"id":id,"mutation":!methods::spec(method).retryable_read()})).collect();
                 let _ = events
                     .unbounded_send(json!({"connection":"retrying","interrupted":interrupted}));
             }
@@ -1839,7 +1839,7 @@ impl WorkspaceView {
                                     let id=this.call(methods::CLOUD_TASK_COMMAND,json!({"workspaceId":target["workspaceId"],"expectedAccountId":this.cloud.account,"expectedOrganizationId":this.cloud.organization,"request":request["params"]["request"]}));
                                     this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
                                 }
-                                if target["commandDeliveryMode"]=="server-admitted-v2"&&matches!(method,methods::CREATE_THREAD_SESSION|methods::QUEUE_COMMAND|methods::QUEUE_MESSAGE|methods::UPDATE_QUEUED_MESSAGE|methods::BEGIN_QUEUED_MESSAGE_EDIT|methods::RENEW_QUEUED_MESSAGE_EDIT|methods::FINISH_QUEUED_MESSAGE_EDIT|methods::MOVE_QUEUED_MESSAGE|methods::REMOVE_QUEUED_MESSAGE|methods::SEND_QUEUED_MESSAGE_NOW|methods::STEER_QUEUED_MESSAGE_NOW|methods::WATCH_QUEUE|methods::READ_ATTACHMENT_CHUNK){
+                                if target["commandDeliveryMode"]=="server-admitted-v2"&&matches!(methods::spec(method).cloud,methods::CloudServer::Command|methods::CloudServer::Read){
                                     let id=this.call(methods::CLOUD_RPC,json!({"workspaceId":target["workspaceId"],"expectedAccountId":this.cloud.account,"expectedOrganizationId":this.cloud.organization,"logicalCommandId":request["cloudCommandId"],"requestId":child_id,"method":method,"params":request["params"]}));
                                     this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
                                 }

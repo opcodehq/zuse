@@ -372,14 +372,8 @@ async fn engine_account_discovery_rejects_foreign_targets_without_breaking_engin
             .is_err()
     );
     assert!(rpc.call(methods::ENGINE_INFO, json!({})).await.is_ok());
-    assert!(methods::retryable_read(
-        methods::LIST_ACCOUNT_ENVIRONMENTS,
-        &json!({})
-    ));
-    assert!(!methods::retryable_read(
-        methods::REVOKE_ACCOUNT_DEVICE,
-        &json!({})
-    ));
+    assert!(methods::spec(methods::LIST_ACCOUNT_ENVIRONMENTS).retryable_read());
+    assert!(!methods::spec(methods::REVOKE_ACCOUNT_DEVICE).retryable_read());
     core.shutdown().await;
 }
 
@@ -898,7 +892,7 @@ async fn bootstrap_rpc_fences_expected_account_before_minting_any_private_grant(
         .is_err()
     );
     assert_eq!(api.mints.load(Ordering::SeqCst), 1);
-    assert!(!zuse_rpc::methods::retryable_read(method, &json!({})));
+    assert!(!zuse_rpc::methods::request(method, &json!({})).retryable_read());
     core.shutdown().await;
     server.abort();
     let _ = server.await;
