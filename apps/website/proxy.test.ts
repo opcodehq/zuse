@@ -10,6 +10,12 @@ const makeRequest = (path: string, accept?: string) =>
 	});
 
 describe("proxy", () => {
+	it("allows pricing to resolve for Markdown clients", () => {
+		const response = proxy(makeRequest("/pricing", "text/markdown"));
+		expect(response.headers.get("x-middleware-next")).toBe("1");
+		expect(response.status).toBe(200);
+	});
+
 	it.each([
 		"/_next/static/chunks/app.js",
 		"/_next/image?url=%2Fog.png&w=640&q=75",

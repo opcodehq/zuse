@@ -28,7 +28,7 @@ export async function generateMetadata({
 	const when = release.date ? ` (${formatReleaseDate(release.date)})` : "";
 	return getSEO({
 		title: `Zuse ${release.version}`,
-		description: `Release notes for Zuse ${release.version}${when}.`,
+		description: `Explore Zuse ${release.version}${when}: new features, improvements, and bug fixes for local and cloud coding agents. Read the full release notes.`,
 		path: changelogPath(release.version),
 	});
 }
@@ -44,7 +44,7 @@ export default async function ChangelogVersionPage({
 	const path = changelogPath(release.version);
 	const when = release.date ? ` (${formatReleaseDate(release.date)})` : "";
 	const name = `Zuse ${release.version}`;
-	const description = `Release notes for Zuse ${release.version}${when}.`;
+	const description = `Explore Zuse ${release.version}${when}: new features, improvements, and bug fixes for local and cloud coding agents. Read the full release notes.`;
 
 	return (
 		<main className="w-full">
@@ -63,9 +63,12 @@ export default async function ChangelogVersionPage({
 				<h1 className="text-heading mt-4 text-4xl tracking-tight">
 					Zuse {release.version}
 				</h1>
-				<p className="text-muted-foreground mt-2 font-mono text-sm">
+				<time
+					dateTime={release.date ?? undefined}
+					className="text-muted-foreground mt-2 font-mono text-sm"
+				>
 					{formatReleaseDate(release.date)}
-				</p>
+				</time>
 				<ChangelogNotes releases={[release]} />
 			</Container>
 		</main>

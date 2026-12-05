@@ -11,6 +11,8 @@ import {
 	localizedPath,
 } from "@/lib/localized-pages";
 
+export const dynamic = "force-static";
+
 const url = (path: string) => new URL(path, siteConfig.url).toString();
 
 /** lastmod only when we have a real content date; never invent one. */

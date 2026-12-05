@@ -39,6 +39,16 @@ export const siteConfig = {
 	twitter: "@zuse_sh",
 };
 
+/** Keep search snippets concise without changing the visible page copy. */
+export function metaDescription(value: string): string {
+	const text = value.replace(/\s+/g, " ").trim();
+	const characters = Array.from(text);
+	if (characters.length <= 160) return text;
+	const prefix = characters.slice(0, 159).join("");
+	const boundary = prefix.lastIndexOf(" ");
+	return `${(boundary >= 100 ? prefix.slice(0, boundary) : prefix).replace(/[\s,;:—-]+$/, "")}…`;
+}
+
 export interface GetSEOOptions {
 	/** Page specific title. Rendered as `${title} | ${siteName}`. Omit for the site default. */
 	title?: string;
@@ -82,6 +92,7 @@ export function getSEO({
 	alternatesOf = path,
 	canonical,
 }: GetSEOOptions = {}): Metadata {
+	description = metaDescription(description);
 	const resolvedTitle =
 		absoluteTitle ??
 		(title ? `${title} | ${siteConfig.name}` : siteConfig.name);

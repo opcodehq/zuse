@@ -14,6 +14,7 @@ export const BLOG_COPY = {
 		keepReading: "Keep reading",
 		allStories: "All stories",
 		dateLocale: "en-US",
+		updated: "Updated",
 		categories: { Guide: "Guide", Note: "Note", News: "News" },
 		translatedFrom: "",
 		originalLink: "",
@@ -28,6 +29,7 @@ export const BLOG_COPY = {
 		keepReading: "继续阅读",
 		allStories: "全部文章（英文）",
 		dateLocale: "zh-CN",
+		updated: "更新于",
 		categories: { Guide: "指南", Note: "笔记", News: "新闻" },
 		translatedFrom:
 			"本文译自英文原文。如有出入，价格和产品信息以英文原文和定价页面为准。",
@@ -43,6 +45,7 @@ export const BLOG_COPY = {
 		keepReading: "繼續閱讀",
 		allStories: "全部文章（英文）",
 		dateLocale: "zh-TW",
+		updated: "更新於",
 		categories: { Guide: "指南", Note: "筆記", News: "新聞" },
 		translatedFrom:
 			"本文譯自英文原文。如有出入，價格與產品資訊以英文原文和定價頁面為準。",
