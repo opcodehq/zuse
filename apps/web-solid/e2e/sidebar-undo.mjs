@@ -53,6 +53,8 @@ try {
   await page.waitFor('document.querySelectorAll(".mc-thread[data-chat]").length === 2');
   assert((await page.eval('[...document.querySelectorAll(".mc-thread-title")].map(e => e.textContent)')).join(",") === "Newer remote,Earlier local", "Cross-computer recency order");
   assert(await page.eval('!document.querySelector(".mc-project-heading,.mc-computer-heading")'), "Activity must not contain project/computer accordions");
+  assert(await page.eval('!document.querySelector(".mc-computers,.mc-computer-row,.mc-computer-select")'), "Activity must not show a separate computer switcher");
+  assert(await page.eval('!!document.querySelector(".mc-settings")'), "Settings remains reachable");
   await page.screenshot("/tmp/activity-browser-unified.png");
   console.log("One Activity list preserves both computers' colliding chat ids");
   await page.click('.mc-activity-row .mc-row-actions button[aria-label="Archive thread"]');

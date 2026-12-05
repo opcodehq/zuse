@@ -1,15 +1,12 @@
 import { SHELVES, SHELF_LABEL } from "@/core/activity-model";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { M } from "@/core/methods";
-import { RpcClient } from "@/core/rpc";
 import { Icon } from "@/ui/Icon";
 import { toast, dismissToast, ToastRegion } from "@/ui/primitives";
 import { describeLink, forget } from "../computers";
 import { registerComputerAdder, type AddRequest } from "./navigation";
 import { dispatchComputerAction, registerGlobalKeys, type ComputerAction, type GlobalKey } from "./bridge";
-import { active, activateComputer, addRecipe, applyComputerSnapshot, computers, FRAME_PARAM, inComputerFrame, multiMode, nextThread, primaryRecipe, activityThreads, recipeKey, removeRecipe, stagePairing, type Computer, type Recipe, type ThreadTarget } from "./model";
-import { computerTransport } from "./transports";
+import { active, activateComputer, addRecipe, applyComputerSnapshot, computers, FRAME_PARAM, inComputerFrame, multiMode, nextThread, primaryRecipe, activityThreads, recipeKey, removeRecipe, stagePairing, type Recipe, type ThreadTarget } from "./model";
 import "./multi.css";
 
 export function MultiComputerShell(props: { children: JSX.Element }) {
@@ -22,7 +19,6 @@ function ComputerHost(props: { children: JSX.Element }) {
   const [query, setQuery] = createSignal("");
   const [collapsed, setCollapsed] = createSignal(new Set<string>(["working", "snoozed", "settled"]));
   const [drawer, setDrawer] = createSignal(false);
-  const [removing, setRemoving] = createSignal<string | null>(null);
   let search: HTMLInputElement | undefined;
   const selected = (computer: string, chat: string) => active() === computer && computers().find(value => value.id === computer)?.snapshot?.selected === chat;
   const rows = createMemo(() => activityThreads(computers(), query()));
@@ -112,22 +108,6 @@ function ComputerHost(props: { children: JSX.Element }) {
     }
     if (!values.some(value => value.id === active())) activateComputer("primary");
   });
-  const remove = async (computer: Computer) => {
-    if (computer.id === "primary" || removing()) return;
-    if (computer.snapshot?.dirty && !window.confirm(`Remove ${computer.label}? It has unsaved files or drafts. Save them first to keep your work.`)) return;
-    setRemoving(computer.id);
-    try {
-      if (computer.recipe.kind === "account") {
-        const transport = computerTransport(computer.recipe.controller); const client = new RpcClient();
-        try {
-          await transport.open(); client.attach(transport);
-          await client.call(M.REMOVE_ACCOUNT_COMPUTER, { environmentId: computer.recipe.target.environmentId, expectedSubject: computer.recipe.target.expectedSubject });
-        } finally { client.detach("Computer removal finished"); transport.close(); }
-      } else if (computer.recipe.kind === "paired") forget(computer.recipe.pairId);
-      removeRecipe(computer.id);
-    } catch (error) { toast(error instanceof Error ? error.message : "Could not remove computer", "danger"); }
-    finally { setRemoving(null); }
-  };
   const frameUrl = (id: string) => { const url = new URL(location.href); url.hash = ""; url.searchParams.set(FRAME_PARAM, id); return url.href; };
   return <div class="mc-shell" data-multi={multiMode() ? "true" : undefined} data-drawer={drawer() ? "true" : undefined}>
     <Show when={multiMode()}>
@@ -166,7 +146,6 @@ function ComputerHost(props: { children: JSX.Element }) {
             </section>
           </Show>;
         }}</For></div>
-        <div class="mc-computers" aria-label="Connected computers"><For each={computers()}>{computer => <div class="mc-computer-row"><button class="mc-computer-select" title={computer.label} aria-pressed={active() === computer.id ? "true" : "false"} onClick={() => { activateComputer(computer.id); setDrawer(false); }}>{computer.label}</button><Show when={computer.id !== "primary"}><button aria-label={`Remove ${computer.label}`} disabled={removing() !== null} onClick={() => void remove(computer)}><Icon name="close" size={12} /></button></Show></div>}</For></div>
         <button class="mc-settings" onClick={() => send("primary", { kind: "settings" })}><Icon name="settings" size={14} />Settings</button>
       </aside>
     </Show>
