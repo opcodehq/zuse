@@ -660,7 +660,7 @@ impl PullRequestDetailPage {
         if self.updating_pr {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             self.update_notice =
                 Some("Connect to the engine before updating this pull request.".into());
             cx.notify();
@@ -673,9 +673,8 @@ impl PullRequestDetailPage {
         );
         let mut params = serde_json::json!({"url": self.url, "update": update,
             "headRefOid": self.detail.as_ref().map(|detail| &detail.head_ref_oid).filter(|head| zuse_protocol::change_request_assessment::valid_head_oid(head))});
-        if let Some(target) = &self.target {
-            params["targetDeviceId"] = target.clone().into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self.merge_menu = MergeMenu::Closed;
         self.more_open = false;
         self.update_notice = None;

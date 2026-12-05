@@ -96,6 +96,9 @@ pub(crate) fn failure_reason(error: &zuse_rpc::RpcError) -> &'static str {
     }
 }
 
+/// Shown only when no engine at all can read the pull request.
+const NO_ROUTE: &str = "Connect to your device to load this pull request.";
+
 /// Read deadlines include a device that is online but no longer replying.
 pub(crate) async fn read_request(
     engine: &crate::state::EngineHandle,
@@ -713,7 +716,7 @@ pub struct PullRequestDetailPage {
     edit_reviewers: Entity<crate::composer::ComposerInput>,
     updating_pr: bool,
     _poll: Option<Task<()>>,
-    watch_engine: Option<crate::state::EngineHandle>,
+    watch_engine: Option<crate::state::PullRequestRoute>,
     active: bool,
     connection_subscription: Option<Subscription>,
     merge_menu: summary::MergeMenu,
@@ -909,6 +912,7 @@ impl PullRequestDetailPage {
             image_failed: None,
         };
         page.connection_subscription = Some(cx.observe(&page.state, |page, _, cx| {
+            page.retry_unrouted(cx);
             page.ensure_watch(cx);
             page.ensure_diff(cx);
             cx.notify();
@@ -1086,6 +1090,7 @@ impl PullRequestDetailPage {
         self._poll = None;
         self.watch_engine = None;
         self.connection_subscription = Some(cx.observe(&self.state, |page, _, cx| {
+            page.retry_unrouted(cx);
             page.ensure_watch(cx);
             page.ensure_diff(cx);
             cx.notify();
@@ -1639,6 +1644,14 @@ impl PullRequestDetailPage {
         params
     }
 
+    /// Where this pull request is read and updated: its device when that is
+    /// reachable, else this computer's own GitHub access.
+    pub(crate) fn route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.state
+            .read(cx)
+            .pull_request_route(self.target.as_deref(), cx)
+    }
+
     fn load(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.load_with_params(self.params(refresh), cx);
     }
@@ -1647,10 +1660,13 @@ impl PullRequestDetailPage {
         if self.submission.is_some() && self.detail.is_some() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.error = Some("Connect to your device to load this pull request.".into());
+        let Some(route) = self.route(cx) else {
+            self.error = Some(NO_ROUTE.into());
             return;
         };
+        let mut params = params;
+        route.apply(&mut params);
+        let engine = route.engine;
         self.loading = true;
         self.error = None;
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -1742,12 +1758,23 @@ impl PullRequestDetailPage {
         }
     }
 
+    /// A load that found no engine runs again once one is available.
+    fn retry_unrouted(&mut self, cx: &mut Context<Self>) {
+        if self.active
+            && !self.loading
+            && self.error.as_deref() == Some(NO_ROUTE)
+            && self.route(cx).is_some()
+        {
+            self.load(false, cx);
+        }
+    }
+
     fn ensure_diff(&mut self, cx: &mut Context<Self>) {
         if self.active
             && self.tab == Tab::Code
             && self.diff.is_none()
             && self.diff_task.is_none()
-            && self.state.read(cx).engine().is_some()
+            && self.route(cx).is_some()
         {
             self.load_diff(false, cx);
         }
@@ -1757,20 +1784,22 @@ impl PullRequestDetailPage {
         if !self.active {
             return;
         }
-        let engine = self.state.read(cx).engine().cloned();
-        if match (&self.watch_engine, &engine) {
-            (Some(a), Some(b)) => a.same_connection(b),
+        let route = self.route(cx);
+        if match (&self.watch_engine, &route) {
+            (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
             _ => false,
         } {
             return;
         }
         self._poll = None;
-        self.watch_engine = engine.clone();
-        let Some(engine) = engine else {
+        self.watch_engine = route.clone();
+        let Some(route) = route else {
             return;
         };
-        let params = self.params(false);
+        let mut params = self.params(false);
+        route.apply(&mut params);
+        let engine = route.engine;
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 match engine
@@ -1954,13 +1983,15 @@ impl PullRequestDetailPage {
         if self.loading || self.detail.is_none() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             self.diff_error = Some("Connect to your device to load the diff.".into());
             return;
         };
         self.diff_error = None;
         let refresh = refresh || self.diff_refresh_owed;
         let mut params = self.params(refresh);
+        route.apply(&mut params);
+        let engine = route.engine;
         let selected_commit = self.selected_commit.clone();
         if let Some(oid) = &selected_commit {
             params["commitOid"] = oid.clone().into();
@@ -5674,5 +5705,191 @@ mod tests {
         cx.simulate_resize(gpui::size(px(320.0), px(800.0)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("pr-more").is_some());
+    }
+
+    type Calls = Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+
+    /// An engine that serves one pull request and records every call.
+    fn github_engine(title: &'static str) -> (Arc<ScriptedRpc>, Calls) {
+        let calls: Calls = Default::default();
+        let rpc = ScriptedRpc::new({
+            let calls = calls.clone();
+            move |method, params| {
+                calls.lock().unwrap().push((method.clone(), params));
+                async move {
+                    if method == methods::GET_CHANGE_REQUEST {
+                        zuse_rpc::RpcReply::value(&ChangeRequestDetail {
+                            title: title.into(),
+                            ..Default::default()
+                        })
+                    } else {
+                        Err(zuse_rpc::RpcError::UnknownMethod(method))
+                    }
+                }
+            }
+        });
+        (rpc, calls)
+    }
+
+    fn open_page<'a>(
+        state: Entity<AppState>,
+        target: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        Entity<PullRequestDetailPage>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
+        let target = Some(target.to_owned());
+        cx.add_window_view(move |window, cx| {
+            PullRequestDetailPage::new(
+                state,
+                "https://github.com/example/project/pull/575".into(),
+                target,
+                cache,
+                None,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn assert_loaded_here(
+        page: &Entity<PullRequestDetailPage>,
+        calls: &Calls,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.error, None);
+            assert_eq!(
+                page.detail.as_ref().map(|detail| detail.title.as_str()),
+                Some("PR 575")
+            );
+        });
+        let calls = calls.lock().unwrap();
+        let (_, params) = calls
+            .iter()
+            .find(|(method, _)| method == methods::GET_CHANGE_REQUEST)
+            .expect("read through this computer's engine");
+        // Read with this computer's GitHub access, never relayed to the
+        // device it went around.
+        assert!(params.get("targetDeviceId").is_none(), "{params}");
+    }
+
+    /// A cloud chat's state: account rendering is ready; `computer` is its
+    /// execution engine while the computer is awake.
+    fn cloud_chat_state(
+        computer: Option<crate::state::EngineHandle>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Entity<AppState> {
+        cx.update(|cx| {
+            let state = fixture::state(cx, None);
+            state.update(cx, |state, _| {
+                state.hosted_on_cloud_computer = true;
+                state.connection = crate::state::ConnectionStatus::Ready;
+                if let Some(computer) = computer {
+                    state.set_test_engine(computer);
+                }
+            });
+            state
+        })
+    }
+
+    #[gpui::test]
+    fn cloud_chat_with_a_sleeping_computer_reads_its_pull_request_here(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let (local, calls) = github_engine("PR 575");
+        cx.update(|cx| {
+            AppState::set_this_computer_engine_for_test(
+                crate::state::EngineHandle::from_test_client(local.client()),
+                cx,
+            )
+        });
+        let state = cloud_chat_state(None, cx);
+        let (page, cx) = open_page(state, "cloud-computer", cx);
+        local.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| page.detail.is_some())
+        });
+        assert_loaded_here(&page, &calls, cx);
+    }
+
+    #[gpui::test]
+    fn cloud_chat_reads_pull_requests_here_even_while_its_computer_is_awake(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let (local, calls) = github_engine("PR 575");
+        let (computer, computer_calls) = github_engine("from the computer");
+        cx.update(|cx| {
+            AppState::set_this_computer_engine_for_test(
+                crate::state::EngineHandle::from_test_client(local.client()),
+                cx,
+            )
+        });
+        let state = cloud_chat_state(
+            Some(crate::state::EngineHandle::from_test_computer(
+                computer.client(),
+            )),
+            cx,
+        );
+        let (page, cx) = open_page(state, "cloud-computer", cx);
+        local.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| page.detail.is_some())
+        });
+        assert_loaded_here(&page, &calls, cx);
+        cx.run_until_parked();
+        assert!(
+            computer_calls.lock().unwrap().is_empty(),
+            "the cloud computer is never asked"
+        );
+    }
+
+    #[gpui::test]
+    fn offline_target_device_reads_its_pull_request_through_this_computer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let (local, calls) = github_engine("PR 575");
+        let state = cx.update(|cx| {
+            let state = fixture::state(cx, Some(local.client()));
+            state.update(cx, |state, _| {
+                state.connection = crate::state::ConnectionStatus::Ready;
+                state.local_device_id = Some("this-mac".into());
+                state.devices = vec![zuse_protocol::Device {
+                    id: "whizzy".into(),
+                    name: "whizzy".into(),
+                    platform: "macos".into(),
+                    last_seen_at: Some(chrono::Utc::now() - chrono::Duration::hours(3)),
+                    created_at: None,
+                    version: None,
+                    cursor_sdk_version: None,
+                    capabilities: Vec::new(),
+                }];
+            });
+            state
+        });
+        let (page, cx) = open_page(state, "whizzy", cx);
+        local.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| page.detail.is_some())
+        });
+        assert_loaded_here(&page, &calls, cx);
+    }
+
+    #[gpui::test]
+    fn no_engine_at_all_asks_to_connect(cx: &mut gpui::TestAppContext) {
+        fixture::init(cx);
+        let state = cloud_chat_state(None, cx);
+        let (page, cx) = open_page(state, "cloud-computer", cx);
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.error.as_deref(), Some(NO_ROUTE))
+        });
     }
 }

@@ -90,9 +90,11 @@ mod account_connection;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+mod pull_request_route;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudLiveActivity, CloudSidebarScope, ProjectLabels};
+pub(crate) use pull_request_route::PullRequestRoute;
 #[cfg(test)]
 mod attention_tests;
 mod remote_connection;
@@ -4101,6 +4103,9 @@ impl AppState {
     /// account while the local profile is opening.
     pub fn prepare_runtime_replacement(&mut self, cx: &mut Context<Self>) {
         self.runtime_generation = self.runtime_generation.wrapping_add(1);
+        if let Some(engine) = &self.engine {
+            Self::retire_this_computer_engine(engine, cx);
+        }
         self.zappers.clear();
         self.zapper_watches.clear();
         self.zappers_loaded.clear();
@@ -4418,6 +4423,7 @@ impl AppState {
             self.harness_updates.clear();
         }
         self.initial_cloud_chat = handle.inner.initial_chat();
+        Self::offer_this_computer_engine(&handle, cx);
         self.engine = Some(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
         self.watch_project_creations(engine_info.device_id.clone(), cx);

@@ -135,17 +135,24 @@ impl Shell {
         self.fetch_summary_pull_request(false, cx);
     }
 
+    /// The displayed conversation's route to GitHub for the row's pull
+    /// request; a cloud chat never needs its computer awake for it.
+    fn summary_pull_request_route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.conversation_state(cx)
+            .read(cx)
+            .pull_request_route(self.summary_pr.target.as_deref(), cx)
+    }
+
     fn fetch_summary_pull_request(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(url) = self.summary_pr.url.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.summary_pull_request_route(cx) else {
             return;
         };
         let mut params = serde_json::json!({ "url": url, "refresh": refresh });
-        if let Some(target) = &self.summary_pr.target {
-            params["targetDeviceId"] = target.clone().into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self.summary_pr.fetch = Some(cx.spawn(async move |this, cx| {
             let detail = engine
                 .client()
@@ -205,13 +212,12 @@ impl Shell {
         let Some(url) = self.summary_pr.url.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.summary_pull_request_route(cx) else {
             return;
         };
         let mut params = serde_json::json!({ "url": url, "update": update });
-        if let Some(target) = &self.summary_pr.target {
-            params["targetDeviceId"] = target.clone().into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self.close_summary_pr_menu(cx);
         self.summary_pr.busy = true;
         self.summary_pr.notice = None;

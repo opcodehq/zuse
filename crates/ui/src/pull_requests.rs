@@ -1742,14 +1742,21 @@ impl PullRequestsPage {
             return;
         }
         self.reconcile_target_device(cx);
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        // A repository's pull requests come from GitHub: an offline device
+        // is read around through this computer's engine when there is one.
+        let Some(route) = self
+            .state
+            .read(cx)
+            .pull_request_route(self.target_device.as_deref(), cx)
+        else {
             self.load_state = PullRequestsLoadState::Failed(PullRequestsPageError::Network);
             cx.notify();
             return;
         };
+        let engine = route.engine;
 
         let target_name = selected_device_name(&self.state.read(cx), self.target_device.as_deref());
-        if let Some(target) = self.target_device.as_deref()
+        if let Some(target) = route.target.as_deref()
             && !self.state.read(cx).device_online(target, Utc::now())
         {
             self.load_state =
@@ -1760,7 +1767,7 @@ impl PullRequestsPage {
 
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let mut params = params_for_target(self.target_device.as_deref());
+        let mut params = params_for_target(route.target.as_deref());
         params["repository"] = self.repository.clone().unwrap().into();
         params["refresh"] = refresh.into();
         params["cached"] = cached.into();
@@ -1883,15 +1890,20 @@ impl PullRequestsPage {
         {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self
+            .state
+            .read(cx)
+            .pull_request_route(self.target_device.as_deref(), cx)
+        else {
             self.more_error = Some(PullRequestsPageError::Network);
             toast_page_error(&PullRequestsPageError::Network, None, cx);
             cx.notify();
             return;
         };
+        let engine = route.engine;
         let target_name = selected_device_name(&self.state.read(cx), self.target_device.as_deref());
         let generation = self.generation;
-        let mut params = params_for_target(self.target_device.as_deref());
+        let mut params = params_for_target(route.target.as_deref());
         params["repository"] = self.repository.clone().unwrap().into();
         params["filter"] = serde_json::to_value(self.filter).unwrap();
         params["after"] = cursor.into();
