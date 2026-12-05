@@ -929,17 +929,16 @@ impl RuntimeControl {
 
 /// The task access mode a run request asks for; only the pairings the app
 /// sends are valid (full access always auto-approves, the others never do).
-/// A message the user just wrote: sent now, steered in, or queued behind the
-/// current turn. Queue edits, moves and Send now of an existing row don't
-/// resume a paused queue.
+/// A message the user just sent or steered in resumes a paused queue. Queueing
+/// a new message resumes it inside the chat queue module; edits, moves and
+/// Send now of an existing row don't.
 fn thaws_queue(action: &wire::Action) -> bool {
     matches!(
         action,
-        wire::Action::Queue { .. }
-            | wire::Action::Submit {
-                payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
-                ..
-            }
+        wire::Action::Submit {
+            payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
+            ..
+        }
     )
 }
 

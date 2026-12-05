@@ -350,8 +350,8 @@ pub trait QueueStore {
     /// A row still in the queue (claimed rows are gone).
     async fn row(&mut self, id: &str) -> Result<Option<Row<Self::Stored>>, Self::Error>;
     async fn head(&mut self) -> Result<Option<Row<Self::Stored>>, Self::Error>;
-    /// The lease id the store keeps for an editor's token.
-    fn lease_key(&self, token: &str) -> String;
+    /// The lease id the store keeps for an editor's token on row `id`.
+    fn lease_key(&self, id: &str, token: &str) -> String;
     async fn set_gate(
         &mut self,
         id: &str,
@@ -419,7 +419,7 @@ pub async fn begin_edit<S: QueueStore>(
     let token = uuid::Uuid::new_v4().to_string();
     let expires_at_ms = now + S::LEASE_MS;
     let gate = QueueDeliveryGate::Editing {
-        lease_id: store.lease_key(&token),
+        lease_id: store.lease_key(id, &token),
         owner_device_id: owner_device_id.into(),
         owner_instance_id: owner_instance_id.into(),
         acquired_at_ms: now,
@@ -453,7 +453,7 @@ pub async fn renew_edit<S: QueueStore>(
     let Some(row) = store.row(id).await.map_err(QueueError::Store)? else {
         return Ok(RenewEditOutcome::Missing);
     };
-    let key = store.lease_key(token);
+    let key = store.lease_key(id, token);
     let Some(QueueDeliveryGate::Editing {
         lease_id,
         owner_device_id,
@@ -519,7 +519,7 @@ pub async fn finish_edit<S: QueueStore>(
         }) => (previous_lease_id, base_text_hash),
         None => return Ok(FinishEditOutcome::Lost),
     };
-    if *lease != store.lease_key(token) {
+    if *lease != store.lease_key(id, token) {
         return Ok(FinishEditOutcome::Lost);
     }
     let (written, outcome) = match finish {

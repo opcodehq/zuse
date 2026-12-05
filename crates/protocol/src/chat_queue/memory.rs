@@ -47,7 +47,7 @@ impl QueueStore for MemoryQueue {
     async fn head(&mut self) -> Result<Option<Row<()>>, Self::Error> {
         Ok(self.items.first().map(Self::view))
     }
-    fn lease_key(&self, token: &str) -> String {
+    fn lease_key(&self, _id: &str, token: &str) -> String {
         token.into()
     }
     async fn set_gate(

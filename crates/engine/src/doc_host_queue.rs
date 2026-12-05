@@ -58,7 +58,7 @@ impl QueueStore for DocQueue<'_> {
             .map(Self::view))
     }
 
-    fn lease_key(&self, token: &str) -> String {
+    fn lease_key(&self, _id: &str, token: &str) -> String {
         token.into()
     }
 
