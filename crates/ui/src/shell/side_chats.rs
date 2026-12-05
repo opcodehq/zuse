@@ -387,8 +387,22 @@ impl Shell {
             cx.subscribe(&transcript, Self::on_transcript_event),
             cx.subscribe(&composer, {
                 let transcript = transcript.clone();
-                move |this: &mut Self, _, event, cx| {
+                move |this: &mut Self, composer, event, cx| {
                     match event {
+                        ComposerEvent::DraftCleared {
+                            key,
+                            text,
+                            revision,
+                        } => this.remember_sidebar_change(
+                            super::sidebar_undo::Change::Draft {
+                                composer: composer.downgrade(),
+                                key: key.clone(),
+                                text: text.clone(),
+                                revision: *revision,
+                            },
+                            "Draft cleared",
+                            cx,
+                        ),
                         ComposerEvent::WorkspaceCommand(command) => {
                             this.pending_workspace_command = Some(*command);
                             cx.notify();

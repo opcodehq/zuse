@@ -1165,6 +1165,8 @@ pub struct UiSettings {
     /// [`zuse_protocol::activity::ActivityShelf::key`]. Every lower shelf
     /// starts collapsed.
     pub sidebar_collapsed_shelves: Vec<String>,
+    /// Show running conversations on their own Activity shelf.
+    pub sidebar_show_working: bool,
     /// The sidebar's "Star on GitHub" banner was dismissed (its close button
     /// or following the link). Device-local; never shown again once set.
     pub github_star_banner_dismissed: bool,
@@ -1397,6 +1399,7 @@ impl Default for UiSettings {
             sidebar_show_archived: true,
             sidebar_layout: zuse_protocol::activity::SidebarLayout::Standard,
             sidebar_collapsed_shelves: vec!["working".into(), "snoozed".into(), "settled".into()],
+            sidebar_show_working: true,
             github_star_banner_dismissed: false,
             whats_new_seen_version: None,
             last_space_id: None,
@@ -2320,6 +2323,7 @@ impl UiSettings {
             sidebar_show_archived,
             sidebar_layout,
             sidebar_collapsed_shelves,
+            sidebar_show_working,
             github_star_banner_dismissed,
             whats_new_seen_version,
             last_space_id,
@@ -3341,6 +3345,7 @@ mod tests {
             sidebar_show_archived: false,
             sidebar_layout: zuse_protocol::activity::SidebarLayout::Activity,
             sidebar_collapsed_shelves: vec!["working".into()],
+            sidebar_show_working: false,
             github_star_banner_dismissed: true,
             whats_new_seen_version: Some("0.26.1".into()),
             last_space_id: Some("space-1".into()),

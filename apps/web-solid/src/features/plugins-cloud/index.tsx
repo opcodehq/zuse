@@ -56,4 +56,3 @@ export function PluginSettings() {
 export { CloudSettings };
 /** Settings → Archived chats: saved cloud archives. */
 export { Archives as CloudArchives };
-

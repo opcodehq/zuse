@@ -210,6 +210,39 @@ impl Shell {
             })
             .collect()
     }
+    /// Activity lists active, snoozed and settled cloud chats, plus pending cloud launches.
+    pub(super) fn cloud_activity_rows(&self, cx: &App) -> Vec<Value> {
+        let mut rows = self.state.read(cx).cloud_sidebar_workspaces();
+        let now = Utc::now().timestamp_millis();
+        for launch in self.composer.read(cx).cloud_launch_summaries() {
+            if launch_takes_a_row(&launch, &rows, |_| false) {
+                rows.push(pending_launch_row(&launch, now));
+            }
+        }
+        rows.retain(|row| {
+            row["pendingLaunch"].is_string() || self.cloud_row_target(row, cx).is_some()
+        });
+        rows
+    }
+
+    pub(super) fn cloud_activity_project_key(&self, row: &Value, cx: &App) -> Option<String> {
+        let state = self.state.read(cx);
+        let catalog = state.cloud_sidebar_projects();
+        let project = catalog
+            .iter()
+            .find(|project| project["projectId"] == row["projectId"])?;
+        let group =
+            zuse_protocol::presentation::cloud_project_group(project, &catalog, &state.spaces)?;
+        Some(
+            group
+                .local_space
+                .as_deref()
+                .and_then(|id| state.space_row(id))
+                .map(super::remote_workspaces::shared_project_key)
+                .unwrap_or(group.key),
+        )
+    }
+
     /// The conversation target for a cloud task row, when it can open.
     pub(super) fn cloud_row_target(
         &self,
@@ -263,7 +296,8 @@ impl Shell {
             return;
         };
         motion::set_hover(&format!("chat-{id}-hover"), false, true);
-        if self.cloud_archiving.contains(workspace) {
+        let generation = self.state.read(cx).runtime_generation;
+        if self.cloud_archiving.get(workspace) == Some(&generation) {
             return;
         }
         let row = self
@@ -286,7 +320,7 @@ impl Shell {
             return;
         }
         let workspace = workspace.to_owned();
-        self.cloud_archiving.insert(workspace.clone());
+        self.cloud_archiving.insert(workspace.clone(), generation);
         // The row leaves at once and stays out of every list, including one
         // read before the server records the archive, until it is confirmed.
         self.state.update(cx, |state, cx| {
@@ -295,21 +329,34 @@ impl Shell {
             }
         });
         let command = uuid::Uuid::new_v4().to_string();
+        let (complete, outcome) = futures::channel::oneshot::channel();
+        self.remember_sidebar_change(
+            super::sidebar_undo::Change::CloudArchive {
+                target: target.clone(),
+                outcome,
+            },
+            "Cloud chat archived",
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let result = target.archive(&command).await;
+            let _ = complete.send(result.is_ok());
             let _ = this.update(cx, |this, cx| {
-                this.cloud_archiving.remove(&workspace);
+                if this.cloud_archiving.get(&workspace) == Some(&generation) {
+                    this.cloud_archiving.remove(&workspace);
+                }
+                if this.state.read(cx).runtime_generation != generation
+                    || this.state.read(cx).cloud_user_id() != Some(target.subject.as_str())
+                    || this.state.read(cx).cloud_organization_id() != target.organization.as_deref()
+                {
+                    return;
+                }
                 match result {
                     Ok(_) => {
                         this.state.update(cx, |state, cx| {
                             state.acknowledge_cloud_sidebar_archive(&workspace, cx);
                             cx.notify();
                         });
-                        this.show_notice(
-                            crate::toast::ToastKind::Success,
-                            "Archived. Its cloud computer sleeps now and is deleted after 7 days; restore the chat from Settings → Archived.",
-                            cx,
-                        );
                     }
                     Err(error) => {
                         this.state.update(cx, |state, cx| {
@@ -367,13 +414,24 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<(String, f32, AnyElement)> {
+        self.render_cloud_sidebar_row_with_layout(row, jump_label, None, None, theme, cx)
+    }
+
+    pub(super) fn render_cloud_sidebar_row_with_layout(
+        &self,
+        row: &Value,
+        jump_label: Option<SharedString>,
+        compact: Option<bool>,
+        status: Option<zuse_protocol::ChatIndicator>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, f32, AnyElement)> {
         let pending = row["pendingLaunch"].as_str().map(str::to_owned);
         if pending.is_none() {
             self.cloud_row_target(row, cx)?;
         }
         let workspace = row["workspaceId"].as_str()?.to_owned();
         let selected = self.cloud_row_selected(row, cx);
-        let state = self.state.read(cx);
         let title = transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
             row["title"]
                 .as_str()
@@ -387,7 +445,7 @@ impl Shell {
             .and_then(chrono::DateTime::from_timestamp_millis)
             .unwrap_or(now);
         let time_ago = zuse_protocol::view::format_time_ago(updated, now);
-        let status = self.cloud_row_status(row, cx);
+        let status = status.unwrap_or_else(|| self.cloud_row_status(row, cx));
         let background = self.cloud_row_background(row, cx);
         let harness = self
             .settings
@@ -403,10 +461,11 @@ impl Shell {
             })
             .flatten();
         // Under a project or device heading, rows take the nested shape.
-        let project_group = self.settings.sidebar_organization != SidebarOrganization::InOneList;
+        let project_group = compact.is_none()
+            && self.settings.sidebar_organization != SidebarOrganization::InOneList;
         let height = sidebar_row_height(
-            self.sidebar_row_compact(project_group),
-            self.sidebar_project_labels(),
+            compact.unwrap_or_else(|| self.sidebar_row_compact(project_group)),
+            compact.is_some() || self.sidebar_project_labels(),
             project_group,
         );
         let id = format!("{}{workspace}", super::CLOUD_ROW_PREFIX);
@@ -439,7 +498,7 @@ impl Shell {
             self.settings.sidebar_show_project_icon && !project_group,
             project_group,
             None,
-            None,
+            compact,
             theme,
             cx,
         );
@@ -931,6 +990,213 @@ mod tests {
         (shell, cx)
     }
 
+    #[gpui::test]
+    fn cloud_activity_lists_account_chats_with_local_rows_and_project_filters(
+        cx: &mut TestAppContext,
+    ) {
+        use zuse_protocol::activity::SidebarLayout;
+        let (shell, cx) = owner_account_sidebar(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_sidebar_layout(SidebarLayout::Activity, cx);
+            let entries = shell.activity_entries(cx);
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|entry| entry.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec![
+                    "local-chat",
+                    "cloud:workspace_37ce54a9",
+                    "cloud:workspace_6d270d98"
+                ]
+            );
+            assert_eq!(
+                shell.state.read(cx).chats.len(),
+                1,
+                "Cloud rows must not be synthesized as local chats"
+            );
+            assert_eq!(shell.sidebar_visible_order(cx).len(), 3);
+            shell.set_space_filter(Some("space-startups".into()), cx);
+            assert_eq!(
+                shell.activity_entries(cx).len(),
+                3,
+                "A repository filter includes its cloud chats"
+            );
+            let _ = shell.render_multi_computer_sidebar(&Theme::of(cx).clone(), cx);
+            assert_eq!(
+                shell
+                    .computer_navigation
+                    .iter()
+                    .map(|target| target.chat.as_str())
+                    .collect::<Vec<_>>(),
+                vec![
+                    "local-chat",
+                    "cloud:workspace_37ce54a9",
+                    "cloud:workspace_6d270d98"
+                ]
+            );
+            shell.state.update(cx, |state, _| {
+                let mut other = state.spaces[0].clone();
+                other.id = "other-project".into();
+                other.repository_id = Some("other-repository".into());
+                other.remote_repository = None;
+                state.spaces.push(other);
+            });
+            shell.set_space_filter(Some("other-project".into()), cx);
+            assert!(shell.activity_entries(cx).is_empty());
+            shell.set_space_filter(None, cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        for id in [
+            "activity-row-active-local-chat",
+            "activity-row-active-cloud:workspace_37ce54a9",
+            "activity-row-active-cloud:workspace_6d270d98",
+        ] {
+            assert!(cx.debug_bounds(id).is_some(), "Missing Activity row {id}");
+        }
+        for selector in [
+            "activity-shelf-pinned",
+            "activity-shelf-active",
+            "activity-shelf-working",
+            "activity-shelf-snoozed",
+        ] {
+            assert!(
+                cx.debug_bounds(selector).is_none(),
+                "Unexpected shelf header {selector}"
+            );
+        }
+        assert!(cx.debug_bounds("activity-shelf-settled").is_some());
+        assert!(
+            cx.debug_bounds("chat-setup-mark-cloud:workspace_6d270d98")
+                .is_some(),
+            "Cloud setup metadata survives the Activity layout"
+        );
+        let local = cx.debug_bounds("activity-row-active-local-chat").unwrap();
+        let cloud = cx
+            .debug_bounds("activity-row-active-cloud:workspace_37ce54a9")
+            .unwrap();
+        assert_eq!(
+            local.size.height, cloud.size.height,
+            "Live cloud rows use the same card shape as local rows"
+        );
+    }
+
+    #[gpui::test]
+    fn cloud_activity_keeps_snoozed_and_settled_chats_in_their_shelves(cx: &mut TestAppContext) {
+        use zuse_protocol::{
+            AttentionEntry, AttentionPolicy, AttentionTarget,
+            activity::{ActivityShelf, SidebarLayout},
+        };
+        let (shell, cx) = owner_account_sidebar(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_sidebar_layout(SidebarLayout::Activity, cx);
+            shell.state.update(cx, |state, _| {
+                state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
+                    initialized: true,
+                    attention: vec![
+                        AttentionEntry {
+                            target: AttentionTarget::CloudWorkspace {
+                                workspace_id: "workspace_37ce54a9".into(),
+                            },
+                            policy: AttentionPolicy::Snoozed {
+                                change_id: "snooze-cloud".into(),
+                                until: Utc::now() + chrono::Duration::hours(1),
+                                since: Some(Utc::now()),
+                            },
+                        },
+                        AttentionEntry {
+                            target: AttentionTarget::CloudWorkspace {
+                                workspace_id: "workspace_6d270d98".into(),
+                            },
+                            policy: AttentionPolicy::Settled {
+                                change_id: "settle-cloud".into(),
+                            },
+                        },
+                    ],
+                    ..Default::default()
+                });
+            });
+            assert!(
+                shell
+                    .cloud_sidebar_groups(cx)
+                    .iter()
+                    .all(|group| group.rows.is_empty()),
+                "Standard hides parked cloud rows"
+            );
+            let entries = shell.activity_entries(cx);
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|entry| (entry.id.as_str(), entry.shelf))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("local-chat", ActivityShelf::Active),
+                    ("cloud:workspace_37ce54a9", ActivityShelf::Snoozed),
+                    ("cloud:workspace_6d270d98", ActivityShelf::Settled)
+                ]
+            );
+            assert_eq!(shell.sidebar_visible_order(cx), vec!["local-chat"]);
+            shell.toggle_activity_shelf(ActivityShelf::Snoozed, cx);
+            shell.toggle_activity_shelf(ActivityShelf::Settled, cx);
+            assert_eq!(shell.sidebar_visible_order(cx).len(), 3);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(
+            cx.debug_bounds("activity-row-snoozed-cloud:workspace_37ce54a9")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("activity-row-settled-cloud:workspace_6d270d98")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("activity-row-snoozed-cloud:workspace_37ce54a9")
+                .unwrap()
+                .size
+                .height
+                < cx.debug_bounds("activity-row-active-local-chat")
+                    .unwrap()
+                    .size
+                    .height
+        );
+    }
+
+    #[gpui::test]
+    fn cloud_activity_lists_pending_launches_and_reopens_their_original_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use zuse_protocol::activity::{ActivityShelf, SidebarLayout};
+        let (shell, cx) = owner_account_sidebar(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_sidebar_layout(SidebarLayout::Activity, cx);
+            let project = shell.state.read(cx).cloud_sidebar_projects()[0].clone();
+            shell.open_new_cloud_session(project.clone(), cx);
+            let key = shell.composer.read(cx).current_key.clone();
+            let request = json!({"idempotencyKey":"activity-launch", "projectId":project["projectId"], "providerId":"e2b", "firstMessage":"A cloud chat still starting", "agent":"mock"});
+            shell.composer.update(cx, |composer, _| composer.seed_pending_cloud_creation_for_test(request.clone()));
+            let id = format!("cloud:launch:{key}");
+            let entries = shell.activity_entries(cx);
+            let pending = entries.iter().find(|entry| entry.id == id).unwrap();
+            assert_eq!(pending.shelf, ActivityShelf::Active);
+            assert_eq!(pending.status, zuse_protocol::ChatIndicator::Errored);
+            assert_eq!(shell.cloud_row_status(&json!({ "workspaceId":"launch:still-starting", "pendingLaunch":"still-starting", "state":"provisioning" }), cx), zuse_protocol::ChatIndicator::Working);
+            assert!(shell.sidebar_visible_order(cx).contains(&id), "A failed pending launch remains reachable for retry");
+            shell.open_new_session(None, cx);
+            assert!(shell.activity_entries(cx).iter().any(|entry| entry.id == id));
+            shell.open_cloud_sidebar_row(&id, cx);
+            assert_eq!(shell.composer.read(cx).current_key, key);
+            assert_eq!(shell.composer.read(cx).pending_cloud_creation_for_test(), Some(&request));
+        });
+    }
+
     /// Every listed cloud chat renders under some project, and a local
     /// checkout joins its Cloud repository by GitHub identity, never by its
     /// short name: `opcodehq/zuse`'s chats sit in the local "zuse" project,
@@ -1022,6 +1288,7 @@ mod tests {
         calls: std::sync::Mutex<Vec<Value>>,
         /// Refuse every archive, like a controller that could not reach Cloud.
         fail: bool,
+        hold: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     }
     #[async_trait::async_trait]
     impl zuse_rpc::RpcService for Archiver {
@@ -1030,8 +1297,18 @@ mod tests {
             method: &str,
             params: Value,
         ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if method == zuse_rpc::methods::CLOUD_UNARCHIVE {
+                self.calls.lock().unwrap().push(params.clone());
+                return zuse_rpc::RpcReply::value(
+                    &json!({ "accountId":"owner", "organizationId":null, "workspace": { "workspaceId": params["workspaceId"], "state":"paused", "desiredState":"paused" } }),
+                );
+            }
             if method == zuse_rpc::methods::CLOUD_ARCHIVE {
                 self.calls.lock().unwrap().push(params.clone());
+                let hold = self.hold.lock().unwrap().take();
+                if let Some(hold) = hold {
+                    let _ = hold.await;
+                }
                 if self.fail {
                     return Err(zuse_rpc::RpcError::Failed("Cloud is unreachable.".into()));
                 }
@@ -1248,6 +1525,8 @@ mod tests {
         let pill = cx
             .debug_bounds("chat-archive-cloud:task-2")
             .expect("cloud rows show Archive on hover");
+        let (release, hold) = futures::channel::oneshot::channel();
+        *archiver.hold.lock().unwrap() = Some(hold);
         cx.simulate_click(pill.center(), gpui::Modifiers::default());
         settle(&runtime, &archiver, 2, cx);
         assert_eq!(archiver.calls.lock().unwrap().len(), 2);
@@ -1258,6 +1537,29 @@ mod tests {
                 shell.cloud_conversation.is_none(),
                 "archiving does not open the task"
             );
+        });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.undo_sidebar_change(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            archiver.calls.lock().unwrap().len(),
+            2,
+            "Undo waits for the archive response"
+        );
+        release.send(()).unwrap();
+        settle(&runtime, &archiver, 3, cx);
+        let calls = archiver.calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            3,
+            "Undo sends a restore after the archive finishes"
+        );
+        assert_eq!(calls[2]["workspaceId"], "task-2");
+        assert_eq!(calls[2]["expectedAccountId"], "owner");
+        drop(calls);
+        shell.read_with(cx, |shell, cx| {
+            assert_eq!(shell.state.read(cx).cloud_sidebar_workspaces().len(), 1)
         });
     }
     #[gpui::test]

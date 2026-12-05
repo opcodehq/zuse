@@ -270,9 +270,9 @@ try {
   await page.goto(url);
   await page.waitFor('document.querySelector(".sb-head[data-shelf=working]")');
   // Running, paused and failed chats are active; the starting ones sit on the Working shelf.
-  await page.waitFor('document.querySelectorAll(\'.sb-row-open[aria-label$=", cloud"]\').length >= 3');
+  await page.waitFor(`document.querySelectorAll('.sb-activity-row[data-chat-id^="cloud:"]').length >= 3`);
   assert.match(await page.eval('document.querySelector(".sb-head[data-shelf=working]").textContent'), /Working\s*1/, "the starting setup chat counts on the Working shelf");
-  assert.ok(await page.eval('[...document.querySelectorAll(".sb-row-open")].some(row => row.getAttribute("aria-label") === "Upgrade the build toolchain, failed, cloud")'), "a failed cloud chat is active in Activity");
+  assert.ok(await page.eval(`!!document.querySelector('.sb-activity-row[data-chat-id="cloud:ws-4"][data-shelf="active"] .sb-status[aria-label="Failed"]')`), "a failed cloud chat is active in Activity");
   await shot("10-activity");
   await page.eval(`localStorage.setItem("zuse.web.preferences.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("zuse.web.preferences.v1") ?? "{}"), "sidebar.layout": "standard" }))`);
   await page.goto(url);

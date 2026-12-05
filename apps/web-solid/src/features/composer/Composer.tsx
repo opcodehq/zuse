@@ -1,3 +1,4 @@
+import { discardDraft } from "./drafts";
 import { ComputerRequests } from "./ComputerRequests";
 // The chat composer: landing heading, context and queue trays, the editor card and its toolbar.
 import { rpc } from "@/core/connection";
@@ -156,7 +157,7 @@ function Live() {
         if (again) {
           lastEscape = 0;
           recall = null;
-          setDraft(key(), { text: "", mentions: [], skills: [] });
+          discardDraft(key());
         } else {
           lastEscape = now;
           showFlash("escape");
@@ -185,7 +186,7 @@ function Live() {
       event.preventDefault();
       if (index >= prompts.length) {
         recall = null;
-        setDraft(key(), { text: "", mentions: [], skills: [] });
+        discardDraft(key());
         return true;
       }
       const draft = readableDraft(prompts[index]!);
