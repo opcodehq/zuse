@@ -33,7 +33,6 @@ impl Shell {
     fn shelf_collapsed(&self, shelf: ActivityShelf) -> bool {
         match shelf {
             ActivityShelf::Pinned => !self.pinned_open,
-            ActivityShelf::Active => false,
             _ => self
                 .settings
                 .sidebar_collapsed_shelves
@@ -45,7 +44,7 @@ impl Shell {
     pub(super) fn toggle_activity_shelf(&mut self, shelf: ActivityShelf, cx: &mut Context<Self>) {
         if shelf == ActivityShelf::Pinned {
             self.pinned_open = !self.pinned_open;
-        } else if shelf.quiet() {
+        } else {
             let shelves = &mut self.settings.sidebar_collapsed_shelves;
             if let Some(index) = shelves.iter().position(|key| key == shelf.key()) {
                 shelves.remove(index);
@@ -191,7 +190,8 @@ impl Shell {
             .into_iter()
             .filter(|entry| {
                 !self.shelf_collapsed(entry.shelf)
-                    || selected.as_deref() == Some(entry.chat.id.as_str())
+                    || (entry.shelf != ActivityShelf::Active
+                        && selected.as_deref() == Some(entry.chat.id.as_str()))
             })
             .map(|entry| entry.chat.id)
             .collect()
@@ -319,7 +319,8 @@ impl Shell {
             .iter()
             .filter(|entry| {
                 !self.shelf_collapsed(entry.shelf)
-                    || selected.as_deref() == Some(entry.chat.id.as_str())
+                    || (entry.shelf != ActivityShelf::Active
+                        && selected.as_deref() == Some(entry.chat.id.as_str()))
             })
             .map(|entry| entry.chat.id.clone())
             .collect();
@@ -343,11 +344,14 @@ impl Shell {
             let compact = matches!(shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
             let row_height = sidebar_row_height(compact, true, false);
             let shown: Vec<&ActivityEntry> = if collapsed {
-                // The open thread stays reachable under a collapsed shelf.
+                // Parked and pinned shelves keep the open thread reachable.
                 members
                     .iter()
                     .copied()
-                    .filter(|e| selected.as_deref() == Some(e.chat.id.as_str()))
+                    .filter(|e| {
+                        shelf != ActivityShelf::Active
+                            && selected.as_deref() == Some(e.chat.id.as_str())
+                    })
                     .collect()
             } else {
                 members.clone()
@@ -477,16 +481,11 @@ impl Shell {
             } else {
                 12.0
             };
-            let collapsible = shelf != ActivityShelf::Active;
-            let chevron = if collapsible {
-                self.sidebar_disclosure_chevron(
-                    &format!("shelf:{}", shelf.key()),
-                    !collapsed,
-                    theme,
-                )
-            } else {
-                div().into_any_element()
-            };
+            let chevron = self.sidebar_disclosure_chevron(
+                &format!("shelf:{}", shelf.key()),
+                !collapsed,
+                theme,
+            );
             let header = spaces::sidebar_disclosure_header(
                 theme,
                 None,
@@ -500,11 +499,8 @@ impl Shell {
                 shelf.key()
             )))
             .debug_selector(move || format!("activity-shelf-{}", shelf.key()))
-            .role(if collapsible {
-                gpui::Role::Button
-            } else {
-                gpui::Role::Heading
-            })
+            .role(gpui::Role::Button)
+            .aria_expanded(!collapsed)
             .aria_label(SharedString::from(format!(
                 "{}, {} {}",
                 shelf.label(),
@@ -515,11 +511,9 @@ impl Shell {
                     "threads"
                 }
             )))
-            .when(collapsible, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_activity_shelf(shelf, cx);
-                }))
-            });
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_activity_shelf(shelf, cx);
+            }));
             let element = div()
                 .id(SharedString::from(format!("activity-{}", shelf.key())))
                 .w_full()
