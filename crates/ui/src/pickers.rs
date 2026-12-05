@@ -1017,7 +1017,8 @@ impl Pickers {
             // revalidates against the new host with the loaded rows still on
             // screen, so the model chip never blanks; in-flight loads for
             // the old host are discarded by the generation bump and restart.
-            if device_changed {
+            // A settings picker's catalogs are always this device's.
+            if device_changed && !this.is_settings_model() {
                 this.accounts = Default::default();
                 this.target_generation = this.target_generation.wrapping_add(1);
                 this.load_task = None;
