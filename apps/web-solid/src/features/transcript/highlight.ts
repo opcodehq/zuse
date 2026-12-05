@@ -107,6 +107,19 @@ export function renderTokens(pre: HTMLElement, code: string, tokens: CodeTokens)
   pre.replaceChildren(colour(code, tokens, 0, code.length));
 }
 
+/** Width in monospace columns of the longest line, with tabs at 4 stops and wide characters as 2 columns. */
+export function widestLine(code: string): number {
+  let widest = 0;
+  let col = 0;
+  for (const char of code) {
+    if (char === "\n") col = 0;
+    else if (char === "\t") col += 4 - (col % 4);
+    else col += char.codePointAt(0)! >= 0x1100 ? 2 : 1;
+    if (col > widest) widest = col;
+  }
+  return widest;
+}
+
 /** Long blocks: plain text in runs of lines, each run coloured only while it is near the viewport. The DOM stays
  *  a few thousand nodes however long the file, and remounting a scrolled-back block costs one run's worth. */
 export function paintWindowed(pre: HTMLElement, code: string, tokens: CodeTokens): () => void {
@@ -128,6 +141,8 @@ export function paintWindowed(pre: HTMLElement, code: string, tokens: CodeTokens
     fragment.append(el);
     start = end;
   }
+  // A skipped run is contained, so it clips at its own box. Each run is as wide as the longest line to keep the block scrollable.
+  pre.style.setProperty("--cols", String(widestLine(code)));
   pre.replaceChildren(fragment);
   let alive = true;
   let scheduled = false;
