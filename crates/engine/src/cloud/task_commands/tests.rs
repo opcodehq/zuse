@@ -71,7 +71,7 @@ fn queued_identity_survives_promotion_and_assets_roundtrip_without_local_paths()
     let value = serde_json::to_value(request).unwrap();
     assert_eq!(value["action"]["queueId"], value["action"]["messageId"]);
     assert_eq!(value["action"]["holdForTurnEnd"], true);
-    let page=queue_shape(json!({"items":[{"id":"q","text":"later","revision":8,"attachments":[asset()],"editing":{"actorId":"someone","expiresAt":12}}]})).unwrap();
+    let page=queue_page(json!({"items":[{"id":"q","text":"later","revision":8,"attachments":[asset()],"editing":{"actorId":"someone","deviceId":"phone","expiresAt":12}}]}),0).unwrap();
     assert!(
         page["items"][0]["attachments"][0]
             .as_str()
@@ -79,15 +79,92 @@ fn queued_identity_survives_promotion_and_assets_roundtrip_without_local_paths()
             .starts_with(ASSET_PREFIX)
     );
     assert_eq!(page["items"][0]["deliveryGate"]["kind"], "editing");
+    assert_eq!(page["items"][0]["deliveryGate"]["ownerDeviceId"], "phone");
     assert_eq!(page["items"][0]["revision"], 8);
+}
+/// An expired server lease still holds the row, as on a local host: the row
+/// reads as awaiting review, never as editable or sendable.
+#[test]
+fn an_expired_server_lease_reads_as_review_required() {
+    let page = queue_page(
+        json!({"items":[{"id":"q","text":"later","editing":{"deviceId":"phone","expiresAt":12}}]}),
+        12,
+    )
+    .unwrap();
+    let details = zuse_protocol::presentation::queue_row_details(&page["items"][0]);
+    assert_eq!(details.blocked, Some("Review required"));
+}
+/// Server refusals of queue verbs reach the app as the outcomes a local host
+/// returns, not as a generic "not confirmed" failure.
+#[test]
+fn server_queue_refusals_read_as_local_outcomes() {
+    let page = queue_page(
+        json!({"items":[{"id":"q","text":"retyped","revision":4,"editing":{"deviceId":"phone","expiresAt":99}}]}),
+        0,
+    )
+    .unwrap();
+    let p = json!({"id":"q","revision":4,"leaseId":"lease","action":"commit"});
+    let reply = |name, code| refused_reply(name, &p, code, Some(&page));
+    assert_eq!(
+        reply(
+            methods::RENEW_QUEUED_MESSAGE_EDIT,
+            "cloud_task_queue_edit_expired"
+        ),
+        Some(json!({"outcome":"lost"}))
+    );
+    assert_eq!(
+        reply(
+            methods::BEGIN_QUEUED_MESSAGE_EDIT,
+            "cloud_task_queue_edit_locked"
+        ),
+        Some(json!({"outcome":"locked","ownerDeviceId":"phone","expiresAtMs":99}))
+    );
+    assert_eq!(
+        reply(
+            methods::FINISH_QUEUED_MESSAGE_EDIT,
+            "cloud_task_queue_changed"
+        ),
+        Some(json!({"outcome":"conflict","currentText":"retyped"}))
+    );
+    assert_eq!(
+        reply(
+            methods::STEER_QUEUED_MESSAGE_NOW,
+            "cloud_task_queue_already_claimed"
+        ),
+        Some(json!({"sent":false}))
+    );
+    assert_eq!(
+        reply(methods::REMOVE_QUEUED_MESSAGE, "cloud_task_queue_not_found"),
+        Some(json!({"removed":false}))
+    );
+    assert_eq!(
+        reply(
+            methods::SEND_QUEUED_MESSAGE_NOW,
+            "cloud_task_queue_review_required"
+        ),
+        None
+    );
+    // A commit onto a row the page shows at a newer revision conflicts before
+    // it reaches the server; a row the page no longer has is missing.
+    let stale = json!({"id":"q","revision":3,"action":"commit"});
+    assert_eq!(
+        stale_reply(methods::FINISH_QUEUED_MESSAGE_EDIT, &stale, Some(&page)),
+        Some(json!({"outcome":"conflict","currentText":"retyped"}))
+    );
+    let gone = json!({"id":"other","revision":1});
+    assert_eq!(
+        stale_reply(methods::BEGIN_QUEUED_MESSAGE_EDIT, &gone, Some(&page)),
+        Some(json!({"outcome":"missing"}))
+    );
 }
 #[test]
 fn lease_receipt_binds_reviewed_revision_text_and_exact_asset_refs() {
-    let page = queue_shape(
+    let page = queue_page(
         json!({"items":[{"id":"q","text":"original","revision":3,"attachments":[asset()]}]}),
+        0,
     )
     .unwrap();
-    let value = adapt(
+    let value = local_reply(
         methods::BEGIN_QUEUED_MESSAGE_EDIT,
         &json!({"id":"q","revision":3}),
         json!({"id":"q","revision":3,"leaseId":"lease-a","expiresAt":9000}),
@@ -101,7 +178,7 @@ fn lease_receipt_binds_reviewed_revision_text_and_exact_asset_refs() {
     );
     assert!(zuse_protocol::presentation::queue_edit_lease(&value).is_some());
     assert!(
-        adapt(
+        local_reply(
             methods::BEGIN_QUEUED_MESSAGE_EDIT,
             &json!({"id":"q","revision":2}),
             json!({"leaseId":"lease-a","expiresAt":9000}),
@@ -407,8 +484,11 @@ fn a_run_keeps_files_uploaded_to_the_computer_and_refuses_this_devices_paths() {
 
 #[test]
 fn queue_rows_list_files_on_the_computer_by_their_path_there() {
-    let page = queue_shape(json!({"items":[{"id":"row","attachments":[asset()],
-        "computerFiles":["/home/zuse/.zuse-data/uploads/u1/shot.png"],"createdAt":5}]}))
+    let page = queue_page(
+        json!({"items":[{"id":"row","attachments":[asset()],
+        "computerFiles":["/home/zuse/.zuse-data/uploads/u1/shot.png"],"createdAt":5}]}),
+        0,
+    )
     .unwrap();
     let files = page["items"][0]["attachments"].as_array().unwrap();
     assert_eq!(files.len(), 2);
