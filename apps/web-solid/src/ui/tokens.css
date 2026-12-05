@@ -95,7 +95,9 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+html, body, #root { height: var(--app-height, 100%); margin: 0; }
+/* --app-top is "0 <px>" while the browser pans the page for the keyboard (src/shell/viewport.ts), else unset. */
+#root { translate: var(--app-top, none); }
 body {
   background: var(--shell);
   color: var(--text);
