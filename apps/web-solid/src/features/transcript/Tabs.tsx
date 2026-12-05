@@ -7,7 +7,7 @@ import { chatProvider, harnessTint } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onCleanup, Show } from "solid-js";
 import { addConversation, closeConversation, conversationTabs, restoreConversation } from "./actions";
 import { harnessIcon } from "./model";
 
@@ -24,13 +24,35 @@ function timeAgo(iso: string | null | undefined) {
 /** Desktop's title for chats without one: the last message, then a generic name. */
 const fallbackTitle = (chat: Chat, generic: string) => chat.title?.trim() || chat.lastMessagePreview?.trim() || generic;
 
+/** Marks which edges of a scrolling strip hide more content (`data-fade`), so the CSS can fade them. */
+function fadeEdges(el: HTMLElement) {
+  const update = () => {
+    const more = el.scrollWidth - el.clientWidth > 1;
+    const start = more && el.scrollLeft > 1;
+    const end = more && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    if (start || end) el.dataset["fade"] = start && end ? "both" : start ? "start" : "end";
+    else delete el.dataset["fade"];
+  };
+  el.addEventListener("scroll", update, { passive: true });
+  const resize = new ResizeObserver(update);
+  resize.observe(el);
+  const mutate = new MutationObserver(update);
+  mutate.observe(el, { childList: true });
+  update();
+  onCleanup(() => {
+    el.removeEventListener("scroll", update);
+    resize.disconnect();
+    mutate.disconnect();
+  });
+}
+
 export function ConversationTabs() {
   const tabs = createMemo(conversationTabs);
   return (
     <Show when={tabs()}>
       {(t) => (
         <div class="t-tabs">
-          <div class="t-tab-strip" role="tablist" aria-label="Conversations">
+          <div class="t-tab-strip" role="tablist" aria-label="Conversations" ref={fadeEdges}>
             <For each={t().open}>
               {(chat, ix) => (
                 <Tab
