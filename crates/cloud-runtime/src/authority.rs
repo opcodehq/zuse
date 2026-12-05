@@ -22,7 +22,13 @@ impl std::error::Error for Failure {}
 pub struct Authority {
     client: reqwest::Client,
     origin: reqwest::Url,
+    /// Attachment parts fetched at once, across every file being fetched.
+    parts: std::sync::Arc<tokio::sync::Semaphore>,
 }
+/// Object storage takes ~0.5 s to answer any read, so a file arrives as fast
+/// as its parts overlap that wait: 32 fetches eight screenshots in one round
+/// and a 20 MB file in two.
+const PARTS_IN_FLIGHT: usize = 32;
 impl Authority {
     #[cfg(feature = "engine")]
     pub(crate) fn http(&self) -> &reqwest::Client {
@@ -50,6 +56,7 @@ impl Authority {
                 .timeout(Duration::from_secs(10))
                 .build()?,
             origin: parsed,
+            parts: std::sync::Arc::new(tokio::sync::Semaphore::new(PARTS_IN_FLIGHT)),
         })
     }
     pub async fn plugin_tools(
@@ -168,7 +175,8 @@ impl Authority {
         Ok((download.asset, bytes))
     }
     /// A directly uploaded file: every sealed part fetched from object storage
-    /// (several at once) and opened under the file's key. The caller checks
+    /// (up to [`PARTS_IN_FLIGHT`] at once, shared with the other files being
+    /// fetched) and opened under the file's key. The caller checks
     /// the whole file's size and SHA-256.
     async fn linked_asset(
         &self,
@@ -192,18 +200,26 @@ impl Authority {
             .parts
             .iter()
             .map(|link| {
-                fetch_part(
+                let fetch = fetch_part(
                     self.client.clone(),
                     link.url.clone(),
                     *key,
                     asset.asset_id.clone(),
                     link.seq,
                     size,
-                )
+                );
+                let parts = self.parts.clone();
+                async move {
+                    let _turn = parts
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?;
+                    fetch.await
+                }
             })
             .collect();
         let parts: Vec<Vec<u8>> = futures::stream::iter(fetches)
-            .buffered(8)
+            .buffered(PARTS_IN_FLIGHT)
             .try_collect()
             .await?;
         Ok(parts.concat())
