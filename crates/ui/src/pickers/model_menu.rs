@@ -696,7 +696,7 @@ impl Pickers {
         } else if self
             .model_account
             .as_ref()
-            .is_some_and(|id| !self.account_choices(scope).iter().any(|a| a.id == *id))
+            .is_some_and(|id| !self.account_choices(scope, cx).iter().any(|a| a.id == *id))
         {
             // A signed-out account's tab falls back to its provider's.
             self.model_account = None;
@@ -912,7 +912,7 @@ impl Pickers {
                 let scoped = self.model_scope == Some(p.id);
                 // A provider with several saved accounts gets a tab per
                 // account: its mark, badged with the account's letter.
-                let saved = self.account_choices(p.id);
+                let saved = self.account_choices(p.id, cx);
                 if saved.is_empty() {
                     // CLIProxyAPI sits with Claude Code's tabs: Claude's mark,
                     // badged as the proxy.

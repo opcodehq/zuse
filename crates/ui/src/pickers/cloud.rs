@@ -370,10 +370,23 @@ impl Pickers {
             harness: Some(choice.harness),
             model: choice.model.clone(),
             reasoning: choice.reasoning,
-            model_options: choice.model_options.clone(),
+            model_options: self.cloud_task_options(choice),
             sandbox: choice.sandbox,
             plan: false,
         })
+    }
+    /// A bound task's option picks as its next message sends them: only what
+    /// the cloud catalog offers for its model (a choice saved before a
+    /// catalog change, or seeded from this computer, may hold more).
+    pub(super) fn cloud_task_options(&self, choice: &ChatConfig) -> serde_json::Map<String, Value> {
+        let model = self
+            .cloud
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.providers.iter().find(|p| p.id == choice.harness))
+            .zip(choice.model.as_deref())
+            .and_then(|(provider, model)| provider.resolve_model(model));
+        super::cloud_options(model, choice.model_options.clone())
     }
     /// Change a bound cloud task's access mode; its next message carries it.
     pub(crate) fn set_cloud_task_sandbox(
@@ -525,8 +538,12 @@ impl Pickers {
             } else {
                 None
             };
+            // `current` is this computer's selection: its saved account and
+            // Claude connection, and any pick the cloud catalog lacks, stay
+            // behind.
             if same.is_some() {
-                *self.defaults.model_options_mut(provider.id, &model) = current.model_options;
+                *self.defaults.model_options_mut(provider.id, &model) =
+                    super::cloud_options(same, current.model_options);
             }
             self.config.harness = Some(provider.id);
             self.config.model = Some(model);

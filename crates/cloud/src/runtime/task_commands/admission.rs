@@ -648,15 +648,14 @@ impl RuntimeControl {
             {
                 return Err(error("cloud_task_model_reasoning_invalid"));
             }
-            for (name, value) in &request.model_options {
-                let choice = value
-                    .as_str()
-                    .ok_or_else(|| error("cloud_task_model_option_invalid"))?;
-                if !model.options.iter().any(|option| {
-                    option.id == *name && option.choices.iter().any(|v| v.id == choice)
-                }) {
-                    return Err(error("cloud_task_model_option_invalid"));
-                }
+            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
+                tracing::warn!(
+                    agent = ?harness,
+                    model = %model.id,
+                    option = %name,
+                    "Run refused a model option the cloud catalog does not offer"
+                );
+                return Err(error("cloud_task_model_option_invalid"));
             }
             // An older guest runtime fails on a run carrying computer file
             // paths, leaving the command's outcome unknown and the chat
