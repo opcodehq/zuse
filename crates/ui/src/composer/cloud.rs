@@ -376,7 +376,7 @@ impl Composer {
             cx.notify();
             return true;
         }
-        if self.cloud_unknown_blocks_send(cx) {
+        if self.cloud_unknown_blocks_send() {
             return true;
         }
         let Some(task) = &self.cloud.native else {
@@ -475,6 +475,11 @@ impl Composer {
             // The computer is updating: the message is in the chat and goes
             // out with the others once it's done.
             self.hold_cloud_send(cx);
+            return true;
+        }
+        // An earlier message was lost: it is reviewed first, then this one
+        // goes out. It never blocks a new message.
+        if self.supersede_cloud_unknown(cx) {
             return true;
         }
         self.dispatch_cloud_task(cx);
@@ -1108,6 +1113,10 @@ impl Composer {
                         let message = code.trim_start_matches(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX).to_owned();
                         this.failure = Some(format!("Couldn't send: {message}").into());
                         this.release_ready_cloud_messages(cx);
+                    }
+                    Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX) && this.supersede_cloud_unknown(cx) => {
+                        // An earlier message was lost and this app knows which:
+                        // reviewing it is under way, then this one is sent again.
                     }
                     Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX) => {
                         // An earlier message's outcome is unknown, so nothing was

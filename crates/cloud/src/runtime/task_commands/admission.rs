@@ -683,6 +683,18 @@ impl RuntimeControl {
                     .demand_runtime_update(tx, row, wire::MESSAGE_ATTACHMENTS_CAPABILITY, now)
                     .await);
             }
+            // A directly uploaded file reaches only a computer that reads
+            // object storage itself. An older one leased the run, failed to
+            // fetch the file and left its outcome unknown, shown as a lost
+            // turn on every Retry (2026-12-05). Hold it for an update instead.
+            if !assets.is_empty()
+                && !crate::runtime::runtime_capable(row, wire::ASSET_LINKS_CAPABILITY)
+                && self.direct_uploads_among_tx(tx, id, assets).await?
+            {
+                return Err(self
+                    .demand_runtime_update(tx, row, wire::ASSET_LINKS_CAPABILITY, now)
+                    .await);
+            }
             let (sandbox, auto) = match policy.runtime_mode {
                 zuse_protocol::cloud::CloudRuntimeMode::FullAccess => {
                     (zuse_protocol::SandboxLevel::DangerFullAccess, true)
