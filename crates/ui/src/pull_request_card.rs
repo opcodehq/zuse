@@ -388,7 +388,7 @@ pub struct PullRequestCard {
     fixture: bool,
     fetch: Option<Task<()>>,
     _poll: Option<Task<()>>,
-    watch_engine: Option<crate::state::EngineHandle>,
+    watch_engine: Option<crate::state::PullRequestRoute>,
     connection_subscription: Option<Subscription>,
     update: Option<Task<()>>,
     merging: bool,
@@ -528,6 +528,27 @@ impl PullRequestCard {
     }
 
     /// The chat's device when it isn't this one.
+    /// Where the pull request is read and updated; see
+    /// [`crate::state::AppState::pull_request_route`].
+    fn route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.state
+            .read(cx)
+            .pull_request_route(self.target(cx).as_deref(), cx)
+    }
+
+    /// The chat's own engine, for reads of its checkout. Present only while
+    /// that engine is attached, so this never wakes a cloud computer.
+    fn checkout_route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.state
+            .read(cx)
+            .engine()
+            .cloned()
+            .map(|engine| crate::state::PullRequestRoute {
+                engine,
+                target: self.target(cx),
+            })
+    }
+
     fn target(&self, cx: &App) -> Option<String> {
         let state = self.state.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == self.chat_id)?;
@@ -552,29 +573,28 @@ impl PullRequestCard {
     }
 
     fn ensure_watch(&mut self, cx: &mut Context<Self>) {
-        let engine = self.state.read(cx).engine().cloned();
+        let route = self.route(cx);
         let selected = self.state.read(cx).selected_chat.as_deref() == Some(self.chat_id.as_str());
         if !selected || self.fixture || self.url.is_none() {
             self._poll = None;
             self.watch_engine = None;
             return;
         }
-        if match (&self.watch_engine, &engine) {
-            (Some(a), Some(b)) => a.same_connection(b),
+        if match (&self.watch_engine, &route) {
+            (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
             _ => false,
         } {
             return;
         }
         self._poll = None;
-        self.watch_engine = engine.clone();
-        let Some(engine) = engine else {
+        self.watch_engine = route.clone();
+        let Some(route) = route else {
             return;
         };
         let mut params = serde_json::json!({"url":self.url});
-        if let Some(target) = self.target(cx) {
-            params["targetDeviceId"] = target.into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 match engine
@@ -705,10 +725,11 @@ impl PullRequestCard {
         if self.fixture || self.fetch.is_some() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return;
         };
-        let target = self.target(cx);
+        // The branch graph reads the chat's checkout, only on its own device.
+        let checkout = self.checkout_route(cx);
         let cwd = self.chat(cx).and_then(|chat| {
             chat.cwd
                 .or_else(|| chat.source_context.map(|source| source.cwd))
@@ -721,14 +742,12 @@ impl PullRequestCard {
             .filter(|base| !base.is_empty());
         self.fetch = Some(cx.spawn(async move |this, cx| {
             let with_target = |mut params: serde_json::Value| {
-                if let Some(target) = &target {
-                    params["targetDeviceId"] = target.clone().into();
-                }
+                route.apply(&mut params);
                 params
             };
             let result = match &url {
                 Some(url) => crate::pull_request_detail::read_request(
-                        &engine,
+                        &route.engine,
                         methods::GET_CHANGE_REQUEST,
                         with_target(serde_json::json!({ "url": url, "refresh": refresh, "summary": true })),
                         cx.background_executor().clone(),
@@ -762,25 +781,27 @@ impl PullRequestCard {
                 .filter(|base| !base.is_empty())
                 .or(base)
                 .unwrap_or_else(|| "main".into());
-            let graph = match cwd {
-                Some(cwd) => {
+            let graph = match (cwd, checkout) {
+                (Some(cwd), Some(checkout)) => {
                     let request = BranchGraphRequest {
                         cwd,
                         base,
                         fetch: false,
                         limit: Some(24),
                     };
+                    let mut params = serde_json::to_value(request).unwrap_or_default();
+                    checkout.apply(&mut params);
                     crate::pull_request_detail::read_request(
-                            &engine,
+                            &checkout.engine,
                             methods::GET_BRANCH_GRAPH,
-                            with_target(serde_json::to_value(request).unwrap_or_default()),
+                            params,
                             cx.background_executor().clone(),
                         )
                         .await
                         .ok()
                         .and_then(|value| serde_json::from_value::<BranchGraph>(value).ok())
                 }
-                None => None,
+                _ => None,
             };
             let _ = this.update(cx, |card, cx| {
                 if card.url != url {
@@ -812,13 +833,12 @@ impl PullRequestCard {
         let Some(url) = self.url.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         let mut params = serde_json::json!({ "url": url, "update": update });
-        if let Some(target) = self.target(cx) {
-            params["targetDeviceId"] = target.into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self.merge_menu = false;
         self.merging = true;
         self.notice = None;
