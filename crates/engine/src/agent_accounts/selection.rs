@@ -6,6 +6,39 @@ use zuse_providers::{
 };
 
 impl AgentAccounts {
+    /// Resolve through Zuse's existing account authority, never from a client-supplied path.
+    pub(crate) async fn review_home(
+        &self,
+        harness: HarnessId,
+        id: Option<&str>,
+    ) -> Result<std::path::PathBuf, HarnessError> {
+        if let Some(id) = id {
+            let request: zuse_protocol::RunRequest=serde_json::from_value(serde_json::json!({"prompt":"review","cwd":"/tmp","sandbox":"workspace-write","modelOptions":{"zuseAgentAccount":id}})).map_err(|e|HarnessError::Protocol(e.to_string()))?;
+            let environment = self
+                .selected_environment(harness, Some(&request))
+                .await?
+                .ok_or_else(|| {
+                    HarnessError::Protocol("Selected review account is unavailable".into())
+                })?;
+            let key = if harness == HarnessId::Codex {
+                "CODEX_HOME"
+            } else {
+                "CLAUDE_CONFIG_DIR"
+            };
+            return environment
+                .get(key)
+                .map(std::path::PathBuf::from)
+                .ok_or_else(|| {
+                    HarnessError::Protocol("Selected review account has no runtime profile".into())
+                });
+        }
+        Ok(if harness == HarnessId::Codex {
+            self.inner.config.codex_home.clone()
+        } else {
+            self.inner.config.claude_config_dir.clone()
+        })
+    }
+
     pub(crate) fn stamp_selected_account(
         &self,
         harness: HarnessId,
@@ -220,6 +253,10 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(
+                accounts.review_home(harness, Some(&a.id)).await.unwrap(),
+                std::path::PathBuf::from(first.get(env).unwrap())
+            );
             let second = accounts
                 .selected_environment(harness, Some(&request(&b.id)))
                 .await

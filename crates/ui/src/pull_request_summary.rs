@@ -1384,6 +1384,7 @@ impl PullRequestDetailPage {
             .child(div().h(px(24.0)).flex_none())
             .child(checks_toggle)
             .children(checks_list)
+            .children(self.zuse_review.clone())
             .children(feedback_section)
             .child(section_gap())
             .child(agent_toggle)

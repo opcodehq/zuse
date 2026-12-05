@@ -54,6 +54,7 @@ mod archive_review;
 #[cfg(test)]
 mod attention_tests;
 mod automations;
+mod code_reviews;
 mod creation_sources;
 mod desktop_import;
 mod dictation;
@@ -840,6 +841,7 @@ enum MutateParams {
 pub struct EngineRpc {
     analytics: Option<zuse_analytics::Analytics>,
     archives: crate::archives::Archives,
+    code_reviews: crate::code_reviews::CodeReviews,
     usage: Option<crate::usage::Usage>,
     paired_usage: usage::PairedUsageCache,
     pairings: Option<zuse_remote::authority::Authority>,
@@ -910,9 +912,11 @@ impl EngineRpc {
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());
+        let code_reviews = crate::code_reviews::CodeReviews::new(repos.data_dir());
         Self {
             analytics: None,
             archives,
+            code_reviews,
             usage: None,
             paired_usage: Default::default(),
             pairings: None,
@@ -2176,6 +2180,13 @@ fn forwardable(method: &str) -> bool {
                     | methods::WATCH_CHANGE_REQUEST
             | methods::WATCH_CHECKOUT_CHANGE_REQUEST
             | methods::LIST_CHANGE_REQUEST_PAGE
+            | methods::GET_CODE_REVIEW_SETUP
+            | methods::START_CODE_REVIEW
+            | methods::LIST_CODE_REVIEWS
+            | methods::GET_CODE_REVIEW
+            | methods::CANCEL_CODE_REVIEW
+            | methods::DELETE_CODE_REVIEW
+            | methods::TRIAGE_CODE_REVIEW
             | methods::GET_CHANGE_REQUEST_REPOSITORY
             | methods::GET_CHANGE_REQUEST
             | methods::OBSERVE_PR_WATCH
@@ -3490,6 +3501,18 @@ impl EngineRpc {
                 | methods::WATCH_GIT_WORKSPACE
         ) {
             return self.git_workspace(method, params).await;
+        }
+        if matches!(
+            method,
+            methods::GET_CODE_REVIEW_SETUP
+                | methods::START_CODE_REVIEW
+                | methods::LIST_CODE_REVIEWS
+                | methods::GET_CODE_REVIEW
+                | methods::CANCEL_CODE_REVIEW
+                | methods::DELETE_CODE_REVIEW
+                | methods::TRIAGE_CODE_REVIEW
+        ) {
+            return self.code_review(method, params).await;
         }
         let _filesystem_admission = if matches!(
             method,

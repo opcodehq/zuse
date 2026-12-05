@@ -47,6 +47,7 @@ pub mod change_requests;
 pub mod chat2_host;
 pub mod chat_commands;
 mod chat_persistence;
+mod code_reviews;
 pub mod desktop_import;
 pub mod desktop_shutdown;
 pub mod diff_sync;
