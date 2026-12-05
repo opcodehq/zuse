@@ -406,10 +406,6 @@ impl Pickers {
         let Some(binding) = &mut self.cloud.task_binding else {
             return;
         };
-        self.config.harness = Some(choice.harness);
-        self.config.model = choice.model.clone();
-        self.config.reasoning = choice.reasoning;
-        self.config.sandbox = Some(choice.sandbox);
         binding.choice = Some(choice);
         self.catalog_rev += 1;
         cx.notify();
