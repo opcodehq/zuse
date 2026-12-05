@@ -1986,10 +1986,15 @@ mod tests {
                 });
                 let owner = cx.entity().downgrade();
                 let boot = root.boot.clone();
+                // Like a real paired computer, the remote draws the owner's sidebar.
+                let sidebar = root.sidebar_pane.clone();
+                let scroll = root.sidebar_scroll.clone();
                 let remote = cx.new(|cx| {
                     let state = cx.new(|_| AppState::new());
                     let mut shell = Shell::new(state, boot, cx);
                     shell.sidebar_owner = Some(owner);
+                    shell.sidebar_pane = sidebar;
+                    shell.sidebar_scroll = scroll;
                     seed_computer(&mut shell, "studio", cx);
                     shell.state.update(cx, |state, cx| {
                         state.spaces[0].remote_repository =
