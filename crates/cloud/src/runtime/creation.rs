@@ -957,24 +957,7 @@ impl RuntimeControl {
         }
         let command = super::launch_command_id(&id);
         let turn = format!("turn:{id}");
-        let title_text = body
-            .first_message
-            .as_deref()
-            .map(zuse_protocol::attachment_mentions::attachment_mention_prompt);
-        let line = title_text
-            .as_deref()
-            .unwrap_or(&branch)
-            .lines()
-            .next()
-            .unwrap_or(&branch)
-            .trim();
-        let title = if line.is_empty() {
-            branch.clone()
-        } else if line.chars().count() > 80 {
-            format!("{}…", line.chars().take(77).collect::<String>())
-        } else {
-            line.to_owned()
-        };
+        let title = launch_title(body.first_message.as_deref(), &branch);
         let mut intent = json!({"commandId":command,"turnId":turn,"title":title,"agent":body.agent,"model":body.model,"permissions":body.permissions.clone().unwrap_or_default(),"runtimeMode":body.runtime_mode.unwrap_or(CloudRuntimeMode::ApprovalRequired)});
         if let Some(reasoning) = body.reasoning {
             intent["reasoning"] = json!(reasoning);
@@ -1297,6 +1280,26 @@ impl RuntimeControl {
         Ok((create_response(row), true))
     }
 }
+/// The chat's name until it is renamed: the first line of the first message
+/// that has words, whitespace collapsed and capped at 80 characters. Pasted
+/// blocks often open with blank lines or table padding, so the literal first
+/// line is not enough. Only a message with no text falls back to the branch.
+fn launch_title(first_message: Option<&str>, branch: &str) -> String {
+    let text = first_message
+        .map(zuse_protocol::attachment_mentions::attachment_mention_prompt)
+        .unwrap_or_default();
+    let line = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|line| !line.is_empty());
+    match line {
+        None => branch.to_owned(),
+        Some(line) if line.chars().count() > 80 => {
+            format!("{}…", line.chars().take(77).collect::<String>().trim_end())
+        }
+        Some(line) => line,
+    }
+}
 fn create_response(row: Value) -> Value {
     let mailbox = row["request_config"]["rustCommandMailboxEnabled"] == true;
     let v2 =
@@ -1383,6 +1386,37 @@ mod pending_attachment_tests {
             .map(|n| file(&format!("f{n}"), &format!("f{n}.png")))
             .collect();
         assert!(!valid_pending_attachments(&body(mode, json!(many))));
+    }
+
+    /// A long pasted report that opens with blank and padded lines is named
+    /// from its first words, never from the computer's branch.
+    #[test]
+    fn a_pasted_first_message_names_the_chat_not_the_branch() {
+        let branch = "cloud-863f3cc61cee";
+        let report = "\n  \t\nInternal pages\t404 page\t1\t0\t0\t0\t0\t0\n\
+            4XX page\t1\t0\t0\t0\t0\t0\n\
+            Indexability\tNoindex page\t420\t4\t10\t0\t6\t0\n";
+        assert_eq!(
+            launch_title(Some(report), branch),
+            "Internal pages 404 page 1 0 0 0 0 0"
+        );
+        let wide = format!(
+            "\r\n{}\nsecond line",
+            "Indexability Noindex page 420 ".repeat(5)
+        );
+        let title = launch_title(Some(&wide), branch);
+        assert!(
+            title.ends_with('…') && title.chars().count() <= 78,
+            "{title}"
+        );
+        assert!(title.starts_with("Indexability Noindex page 420"));
+        assert_eq!(
+            launch_title(Some("fix the login\nredirect"), branch),
+            "fix the login"
+        );
+        // Literally no text: the branch is the only name there is.
+        assert_eq!(launch_title(Some(" \n\t\n"), branch), branch);
+        assert_eq!(launch_title(None, branch), branch);
     }
 
     #[test]
