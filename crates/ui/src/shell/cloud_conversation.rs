@@ -296,13 +296,9 @@ impl CloudConversation {
                         composer.remove_cloud_message_not_sent(cx)
                     });
                 }
-                crate::transcript::TranscriptEvent::EditRefused => {
+                crate::transcript::TranscriptEvent::FocusRefusedDraft => {
                     this.composer
-                        .update(cx, |composer, cx| composer.edit_cloud_refused(cx));
-                }
-                crate::transcript::TranscriptEvent::RemoveRefused => {
-                    this.composer
-                        .update(cx, |composer, cx| composer.remove_cloud_refused(cx));
+                        .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
                 }
                 _ => {}
             }),
@@ -662,12 +658,12 @@ impl CloudConversation {
             }
         }
         let computer = self.computer_activity(cx);
-        // A message its computer refused has its own line under the chat
-        // (why, Edit, Remove); the status row doesn't repeat it.
-        let refused = self.composer.read(cx).cloud_refused_line(cx);
+        // A message its computer refused went back to the draft, whose tray
+        // says why; the status row doesn't repeat it.
+        let refused = self.composer.read(cx).cloud_refused_note(cx);
         let agent = self
             .agent_activity(cx)
-            .filter(|activity| refused.is_none() || activity.busy);
+            .filter(|activity| !refused || activity.busy);
         // Only issues (a failed stage, a message that needs checking) reach
         // the status line; startup phases are the environment card's.
         let status = activity::status_line(computer.as_ref(), agent.as_ref());
@@ -703,7 +699,7 @@ impl CloudConversation {
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_external_activity(line, cx);
             transcript.set_external_not_sent(not_sent, cx);
-            transcript.set_external_refused(refused.filter(|_| !not_sent), cx);
+            transcript.set_external_refused(refused && !not_sent, cx);
         });
     }
 

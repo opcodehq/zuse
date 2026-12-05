@@ -49,7 +49,7 @@ pub(super) struct Launch {
     pub(super) outbox: outbox::State,
     /// Admitted messages' files, kept until their computer takes them.
     pub(super) reupload: reupload::State,
-    /// A message its computer refused, with Edit and Remove.
+    /// A message its computer refused, back in the draft.
     pub(super) refused: refused::State,
     /// The cloud computer's stage, set by the conversation that owns this
     /// composer and shown in the tray's single status line.
@@ -392,6 +392,12 @@ impl Composer {
         }
         if !self.staged_appshots().is_empty() {
             self.failure = Some("Attach the capture as a file for this cloud conversation. Your draft is preserved.".into());
+            cx.notify();
+            return true;
+        }
+        // A refused message back in the draft waits until it fits what its
+        // computer takes; the tray on the composer says what to remove.
+        if self.cloud_refused_blocks_send() {
             cx.notify();
             return true;
         }
@@ -785,6 +791,8 @@ impl Composer {
     }
     /// The draft's text and the given files leave the composer.
     fn clear_draft_of(&mut self, sent: &[StagedAttachment], cx: &mut Context<Self>) {
+        // A refused message that came back has gone out again.
+        self.settle_cloud_refused();
         self.input.update(cx, |input, cx| input.set_text("", cx));
         if let Some(files) = self.attachments.get_mut(&self.current_key) {
             files.retain(|file| !sent.iter().any(|sent| sent.id == file.id));

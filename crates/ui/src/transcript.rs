@@ -3781,9 +3781,9 @@ pub struct Transcript {
     /// server stayed unreachable): the line under them says "Not sent" with
     /// Retry instead of any working line.
     external_not_sent: bool,
-    /// A cloud message its computer refused: the line under the chat says
-    /// why, with Edit and Remove (see [`Self::set_external_refused`]).
-    external_refused: Option<RefusedLine>,
+    /// A cloud message its computer refused went back to the draft: a faint
+    /// note under the chat says so (see [`Self::set_external_refused`]).
+    external_refused: bool,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -4117,25 +4117,9 @@ pub enum TranscriptEvent {
     /// The not-sent line's Remove: the first message the server never took
     /// leaves the chat and goes back to the draft with its files.
     RemoveNotSent,
-    /// The refused line's Edit: the message leaves the chat, its text and
-    /// files go back to the draft.
-    EditRefused,
-    /// The refused line's Remove: the message leaves the chat.
-    RemoveRefused,
-}
-
-/// What the refused line under a cloud chat shows (see
-/// [`Transcript::set_external_refused`]).
-#[derive(Clone)]
-pub(crate) struct RefusedLine {
-    /// The refused command, so a new refusal repaints.
-    pub(crate) key: SharedString,
-    /// A few words: "Too large together · 34 MB of 20 MB".
-    pub(crate) reason: SharedString,
-    /// The whole explanation, in the line's tooltip.
-    pub(crate) detail: SharedString,
-    /// Its files (name, image when one), shown small and dimmed.
-    pub(crate) thumbs: Vec<(SharedString, Option<Arc<gpui::Image>>)>,
+    /// The refused note's click: the draft the message went back to takes
+    /// focus.
+    FocusRefusedDraft,
 }
 
 /// Where a reply's Fork menu sends the copy.
@@ -4499,7 +4483,7 @@ impl Transcript {
             doc_live: doc_override.is_some() && follow,
             external_activity: None,
             external_not_sent: false,
-            external_refused: None,
+            external_refused: false,
             last_notice: None,
             doc_override,
             saved_viewports: SavedViewportCache::default(),
@@ -4671,19 +4655,10 @@ impl Transcript {
         }
     }
 
-    /// Show (or clear) the refused line under the last message.
-    pub(crate) fn set_external_refused(
-        &mut self,
-        refused: Option<RefusedLine>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.external_refused.as_ref().map(|line| &line.key)
-            != refused.as_ref().map(|line| &line.key)
-            || self.external_refused.as_ref().map(|line| &line.reason)
-                != refused.as_ref().map(|line| &line.reason)
-            || self.external_refused.as_ref().map(|line| line.thumbs.len())
-                != refused.as_ref().map(|line| line.thumbs.len())
-        {
+    /// Show (or clear) the note that a refused cloud message went back to
+    /// the draft.
+    pub(crate) fn set_external_refused(&mut self, refused: bool, cx: &mut Context<Self>) {
+        if self.external_refused != refused {
             self.external_refused = refused;
             self.remeasure_last_row();
             cx.notify();
@@ -9507,132 +9482,34 @@ impl Transcript {
         }
     }
 
-    /// The refused line (see [`Self::set_external_refused`]), under the
-    /// dimmed bubble at its right edge: the files small and dimmed, a mark
-    /// and a few words (the rest in the tooltip), Edit and Remove.
-    fn render_refused_line(&self, line: &RefusedLine, cx: &mut Context<Self>) -> AnyElement {
+    /// The refused note (see [`Self::set_external_refused`]): one faint
+    /// line at the chat's right edge; its click focuses the draft.
+    fn render_refused_note(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        const THUMB: f32 = 22.0;
-        const SHOWN: usize = 6;
-        let more = line.thumbs.len().saturating_sub(SHOWN);
-        let thumbs = line
-            .thumbs
-            .iter()
-            .take(SHOWN)
-            .enumerate()
-            .map(|(ix, (name, image))| {
-                let frame = div()
-                    .id(("refused-thumb", ix))
-                    .size(px(THUMB))
-                    .flex_none()
-                    .rounded(px(5.0))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(theme.hairline(0.10))
-                    .bg(crate::theme::ink(0.04))
-                    .opacity(0.55)
-                    .tip(name.clone());
-                match image {
-                    Some(image) => frame
-                        .child(
-                            gpui::img(image.clone())
-                                .size(px(THUMB - 2.0))
-                                .object_fit(gpui::ObjectFit::Cover),
-                        )
-                        .into_any_element(),
-                    None => frame
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            crate::icons::icon(crate::icons::PAPERCLIP)
-                                .size(px(11.0))
-                                .text_color(theme.text_muted),
-                        )
-                        .into_any_element(),
-                }
-            });
-        let reason = div()
-            .id("refused-reason")
-            .debug_selector(|| "refused-reason".into())
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .text_color(theme.text_muted)
-            .child(
-                crate::icons::icon(crate::icons::ALERT_CIRCLE)
-                    .size(px(13.0))
-                    .text_color(theme.warning),
-            )
-            .child(line.reason.clone())
-            .tip(line.detail.clone());
-        let edit = crate::popover::dither_key(
-            div()
-                .id("refused-edit")
-                .debug_selector(|| "refused-edit".into())
-                .role(gpui::Role::Button)
-                .aria_label("Edit: put this message back in your draft")
-                .h(px(24.0))
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .hover(|s| s.opacity(0.9)),
-            &theme,
-            crate::popover::DitherKey::Primary,
-            6.0,
-        )
-        .child(div().relative().child(SharedString::from("Edit")))
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::EditRefused)));
-        let hover = theme.element_hover;
-        let remove = div()
-            .id("refused-remove")
-            .debug_selector(|| "refused-remove".into())
-            .role(gpui::Role::Button)
-            .aria_label("Remove this message")
-            .h(px(24.0))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .text_color(theme.text_muted)
-            .hover(move |s| s.bg(hover))
-            .child(SharedString::from("Remove"))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::RemoveRefused)));
+        let (faint, muted) = (theme.text_muted.opacity(0.7), theme.text_muted);
         div()
             .w_full()
             .flex()
             .flex_row()
             .justify_end()
-            .items_center()
-            .flex_wrap()
-            .gap(px(8.0))
             .pt(px(Theme::SPACE_SM))
-            .text_size(crate::typography::text_xs())
-            .when(!line.thumbs.is_empty(), |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(3.0))
-                        .children(thumbs)
-                        .when(more > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_color(theme.text_muted)
-                                    .child(SharedString::from(format!("+{more}"))),
-                            )
-                        }),
-                )
-            })
-            .child(reason)
-            .child(edit)
-            .child(remove)
+            .child(
+                div()
+                    .id("refused-note")
+                    .debug_selector(|| "refused-note".into())
+                    .role(gpui::Role::Button)
+                    .aria_label("Your last message didn't send. Go to your draft")
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(faint)
+                    .hover(move |s| s.text_color(muted))
+                    .child(SharedString::from(
+                        "Your last message didn't send \u{2014} it's back in your draft \u{2193}",
+                    ))
+                    .on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::FocusRefusedDraft)),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -9709,10 +9586,10 @@ impl Transcript {
                 if self.external_not_sent {
                     return Some(self.render_not_sent_line(cx));
                 }
-                // A message its computer refused: why, with Edit and Remove,
-                // never a working line for it.
-                if let Some(line) = self.external_refused.clone() {
-                    return Some(self.render_refused_line(&line, cx));
+                // A message its computer refused went back to the draft:
+                // a faint note, never a working line for it.
+                if self.external_refused {
+                    return Some(self.render_refused_note(cx));
                 }
                 // Failed-send state first: past the grace window the trailer IS
                 // the retry affordance, whatever the indicator fell back to.
@@ -21319,27 +21196,9 @@ mod tests {
 
 #[cfg(feature = "appshots-fixture")]
 impl Transcript {
-    /// Show the refused line under the chat, as a cloud chat does for a
-    /// message its computer refused.
-    pub fn fixture_refused_line(
-        &mut self,
-        reason: &str,
-        detail: &str,
-        thumbs: Vec<(String, Arc<gpui::Image>)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_external_refused(
-            Some(RefusedLine {
-                key: "fixture".into(),
-                reason: reason.to_owned().into(),
-                detail: detail.to_owned().into(),
-                thumbs: thumbs
-                    .into_iter()
-                    .map(|(name, image)| (name.into(), Some(image)))
-                    .collect(),
-            }),
-            cx,
-        );
+    /// Show the note that a refused cloud message went back to the draft.
+    pub fn fixture_refused_note(&mut self, cx: &mut Context<Self>) {
+        self.set_external_refused(true, cx);
     }
     pub fn fixture_appshots_start(&mut self, cx: &mut Context<Self>) {
         self.list.scroll_to(gpui::ListOffset::default());

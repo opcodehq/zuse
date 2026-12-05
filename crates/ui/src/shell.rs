@@ -5513,8 +5513,7 @@ impl Shell {
             // A cloud chat's own conversation answers its not-sent line.
             TranscriptEvent::RetryNotSent
             | TranscriptEvent::RemoveNotSent
-            | TranscriptEvent::EditRefused
-            | TranscriptEvent::RemoveRefused => {}
+            | TranscriptEvent::FocusRefusedDraft => {}
         }
     }
 

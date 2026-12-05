@@ -1,9 +1,11 @@
-//! A cloud chat message its computer refused, for screenshots of how the
-//! refused line reads: the dimmed bubble, its files small and dimmed, why in
-//! a few words, Edit and Remove.
+//! A cloud chat message its computer refused, for screenshots of how it
+//! reads: back in the draft with its files, the files over the limit
+//! outlined, a tray on the composer saying why (Discard, Split into 2), and
+//! a faint note in the chat.
 //!
 //! Usage: `failed-message-fixture <out.png> [dark|light] [one]` — `one`
-//! shows a refusal without files. Captures once and exits. No agent runs.
+//! shows a refusal for another reason (why and Discard only). Captures once
+//! and exits. No agent runs.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use image::{ImageEncoder, Rgba, RgbaImage};
 use serde_json::json;
@@ -19,7 +21,8 @@ fn port() -> u16 {
 }
 
 /// A small screenshot-like PNG: a window with a sidebar and a few rows.
-fn screenshot(seed: u8) -> Arc<gpui::Image> {
+/// `pad` bytes after its end make it weigh what a full-size screenshot does.
+fn screenshot(seed: u8, pad: usize) -> Vec<u8> {
     let (w, h) = (320u32, 200u32);
     let image = RgbaImage::from_fn(w, h, |x, y| {
         let bg = [24u8.wrapping_add(seed / 8), 26, 32];
@@ -37,7 +40,8 @@ fn screenshot(seed: u8) -> Arc<gpui::Image> {
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(image.as_raw(), w, h, image::ExtendedColorType::Rgba8)
         .unwrap();
-    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png))
+    png.resize(png.len() + pad, 0);
+    png
 }
 
 fn main() -> anyhow::Result<()> {
@@ -89,10 +93,6 @@ fn main() -> anyhow::Result<()> {
         {"id": "a1", "role": "assistant", "createdAt": at + 1000, "deviceId": device, "status": "complete",
          "parts": [{"id": "p", "kind": "text", "text": "Done: the welcome screen now reads in two short lines, and the button says **Get started**. Send screenshots if anything still feels long."}]},
     ]);
-    let echo: zuse_doc::SessionMessageEntry = serde_json::from_value(json!(
-        {"id": "u2", "role": "user", "createdAt": at + 60_000, "deviceId": device,
-         "parts": [{"id": "text:u2", "kind": "text", "text": "you see how good these onboarding is? make the rest of the screens match"}]}
-    ))?;
 
     gpui_platform::application()
         .with_assets(icons::Assets)
@@ -181,33 +181,42 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     )
                     .unwrap();
-                    s.push_echo("chat", echo);
                     cx.notify();
                 });
                 pause(800).await;
-                let transcript = window
-                    .update(cx, |shell, _, _| shell.fixture_transcript())
+                let (transcript, composer) = window
+                    .update(cx, |shell, _, _| {
+                        (
+                            shell.fixture_transcript(),
+                            shell.fixture_appshots_composer(),
+                        )
+                    })
                     .unwrap();
-                let (reason, thumbs) = if no_files {
-                    ("Agent or model unavailable", vec![])
+                transcript.update(cx, |t, cx| t.fixture_refused_note(cx));
+                let text =
+                    "you see how good these onboarding is? make the rest of the screens match";
+                // Eight full-size screenshots, about 34 MB, refused by a
+                // computer that takes 20 MB in one message; or the same
+                // message refused because its model went away.
+                let code = if no_files {
+                    "cloud_command_model_changed"
                 } else {
-                    (
-                        "Too large together · 34 MB of 20 MB",
-                        (0..8u8)
-                            .map(|i| (format!("Image #{}.png", i + 1), screenshot(i * 29)))
-                            .collect(),
-                    )
+                    "cloud_command_assets_too_large"
                 };
-                transcript.update(cx, |t, cx| {
-                    t.fixture_refused_line(
-                        reason,
-                        "These attachments are too large together, so this message didn't run. Edit puts the text and files back in your draft.",
-                        thumbs,
-                        cx,
-                    )
-                });
+                let files = (0..8u8)
+                    .map(|i| {
+                        attachments::stage_png_bytes(
+                            format!("Image #{}.png", i + 1),
+                            screenshot(i * 29, 4_400_000),
+                        )
+                    })
+                    .collect();
+                composer.update(cx, |c, cx| c.fixture_cloud_refused(code, text, files, cx));
                 // FIXTURE_HOLD_MS keeps the window up longer for an outside capture.
-                let hold = std::env::var("FIXTURE_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2500);
+                let hold = std::env::var("FIXTURE_HOLD_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2500);
                 pause(hold).await;
                 let captured = gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
                     w.draw(cx).clear();
