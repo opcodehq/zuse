@@ -15,6 +15,9 @@ use zuse_rpc::{RpcClient, RpcError, RpcReply, reconnect::Control};
 pub const PAUSED_MESSAGE: &str = "Cloud workspace is paused. Connect to resume.";
 pub const PAUSING_MESSAGE: &str =
     "Cloud workspace is pausing. Open saved history to check its state.";
+/// An archived or deleted computer: no connection can open until the thread
+/// is restored, so a reconnect loop must stop on it.
+pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,11 +251,7 @@ async fn grant(
         || matches!(row.state.as_str(), "deleted" | "deleting")
         || row.desired_state == "deleted"
     {
-        return Err(failed(
-            "blocked",
-            "Unarchive this thread before connecting.",
-            false,
-        ));
+        return Err(failed("blocked", ARCHIVED_MESSAGE, false));
     }
     if let Some(message) = match row.status_code.as_str() {
         "repository_network_unavailable" => Some(
