@@ -567,6 +567,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(task_commands::asset_upload_commit).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/assets/uploads/discard",
+            post(task_commands::asset_upload_discard).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/assets/{asset}/chunks",
             get(task_commands::asset_read),
         )

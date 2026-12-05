@@ -34,6 +34,8 @@ enum Route {
     Service,
 }
 const TOO_LARGE: &str = "Cloud attachments must be 20 MB or smaller.";
+/// A direct-only chunk for a service that hands out no links.
+const DIRECT_UNAVAILABLE: &str = "This cloud service can't take files straight to storage yet.";
 /// Links are asked for again this long before they expire.
 const LINK_MARGIN_MS: i64 = 60_000;
 /// One sealed part's PUT or GET to object storage.
@@ -498,6 +500,38 @@ pub(in crate::cloud) async fn forward(
         "Invalid cloud upload identity."
     );
     let k = key(account, organization, workspace, &upload);
+    if name == wire::DISCARD {
+        // Its chip left the draft before Send: forget the bytes held here and
+        // have the service delete what reached object storage. A service
+        // without the action lets the upload expire instead.
+        api.task_commands.uploads.remove(&k);
+        let body = serde_json::to_value(wire::DirectDiscard {
+            idempotency_key: format!("workspace:{workspace}"),
+            upload_id: upload,
+        })?;
+        let path = [
+            "v1",
+            "cloud",
+            "workspaces",
+            workspace,
+            "assets",
+            "uploads",
+            "discard",
+        ];
+        return match api
+            .request_scoped(&token, &path, Some(body), organization, &[])
+            .await
+        {
+            Ok(value) => {
+                scoped(auth, account, organization)?;
+                Ok(value)
+            }
+            Err(error) if links_unsupported(&error) => {
+                Ok(json!({"workspaceId":workspace,"discarded":false}))
+            }
+            Err(error) => Err(error),
+        };
+    }
     if name == methods::UPLOAD_CHUNK {
         let seq = p["seq"]
             .as_u64()
@@ -519,10 +553,24 @@ pub(in crate::cloud) async fn forward(
         api.task_commands
             .uploads
             .part(k.clone(), seq, bytes.to_vec())?;
-        if let Some(size) = size
-            && let Route::Direct { start, size } =
-                route(api, &token, organization, workspace, &upload, &k, size).await?
-        {
+        let direct_only = p["directOnly"] == true;
+        ensure!(
+            !direct_only || size.is_some(),
+            "Cloud upload size is missing."
+        );
+        let route = match size {
+            Some(size) => {
+                Some(route(api, &token, organization, workspace, &upload, &k, size).await?)
+            }
+            None => None,
+        };
+        // A file uploaded ahead of Send goes only straight to object storage:
+        // a service without links never receives its bytes.
+        if direct_only && !matches!(route, Some(Route::Direct { .. })) {
+            api.task_commands.uploads.remove(&k);
+            anyhow::bail!(DIRECT_UNAVAILABLE);
+        }
+        if let Some(Route::Direct { start, size }) = route {
             scoped(auth, account, organization)?;
             if !api.task_commands.uploads.landed(&k, seq) {
                 if let Err(error) = put_part(api, &start, size, seq, &bytes).await {
@@ -718,6 +766,7 @@ mod tests {
             }
         };
         if links {
+            let discarding = service.clone();
             let service = service.clone();
             let objects = origin.clone();
             app = app
@@ -736,6 +785,19 @@ mod tests {
                     }),
                 )
                 .route(&format!("{base}/uploads/commit"), post(commit));
+            let service = discarding;
+            app = app.route(
+                &format!("{base}/uploads/discard"),
+                post(move |Json(body): Json<Value>| async move {
+                    service
+                        .requests
+                        .lock()
+                        .unwrap()
+                        .push(("discard".into(), body.clone()));
+                    service.objects.lock().unwrap().clear();
+                    Json(json!({"workspaceId":"workspace-a","discarded":true}))
+                }),
+            );
         } else {
             let service = service.clone();
             app = app.route(
@@ -952,6 +1014,84 @@ mod tests {
         assert_eq!(
             requests.iter().filter(|(path, _)| path == "chunks").count(),
             3
+        );
+        server.abort();
+    }
+
+    async fn discard(api: &CloudApi, auth: &Auth) -> Result<Value> {
+        let account = auth.user_id().unwrap();
+        forward(
+            api,
+            auth,
+            &account,
+            None,
+            "workspace-a",
+            wire::DISCARD,
+            json!({"uploadId":"upload-1"}),
+        )
+        .await
+    }
+
+    /// A file whose chip left the draft mid-upload: the bytes held here are
+    /// forgotten (they no longer count against the unfinished-upload budget)
+    /// and the service deletes what reached storage.
+    #[tokio::test]
+    async fn a_discarded_upload_is_forgotten_here_and_deleted_from_storage() {
+        let (service, origin, server) = serve(true).await;
+        let (auth, _root) = dev_auth(&origin);
+        let api = CloudApi::new(&origin).unwrap();
+        let account = auth.user_id().unwrap();
+        let bytes = file();
+        chunk(&api, &auth, &bytes, 0).await.unwrap();
+        let k = key(&account, None, "workspace-a", "upload-1");
+        assert!(api.task_commands.uploads.landed(&k, 0));
+        let reply = discard(&api, &auth).await.unwrap();
+        assert_eq!(reply["discarded"], true);
+        assert!(!api.task_commands.uploads.landed(&k, 0));
+        assert!(api.task_commands.uploads.route(&k).is_none());
+        assert!(service.objects.lock().unwrap().is_empty());
+        let requests = service.requests.lock().unwrap().clone();
+        let (_, body) = requests.iter().find(|(path, _)| path == "discard").unwrap();
+        assert_eq!(body["uploadId"], "upload-1");
+        assert_eq!(body["idempotencyKey"], "workspace:workspace-a");
+        server.abort();
+    }
+
+    /// A service without the discard action lets the upload expire.
+    #[tokio::test]
+    async fn a_service_without_discard_lets_the_upload_expire() {
+        let (_service, origin, server) = serve(false).await;
+        let (auth, _root) = dev_auth(&origin);
+        let api = CloudApi::new(&origin).unwrap();
+        assert_eq!(discard(&api, &auth).await.unwrap()["discarded"], false);
+        server.abort();
+    }
+
+    /// A chunk sent ahead of Send never goes through a service without links.
+    #[tokio::test]
+    async fn a_direct_only_chunk_never_goes_through_the_service() {
+        let (service, origin, server) = serve(false).await;
+        let (auth, _root) = dev_auth(&origin);
+        let api = CloudApi::new(&origin).unwrap();
+        let account = auth.user_id().unwrap();
+        let bytes = file();
+        let error = forward(
+            &api,
+            &auth,
+            &account,
+            None,
+            "workspace-a",
+            methods::UPLOAD_CHUNK,
+            json!({"uploadId":"upload-1","seq":0,"size":bytes.len(),"directOnly":true,
+                "data":STANDARD.encode(&bytes[..wire::CHUNK_BYTES])}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), DIRECT_UNAVAILABLE);
+        let requests = service.requests.lock().unwrap().clone();
+        assert!(
+            !requests.iter().any(|(path, _)| path == "chunks"),
+            "no bytes through the service"
         );
         server.abort();
     }

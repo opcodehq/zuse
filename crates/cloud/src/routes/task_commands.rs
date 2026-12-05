@@ -193,6 +193,25 @@ pub(super) async fn asset_upload_commit(
             .await?,
     ))
 }
+/// Drop an upload no message took (its chip left the draft before Send).
+pub(super) async fn asset_upload_discard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(discard): Json<zuse_protocol::cloud_assets::DirectDiscard>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .workspace_asset_direct_discard(
+                &id,
+                &access,
+                discard,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
 pub(super) async fn asset_read(
     State(state): State<AppState>,
     headers: HeaderMap,

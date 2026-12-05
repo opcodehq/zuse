@@ -968,3 +968,78 @@ async fn direct_uploads_never_pass_file_bytes_through_the_server() {
     assert_eq!(objects.keys(&shot_id), 0);
     fixture.close().await;
 }
+
+/// A file uploaded as soon as it was attached and then removed from the draft
+/// before Send leaves object storage at once; a file a message holds never
+/// does, and a discarded id can't be resumed.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_removed_attachment_leaves_object_storage_but_a_held_one_stays() {
+    use zuse_protocol::cloud_assets as wire;
+    let fixture = fixture(&["held"]).await;
+    let (control, application, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    let owner = access();
+    let discard = |upload: &str| {
+        control.workspace_asset_direct_discard(
+            WS,
+            &owner,
+            wire::DirectDiscard {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: upload.into(),
+            },
+            now + 1,
+        )
+    };
+    // Committed, then its chip removed.
+    let bytes: Vec<u8> = (0..wire::PART_BYTES + 9).map(|i| i as u8).collect();
+    let removed = upload_direct(&control, &objects, "removed", &bytes, None, now)
+        .await
+        .unwrap();
+    let removed_id = removed["asset"]["assetId"].as_str().unwrap().to_owned();
+    assert_eq!(objects.keys(&removed_id), 2);
+    assert_eq!(discard("removed").await.unwrap()["discarded"], true);
+    assert_eq!(
+        state(&application, &removed["asset"]).await,
+        ("released".into(), Some("expired".into()))
+    );
+    assert_eq!(objects.keys(&removed_id), 0, "its parts are gone");
+    // Dropping it again is a no-op, and the id can't be resumed.
+    assert_eq!(discard("removed").await.unwrap()["discarded"], false);
+    let error = upload_direct(&control, &objects, "removed", &bytes, None, now + 2)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "launch_asset_released");
+    // Removed mid-upload (one part landed, never committed).
+    let partial = upload_direct(&control, &objects, "partial", &bytes, Some(1), now)
+        .await
+        .unwrap_err();
+    assert_eq!(partial.code, "launch_asset_incomplete");
+    assert_eq!(discard("partial").await.unwrap()["discarded"], true);
+    let partial_id = control.asset_id("user-test", WS, "partial").unwrap();
+    assert_eq!(objects.keys(&partial_id), 0, "the landed part is gone");
+    // Never started: nothing to drop.
+    assert_eq!(discard("never").await.unwrap()["discarded"], false);
+    // The first turn holds this one: it stays until delivered.
+    let held = upload_direct(
+        &control,
+        &objects,
+        "held",
+        b"private bytes of held",
+        None,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(discard("held").await.unwrap()["discarded"], false);
+    assert_eq!(
+        state(&application, &held["asset"]).await,
+        ("ready".into(), None)
+    );
+    assert_eq!(objects.keys(&fixture.pending[0].asset_id), 1);
+    fixture.close().await;
+}

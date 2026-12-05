@@ -190,6 +190,14 @@ mod tests {
         }
         panic!("the message never went out");
     }
+    /// The next request other than a file going up ahead of Send: a
+    /// message back in the draft uploads its files for the next Send.
+    fn next_send(requests: &mut tokio::sync::mpsc::Receiver<String>) -> Option<Value> {
+        std::iter::from_fn(|| next(requests)).find(|request| {
+            !(request["method"] == methods::CLOUD_TASK_ASSET
+                && request["params"]["params"]["directOnly"] == true)
+        })
+    }
     fn row(request: &Value, state: &str, code: Option<&str>) -> Value {
         let request = &request["params"]["request"];
         json!([{"commandId":request["commandId"],"messageId":request["action"]["messageId"],
@@ -300,7 +308,7 @@ mod tests {
             assert!(!c.cloud_reupload_in_flight());
         });
         settle(cx, &runtime);
-        assert!(next(&mut requests).is_none(), "never a loop");
+        assert!(next_send(&mut requests).is_none(), "never a loop");
     }
 
     #[gpui::test]
@@ -341,6 +349,6 @@ mod tests {
             assert!(!c.cloud_reupload_in_flight());
         });
         settle(cx, &runtime);
-        assert!(next(&mut requests).is_none());
+        assert!(next_send(&mut requests).is_none());
     }
 }
