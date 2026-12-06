@@ -15161,6 +15161,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zuse-model",
  "zuse-remote",
 ]
 

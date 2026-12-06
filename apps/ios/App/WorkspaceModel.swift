@@ -222,6 +222,17 @@ struct CloudStartupStatus: Equatable {
   /// Live canonical state for the subscribed chat; projected into `transcript` on a throttle so a
   /// burst of streaming tokens does not rebuild the whole transcript on the main thread per token.
   private var liveCanonical = CanonicalTranscript()
+  /// The chat `liveCanonical` belongs to, and the chats read before it: reopening one shows what
+  /// was loaded at once and fetches only what is new.
+  private var liveTranscriptKey: String?
+  private var heldTranscripts: [(key: String, transcript: CanonicalTranscript)] = []
+  /// The open chat has older messages on its computer.
+  private(set) var hasEarlierMessages = false
+  private(set) var loadingEarlier = false
+  /// The open chat has nothing to show until its computer answers.
+  private(set) var openingTranscript = false
+  /// Follows the connected computer's chats and projects.
+  private var listsTask: Task<Void, Never>?
   private var lastTranscriptProjection = ContinuousClock.now
   private var transcriptProjectionPending = false
   private var transcriptCoalesceTask: Task<Void, Never>?
@@ -496,6 +507,23 @@ struct CloudStartupStatus: Equatable {
         let url = URL(string: address), url.host == "127.0.0.1"
       {
         openRemote(RemoteConnection(address: address, token: ""))
+      }
+      // Real pairing links to computers on this machine, one per line.
+      if ProcessInfo.processInfo.arguments.contains("--rpc-fixture"),
+        let links = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_LINKS"]
+      {
+        savedConnections = links.split(separator: "\n").enumerated().compactMap { index, link in
+          guard let parsed = try? InvitationLink(String(link)), parsed.host == "127.0.0.1" else {
+            return nil
+          }
+          return RemoteConnection(
+            address: "ws://127.0.0.1:\(parsed.port)/api/paired-rpc/fixture", token: "",
+            label: "Computer \(index + 1)", pairingLink: String(link))
+        }
+        if let first = savedConnections.first {
+          requestedSessionID = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_CHAT"]
+          startConnection(.remote(first), sessionID: requestedSessionID)
+        }
       }
       if ProcessInfo.processInfo.arguments.contains("--native-preview") {
         do { try loadPreview() } catch { self.error = error.localizedDescription }
@@ -965,9 +993,11 @@ struct CloudStartupStatus: Equatable {
         // A freshly launched cloud chat: show the conversation immediately and let the computer
         // finish booting in the background, the way desktop drops straight into the thread. The
         // real session and transcript replace this once the runtime connects.
+        var chatIsProvisional = false
         if case .cloud = source, let provisional = provisionalCloudSession,
           provisional.id == restoredID, selectedSession == nil, !preserving
         {
+          chatIsProvisional = true
           selectedSession = provisional
           transcript = Transcript()
           draft = ""
@@ -1051,7 +1081,8 @@ struct CloudStartupStatus: Equatable {
             throw error
           }
           let native = await client.canonical
-          let descriptor = try await client.call(native ? "EngineInfo" : "connect.describe")
+          let descriptor =
+            native ? await client.engineInfo : try await client.call("connect.describe")
           let identity = descriptor[native ? "deviceId" : "environmentId"].string
           if let id = connection.environmentID {
             guard identity == id else {
@@ -1112,23 +1143,35 @@ struct CloudStartupStatus: Equatable {
           connectedComputer = "Cloud workspace"
         }
         connectionState = "Synchronizing…"
-        let loadedProjects =
-          try await client.canonical
-          ? CanonicalWorkspace(client).projects()
-          : client.call("workspace.list").decode([ProjectRow].self)
+        let native = await client.canonical
+        if native {
+          // The chat on screen comes first; the list loads beside it.
+          if let open = selectedSession, open.id == restoredID, !chatIsProvisional {
+            selectSession(open)
+            await hydrationTask?.value
+          }
+          try await showLists(of: client)
+        } else {
+          let loaded = try await client.call("workspace.list").decode([ProjectRow].self)
+          if current == selection { projects = loaded }
+        }
         guard current == selection, account.generation == accountGeneration, !Task.isCancelled
         else {
           await client.close()
           return
         }
-        projects = loadedProjects
+        if native {
+          connectionState = "Connected"
+          followLists(of: client)
+        }
         ZuseTrace.log(
           "connect",
-          "projects \(loadedProjects.count) loaded at \(ZuseTrace.ms(since: attemptStart))ms")
+          "\(projects.count) projects, \(sessions.count) chats at \(ZuseTrace.ms(since: attemptStart))ms"
+        )
         if let sessionID = restoredID {
           do {
             let session =
-              try await client.canonical
+              try await native
               ? CanonicalWorkspace(client).session(id: sessionID)
               : client.call("session.get", ["sessionId": .string(sessionID)]).decode(
                 SessionRow.self)
@@ -1151,6 +1194,9 @@ struct CloudStartupStatus: Equatable {
           } catch let failure as ClientError where failure.code == "SessionNotFoundError" {
             guard current == selection, account.generation == accountGeneration else { return }
             try await store.saveMetadata(.null, sessionID: "__last-session")
+            timelineTask?.cancel()
+            hydrationTask?.cancel()
+            sessionActivity.restart()
             selectedSession = nil
             transcript = Transcript()
             outbox = []
@@ -1197,7 +1243,9 @@ struct CloudStartupStatus: Equatable {
       }
       if current == selection, account.generation == accountGeneration {
         loading = false
-        if rpc != nil { sessionCatalogTask = Task { await self.refreshSessionCatalog() } }
+        if let rpc, await !rpc.canonical {
+          sessionCatalogTask = Task { await self.refreshSessionCatalog() }
+        }
       }
     }
   }
@@ -1218,6 +1266,8 @@ struct CloudStartupStatus: Equatable {
         let (key, session) = gitQueue.removeFirst()
         defer { gitQueued.remove(key) }
         guard gitKey(session) == key, connectionState == "Connected", let rpc else { continue }
+        // Only older computers answer this; the others were refusing it once per chat.
+        if await rpc.canonical { continue }
         var payload: [String: JSONValue] = ["folderId": .string(session.projectId)]
         if let tree = session.worktreeId { payload["worktreeId"] = .string(tree) }
         let value = try? await rpc.call("git.prState", payload)
@@ -1227,14 +1277,69 @@ struct CloudStartupStatus: Equatable {
       }
     }
   }
+  /// Shows the computer's projects and chats as it has them now.
+  private func showLists(of client: RPCClient) async throws {
+    let current = selection
+    async let spaces = client.spaces.rows()
+    let chats = try await client.chats.rows()
+    let listed = CanonicalWorkspace.projects(try await spaces)
+    guard current == selection, rpc === client, !Task.isCancelled else { return }
+    let (active, archived) = CanonicalWorkspace.partition(chats)
+    let known = Set(listed.map(\.id))
+    let shown = active.filter { known.contains($0.projectId) }
+    let put = archived.filter { known.contains($0.projectId) }
+    catalogProblem = nil
+    if let open = selectedSession,
+      let row = chats.first(where: { $0["id"].string == open.id }).flatMap(
+        CanonicalWorkspace.session), row != open, !row.title.isEmpty
+    {
+      selectedSession = row
+    }
+    if let project = selectedProject {
+      let fresh = listed.first { $0.id == project.id }
+      if fresh != project { selectedProject = fresh }
+    }
+    guard listed != projects || shown != sessions || put != archivedSessions else { return }
+    if listed != projects { projects = listed }
+    if shown != sessions { sessions = shown }
+    if put != archivedSessions { archivedSessions = put }
+    scheduleCatalogSave()
+  }
+  /// Keeps the list current for as long as this connection lasts: a chat started, renamed or
+  /// archived on the computer shows up here on its own.
+  private func followLists(of client: RPCClient) {
+    listsTask?.cancel()
+    listsTask = Task { [weak self] in
+      while !Task.isCancelled, await client.isOpen {
+        await withTaskGroup(of: Void.self) { group in
+          for list in [await client.chats, await client.spaces] {
+            group.addTask {
+              do {
+                for try await _ in await list.updates() {
+                  try await self?.showLists(of: client)
+                  // Running chats touch the list many times a second.
+                  try await Task.sleep(for: .milliseconds(250))
+                }
+              } catch {}
+            }
+          }
+          // Either ending starts both over.
+          await group.next()
+          group.cancelAll()
+        }
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+  }
   func loadSessions() async {
     guard let rpc, let project = selectedProject else { return }
+    if await rpc.canonical {
+      await refreshSessionCatalog()
+      return
+    }
     let current = selection
     let result = await SessionCatalog.load([project.id]) { projectID in
-      if await rpc.canonical {
-        return try await CanonicalWorkspace(rpc).sessions(projectID: projectID)
-      }
-      return try await rpc.call("session.list", ["projectId": .string(projectID)]).decode(
+      try await rpc.call("session.list", ["projectId": .string(projectID)]).decode(
         [SessionRow].self)
     }
     guard current == selection, selectedProject?.id == project.id, !Task.isCancelled else { return }
@@ -1249,26 +1354,14 @@ struct CloudStartupStatus: Equatable {
     guard let rpc else { return }
     let current = selection
     if await rpc.canonical {
-      // One snapshot gives both the active list and the archive behind the home filter.
-      do {
-        let (active, archived) = try await CanonicalWorkspace(rpc).chatsWithArchived()
-        guard current == selection, !Task.isCancelled else { return }
-        let known = Set(projects.map(\.id))
-        sessions = active.filter { known.contains($0.projectId) }
-        archivedSessions = archived.filter { known.contains($0.projectId) }
-        catalogProblem = nil
-        scheduleCatalogSave()
-      } catch {
+      do { try await showLists(of: rpc) } catch {
         guard current == selection, !Task.isCancelled else { return }
         catalogProblem = "Some project chats could not be loaded. Pull to refresh."
       }
       return
     }
     let result = await SessionCatalog.load(projects.map(\.id)) { projectID in
-      if await rpc.canonical {
-        return try await CanonicalWorkspace(rpc).sessions(projectID: projectID)
-      }
-      return try await rpc.call("session.list", ["projectId": .string(projectID)]).decode(
+      try await rpc.call("session.list", ["projectId": .string(projectID)]).decode(
         [SessionRow].self)
     }
     guard current == selection, !Task.isCancelled else { return }
@@ -1365,6 +1458,7 @@ struct CloudStartupStatus: Equatable {
       outbox = []
       attachments = []
     }
+    holdTranscript(for: session.id)
     hydrationTask = Task {
       do {
         guard let archive else {
@@ -1373,24 +1467,53 @@ struct CloudStartupStatus: Equatable {
         let record = try await archive.load(session.id)
         guard generation == sessionGeneration, !Task.isCancelled else { return }
         if !sameSession {
-          transcript = Transcript(cached: record.messages)
+          // What this chat showed a moment ago is newer than what was last saved.
+          if liveCanonical.isEmpty { transcript = Transcript(cached: record.messages) }
           draft = record.draft
         }
         outbox = record.pending
         attachments = record.attachments ?? []
-        let metadata = try JSONDecoder().decode(
-          JSONValue.self, from: JSONEncoder().encode(session))
-        try await archive.saveMetadata(metadata, sessionID: session.id)
-        guard generation == sessionGeneration, !Task.isCancelled else { return }
-        try await archive.saveMetadata(metadata, sessionID: "__last-session")
-        guard generation == sessionGeneration, !Task.isCancelled else { return }
         sessionActivity.restored(generation: generation)
         subscribe(session.id)
+        let metadata = try JSONDecoder().decode(
+          JSONValue.self, from: JSONEncoder().encode(session))
+        do {
+          try await archive.saveMetadata(metadata, sessionID: session.id)
+          try await archive.saveMetadata(metadata, sessionID: "__last-session")
+        } catch {
+          // The chat is open; it just isn't remembered for the next launch.
+          ZuseTrace.log("cache", "saving the open chat failed: \(error)")
+        }
       } catch {
         guard generation == sessionGeneration, !Task.isCancelled else { return }
         sessionActivity.failedRestoration(error.localizedDescription, generation: generation)
       }
     }
+  }
+  /// Sets aside what was loaded of the last chat and picks up what is held of this one.
+  private func holdTranscript(for sessionID: String) {
+    loadingEarlier = false
+    let key = (operationScope ?? "") + ":" + sessionID
+    guard key != liveTranscriptKey else { return }
+    if let liveTranscriptKey, !liveCanonical.isEmpty {
+      heldTranscripts.removeAll { $0.key == liveTranscriptKey }
+      heldTranscripts.append((liveTranscriptKey, liveCanonical))
+      if heldTranscripts.count > 6 { heldTranscripts.removeFirst() }
+    }
+    liveTranscriptKey = key
+    liveCanonical = heldTranscripts.last { $0.key == key }?.transcript ?? CanonicalTranscript()
+    hasEarlierMessages = liveCanonical.hasEarlier
+    if !liveCanonical.isEmpty {
+      transcript.replaceCanonical(
+        liveCanonical.messages(sessionID: sessionID), interactions: liveCanonical.interactions)
+    }
+  }
+  private func forgetTranscripts() {
+    heldTranscripts = []
+    liveTranscriptKey = nil
+    liveCanonical = CanonicalTranscript()
+    hasEarlierMessages = false
+    loadingEarlier = false
   }
   func retrySessionRestoration() {
     guard sessionRestorationError != nil, let session = selectedSession else { return }
@@ -1402,57 +1525,51 @@ struct CloudStartupStatus: Equatable {
     guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
     transcriptProjectionPending = false
     lastTranscriptProjection = .now
+    if hasEarlierMessages != liveCanonical.hasEarlier {
+      hasEarlierMessages = liveCanonical.hasEarlier
+    }
     transcript.replaceCanonical(
       liveCanonical.messages(sessionID: sessionID), interactions: liveCanonical.interactions)
     checkpointTranscript()
   }
-  private func subscribe(_ sessionID: String) {
+  /// Brings in the stretch of the open chat before what is loaded.
+  func loadEarlierMessages() {
+    guard hasEarlierMessages, !loadingEarlier, sessionReady, rpc != nil,
+      let session = selectedSession
+    else { return }
+    loadingEarlier = true
+    subscribe(session.id, earlier: true)
+  }
+  /// Streams the open chat: its latest messages first, or with `earlier`, more of it. A failure
+  /// of the stream alone is retried here; only the connection itself ending reconnects.
+  private func subscribe(_ sessionID: String, earlier: Bool = false) {
     guard let rpc else { return }
     let generation = sessionGeneration
+    timelineTask?.cancel()
+    openingTranscript = transcript.messages.isEmpty
     timelineTask = Task {
-      do {
-        if await rpc.canonical {
-          startCanonicalRuntime(sessionID: sessionID, generation: generation)
-          transcriptCoalesceTask?.cancel()
-          transcriptCoalesceTask = nil
-          liveCanonical = CanonicalTranscript()
-          transcriptProjectionPending = false
-          // Let the first update project immediately so content appears without delay.
-          lastTranscriptProjection = ContinuousClock.now - transcriptCoalesceInterval
-          let stream = try await rpc.stream(
-            "WatchDocMessages", ["chatId": .string(sessionID), "openingTail": .bool(true)])
-          for try await update in stream {
-            try Task.checkCancellation()
-            guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
-            try liveCanonical.apply(update)
-            if !update["historyPending"].bool {
-              connectionState = "Connected"
-              Task { await flushOutbox() }
-            }
-            let now = ContinuousClock.now
-            if now - lastTranscriptProjection >= transcriptCoalesceInterval {
-              transcriptCoalesceTask?.cancel()
-              transcriptCoalesceTask = nil
-              projectLiveTranscript(sessionID: sessionID, generation: generation)
-            } else {
-              // Within the throttle window: remember there is newer state and schedule a single
-              // trailing projection so the final tokens of a turn are never dropped.
-              transcriptProjectionPending = true
-              if transcriptCoalesceTask == nil {
-                let delay = transcriptCoalesceInterval - (now - lastTranscriptProjection)
-                transcriptCoalesceTask = Task { [weak self] in
-                  try? await Task.sleep(for: delay)
-                  guard let self else { return }
-                  self.transcriptCoalesceTask = nil
-                  if self.transcriptProjectionPending {
-                    self.projectLiveTranscript(sessionID: sessionID, generation: generation)
-                  }
-                }
-              }
-            }
+      var retries = RetryBackoff(maximum: 8)
+      var earlier = earlier
+      if await rpc.canonical {
+        if !earlier { startCanonicalRuntime(sessionID: sessionID, generation: generation) }
+        while !Task.isCancelled, generation == sessionGeneration, await rpc.isOpen {
+          do {
+            try await streamTranscript(
+              sessionID, earlier: earlier, via: rpc, generation: generation)
+          } catch {
+            guard !Task.isCancelled, generation == sessionGeneration else { return }
+            ZuseTrace.log("transcript", "stream failed, opening it again: \(error)")
+            // On a working connection, whatever is held may be what no longer fits.
+            if await rpc.isOpen { liveCanonical = CanonicalTranscript() }
           }
-          throw ClientError("The transcript connection ended. Reconnect to continue.")
+          guard !Task.isCancelled, generation == sessionGeneration else { return }
+          earlier = false
+          loadingEarlier = false
+          try? await Task.sleep(for: .seconds(max(0.5, retries.nextDelay())))
         }
+        return
+      }
+      do {
         let stream = try await rpc.stream(
           "session.events", ["sessionId": .string(sessionID), "includeRuntime": .bool(true)])
         for try await frame in stream {
@@ -1475,6 +1592,63 @@ struct CloudStartupStatus: Equatable {
         connectionState = "Offline · reconnecting"
         connectionProblem = error.localizedDescription
         scheduleRecovery()
+      }
+    }
+  }
+  private func streamTranscript(
+    _ sessionID: String, earlier: Bool, via rpc: RPCClient, generation: UUID
+  ) async throws {
+    transcriptCoalesceTask?.cancel()
+    transcriptCoalesceTask = nil
+    transcriptProjectionPending = false
+    // Let the first update project immediately so content appears without delay.
+    lastTranscriptProjection = ContinuousClock.now - transcriptCoalesceInterval
+    var resume: JSONValue?
+    if let held = liveCanonical.resumableEntries { resume = await TranscriptResume.hint(for: held) }
+    try Task.checkCancellation()
+    guard generation == sessionGeneration else { return }
+    let started = ContinuousClock.now
+    var opening = true
+    let stream = try await rpc.stream(
+      "WatchDocMessages", liveCanonical.watch(sessionID, earlier: earlier, resume: resume))
+    for try await update in stream {
+      try Task.checkCancellation()
+      guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
+      try liveCanonical.apply(update)
+      let justOpened = opening
+      if opening {
+        opening = false
+        openingTranscript = false
+        loadingEarlier = false
+        ZuseTrace.log(
+          "transcript",
+          "\(earlier ? "earlier messages" : "opened") in \(ZuseTrace.ms(since: started))ms"
+            + " resumed=\(update["historyResumed"].bool) more=\(liveCanonical.hasEarlier)")
+      }
+      if !update["historyPending"].bool {
+        if connectionState != "Connected" { connectionState = "Connected" }
+        if justOpened || !outbox.isEmpty { Task { await flushOutbox() } }
+      }
+      let now = ContinuousClock.now
+      if now - lastTranscriptProjection >= transcriptCoalesceInterval {
+        transcriptCoalesceTask?.cancel()
+        transcriptCoalesceTask = nil
+        projectLiveTranscript(sessionID: sessionID, generation: generation)
+      } else {
+        // Within the throttle window: remember there is newer state and schedule a single
+        // trailing projection so the final tokens of a turn are never dropped.
+        transcriptProjectionPending = true
+        if transcriptCoalesceTask == nil {
+          let delay = transcriptCoalesceInterval - (now - lastTranscriptProjection)
+          transcriptCoalesceTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self else { return }
+            self.transcriptCoalesceTask = nil
+            if self.transcriptProjectionPending {
+              self.projectLiveTranscript(sessionID: sessionID, generation: generation)
+            }
+          }
+        }
       }
     }
   }
@@ -1865,6 +2039,9 @@ struct CloudStartupStatus: Equatable {
     connectTimeoutTask?.cancel()
     connectTimeoutTask = nil
     sessionCatalogTask?.cancel()
+    listsTask?.cancel()
+    openingTranscript = false
+    loadingEarlier = false
     catalogProblem = nil
     timelineTask?.cancel()
     transcriptCoalesceTask?.cancel()
@@ -1910,6 +2087,7 @@ struct CloudStartupStatus: Equatable {
     try await account.signIn()
     if previous != account.archiveIdentity {
       disconnect()
+      forgetTranscripts()
       archives = [:]
       cloudChats = []
       pendingCloudActions = [:]
@@ -1938,6 +2116,7 @@ struct CloudStartupStatus: Equatable {
     draftTask?.cancel()
     checkpointTask?.cancel()
     disconnect()
+    forgetTranscripts()
     cloudChats = []
     pendingCloudActions = [:]
     cloudRequestsBusy = []
@@ -1961,7 +2140,7 @@ struct CloudStartupStatus: Equatable {
   private func makeArchive(for source: Source) throws -> ArchiveStore {
     #if DEBUG
       if ProcessInfo.processInfo.arguments.contains("--rpc-fixture") {
-        let scope = "fixture"
+        let scope = "fixture" + (operationScope ?? "")
         if let existing = archives[scope] { return existing }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
           "ZuseNativeFixture-" + UUID().uuidString)
@@ -2155,6 +2334,7 @@ struct CloudStartupStatus: Equatable {
         }
       }
       await refreshSessionCatalog()
+      followLists(of: client)
     }
   }
   /// A connection that ends on its own is noticed at once instead of at the next ping: the live
@@ -2343,20 +2523,18 @@ struct CloudStartupStatus: Equatable {
       }
     }
     heartbeatTask = Task {
-      do {
-        let stream = try await rpc.stream("WatchSessions")
-        for try await frame in stream {
-          try Task.checkCancellation()
-          guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
-          canonicalRuntimeRow = frame.array.first { $0["chatId"].string == sessionID } ?? .null
-          transcript.applyCanonicalRuntime(canonicalRuntimeRow, sessionID: sessionID)
-        }
-        throw ClientError("Runtime status stream ended. Reconnect to continue.")
-      } catch {
-        guard !Task.isCancelled, generation == sessionGeneration else { return }
-        connectionState = "Offline · reconnecting"
-        connectionProblem = error.localizedDescription
-        scheduleRecovery()
+      while !Task.isCancelled, generation == sessionGeneration, await rpc.isOpen {
+        do {
+          for try await rows in await rpc.runs.updates() {
+            try Task.checkCancellation()
+            guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
+            let row = rows.first { $0["chatId"].string == sessionID } ?? .null
+            guard row != canonicalRuntimeRow else { continue }
+            canonicalRuntimeRow = row
+            transcript.applyCanonicalRuntime(row, sessionID: sessionID)
+          }
+        } catch {}
+        try? await Task.sleep(for: .seconds(1))
       }
     }
   }
@@ -2406,9 +2584,8 @@ struct CloudStartupStatus: Equatable {
       Task { await refreshCloud(reportErrors: false) }
     } else {
       persistDraft(immediate: true)
+      // The open chat's streams stay: the connection may well outlive a glance at another app.
       recoveryTask?.cancel()
-      heartbeatTask?.cancel()
-      runtimeExpiryTask?.cancel()
       resumeProbeTask?.cancel()
       livenessTask?.cancel()
       livenessTask = nil

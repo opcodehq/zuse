@@ -7,11 +7,14 @@ public struct CanonicalWorkspace: Sendable {
   public init(_ rpc: RPCClient) { self.rpc = rpc }
 
   public func projects() async throws -> [ProjectRow] {
-    let spaces = try await rpc.snapshot("WatchSpaces").array
-    return spaces.compactMap { space in
+    Self.projects(try await rpc.spaces.rows())
+  }
+  /// The projects in a `WatchSpaces` list, then the one for chats without a project.
+  public static func projects(_ spaces: [JSONValue]) -> [ProjectRow] {
+    spaces.compactMap { space in
       guard let id = space["id"].string else { return nil }
-      return Self.project(space: space, id: id)
-    } + [ProjectRow(id: Self.projectless, name: "Chats without a project")]
+      return project(space: space, id: id)
+    } + [ProjectRow(id: projectless, name: "Chats without a project")]
   }
 
   /// A `WatchSpaces` space as a project: its rename (when not blank) or folder name, and the
@@ -27,27 +30,15 @@ public struct CanonicalWorkspace: Sendable {
   }
 
   public func sessions(projectID: String) async throws -> [SessionRow] {
-    let chats = try await rpc.snapshot("WatchChats").array
-    return chats.compactMap { chat in
-      guard !chat["archived"].bool, chat["parentChatId"].string == nil,
-        (chat["spaceId"].string ?? Self.projectless) == projectID,
-        let id = chat["id"].string
-      else { return nil }
-      let config = chat["config"]
-      return SessionRow(
-        id: id, projectId: projectID, title: chat["title"].string ?? "New chat",
-        providerId: config["harness"].string ?? "", model: config["model"].string ?? "",
-        worktreeId: nil)
-    }
+    try await chatsWithArchived().active.filter { $0.projectId == projectID }
   }
   /// The branch a chat belongs to, as the host recorded it.
   public func branch(chatID: String) async throws -> String? {
-    try await rpc.snapshot("WatchChats").array.first { $0["id"].string == chatID }?["branch"]
-      .string
+    try await rpc.chats.row(chatID)?["branch"].string
   }
-  /// Every top-level chat from one snapshot, split into active and archived chats.
+  /// Every top-level chat, split into active and archived chats.
   public func chatsWithArchived() async throws -> (active: [SessionRow], archived: [SessionRow]) {
-    Self.partition(try await rpc.snapshot("WatchChats").array)
+    Self.partition(try await rpc.chats.rows())
   }
   /// Splits a WatchChats snapshot into active and archived top-level chats, keeping their order.
   public static func partition(_ chats: [JSONValue]) -> (
@@ -56,15 +47,19 @@ public struct CanonicalWorkspace: Sendable {
     var active: [SessionRow] = []
     var archived: [SessionRow] = []
     for chat in chats {
-      guard chat["parentChatId"].string == nil, let id = chat["id"].string else { continue }
-      let config = chat["config"]
-      let row = SessionRow(
-        id: id, projectId: chat["spaceId"].string ?? projectless,
-        title: chat["title"].string ?? "New chat", providerId: config["harness"].string ?? "",
-        model: config["model"].string ?? "", worktreeId: nil)
+      guard chat["parentChatId"].string == nil, let row = session(chat) else { continue }
       if chat["archived"].bool { archived.append(row) } else { active.append(row) }
     }
     return (active, archived)
+  }
+  /// A `WatchChats` row as a chat.
+  public static func session(_ chat: JSONValue) -> SessionRow? {
+    guard let id = chat["id"].string else { return nil }
+    let config = chat["config"]
+    return SessionRow(
+      id: id, projectId: chat["spaceId"].string ?? projectless,
+      title: chat["title"].string ?? "New chat", providerId: config["harness"].string ?? "",
+      model: config["model"].string ?? "", worktreeId: nil)
   }
   public func setArchived(chatID: String, archived: Bool) async throws {
     _ = try await rpc.call(
@@ -72,20 +67,19 @@ public struct CanonicalWorkspace: Sendable {
       [
         "op": .string("setChatArchived"), "chatId": .string(chatID), "archived": .bool(archived),
       ])
+    await rpc.chats.wait { rows in
+      rows.first { $0["id"].string == chatID }.map { $0["archived"].bool == archived } ?? true
+    }
   }
   public func session(id: String) async throws -> SessionRow {
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let chat = chats.first(where: { $0["id"].string == id }) else {
+    guard let session = try await rpc.chats.row(id).flatMap(Self.session) else {
       throw ClientError("This chat no longer exists.", code: "SessionNotFoundError")
     }
-    return SessionRow(
-      id: id, projectId: chat["spaceId"].string ?? Self.projectless,
-      title: chat["title"].string ?? "New chat", providerId: chat["config"]["harness"].string ?? "",
-      model: chat["config"]["model"].string ?? "", worktreeId: nil)
+    return session
   }
   public func sources(projectID: String) async throws -> ([GitBranch], [JSONValue]) {
     guard projectID != Self.projectless else { return ([], []) }
-    let spaces = try await rpc.snapshot("WatchSpaces").array
+    let spaces = try await rpc.spaces.rows()
     guard let space = spaces.first(where: { $0["id"].string == projectID }) else {
       throw ClientError("Project no longer exists")
     }
@@ -105,7 +99,7 @@ public struct CanonicalWorkspace: Sendable {
   public func branchCheckout(projectID: String, branch: String, requestID: String) async throws
     -> JSONValue
   {
-    let spaces = try await rpc.snapshot("WatchSpaces").array
+    let spaces = try await rpc.spaces.rows()
     guard let space = spaces.first(where: { $0["id"].string == projectID }) else {
       throw ClientError("Project no longer exists")
     }
@@ -123,10 +117,7 @@ public struct CanonicalWorkspace: Sendable {
   }
 
   public func create(_ creation: ChatCreation) async throws -> SessionRow {
-    let existing = try await rpc.snapshot("WatchChats").array.first {
-      $0["id"].string == creation.chatID
-    }
-    if let existing {
+    if let existing = try await rpc.chats.row(creation.chatID) {
       guard (existing["spaceId"].string ?? Self.projectless) == creation.projectID else {
         throw ClientError("The saved creation belongs to a different project")
       }
@@ -136,7 +127,7 @@ public struct CanonicalWorkspace: Sendable {
         providerId: existing["config"]["harness"].string ?? creation.providerID,
         model: existing["config"]["model"].string ?? creation.model, worktreeId: nil)
     }
-    let spaces = try await rpc.snapshot("WatchSpaces").array
+    let spaces = try await rpc.spaces.rows()
     let space = spaces.first { $0["id"].string == creation.projectID }
     guard space != nil || creation.projectID == Self.projectless else {
       throw ClientError("Project no longer exists")
@@ -178,8 +169,8 @@ public struct CanonicalWorkspace: Sendable {
           "plan": .bool(creation.permissionMode == "plan"),
         ]),
       ])
-    let rows = try await sessions(projectID: creation.projectID)
-    guard let session = rows.first(where: { $0.id == creation.chatID }) else {
+    await rpc.chats.wait { rows in rows.contains { $0["id"].string == creation.chatID } }
+    guard let session = try await rpc.chats.row(creation.chatID).flatMap(Self.session) else {
       throw ClientError("The created chat is not visible yet. Refresh before retrying.")
     }
     return session
@@ -188,14 +179,15 @@ public struct CanonicalWorkspace: Sendable {
   /// Starts a thread parented to `parentChatID` (desktop's "+ New tab"): a child chat in the
   /// same project, folder and branch, inheriting the parent's agent configuration.
   public func createSideThread(parentChatID: String) async throws -> SessionRow {
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let parent = chats.first(where: { $0["id"].string == parentChatID }) else {
+    guard let parent = try await rpc.chats.row(parentChatID) else {
       throw ClientError("This chat is no longer available.")
     }
     let chatID = UUID().uuidString
     let deviceID = try await rpc.call("EngineInfo")["deviceId"]
     _ = try await rpc.call(
       "Mutate", ChatSideThread.createChat(parent: parent, chatID: chatID, deviceID: deviceID))
+    // Its first message needs the row the host resolved for it.
+    await rpc.chats.wait { rows in rows.contains { $0["id"].string == chatID } }
     return ChatSideThread.row(parent: parent, chatID: chatID)
   }
 
@@ -203,8 +195,7 @@ public struct CanonicalWorkspace: Sendable {
     guard ["staged", "unstaged", "branch"].contains(scope) else {
       throw ClientError("Unknown diff scope")
     }
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let chat = chats.first(where: { $0["id"].string == chatID }), let cwd = chat["cwd"].string
+    guard let chat = try await rpc.chats.row(chatID), let cwd = chat["cwd"].string
     else { throw ClientError("This chat has no checkout.") }
     return try await rpc.call(
       "GetCheckoutDiff", ["chatId": .string(chatID), "cwd": .string(cwd), "mode": .string(scope)])
@@ -242,8 +233,7 @@ public struct CanonicalWorkspace: Sendable {
   }
 
   public func setModel(chatID: String, model: String) async throws -> SessionRow {
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let chat = chats.first(where: { $0["id"].string == chatID }),
+    guard let chat = try await rpc.chats.row(chatID),
       case .object(var config) = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
     config["model"] = .string(model)
@@ -254,16 +244,16 @@ public struct CanonicalWorkspace: Sendable {
         "expectedConfig": .object(["deviceId": chat["deviceId"], "config": chat["config"]]),
         "config": .object(config),
       ])
+    await configured(chatID, as: .object(config))
     return SessionRow(
       id: chatID, projectId: chat["spaceId"].string ?? Self.projectless,
       title: chat["title"].string ?? "New chat", providerId: config["harness"]?.string ?? "",
       model: model, worktreeId: nil)
   }
 
-  /// The chat's live config (model, sandbox, plan…) from the host's `WatchChats` snapshot.
+  /// The chat's live config (model, sandbox, plan…) from the host's chat list.
   public func chatConfig(chatID: String) async throws -> JSONValue {
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let chat = chats.first(where: { $0["id"].string == chatID }) else {
+    guard let chat = try await rpc.chats.row(chatID) else {
       throw ClientError("This chat no longer exists.")
     }
     return chat["config"]
@@ -272,8 +262,7 @@ public struct CanonicalWorkspace: Sendable {
   /// Changes the chat's access level. The cloud runtime admits a new, valid mode from the next
   /// message on, so `send` carrying the updated `config["sandbox"]` is all that is needed.
   public func setAccess(chatID: String, level: String) async throws {
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let chat = chats.first(where: { $0["id"].string == chatID }),
+    guard let chat = try await rpc.chats.row(chatID),
       case .object(var config) = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
     config["sandbox"] = .string(AccessLevel.sandbox(level))
@@ -284,6 +273,16 @@ public struct CanonicalWorkspace: Sendable {
         "expectedConfig": .object(["deviceId": chat["deviceId"], "config": chat["config"]]),
         "config": .object(config),
       ])
+    await configured(chatID, as: .object(config))
+  }
+
+  /// Waits for the list to carry a config just written, so the next change builds on it.
+  private func configured(_ chatID: String, as config: JSONValue) async {
+    await rpc.chats.wait(within: .seconds(3)) { rows in
+      rows.first { $0["id"].string == chatID }.map {
+        $0["config"]["model"] == config["model"] && $0["config"]["sandbox"] == config["sandbox"]
+      } ?? true
+    }
   }
 
   public func addProject(path: String) async throws -> ProjectRow {
@@ -295,6 +294,7 @@ public struct CanonicalWorkspace: Sendable {
         "op": .string("createSpace"), "spaceId": .string(id), "deviceId": identity["deviceId"],
         "path": .string(path),
       ])
+    await rpc.spaces.wait { rows in rows.contains { $0["id"].string == id } }
     return ProjectRow(id: id, name: URL(fileURLWithPath: path).lastPathComponent)
   }
 
@@ -307,8 +307,7 @@ public struct CanonicalWorkspace: Sendable {
   }
   /// The run a message starts, from the chat's resolved agent and folder.
   public func runCommand(_ message: PendingMessage) async throws -> JSONValue {
-    let chats = try await rpc.snapshot("WatchChats").array
-    guard let chat = chats.first(where: { $0["id"].string == message.sessionID }),
+    guard let chat = try await rpc.chats.row(message.sessionID),
       let cwd = chat["cwd"].string, let harness = chat["config"]["harness"].string
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
     let input = message.input ?? .null

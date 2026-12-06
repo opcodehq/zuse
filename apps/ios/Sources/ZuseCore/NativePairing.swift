@@ -63,10 +63,25 @@ public final class NativePairing: @unchecked Sendable {
     }
     guard let result else { throw ClientError("Native pairing is unavailable.") }
     defer { release(result) }
-    let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(String(cString: result).utf8))
+    let decoded = try JSONValue(json: Data(String(cString: result).utf8))
     guard decoded["error"].string == nil else {
       throw ClientError("Paired connection unavailable. Reconnect with a valid invitation.")
     }
     return decoded
+  }
+}
+
+/// Lets a host confirm what this device already has of a chat, so it sends only the rest.
+public enum TranscriptResume {
+  /// The hint for `entries`, or nil when there is none to offer; the chat then loads afresh.
+  public static func hint(for entries: [JSONValue]) async -> JSONValue? {
+    await Task.detached(priority: .userInitiated) {
+      guard let bridge = try? NativePairing(),
+        let reply = try? bridge.request([
+          "op": .string("transcriptResume"), "entries": .array(entries),
+        ]), case .object = reply["resume"]
+      else { return nil }
+      return reply["resume"]
+    }.value
   }
 }

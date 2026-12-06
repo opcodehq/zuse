@@ -66,7 +66,7 @@ struct PullRequestRepository: Hashable, Identifiable {
     defer { resolvingRepositories = false }
     do {
       let identity = try await rpc.call("EngineInfo")
-      let spaces = try await rpc.snapshot("WatchSpaces").array.filter {
+      let spaces = try await rpc.spaces.rows().filter {
         identity["deviceId"].string == nil || $0["deviceId"] == identity["deviceId"]
       }
       var found: [PullRequestRepository] = []
@@ -175,8 +175,7 @@ struct PullRequestRepository: Hashable, Identifiable {
   /// The pull request for a chat's checkout and branch, resolved on the chat's computer.
   func checkoutPullRequest(chatID: String) async -> PullRequestCheckoutSummary? {
     guard let rpc, available, !preview else { return nil }
-    guard let chats = try? await rpc.snapshot("WatchChats").array,
-      let chat = chats.first(where: { $0["id"].string == chatID }),
+    guard let chat = try? await rpc.chats.row(chatID),
       let cwd = chat["cwd"].string, !cwd.isEmpty
     else { return nil }
     var payload: [String: JSONValue] = ["cwd": .string(cwd)]
