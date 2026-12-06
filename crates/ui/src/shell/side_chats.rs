@@ -52,6 +52,21 @@ impl Shell {
         }
     }
 
+    pub(super) fn stage_transcript_context(
+        &mut self,
+        transcript: &Entity<Transcript>,
+        context: crate::context_items::ContextItem,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self
+            .side_chats
+            .values()
+            .find(|side| side.transcript == *transcript)
+            .map(|side| side.composer.clone())
+            .unwrap_or_else(|| self.composer.clone());
+        composer.update(cx, |composer, cx| composer.stage_context(context, cx));
+    }
+
     /// Send `text` through the composer that belongs to `transcript`, leaving
     /// its draft alone. False when that composer can't send it.
     pub(super) fn send_transcript_reply(

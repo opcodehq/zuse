@@ -33,6 +33,7 @@ struct MdSelection {
     /// Painted surface (transcript) the selection lives in. Keys are only
     /// unique within one: a side chat's forked history repeats its parent's.
     surface: u64,
+    held: bool,
     /// Element that owns the drag (where the mouse went down).
     anchor_key: String,
     /// Byte offset of the anchor within its element.
@@ -97,6 +98,7 @@ pub fn begin(key: &str, ix: usize) {
 pub(crate) fn begin_in(surface: u64, key: &str, ix: usize) {
     *state().lock().unwrap() = Some(MdSelection {
         surface,
+        held: false,
         anchor_key: key.to_string(),
         anchor_ix: ix,
         dragging: true,
@@ -114,6 +116,7 @@ pub fn begin_with_span(key: &str, text: &str, range: Range<usize>) {
 pub(crate) fn begin_with_span_in(surface: u64, key: &str, text: &str, range: Range<usize>) {
     *state().lock().unwrap() = Some(MdSelection {
         surface,
+        held: false,
         anchor_key: key.to_string(),
         anchor_ix: range.start,
         dragging: true,
@@ -280,7 +283,7 @@ pub fn clear_if_owner(key: &str) -> bool {
     let mut guard = state().lock().unwrap();
     if guard
         .as_ref()
-        .is_some_and(|s| s.anchor_key == key && !s.dragging)
+        .is_some_and(|s| s.anchor_key == key && !s.dragging && !s.held)
     {
         *guard = None;
         return true;
@@ -297,6 +300,35 @@ pub fn wash_range(surface: u64, key: &str) -> Option<Range<usize>> {
         .iter()
         .find(|s| s.key == key && !s.range.is_empty())
         .map(|s| s.range.clone())
+}
+
+/// Preserve a highlighted passage while its annotation input takes focus.
+pub(crate) fn hold(surface: u64, held: bool) {
+    if let Some(selection) = state()
+        .lock()
+        .unwrap()
+        .as_mut()
+        .filter(|s| s.surface == surface)
+    {
+        selection.held = held;
+    }
+}
+
+pub(crate) fn clear_surface(surface: u64) {
+    let mut selection = state().lock().unwrap();
+    if selection.as_ref().is_some_and(|s| s.surface == surface) {
+        *selection = None;
+    }
+}
+
+pub(crate) fn selected_spans(surface: u64) -> Vec<Span> {
+    state()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|s| s.surface == surface)
+        .map(|s| s.spans.clone())
+        .unwrap_or_default()
 }
 
 /// The full selected text (Cmd+C), spans joined in document order.
@@ -391,6 +423,21 @@ mod tests {
         let spans = resolve_spans(&elements, (0, 0), (2, 5));
         assert_eq!(spans.len(), 3);
         assert_eq!(join_spans(&spans), "first\n\nthird");
+    }
+
+    #[test]
+    fn annotation_keeps_highlight_when_the_note_field_takes_focus() {
+        let _state = test_state_lock();
+        begin_with_span_in(7, "reply", "Selected text", 0..13);
+        end_active_drag();
+        hold(7, true);
+        assert!(!clear_if_owner("reply"));
+        assert_eq!(selected_text().as_deref(), Some("Selected text"));
+        assert_eq!(selected_spans(7).len(), 1);
+        clear_surface(8);
+        assert!(selected_text().is_some());
+        clear_surface(7);
+        assert!(selected_text().is_none());
     }
 
     #[test]

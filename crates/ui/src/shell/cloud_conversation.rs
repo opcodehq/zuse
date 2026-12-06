@@ -327,6 +327,11 @@ impl CloudConversation {
                 _ => {}
             }),
             cx.subscribe(&transcript, |this: &mut Self, _, event, cx| match event {
+                crate::transcript::TranscriptEvent::StageContext(context) => {
+                    this.composer.update(cx, |composer, cx| {
+                        composer.stage_context(context.clone(), cx)
+                    });
+                }
                 crate::transcript::TranscriptEvent::RetryNotSent => {
                     this.composer.update(cx, |composer, cx| {
                         composer.retry_cloud_messages_not_sent(cx)

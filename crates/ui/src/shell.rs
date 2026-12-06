@@ -5482,6 +5482,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
+            TranscriptEvent::StageContext(context) => {
+                self.stage_transcript_context(&transcript, context.clone(), cx);
+            }
             TranscriptEvent::OpenSubagent {
                 chat_id,
                 doc_id,
@@ -16884,6 +16887,13 @@ impl Render for Shell {
 
         let root = div()
             .id("shell-root")
+            .on_action(|_: &crate::composer::Copy, _, cx| {
+                if let Some(text) = crate::markdown::selection::selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                } else {
+                    cx.propagate();
+                }
+            })
             .group("window-attachment-drop")
             .track_focus(&self.shortcut_focus)
             .child(div().track_focus(&self.unfocused))
@@ -16954,9 +16964,6 @@ impl Render for Shell {
                 cx.listener(|this, _, _, cx| this.navigate_forward(cx)),
             )
             .capture_action(cx.listener(|this, _: &crate::composer::Undo, window, cx| {
-                this.capture_sidebar_undo(window, cx)
-            }))
-            .capture_action(cx.listener(|this, _: &gpui_base::input::Undo, window, cx| {
                 this.capture_sidebar_undo(window, cx)
             }))
             .capture_key_down(cx.listener(Self::on_key_down_capture))
