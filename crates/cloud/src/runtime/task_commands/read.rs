@@ -2,7 +2,7 @@
 //! guest checkpoints: no runtime generation, stream epoch or cursor is invented.
 use super::*;
 impl RuntimeControl {
-    pub(super) async fn task_read_workspace_tx(
+    pub(in crate::runtime) async fn task_read_workspace_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: &str,

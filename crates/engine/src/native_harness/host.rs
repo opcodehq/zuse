@@ -387,7 +387,7 @@ pub(super) fn tools(
         .filter(|id| !id.is_empty())
         .cloned()
         .ok_or_else(|| failure("Missing originating chat"))?;
-    Ok(Some(Arc::new(zuse_mcp::Tools::new(Arc::new(
+    let zuse = Arc::new(
         zuse_mcp::Zuse::new(
             format!("ws://127.0.0.1:{port}"),
             zuse_mcp::Origin {
@@ -400,7 +400,19 @@ pub(super) fn tools(
             mcp.env.contains_key("ZUSE_ZAPPER_ID"),
         )
         .with_worker_context(mcp.env.contains_key("ZUSE_ZAPPER_WORKER_ID")),
-    )))))
+    );
+    let tools = zuse_mcp::Tools::new(zuse)
+        .with_cloud_computers(
+            mcp.env
+                .get("ZUSE_CLOUD_COMPUTERS")
+                .is_some_and(|value| value == "1"),
+        )
+        .with_machine_setup(
+            mcp.env
+                .get(zuse_protocol::machine_setup::MCP_ENV)
+                .is_some_and(|value| value == "1"),
+        );
+    Ok(Some(Arc::new(tools)))
 }
 pub(super) fn callbacks(controls: &mut RunControls) -> Arc<Callbacks> {
     let input = std::mem::replace(

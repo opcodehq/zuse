@@ -9,6 +9,7 @@ mod bridge_proof;
 mod bridge_tasks;
 #[cfg(test)]
 mod bridge_tests;
+mod cloud_orchestration;
 #[cfg(test)]
 mod github_browser_policy_test;
 mod github_organizations;
@@ -653,6 +654,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 get(archive_object_get)
                     .put(archive_object_put)
                     .layer(DefaultBodyLimit::max(crate::runtime::recovery::WIRE_LIMIT)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/orchestration",
+                post(cloud_orchestration::handle).layer(DefaultBodyLimit::max(1024 * 1024)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/transcript-checkpoint",

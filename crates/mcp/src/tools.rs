@@ -670,6 +670,10 @@ Scatter series take points = { { x, y }, ... } (x_unit, x_decimals). Axes, gridl
 hover readout are built in.\n\
 - ui.rule {} is a hairline divider; ui.space { size = 16 }; ui.link { label, url = \"https://...\" } \
 opens like a chat link.\n\
+- ui.image { asset = \"screenshot.png\", alt = \"what it shows\", height = 480 }: an image asset \
+(PNG, JPEG, or WebP from show_visual's assets) shown upright at its own proportions, as wide as the \
+column allows and at most height tall. Use it for screenshots and photos; never draw an image through \
+a shader just to display it.\n\
 - Controls: ui.tabs { options = { ... }, value, on_change = function(option) end }, ui.toggle { label, \
 value = bool, on_change = function(on) end }, ui.slider { label, value, min, max, step, unit, on_change \
 = function(n) end }, ui.button { label, on_click = function() end, primary = bool }.\n\
@@ -1248,6 +1252,22 @@ impl Tools {
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.zuse.origin().chat_id.is_some();
         let mut all = catalog();
+        if self.cloud_computers && in_chat {
+            all.extend(crate::cloud_agent::definitions());
+            all.retain(|t| {
+                !matches!(
+                    t.name,
+                    "create_chat"
+                        | "create_chats"
+                        | "send_message"
+                        | "send_messages"
+                        | "interrupt_chat"
+                        | "respond_to_input"
+                        | "archive_chat"
+                        | "wait_for_turn"
+                )
+            });
+        }
         for (name, description) in [
             ("zapper_command", zapper_command_description()),
             (
@@ -1304,6 +1324,14 @@ impl Tools {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         if self.zuse.is_coordinator() && !coordinator_tool(name) {
             return Err("a Zapper delegates repository work to threads; use zapper_command".into());
+        }
+        if matches!(name, crate::cloud_agent::SINGLE | crate::cloud_agent::BATCH) {
+            if !self.cloud_computers || !self.has(name) {
+                return Err("Cloud orchestration requires a cloud chat".into());
+            }
+            return crate::cloud_agent::call(self.zuse.clone(), name, args)
+                .await
+                .map_err(|e| format!("{e:#}"));
         }
         let result = match name {
             "request_secret" => {

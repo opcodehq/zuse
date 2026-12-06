@@ -130,6 +130,10 @@ name = "compact-picker-fixture"
 required-features = ["compact-picker-fixture"]
 
 [[example]]
+name = "visual-image-fixture"
+required-features = ["browser-fixture"]
+
+[[example]]
 name = "image-links-fixture"
 required-features = ["image-links-fixture"]
 

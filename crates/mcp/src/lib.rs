@@ -19,6 +19,7 @@
 //! originating chat, and a chat can never message itself.
 
 pub mod automation_cli;
+mod cloud_agent;
 mod computer_wait;
 mod jsonrpc;
 mod machine_setup;

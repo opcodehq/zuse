@@ -31,7 +31,7 @@ impl RuntimeControl {
         self.active_task_run_selection_tx(&mut tx, &workspace, session)
             .await
     }
-    pub(super) async fn active_task_run_selection_tx(
+    pub(in crate::runtime) async fn active_task_run_selection_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &Value,

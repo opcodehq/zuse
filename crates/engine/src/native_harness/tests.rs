@@ -1623,3 +1623,39 @@ async fn memory_parking_retains_the_harness_terminal_and_queued_followup() {
     assert_eq!(std::fs::read_to_string(&pid_file).unwrap().trim(), pid);
     core.shutdown().await;
 }
+
+#[test]
+fn engine_tool_catalog_uses_cloud_and_machine_setup_capabilities() {
+    let root = tempfile::tempdir().unwrap();
+    let mut request = request(root.path());
+    request.mcp = Some(McpServer {
+        name: "zuse".into(),
+        command: "unused".into(),
+        args: vec![],
+        env: [
+            ("ZUSE_IPC_PORT".into(), "12345".into()),
+            ("ZUSE_DEVICE_ID".into(), "device".into()),
+            ("ZUSE_CHAT_ID".into(), "chat".into()),
+            ("ZUSE_CONTROL_TOKEN".into(), "grant".into()),
+        ]
+        .into_iter()
+        .collect(),
+    });
+    let local = super::host::tools(&request, "device").unwrap().unwrap();
+    assert!(!local.has("cloud_agent"));
+    assert!(!local.has("get_machine_image_config"));
+    let env = &mut request.mcp.as_mut().unwrap().env;
+    env.insert("ZUSE_CLOUD_COMPUTERS".into(), "1".into());
+    env.insert(zuse_protocol::machine_setup::MCP_ENV.into(), "1".into());
+    let cloud = super::host::tools(&request, "device").unwrap().unwrap();
+    assert!(cloud.has("cloud_agent"));
+    assert!(cloud.has("cloud_agents"));
+    assert!(cloud.has("get_machine_image_config"));
+    assert!(cloud.has("propose_machine_image_config"));
+    let env = &mut request.mcp.as_mut().unwrap().env;
+    env.insert("ZUSE_CLOUD_COMPUTERS".into(), "0".into());
+    env.insert(zuse_protocol::machine_setup::MCP_ENV.into(), "0".into());
+    let disabled = super::host::tools(&request, "device").unwrap().unwrap();
+    assert!(!disabled.has("cloud_agent"));
+    assert!(!disabled.has("get_machine_image_config"));
+}

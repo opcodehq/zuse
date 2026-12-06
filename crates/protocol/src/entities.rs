@@ -1288,6 +1288,32 @@ pub struct ChangeRequestDetail {
     /// reviews are the viewer's. Absent from older engines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewer_login: Option<String>,
+    /// People a comment can @mention beyond the conversation: the
+    /// repository's assignable users. Empty from older engines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentionable: Vec<ChangeRequestPerson>,
+    /// The open pull requests stacked with this one, top first and this one
+    /// included; the last entry's base is the trunk. Empty when it isn't
+    /// part of a stack, and from older engines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<ChangeRequestStackEntry>,
+    /// The stack may continue below its last entry: the repository has more
+    /// open pull requests than were read, and that entry's base isn't the
+    /// default branch. Its base is then not shown as the trunk.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stack_partial: bool,
+}
+
+/// A pull request in a stack: each one's base is the head of the next.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChangeRequestStackEntry {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub head_ref_name: String,
+    pub base_ref_name: String,
+    pub is_draft: bool,
 }
 
 impl ChangeRequestDetail {
@@ -1346,6 +1372,17 @@ pub struct ChangeRequestHeadRepository {
 #[serde(default, rename_all = "camelCase")]
 pub struct ChangeRequestActor {
     pub login: String,
+    pub avatar_url: Option<String>,
+}
+
+/// Someone who can be @mentioned on a pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChangeRequestPerson {
+    pub login: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
 }
 

@@ -36,8 +36,8 @@ use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 pub use assets::Assets;
 pub use draw::{DrawCmd, DrawText, Pointer};
 pub use node::{
-    Axis, Canvas, Chart, ChartKind, Column, HandlerId, Node, NodeKind, NumberFormat, SceneNode,
-    Series, ShaderNode, Span, Stack, Table_ as TableNode, Text,
+    Axis, Canvas, Chart, ChartKind, Column, HandlerId, MAX_HEIGHT, Node, NodeKind, NumberFormat,
+    SceneNode, Series, ShaderNode, Span, Stack, Table_ as TableNode, Text,
 };
 pub use raster::{Quality, Raster, RasterLabel};
 pub use scene::{
@@ -511,6 +511,15 @@ fn exercise_draws(
                     })
                     .map_err(|e| VisualError::script(format!("shader textures: {e}")))?;
             }
+        }
+        NodeKind::Image { asset, .. } => {
+            visual
+                .assets
+                .require(asset)
+                .and_then(|bytes| {
+                    crate::image::check_displayable(&bytes).map_err(|e| format!("'{asset}': {e}"))
+                })
+                .map_err(|e| VisualError::script(format!("ui.image: {e}")))?;
         }
         _ => {}
     }
