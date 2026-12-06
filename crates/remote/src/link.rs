@@ -325,7 +325,12 @@ impl Link {
         let Standby::Due(at) = self.standby else {
             return;
         };
-        if now < at || self.mode != Mode::Connected || self.takeover.is_some() {
+        if now < at {
+            return;
+        }
+        // Another socket is already taking over.
+        if self.mode != Mode::Connected || self.takeover.is_some() {
+            self.standby = Standby::None;
             return;
         }
         self.standby = Standby::Dialing;
