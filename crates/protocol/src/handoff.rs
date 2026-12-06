@@ -35,3 +35,28 @@ pub struct Staged {
     pub checkpoint_sha256: String,
     pub destination_device_id: String,
 }
+
+/// Cloud computer: capture a chat (checkpoint format 2) and upload it for
+/// handoff `handoff_id` through signed links, in the background. It waits
+/// for a running turn that is being interrupted to stop first. Progress and
+/// failures are reported on the handoff record, so the reply comes at once
+/// and a dropped connection does not stop the export. Repeating it while
+/// that handoff's export runs is a no-op.
+pub const EXPORT_CLOUD: &str = "ExportHandoffCheckpoint";
+/// Destination engine: move a cloud chat here (device-addressable). Never
+/// served by a cloud computer.
+pub const MOVE_CLOUD_CHAT: &str = "MoveCloudChat";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudExportRequest {
+    pub handoff_id: String,
+    /// The chat's session id on the computer.
+    pub chat_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudExportAccepted {
+    pub handoff_id: String,
+}
