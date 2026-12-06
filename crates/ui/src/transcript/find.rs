@@ -112,7 +112,7 @@ impl Transcript {
         let mut matches = Vec::new();
         let mut live = HashSet::new();
         if !find.needle.is_empty() {
-            for (row_ix, row) in self.rows.iter().enumerate() {
+            for (row_ix, row) in self.row_model.rows().iter().enumerate() {
                 let Some(identity) = FindBar::row_identity(row) else {
                     continue;
                 };

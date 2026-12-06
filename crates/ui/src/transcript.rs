@@ -60,6 +60,9 @@ use zuse_syntax::LanguageId as Lang;
 
 mod find;
 mod image_generation;
+mod row_model;
+pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
+use row_model::{RowModel, RowSource};
 
 // ---------------------------------------------------------------------------
 // Constants (mugen ports)
@@ -3118,143 +3121,6 @@ impl HighlightStore {
 // Transcript entity
 // ---------------------------------------------------------------------------
 
-/// Expensive presentation work belongs to the subscription's background job,
-/// never to a GPUI observer/render callback. Shared rows survive navigation.
-#[derive(Default)]
-pub(crate) struct TranscriptPreparation {
-    entries: Vec<SessionMessageEntry>,
-    cache: HashMap<String, Arc<Vec<Row>>>,
-    live_parsers: HashMap<String, IncrementalParser>,
-    tree_cache: HashMap<String, (usize, Arc<BlockTree>)>,
-    baseline: Option<zuse_doc::TranscriptBaseline>,
-}
-
-pub(crate) struct PreparedTranscript {
-    pub(crate) rows: HashMap<String, Arc<Vec<Row>>>,
-    pub(crate) historical: HashMap<String, Vec<Row>>,
-    fully_historical: HashSet<String>,
-    pub(crate) navigation_baseline: Arc<zuse_doc::TranscriptBaseline>,
-    pub(crate) bytes: usize,
-}
-
-impl TranscriptPreparation {
-    pub(crate) fn from_retained(
-        entries: Vec<SessionMessageEntry>,
-        prepared: Option<Arc<PreparedTranscript>>,
-    ) -> Self {
-        Self {
-            entries,
-            cache: prepared
-                .as_ref()
-                .map(|p| p.rows.clone())
-                .unwrap_or_default(),
-            baseline: prepared.map(|p| (*p.navigation_baseline).clone()),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn prepare(
-        &mut self,
-        update: &zuse_doc::TranscriptUpdate,
-    ) -> Result<Arc<PreparedTranscript>, zuse_doc::TranscriptDesync> {
-        match &update.frame {
-            zuse_doc::TranscriptFrame::Reset { .. } => {
-                self.cache.clear();
-                self.tree_cache.clear();
-                self.live_parsers.clear();
-            }
-            zuse_doc::TranscriptFrame::Delta {
-                upsert,
-                append,
-                remove,
-                ..
-            } => {
-                if !upsert.is_empty() {
-                    self.tree_cache.clear();
-                }
-                for id in upsert
-                    .iter()
-                    .map(|u| &u.entry.id)
-                    .chain(append.iter().map(|a| &a.entry))
-                    .chain(remove.iter())
-                {
-                    self.cache.remove(id);
-                }
-            }
-        }
-        zuse_doc::apply_transcript_frame(&mut self.entries, update.frame.clone())?;
-        if let Some(baseline) = &update.replay_baseline {
-            self.baseline = Some(baseline.clone());
-        }
-        let mut rows = HashMap::new();
-        let mut historical = HashMap::new();
-        let mut fully_historical = HashSet::new();
-        let mut bytes = 0;
-        for entry in &self.entries {
-            let built = if let Some(rows) = self.cache.get(&entry.id) {
-                rows.clone()
-            } else {
-                let streaming = entry.status == Some(MessageStatus::Streaming);
-                let built = Arc::new(rows_for_entry(
-                    entry,
-                    false,
-                    folds_turn(entry, false),
-                    &mut |key, text| {
-                        parse_for_row(
-                            streaming,
-                            key,
-                            text,
-                            &mut self.live_parsers,
-                            &mut self.tree_cache,
-                        )
-                        .0
-                    },
-                ));
-                self.cache.insert(entry.id.clone(), built.clone());
-                built
-            };
-            rows.insert(entry.id.clone(), built);
-            if self.baseline.as_ref().is_some_and(|b| b.covers(entry)) {
-                fully_historical.insert(entry.id.clone());
-            }
-            if let Some(baseline) = &self.baseline
-                && !fully_historical.contains(&entry.id)
-                && let Some(prefix) = baseline.historical_entry(entry)
-            {
-                historical.insert(
-                    entry.id.clone(),
-                    rows_for_entry(
-                        &prefix,
-                        false,
-                        folds_turn(&prefix, false),
-                        &mut |_, text| Arc::new(parse_full(text)),
-                    ),
-                );
-            }
-            bytes += std::mem::size_of::<SessionMessageEntry>()
-                + entry.id.len()
-                + entry
-                    .parts
-                    .iter()
-                    .map(|part| std::mem::size_of::<MessagePart>() + part.byte_len())
-                    .sum::<usize>();
-        }
-        self.cache.retain(|id, _| rows.contains_key(id));
-        Ok(Arc::new(PreparedTranscript {
-            rows,
-            historical,
-            fully_historical,
-            bytes,
-            navigation_baseline: Arc::new(zuse_doc::TranscriptBaseline::capture(&self.entries)),
-        }))
-    }
-}
-
-struct CachedRows {
-    fingerprint: u64,
-    rows: Vec<Row>,
-}
-
 #[derive(Default, Clone, Copy)]
 struct FoldState {
     /// User pin (click); `None` follows the auto-open rule.
@@ -3279,19 +3145,10 @@ struct FoldState {
     user_expansion_height: f32,
 }
 
-/// Reveal epochs for one live ordinary tool group. `None` means the row was
-/// already present when this transcript attached (or has finished revealing),
-/// so replaying history and scrolling a virtualized row back into view stay
-/// completely still.
+/// A collapsible tool group's body as last rendered: a change in `open`
+/// starts the fold tween from the rendered height.
 #[derive(Default)]
-struct ToolGroupReveal {
-    /// A newly streamed task header participates in the same height/fade/lift
-    /// reveal as its steps. Replayed headers leave this unset.
-    header_started_at: Option<Instant>,
-    starts: Vec<Option<Instant>>,
-    /// A title sweep begins with this group instead of inheriting the shared
-    /// loader clock at an arbitrary point midway across the label.
-    shimmer_started_at: Option<Instant>,
+struct ToolGroupBody {
     rendered_open: Option<bool>,
     rendered_height: f32,
 }
@@ -3743,7 +3600,8 @@ impl SavedViewportCache {
 pub struct Transcript {
     state: Entity<AppState>,
     list: ListState,
-    rows: Vec<Row>,
+    /// The rows on screen and the arrival state derived with them.
+    row_model: RowModel,
     last_source: Option<(Option<String>, TranscriptReplayState, u64)>,
     chat_id: Option<String>,
     /// The shell may retain this already-laid-out view briefly for its exit.
@@ -3803,20 +3661,12 @@ pub struct Transcript {
     /// states, and the user owns the viewport from there. Pinned instances
     /// don't need it (the pin branch already opens at the end).
     land_end_pending: bool,
-    row_cache: HashMap<String, CachedRows>,
-    live_parsers: HashMap<String, IncrementalParser>,
-    tree_cache: HashMap<String, (usize, Arc<BlockTree>)>,
     folds: HashMap<SharedString, FoldState>,
-    /// Entrance state follows stable groups through completion so fast calls
-    /// finish revealing. Replay rows have no entrance timestamps.
-    tool_group_reveals: HashMap<SharedString, ToolGroupReveal>,
+    /// Rendered fold state of collapsible tool groups, for their tweens.
+    tool_group_bodies: HashMap<SharedString, ToolGroupBody>,
     /// Workflow boards' interaction state (selected tile, expanded columns,
     /// script disclosure), by row id.
     workflow_boards: HashMap<SharedString, crate::workflow_board::BoardState>,
-    last_replay_baseline: Option<Arc<zuse_doc::TranscriptBaseline>>,
-    /// Parsed historical prefixes, used to seed text before a coalesced live
-    /// suffix is painted. The wire watermark contains lengths, not text.
-    historical_markdown: HashMap<SharedString, Row>,
     /// Detail folds (output/diff) per chip, keyed `"{row_id}#d{ix}"` — full
     /// [`FoldState`]s so detail bodies tween open/closed exactly like the
     /// group fold. Render-local like `folds` — never part of the row
@@ -3852,19 +3702,6 @@ pub struct Transcript {
     user_collapse_scroll_scheduled: bool,
     /// Streaming fade veils, one per live markdown row (dropped on completion).
     veils: HashMap<SharedString, Rc<RefCell<RowVeil>>>,
-    /// Live rows present in the transcript's REPLAY after (re)attaching to a
-    /// chat: their veils are created pre-seeded, so text that was already
-    /// streamed before the switch never fades in — only appends after it do
-    /// (mugen's `FadePainter.attach` baseline; user report: switching back to
-    /// a streaming session dissolved the entire reply).
-    veil_baseline: std::collections::HashSet<SharedString>,
-    /// Armed at attach, disarmed on the first sync whose transcript is
-    /// non-empty: the baseline must be captured from the doc REPLAY frame,
-    /// not the attach-time sync — selection clears the transcript and the
-    /// replay lands async, so capturing at attach seeded nothing and the
-    /// still-streaming reply faded in whole on every session switch (user
-    /// report, round 2).
-    veil_attach_pending: bool,
     /// Cross-frame flatten/shape-input cache (see [`RenderCache`]): fade
     /// frames reuse settled blocks' text+runs; the incremental parser's stable
     /// boundary invalidates only the live tail per commit.
@@ -3908,9 +3745,6 @@ pub struct Transcript {
     compact_fold_heights: HashMap<SharedString, Rc<Cell<f32>>>,
     /// Post-tween sweep that drops a closed work fold's retained body rows.
     compact_fold_settle: Option<Task<()>>,
-    /// Settled turns' worked duration in seconds, by entry id, shown beside
-    /// the reply's timestamp.
-    turn_worked_secs: HashMap<SharedString, i64>,
     highlights: HighlightStore,
     show_jump_button: bool,
     /// Distance from the bottom at the last observation (wheel event or spring
@@ -4453,7 +4287,7 @@ impl Transcript {
         let mut this = Self {
             state,
             list,
-            rows: Vec::new(),
+            row_model: RowModel::default(),
             last_source: None,
             // Pre-set so `sync` never sees an attach edge — an override
             // instance must not reset (or re-pin) on selection changes.
@@ -4474,14 +4308,9 @@ impl Transcript {
             viewport_finalize_pending: false,
             viewport_finalize_scheduled: false,
             viewport_layout_revision: 0,
-            row_cache: HashMap::new(),
-            live_parsers: HashMap::new(),
-            tree_cache: HashMap::new(),
             folds: HashMap::new(),
-            tool_group_reveals: HashMap::new(),
+            tool_group_bodies: HashMap::new(),
             workflow_boards: HashMap::new(),
-            last_replay_baseline: None,
-            historical_markdown: HashMap::new(),
             tool_details: HashMap::new(),
             bulk_tool_details: None,
             find: None,
@@ -4494,8 +4323,6 @@ impl Transcript {
             user_collapse_scroll: None,
             user_collapse_scroll_scheduled: false,
             veils: HashMap::new(),
-            veil_baseline: std::collections::HashSet::new(),
-            veil_attach_pending: true,
             render_cache: Rc::new(RefCell::new(RenderCache::default())),
             workspace_link: None,
             file_link_roots: Default::default(),
@@ -4511,7 +4338,6 @@ impl Transcript {
             compact_last_elapsed: HashMap::new(),
             compact_fold_heights: HashMap::new(),
             compact_fold_settle: None,
-            turn_worked_secs: HashMap::new(),
             highlights: HighlightStore::default(),
             show_jump_button: false,
             last_scroll_distance: 0.0,
@@ -4693,7 +4519,7 @@ impl Transcript {
     }
 
     pub(crate) fn rows(&self) -> &[Row] {
-        &self.rows
+        self.row_model.rows()
     }
 
     pub(crate) fn list_state(&self) -> &ListState {
@@ -4720,7 +4546,7 @@ impl Transcript {
             self.distance_from_bottom()
         };
         let Some(viewport) = SavedViewport::capture(
-            &self.rows,
+            &self.row_model.rows(),
             self.list.logical_scroll_top(),
             self.pinned,
             distance_from_bottom,
@@ -4739,11 +4565,11 @@ impl Transcript {
         if self.pending_viewport.is_none() {
             return false;
         }
-        if !self.rows.is_empty()
+        if !self.row_model.rows().is_empty()
             && let Some(restored) = self
                 .pending_viewport
                 .as_ref()
-                .and_then(|saved| saved.resolve(&self.rows, replay.allows_fallback()))
+                .and_then(|saved| saved.resolve(&self.row_model.rows(), replay.allows_fallback()))
         {
             self.pending_viewport = None;
             self.list.scroll_to(restored.offset);
@@ -4831,7 +4657,7 @@ impl Transcript {
     }
 
     fn remeasure_last_row(&mut self) {
-        if let Some(last) = self.rows.len().checked_sub(1) {
+        if let Some(last) = self.row_model.rows().len().checked_sub(1) {
             self.list.remeasure_items(last..last + 1);
             self.viewport_layout_revision = self.viewport_layout_revision.wrapping_add(1);
         }
@@ -4841,7 +4667,7 @@ impl Transcript {
     /// strip when it carries one. Moving the strip or the first-row gap
     /// between rows changes this, never the content's own height.
     fn row_lead(&self, ix: usize) -> f32 {
-        let Some(row) = self.rows.get(ix) else {
+        let Some(row) = self.row_model.rows().get(ix) else {
             return 0.0;
         };
         let strip = if self.history_loader.as_ref() == Some(&row.id) {
@@ -4864,7 +4690,10 @@ impl Transcript {
                 FIRST_ROW_TOP_GAP_PX
             }
         } else {
-            top_gap_for(ix.checked_sub(1).and_then(|i| self.rows.get(i)), row)
+            top_gap_for(
+                ix.checked_sub(1).and_then(|i| self.row_model.rows().get(i)),
+                row,
+            )
         }
     }
 
@@ -4880,11 +4709,14 @@ impl Transcript {
             return None;
         }
         let top = self.list.logical_scroll_top();
-        self.rows.get(top.item_ix).map(|row| HistoryAnchor {
-            row: row.id.clone(),
-            offset: top.offset_in_item,
-            lead: self.row_lead(top.item_ix),
-        })
+        self.row_model
+            .rows()
+            .get(top.item_ix)
+            .map(|row| HistoryAnchor {
+                row: row.id.clone(),
+                offset: top.offset_in_item,
+                lead: self.row_lead(top.item_ix),
+            })
     }
 
     /// Keep the earlier-history strip on the first loaded row. `anchor` and
@@ -4899,7 +4731,7 @@ impl Transcript {
         old_first: Option<SharedString>,
     ) -> bool {
         let position = |rows: &[Row], id: &SharedString| rows.iter().position(|row| &row.id == id);
-        let first = self.rows.first().map(|row| row.id.clone());
+        let first = self.row_model.rows().first().map(|row| row.id.clone());
         let next = if has_more { first.clone() } else { None };
         if next == self.history_loader && old_first == first {
             return false;
@@ -4910,7 +4742,7 @@ impl Transcript {
         let mut stale: Vec<usize> = [&previous, &next, &old_first]
             .into_iter()
             .flatten()
-            .filter_map(|id| position(&self.rows, id))
+            .filter_map(|id| position(&self.row_model.rows(), id))
             .collect();
         stale.sort_unstable();
         stale.dedup();
@@ -4920,7 +4752,7 @@ impl Transcript {
         let Some(anchor) = anchor else {
             return true;
         };
-        let Some(ix) = position(&self.rows, &anchor.row) else {
+        let Some(ix) = position(&self.row_model.rows(), &anchor.row) else {
             return true;
         };
         let offset = anchor.offset + px(self.row_lead(ix) - anchor.lead);
@@ -5227,7 +5059,8 @@ impl Transcript {
         // distance for the glide to cover.
         self.materialize_scroll_anchor();
         let prompt_ix = self
-            .rows
+            .row_model
+            .rows()
             .iter()
             .position(|row| row.turn_start && row.entry_id == message_id.as_str());
         self.own_turn = Some(OwnTurnAnchor {
@@ -5292,7 +5125,8 @@ impl Transcript {
     ) {
         let materialized = self.chat_id.as_deref() == Some(chat_id.as_str())
             && self
-                .rows
+                .row_model
+                .rows()
                 .iter()
                 .any(|row| row.turn_start && row.entry_id == message_id.as_str());
         if materialized {
@@ -5312,7 +5146,7 @@ impl Transcript {
         };
         let Some(message_id) = self
             .pending_queued_turns
-            .take_latest_materialized(&chat_id, &self.rows)
+            .take_latest_materialized(&chat_id, &self.row_model.rows())
         else {
             return;
         };
@@ -5329,7 +5163,7 @@ impl Transcript {
             return;
         }
         let vp_top = f32::from(self.list.viewport_bounds().top());
-        for ix in 0..self.rows.len() {
+        for ix in 0..self.row_model.rows().len() {
             if let Some(bounds) = self.list.bounds_for_item(ix)
                 && f32::from(bounds.bottom()) > vp_top + 0.5
             {
@@ -5344,7 +5178,7 @@ impl Transcript {
         // their actual end position using the measured height tree instead.
         // Preserve a negative first-row offset for the blank space above a
         // short chat; clamping it to zero would jump as the minimum is added.
-        if !self.rows.is_empty() {
+        if !self.row_model.rows().is_empty() {
             let viewport_height = f32::from(self.list.viewport_bounds().size.height);
             self.list.scroll_by(px(-1.0));
             let content_height = -f32::from(self.list.scroll_px_offset_for_scrollbar().y) + 1.0;
@@ -5373,7 +5207,8 @@ impl Transcript {
 
     fn own_turn_anchor_ix(&self) -> Option<usize> {
         let anchor = self.own_turn.as_ref()?;
-        self.rows
+        self.row_model
+            .rows()
             .iter()
             .position(|row| row.turn_start && row.entry_id == anchor.message_id)
     }
@@ -5387,12 +5222,14 @@ impl Transcript {
             return;
         };
         let exists = self
-            .rows
+            .row_model
+            .rows()
             .iter()
             .any(|row| row.turn_start && row.entry_id == message_id);
         if !exists && self.own_turn_follows_first {
             let first = self
-                .rows
+                .row_model
+                .rows()
                 .iter()
                 .find(|row| row.turn_start && matches!(row.kind, RowKind::User { .. }))
                 .map(|row| row.entry_id.clone());
@@ -5428,22 +5265,27 @@ impl Transcript {
             // Revealing the prompt adds reading space; only reply growth
             // consumes the runway. Include the same expansion tween in the
             // reservation before layout, including its reverse on Show less.
-            let expansion = self.user_folds.get(&self.rows[ix].id).map_or(0.0, |fold| {
-                let target = if fold.open == Some(true) {
-                    fold.user_expansion_height
-                } else {
-                    0.0
-                };
-                match fold.toggled_at {
-                    Some(at) if !motion::reduced_motion(cx) && fold.duration_ms > 0 => {
-                        let raw = (at.elapsed().as_secs_f32() * 1000.0 / fold.duration_ms as f32)
-                            .clamp(0.0, 1.0);
-                        let progress = user_resize_spec(fold.user_expansion_height).progress(raw);
-                        motion::lerp(fold.user_expansion_height - target, target, progress)
-                    }
-                    _ => target,
-                }
-            });
+            let expansion =
+                self.user_folds
+                    .get(&self.row_model.rows()[ix].id)
+                    .map_or(0.0, |fold| {
+                        let target = if fold.open == Some(true) {
+                            fold.user_expansion_height
+                        } else {
+                            0.0
+                        };
+                        match fold.toggled_at {
+                            Some(at) if !motion::reduced_motion(cx) && fold.duration_ms > 0 => {
+                                let raw = (at.elapsed().as_secs_f32() * 1000.0
+                                    / fold.duration_ms as f32)
+                                    .clamp(0.0, 1.0);
+                                let progress =
+                                    user_resize_spec(fold.user_expansion_height).progress(raw);
+                                motion::lerp(fold.user_expansion_height - target, target, progress)
+                            }
+                            _ => target,
+                        }
+                    });
             self.list.set_tail_reservation(Some((
                 ix,
                 px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
@@ -5715,7 +5557,7 @@ impl Transcript {
         // is retained, but jumping should reveal the reply below that prompt.
         if self.own_turn_anchor_ix().is_some_and(|ix| {
             self.user_folds
-                .get(&self.rows[ix].id)
+                .get(&self.row_model.rows()[ix].id)
                 .is_some_and(|fold| fold.open == Some(true))
         }) {
             self.release_own_turn_hold();
@@ -5782,7 +5624,7 @@ impl Transcript {
     /// or anchored past the end) — states where the next layout hard-snaps to
     /// the new end instead of holding a pixel position.
     pub(crate) fn is_glued(&self) -> bool {
-        self.list.logical_scroll_top().item_ix >= self.rows.len()
+        self.list.logical_scroll_top().item_ix >= self.row_model.rows().len()
     }
 
     /// One spring frame: observe target growth, step the stepper, apply the
@@ -5874,7 +5716,7 @@ impl Transcript {
         {
             // A quick return can reuse this entity before the exit finishes.
             // Its next snapshot is still a replay, not newly arriving tools.
-            self.veil_attach_pending = true;
+            self.row_model.await_replay();
             return;
         }
         let (selected, replay) = {
@@ -5926,7 +5768,7 @@ impl Transcript {
         if self.last_source.as_ref() == Some(&source) {
             // Paging metadata can change without a transcript revision.
             let anchor = self.history_anchor(history.is_some());
-            let first = self.rows.first().map(|row| row.id.clone());
+            let first = self.row_model.rows().first().map(|row| row.id.clone());
             if self.place_history_loader(history.is_some(), anchor, first) {
                 cx.notify();
             }
@@ -5939,8 +5781,7 @@ impl Transcript {
         // and replay may arrive in one sync; a retained same-chat entity can
         // also see a fresh pending subscription without changing chat_id.
         if attached || replay == TranscriptReplayState::Pending {
-            self.veil_baseline.clear();
-            self.veil_attach_pending = true;
+            self.row_model.restart_replay();
         }
         if attached {
             // Read the incoming snapshot before inserting the outgoing one:
@@ -5961,15 +5802,10 @@ impl Transcript {
             }
             self.chat_id = selected;
             self.recent_pdf = None;
-            self.rows.clear();
+            self.row_model = RowModel::default();
             self.tool_images.clear(cx);
-            self.row_cache.clear();
-            self.live_parsers.clear();
-            self.tree_cache.clear();
             self.folds.clear();
-            self.tool_group_reveals.clear();
-            self.last_replay_baseline = None;
-            self.historical_markdown.clear();
+            self.tool_group_bodies.clear();
             self.user_folds.clear();
             self.user_heights.clear();
             self.user_markdown.clear();
@@ -6028,253 +5864,92 @@ impl Transcript {
             self.stop_selection_scroll();
         }
 
-        let mut new_rows: Vec<Row> = Vec::new();
-        // Borrow the transcript only while deriving rows. Cloning the entity
-        // handle lets rows_for mutate our caches without copying every text
-        // and tool payload on each app-state notification.
-        let (entries_empty, tail_streaming) = {
+        // Capture these before the model replaces the rows. When the user is
+        // truly live-following, retaining the end anchor keeps the in-flow
+        // working trailer at the same viewport position as transcript lines
+        // grow above it.
+        let was_empty = self.row_model.rows().is_empty();
+        let old_last = self.row_model.rows().len().checked_sub(1);
+        let history_anchor = self.history_anchor(history.is_some());
+        let old_first = self.row_model.rows().first().map(|row| row.id.clone());
+        let (change, live_following) = {
             let state = self.state.clone();
             let state = state.read(cx);
             let entries = match &self.doc_override {
                 Some(doc_id) => state.sub_transcript(doc_id),
                 None => state.transcript.as_slice(),
             };
-            let prepared = self
-                .chat_id
-                .as_ref()
-                .and_then(|id| state.prepared_transcripts.get(id));
-            for entry in entries {
-                if !self.compact_mode
-                    && let Some(rows) = prepared.and_then(|p| p.rows.get(&entry.id))
-                {
-                    let mut rows = rows.to_vec();
-                    self.stamp_worked_secs(entry, &mut rows);
-                    self.hide_closed_folds(&mut rows);
-                    new_rows.extend(rows);
-                } else {
-                    new_rows.extend(self.rows_for(entry, false));
-                }
-            }
-            if self.doc_override.is_none() {
-                for echo in state.pending_echoes() {
-                    new_rows.extend(self.rows_for(echo, true));
-                }
-            }
-            (
-                entries.is_empty(),
-                entries
-                    .last()
-                    .is_some_and(|e| e.status == Some(MessageStatus::Streaming)),
-            )
-        };
-
-        let baseline = self
-            .chat_id
-            .as_deref()
-            .and_then(|id| self.state.read(cx).transcript_baseline(id))
-            .cloned();
-        let baseline_changed = baseline.as_ref().is_some_and(|baseline| {
-            self.last_replay_baseline
-                .as_ref()
-                .is_none_or(|previous| !Arc::ptr_eq(previous, baseline))
-        });
-        let mut historical_tools: HashMap<SharedString, HashSet<String>> = HashMap::new();
-        let mut fully_historical: HashSet<SharedString> = HashSet::new();
-        if baseline_changed {
-            let baseline = baseline.as_ref().unwrap();
-            let state = self.state.read(cx);
-            let entries = match &self.doc_override {
-                Some(id) => state.sub_transcript(id),
-                None => &state.transcript,
+            let tail_streaming = entries
+                .last()
+                .is_some_and(|e| e.status == Some(MessageStatus::Streaming));
+            let live_following =
+                should_anchor_live_stream(self.pinned, self.distance_from_bottom(), tail_streaming);
+            let (folds, bulk) = (&self.folds, self.bulk_tool_details);
+            let fold_open = |id: &SharedString| {
+                let fold = folds.get(id).copied().unwrap_or_default();
+                // A closing fold keeps its body mounted through the TOOL_FOLD
+                // tween; the shell's settle sweep drops the rows afterwards.
+                fold.open.or(bulk) == Some(true)
+                    || fold
+                        .toggled_at
+                        .is_some_and(|at| at.elapsed() < FOLD_TWEEN_WINDOW)
             };
-            let previous_markdown = std::mem::take(&mut self.historical_markdown);
-            let prepared = self
-                .chat_id
-                .as_ref()
-                .and_then(|id| state.prepared_transcripts.get(id));
-            let mut historical_rows = Vec::new();
-            for entry in entries {
-                let covered = prepared.map_or_else(
-                    || baseline.covers(entry),
-                    |p| {
-                        Arc::ptr_eq(baseline, &p.navigation_baseline)
-                            || p.fully_historical.contains(&entry.id)
-                    },
-                );
-                if covered {
-                    fully_historical.insert(entry.id.clone().into());
-                    continue;
-                }
-                if !self.compact_mode
-                    && let Some(rows) = self
-                        .chat_id
-                        .as_ref()
-                        .and_then(|id| state.prepared_transcripts.get(id))
-                        .and_then(|p| p.historical.get(&entry.id))
-                {
-                    historical_rows.extend(rows.iter().cloned());
-                    continue;
-                }
-                let Some(historical) = baseline.historical_entry(entry) else {
-                    continue;
-                };
-                historical_rows.extend(rows_for_entry(
-                    &historical,
-                    false,
-                    folds_turn(&historical, self.compact_mode),
-                    &mut |_, text| Arc::new(parse_full(text)),
-                ));
-            }
-            // A normal opening snapshot is entirely historical. Share its
-            // parsed trees instead of parsing the whole transcript twice;
-            // only an entry mixing historical and live parts needs a prefix.
-            historical_rows.extend(
-                new_rows
-                    .iter()
-                    .filter(|row| {
-                        fully_historical.contains(&row.entry_id)
-                            && matches!(row.kind, RowKind::LiveMarkdown { .. })
-                    })
-                    .cloned(),
-            );
-            for row in historical_rows {
-                match &row.kind {
-                    RowKind::ToolGroup { tools, .. }
-                        if !fully_historical.contains(&row.entry_id) =>
-                    {
-                        historical_tools
-                            .entry(row.entry_id.clone())
-                            .or_default()
-                            .extend(tools.iter().map(|tool| tool.part_id.clone()));
-                    }
-                    RowKind::LiveMarkdown { .. } => {
-                        if previous_markdown
-                            .get(&row.id)
-                            .is_none_or(|old| old.version != row.version)
-                        {
-                            self.veils.remove(&row.id);
-                        }
-                        self.historical_markdown.insert(row.id.clone(), row);
-                    }
-                    _ => {}
-                }
-            }
-            self.last_replay_baseline = Some(baseline.clone());
-        }
-
-        // Give only rows that ARRIVE after the replay baseline an entrance.
-        // The first populated frame after a chat attach may already contain a
-        // live tool group; treating it as history prevents a whole existing
-        // task tree from reanimating on every chat switch.
-        let replay_baseline = self.veil_attach_pending && !entries_empty;
-        if replay_baseline {
+            let change = self.row_model.update(RowSource {
+                entries,
+                // A pinned subagent doc never sends, so it has no echoes.
+                echoes: match &self.doc_override {
+                    Some(_) => &[],
+                    None => state.pending_echoes(),
+                },
+                prepared: self
+                    .chat_id
+                    .as_ref()
+                    .and_then(|id| state.prepared_transcripts.get(id))
+                    .map(|prepared| &**prepared),
+                baseline: self
+                    .chat_id
+                    .as_deref()
+                    .and_then(|id| state.transcript_baseline(id)),
+                compact: self.compact_mode,
+                authoritative_empty: replay.authoritative_empty(),
+                last_elapsed: &self.compact_last_elapsed,
+                fold_open: &fold_open,
+                now: Instant::now(),
+            });
+            (change, live_following)
+        };
+        if change.replayed {
             // Retain explicit user pins, but never resume an old arrival or
             // closing animation when revisiting the retained transcript.
-            self.tool_group_reveals.clear();
+            self.tool_group_bodies.clear();
             for fold in self.folds.values_mut() {
                 fold.toggled_at = None;
             }
         }
-        let previous_tools: HashMap<SharedString, HashMap<String, Option<Instant>>> = self
-            .rows
-            .iter()
-            .filter(|row| !fully_historical.contains(&row.entry_id))
-            .filter_map(|row| match &row.kind {
-                RowKind::ToolGroup { tools, .. } => {
-                    let reveal = self.tool_group_reveals.get(&row.id);
-                    Some((
-                        row.id.clone(),
-                        tools
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, tool)| {
-                                (
-                                    tool.part_id.clone(),
-                                    reveal.and_then(|r| r.starts.get(ix).copied().flatten()),
-                                )
-                            })
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
-        let now = Instant::now();
-        let mut live_tool_groups = HashSet::new();
-        for row in &new_rows {
-            let RowKind::ToolGroup { tools, .. } = &row.kind else {
-                continue;
-            };
-            // Agent/spawn groups are standalone cards, not task trees —
-            // except under compact mode, where they collapse like the rest.
-            let compact_shell = matches!(
-                row.kind,
-                RowKind::ToolGroup {
-                    compact_shell: true,
-                    ..
-                }
-            );
-            if !compact_shell && !tool_group_collapses(tools) {
-                continue;
+        for id in &change.settled_groups {
+            if let Some(body) = self.tool_group_bodies.get_mut(id) {
+                body.rendered_open = None;
             }
-            live_tool_groups.insert(row.id.clone());
-            let historical = historical_tools.get(&row.entry_id);
-            let whole_group_historical =
-                fully_historical.contains(&row.entry_id) || (replay_baseline && baseline.is_none());
-            let is_historical = |tool: &ToolItem| {
-                whole_group_historical || historical.is_some_and(|ids| ids.contains(&tool.part_id))
-            };
-            let historical_count = if whole_group_historical {
-                tools.len()
-            } else {
-                tools.iter().filter(|tool| is_historical(tool)).count()
-            };
-            let previous = previous_tools.get(&row.id);
-            let is_new_group = historical_count == 0 && previous.is_none();
-            let reveal = self.tool_group_reveals.entry(row.id.clone()).or_default();
-            if baseline_changed && historical_count > 0 {
-                reveal.rendered_open = None;
-                if let Some(fold) = self.folds.get_mut(&row.id) {
-                    fold.toggled_at = None;
-                }
+            if let Some(fold) = self.folds.get_mut(id) {
+                fold.toggled_at = None;
             }
-            reveal.shimmer_started_at.get_or_insert(now);
-            if is_new_group {
-                reveal.header_started_at.get_or_insert(now);
-            }
-            if baseline_changed && historical_count == tools.len() {
-                reveal.header_started_at = None;
-            }
-            let first_row_delay = is_new_group.then_some(TOOL_FIRST_ROW_DELAY_MS).unwrap_or(0);
-            let mut arrival_ix = 0;
-            if whole_group_historical {
-                reveal.starts.clear();
-                reveal.starts.resize(tools.len(), None);
-                continue;
-            }
-            reveal.starts = tools
-                .iter()
-                .map(|tool| {
-                    if is_historical(tool) {
-                        return None;
-                    }
-                    if let Some(start) = previous.and_then(|tools| tools.get(&tool.part_id)) {
-                        return *start;
-                    }
-                    let start = now
-                        + Duration::from_millis(first_row_delay + arrival_ix * TOOL_ROW_STAGGER_MS);
-                    arrival_ix += 1;
-                    Some(start)
-                })
-                .collect();
         }
-        self.tool_group_reveals
-            .retain(|row_id, _| live_tool_groups.contains(row_id));
+        let model = &self.row_model;
+        self.tool_group_bodies
+            .retain(|id, _| model.arrival(id).is_some());
+        // Veils live exactly as long as their live row — drop them on the
+        // live→complete flip (any mid-fade chunk snaps to full, matching the
+        // row's version splice).
+        for id in &change.reseeded {
+            self.veils.remove(id);
+        }
+        self.veils.retain(|id, _| model.is_live_markdown(id));
 
         // Runtime scroll handles follow the stable code rows exactly. A live
         // block keeps its handle through completion; deleted/reindexed tail
         // blocks and the previous chat cannot accumulate stale handles.
-        let active_code_fences: HashSet<SharedString> = new_rows
+        let active_code_fences: HashSet<SharedString> = model
+            .rows()
             .iter()
             .flat_map(|row| match &row.kind {
                 RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => {
@@ -6295,54 +5970,12 @@ impl Transcript {
             .retain(|key, _| active_code_fences.contains(key));
         // Diagram source toggles follow the same stable row identity.
         if self.diagrams.borrow().has_source_toggles() {
-            let row_ids: HashSet<&str> = new_rows.iter().map(|row| row.id.as_ref()).collect();
+            let row_ids: HashSet<&str> = model.rows().iter().map(|row| row.id.as_ref()).collect();
             self.diagrams.borrow_mut().retain_rows(&row_ids);
         }
 
-        // Text already streamed before this (re)attach is the veil BASELINE:
-        // its rows' veils seed instead of fading (render creates them from
-        // this set), so only post-switch appends animate. Captured from the
-        // first NON-EMPTY transcript after attach — the replay frame — never
-        // the attach-time sync, whose transcript is still empty (selection
-        // clears it; the doc watch refills it async).
-        if self.veil_attach_pending
-            && (!entries_empty || replay.authoritative_empty() || baseline_changed)
-        {
-            self.veil_attach_pending = false;
-            self.veil_baseline = new_rows
-                .iter()
-                .filter(|r| baseline.is_none() && matches!(r.kind, RowKind::LiveMarkdown { .. }))
-                .map(|r| r.id.clone())
-                .collect();
-        }
-
-        // Veils live exactly as long as their live row — drop them on the
-        // live→complete flip (any mid-fade chunk snaps to full, matching the
-        // row's version splice).
-        let active_markdown: HashSet<&SharedString> = new_rows
-            .iter()
-            .filter(|row| matches!(row.kind, RowKind::LiveMarkdown { .. }))
-            .map(|row| &row.id)
-            .collect();
-        self.veils.retain(|id, _| active_markdown.contains(id));
-        self.veil_baseline.retain(|id| active_markdown.contains(id));
-        self.historical_markdown
-            .retain(|id, _| active_markdown.contains(id));
-
-        // Capture this before the row splice changes the list's measured end.
-        // When the user is truly live-following, retaining the end anchor
-        // keeps the in-flow working trailer at the same viewport position as
-        // transcript lines grow above it. Nothing about the trailer's layout
-        // or coordinates changes.
-        let live_following =
-            should_anchor_live_stream(self.pinned, self.distance_from_bottom(), tail_streaming);
-        let was_empty = self.rows.is_empty();
-        let old_last = self.rows.len().checked_sub(1);
-        let history_anchor = self.history_anchor(history.is_some());
-        let old_first = self.rows.first().map(|row| row.id.clone());
-        match diff_rows(&self.rows, &new_rows) {
+        match change.splice {
             None => {
-                self.rows = new_rows;
                 if self.place_history_loader(history.is_some(), history_anchor, old_first) {
                     cx.notify();
                 }
@@ -6363,8 +5996,8 @@ impl Transcript {
                 // because live replies splice only the rows whose content hash
                 // changed (the tail), this is O(changed rows) per commit, never
                 // O(reply).
-                for row in &self.rows[old_range.clone()] {
-                    self.render_cache.borrow_mut().invalidate_row(&row.id);
+                for id in &change.replaced {
+                    self.render_cache.borrow_mut().invalidate_row(id);
                 }
                 if old_range.len() == count {
                     // In-place content change, same row count — notably the
@@ -6384,14 +6017,14 @@ impl Transcript {
                 self.viewport_layout_revision = self.viewport_layout_revision.wrapping_add(1);
             }
         }
-        self.rows = new_rows;
         self.place_history_loader(history.is_some(), history_anchor, old_first);
-        if old_last != self.rows.len().checked_sub(1) {
-            if let Some(ix) = old_last.filter(|&ix| ix < self.rows.len()) {
+        let rows = self.row_model.rows().len();
+        if old_last != rows.checked_sub(1) {
+            if let Some(ix) = old_last.filter(|&ix| ix < rows) {
                 // Bottom chrome moves to the new tail too.
                 self.list.remeasure_items(ix..ix + 1);
             }
-            if was_empty && self.own_turn.is_some() && !self.rows.is_empty() {
+            if was_empty && self.own_turn.is_some() && rows > 0 {
                 // There was no concrete row to materialize at send time.
                 // Start the echo at the bottom edge before adding its runway.
                 self.list.scroll_to(ListOffset {
@@ -6405,7 +6038,7 @@ impl Transcript {
         self.reconcile_own_turn_prompt();
         self.restore_pending_viewport(replay);
         self.promote_materialized_queued_turn(attached, cx);
-        if self.land_end_pending && !self.rows.is_empty() {
+        if self.land_end_pending && rows > 0 {
             // First content for an unpinned override tab: land at the end.
             // `scroll_to_end` is ITEM-anchored (past-the-end offset that the
             // next layout materializes) — a pixel scroll off `max_offset`
@@ -6419,7 +6052,7 @@ impl Transcript {
             self.own_turn_kick = true;
         }
         if self.pinned {
-            if live_following || baseline_changed {
+            if live_following || change.baseline_changed {
                 self.list.scroll_to_end();
                 self.spring.reset();
                 self.spring_last_tick = None;
@@ -6443,104 +6076,6 @@ impl Transcript {
             }
         }
         cx.notify();
-    }
-
-    fn compact_worked_secs_for(&self, entry: &SessionMessageEntry) -> Option<i64> {
-        if entry.role != MessageRole::Assistant {
-            return None;
-        }
-        if entry.status == Some(MessageStatus::Streaming) {
-            return None;
-        }
-        if let Some(ms) = entry.duration_ms {
-            return (ms > 0).then_some((ms / 1000).max(1));
-        }
-        self.compact_last_elapsed
-            .get(&entry.id)
-            .copied()
-            .filter(|&secs| secs > 0)
-    }
-
-    /// Cached row build for one entry (streaming entries bypass the cache).
-    fn rows_for(&mut self, entry: &SessionMessageEntry, pending: bool) -> Vec<Row> {
-        let streaming = entry.status == Some(MessageStatus::Streaming);
-        // Live entries always rebuild; don't allocate a fingerprint that the
-        // streaming path cannot use.
-        // The mode is part of the row split, so it keys the cache alongside
-        // the entry's own content (the high bit — `entry_fingerprint` never
-        // sets it: its accumulator is small relative to 2^63).
-        let fingerprint = if streaming {
-            0
-        } else {
-            entry_fingerprint(entry, pending) ^ ((self.compact_mode as u64) << 63)
-        };
-        let mut rows = if !streaming
-            && let Some(cached) = self.row_cache.get(&entry.id)
-            && cached.fingerprint == fingerprint
-        {
-            cached.rows.clone()
-        } else {
-            let live_parsers = &mut self.live_parsers;
-            let tree_cache = &mut self.tree_cache;
-            let mut parse = |key: &str, text: &str| -> Arc<BlockTree> {
-                // Render-cache invalidation rides on the row diff in `sync` (only
-                // rows whose content hash changed are spliced — the reparsed tail).
-                parse_for_row(streaming, key, text, live_parsers, tree_cache).0
-            };
-            rows_for_entry(
-                entry,
-                pending,
-                folds_turn(entry, self.compact_mode),
-                &mut parse,
-            )
-        };
-        self.stamp_worked_secs(entry, &mut rows);
-        if !streaming {
-            self.row_cache.insert(
-                entry.id.clone(),
-                CachedRows {
-                    fingerprint,
-                    rows: rows.clone(),
-                },
-            );
-        }
-        self.hide_closed_folds(&mut rows);
-        rows
-    }
-
-    /// Stamp a settled turn's duration on its fold header and remember it for
-    /// the reply's timestamp strip.
-    fn stamp_worked_secs(&mut self, entry: &SessionMessageEntry, rows: &mut [Row]) {
-        let Some(secs) = self.compact_worked_secs_for(entry) else {
-            return;
-        };
-        self.turn_worked_secs.insert(entry.id.clone().into(), secs);
-        for row in rows {
-            if let RowKind::ToolGroup {
-                worked_secs,
-                compact_shell: true,
-                ..
-            } = &mut row.kind
-            {
-                *worked_secs = Some(secs);
-            }
-        }
-    }
-
-    /// Drop folded work rows whose fold is closed (and not tweening shut).
-    fn hide_closed_folds(&self, rows: &mut Vec<Row>) {
-        rows.retain(|row| match &row.compact_fold {
-            None => true,
-            // A closing fold keeps its body mounted through the TOOL_FOLD
-            // tween; the shell's settle sweep drops the rows afterwards.
-            Some(id) => {
-                let fold = self.fold(id);
-                fold.open == Some(true)
-                    || fold
-                        .toggled_at
-                        .is_some_and(|at| at.elapsed() < FOLD_TWEEN_WINDOW)
-            }
-        });
     }
 
     /// Fetch a sidecar blob (full tool output or diff) and build its upgraded
@@ -6787,7 +6322,7 @@ impl Transcript {
         auto_open: bool,
         cx: &mut Context<Self>,
     ) {
-        let shell_ix = self.rows.iter().position(|row| {
+        let shell_ix = self.row_model.rows().iter().position(|row| {
             row.id == row_id
                 && matches!(
                     row.kind,
@@ -6858,7 +6393,8 @@ impl Transcript {
     /// Total natural height of the contiguous body rows following a compact
     /// shell header (`shell_ix` is the header's row index).
     fn compact_fold_total(&self, work_id: &SharedString, shell_ix: usize) -> f32 {
-        self.rows
+        self.row_model
+            .rows()
             .iter()
             .skip(shell_ix + 1)
             .take_while(|row| row.compact_fold.as_ref() == Some(work_id))
@@ -6884,7 +6420,7 @@ impl Transcript {
     fn protected_attachment_keys(&self, cx: &Context<Self>) -> HashSet<(String, String)> {
         let devices = self.attachment_device_ids(cx);
         let mut keys = std::collections::HashSet::new();
-        for row in &self.rows {
+        for row in self.row_model.rows() {
             // Generated images use bounded LRU retention, not history-wide protection.
             if let RowKind::User {
                 attachments,
@@ -7603,7 +7139,8 @@ impl Transcript {
             return;
         }
         let live: HashSet<&str> = self
-            .rows
+            .row_model
+            .rows()
             .iter()
             .filter(|row| {
                 matches!(
@@ -8556,10 +8093,14 @@ impl Transcript {
         row_id: &str,
         index: u32,
     ) -> Option<crate::workflow_board::AgentSnapshot> {
-        let tool = self.rows.iter().find_map(|row| match &row.kind {
-            RowKind::WorkflowRun { tool } if row.id.as_ref() == row_id => Some(tool.clone()),
-            _ => None,
-        })?;
+        let tool = self
+            .row_model
+            .rows()
+            .iter()
+            .find_map(|row| match &row.kind {
+                RowKind::WorkflowRun { tool } if row.id.as_ref() == row_id => Some(tool.clone()),
+                _ => None,
+            })?;
         let run = workflow_run_status(&tool);
         let progress = tool.call.workflow_progress();
         let (phase, agent) = crate::workflow_board::find_agent(progress.as_ref(), run, index)?;
@@ -8605,7 +8146,7 @@ impl Transcript {
     /// height change, exactly like any other layout-affecting row update.
     fn diagram_layout_changed(&mut self, rows: &[SharedString], cx: &mut Context<Self>) {
         let mut changed = false;
-        for (ix, row) in self.rows.iter().enumerate() {
+        for (ix, row) in self.row_model.rows().iter().enumerate() {
             if rows.contains(&row.id) {
                 self.list.remeasure_items(ix..ix + 1);
                 changed = true;
@@ -8849,7 +8390,8 @@ impl Transcript {
     ) -> AnyElement {
         let interactive = self.doc_override.is_none()
             && self
-                .rows
+                .row_model
+                .rows()
                 .last()
                 .is_some_and(|row| &row.entry_id == entry_id);
         let palette = ui_block_palette(Theme::of(cx));
@@ -8927,7 +8469,8 @@ impl Transcript {
     /// The machine image proposals this chat shows, oldest first: a setup
     /// chat's draft history, for the bar above its composer.
     pub fn machine_setup_proposals(&self) -> Vec<String> {
-        self.rows
+        self.row_model
+            .rows()
             .iter()
             .filter_map(|row| match &row.kind {
                 RowKind::UiBlock { spec } if spec.contains("MachineImageProposal") => {
@@ -9640,7 +9183,7 @@ impl Transcript {
     }
 
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.rows.get(ix).cloned() else {
+        let Some(row) = self.row_model.rows().get(ix).cloned() else {
             return gpui::Empty.into_any_element();
         };
         self.rendered_rows.insert(row.id.clone());
@@ -9659,7 +9202,7 @@ impl Transcript {
         // scrolls under PLUS the fade band above it, or the timestamp strip
         // (the row's lowest content) renders half-faded (or hidden) when the
         // transcript is pinned to the bottom.
-        let is_last = ix + 1 == self.rows.len();
+        let is_last = ix + 1 == self.row_model.rows().len();
         let bottom_pad = if is_last {
             self.bottom_clearance + Theme::TRANSCRIPT_FADE_BAND + 8.0
         } else {
@@ -9667,7 +9210,7 @@ impl Transcript {
         };
         // Live-run loader rides under the LAST row's content (above its
         // clearance pad), so it sits right beneath the working reply.
-        let trailer = (ix + 1 == self.rows.len())
+        let trailer = (ix + 1 == self.row_model.rows().len())
             .then(|| self.render_working_trailer(cx))
             .flatten();
         let history_loader = (self.history_loader.as_ref() == Some(&row.id))
@@ -9865,15 +9408,15 @@ impl Transcript {
                     // on screen, so the next veil seeds it rather than
                     // dissolving the reply in again.
                     self.veils.remove(&row.id);
-                    self.veil_baseline.insert(row.id.clone());
+                    self.row_model.seed_veil(row.id.clone());
                 }
                 let seed_history = !self.veils.contains_key(&row.id)
-                    && self.historical_markdown.contains_key(&row.id);
+                    && self.row_model.historical_markdown(&row.id).is_some();
                 let veil = (!reduced_motion).then(|| {
                     self.veils
                         .entry(row.id.clone())
                         .or_insert_with(|| {
-                            if seed_history || self.veil_baseline.contains(&row.id) {
+                            if seed_history || self.row_model.veil_seeded(&row.id) {
                                 Rc::new(RefCell::new(RowVeil::seeded()))
                             } else {
                                 Rc::default()
@@ -9887,7 +9430,8 @@ impl Transcript {
                 // keeps its source until the next block or completion, and
                 // per-token commits never start a render.
                 let settled = self
-                    .rows
+                    .row_model
+                    .rows()
                     .get(ix + 1)
                     .is_some_and(|next| next.entry_id == row.entry_id);
                 let opts = RenderOptions {
@@ -9904,8 +9448,10 @@ impl Transcript {
                     code,
                 };
                 if seed_history && let Some(veil) = &veil {
-                    let historical = &self.historical_markdown[&row.id];
-                    if let RowKind::LiveMarkdown { tree, block_ix } = &historical.kind
+                    if let Some(RowKind::LiveMarkdown { tree, block_ix }) = self
+                        .row_model
+                        .historical_markdown(&row.id)
+                        .map(|historical| &historical.kind)
                         && let Some(top) = tree.blocks.get(*block_ix)
                     {
                         // Use the renderer's own nested element keys and text
@@ -10027,7 +9573,7 @@ impl Transcript {
             .fork_menu
             .get()
             .is_some_and(|menu| menu.entry_id == row.entry_id);
-        let worked_secs = self.turn_worked_secs.get(&row.entry_id).copied();
+        let worked_secs = self.row_model.worked_secs(&row.entry_id);
         // A subagent tab's opening prompt was not sent from here: it keeps
         // no hover lane, so the reply sits at the ordinary turn gap below it.
         let strip = row
@@ -10242,8 +9788,12 @@ impl Transcript {
                 gpui::Empty.into_any_element()
             };
         }
-        let (prefix, own, total) =
-            compact_fold_geometry(&self.rows, &self.compact_fold_heights, &work_id, ix);
+        let (prefix, own, total) = compact_fold_geometry(
+            &self.row_model.rows(),
+            &self.compact_fold_heights,
+            &work_id,
+            ix,
+        );
         let clip = (compact_body_height(fold, total, reduce_motion, now) - prefix).clamp(0.0, own);
         if own > 0.0 && clip >= own {
             return body.into_any_element();
@@ -10464,7 +10014,7 @@ impl Transcript {
         // rendered-height reset below must not clobber it with the shell's
         // own (unused) body tracking.
         if collapses && !compact_shell {
-            let reveal = self.tool_group_reveals.entry(row_id.clone()).or_default();
+            let reveal = self.tool_group_bodies.entry(row_id.clone()).or_default();
             if reveal
                 .rendered_open
                 .is_some_and(|previous| previous != open)
@@ -10741,9 +10291,9 @@ impl Transcript {
         let reveal_progress: Vec<f32> = (0..tools.len())
             .map(|ix| {
                 let start = self
-                    .tool_group_reveals
-                    .get(row_id)
-                    .and_then(|reveal| reveal.starts.get(ix))
+                    .row_model
+                    .arrival(row_id)
+                    .and_then(|arrival| arrival.starts.get(ix))
                     .copied()
                     .flatten();
                 tool_row_reveal_progress(start, now, reduce_motion)
@@ -10752,17 +10302,17 @@ impl Transcript {
         let connector_progress: Vec<f32> = (0..tools.len())
             .map(|ix| {
                 let start = self
-                    .tool_group_reveals
-                    .get(row_id)
-                    .and_then(|reveal| reveal.starts.get(ix))
+                    .row_model
+                    .arrival(row_id)
+                    .and_then(|arrival| arrival.starts.get(ix))
                     .copied()
                     .flatten();
                 tool_connector_reveal_progress(start, now, reduce_motion)
             })
             .collect();
         let header_reveal = tool_row_reveal_progress(
-            self.tool_group_reveals
-                .get(row_id)
+            self.row_model
+                .arrival(row_id)
                 .and_then(|reveal| reveal.header_started_at),
             now,
             reduce_motion,
@@ -10783,8 +10333,8 @@ impl Transcript {
         let target = if open { viewport_height } else { 0.0 };
         let shimmer_phase = if active && !reduce_motion {
             motion::pulse_lease(cx.entity_id(), cx);
-            self.tool_group_reveals
-                .get(row_id)
+            self.row_model
+                .arrival(row_id)
                 .and_then(|reveal| reveal.shimmer_started_at)
                 .map(|start| tool_title_shimmer_phase(start, now))
         } else {
@@ -11165,7 +10715,7 @@ impl Transcript {
         } else {
             target
         };
-        if let Some(reveal) = self.tool_group_reveals.get_mut(row_id) {
+        if let Some(reveal) = self.tool_group_bodies.get_mut(row_id) {
             reveal.rendered_height = body_height;
         }
         let body: AnyElement = if !collapses {
@@ -13893,13 +13443,13 @@ mod tests {
                 transcript.retain_for_route_exit();
                 transcript.chat_id = Some("departing".into());
                 transcript.last_source = None;
-                transcript.rows = vec![viewport_row("row", "message")];
+                *transcript.row_model.rows_mut() = vec![viewport_row("row", "message")];
                 transcript.list.reset(1);
                 transcript.sync(cx);
-                assert_eq!(transcript.rows.len(), 1);
+                assert_eq!(transcript.row_model.rows().len(), 1);
                 assert!(transcript.route_exit_pending(cx));
                 transcript.finish_route_exit(cx);
-                assert!(transcript.rows.is_empty());
+                assert!(transcript.row_model.rows().is_empty());
                 assert!(transcript.chat_id.is_none());
                 assert!(!transcript.route_exit_pending(cx));
             });
@@ -13946,7 +13496,8 @@ mod tests {
     fn assert_replayed_group_is_closed(transcript: &Entity<Transcript>, cx: &mut gpui::App) {
         transcript.update(cx, |this, cx| {
             let row = this
-                .rows
+                .row_model
+                .rows()
                 .iter()
                 .find(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
                 .unwrap()
@@ -13963,18 +13514,19 @@ mod tests {
             assert!(!live);
             let _ =
                 this.render_tool_group(&row.id, tools, summary, *live, false, &Theme::dark(), cx);
-            let reveal = &this.tool_group_reveals[&row.id];
+            let body = &this.tool_group_bodies[&row.id];
             assert_eq!(
-                reveal.rendered_open,
+                body.rendered_open,
                 Some(false),
                 "history flashed open on its first render"
             );
             assert_eq!(
-                reveal.rendered_height, 0.0,
+                body.rendered_height, 0.0,
                 "history replayed a stale closing tween"
             );
-            assert!(reveal.header_started_at.is_none());
-            assert!(reveal.starts.iter().all(Option::is_none));
+            let arrival = this.row_model.arrival(&row.id).unwrap();
+            assert!(arrival.header_started_at.is_none());
+            assert!(arrival.starts.iter().all(Option::is_none));
         });
     }
 
@@ -13984,7 +13536,8 @@ mod tests {
             let rendered_open = |transcript: &Entity<Transcript>, cx: &mut gpui::App| {
                 transcript.update(cx, |this, cx| {
                     let row = this
-                        .rows
+                        .row_model
+                        .rows()
                         .iter()
                         .find(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
                         .unwrap()
@@ -14007,14 +13560,14 @@ mod tests {
                         &Theme::dark(),
                         cx,
                     );
-                    this.tool_group_reveals[&row.id].rendered_open
+                    this.tool_group_bodies[&row.id].rendered_open
                 })
             };
             assert_eq!(rendered_open(&transcript, cx), Some(false));
             transcript.update(cx, |this, cx| this.toggle_all_tool_details(cx));
             assert_eq!(rendered_open(&transcript, cx), Some(true));
             // A click pins one group; the next bulk press overrides it.
-            let row_id = transcript.read(cx).rows[0].id.clone();
+            let row_id = transcript.read(cx).row_model.rows()[0].id.clone();
             transcript.update(cx, |this, _| {
                 this.folds.entry(row_id.clone()).or_default().open = Some(true);
             });
@@ -14166,7 +13719,7 @@ mod tests {
             state.update(cx, |state, cx| state.select_chat(Some("chat-a".into()), cx));
             transcript.update(cx, |this, cx| this.sync(cx));
             assert!(
-                !transcript.read(cx).rows.is_empty(),
+                !transcript.read(cx).row_model.rows().is_empty(),
                 "revisited transcript must have visible rows before the new watch responds"
             );
             apply_frame(
@@ -14176,7 +13729,7 @@ mod tests {
             );
             let row_id: SharedString = "tools#g0".into();
             {
-                let reveal = &transcript.read(cx).tool_group_reveals[&row_id];
+                let reveal = transcript.read(cx).row_model.arrival(&row_id).unwrap();
                 assert_eq!(reveal.starts.len(), 1);
                 assert!(reveal.header_started_at.is_none());
                 assert!(reveal.starts.iter().all(Option::is_none));
@@ -14191,7 +13744,7 @@ mod tests {
                 let frame = diff_transcript(previous, next);
                 assert!(matches!(&frame, TranscriptFrame::Delta { .. }));
                 apply_frame(frame, Some(zuse_doc::TranscriptBaseline::capture(next)), cx);
-                let reveal = &transcript.read(cx).tool_group_reveals[&row_id];
+                let reveal = transcript.read(cx).row_model.arrival(&row_id).unwrap();
                 assert_eq!(reveal.starts.len(), next[0].parts.len());
                 assert!(reveal.header_started_at.is_none());
                 historical_entrances.push(reveal.starts.iter().flatten().count());
@@ -14203,7 +13756,7 @@ mod tests {
             let mut live = second_batch.clone();
             live[0].parts.push(tool_part("live-call", "git diff"));
             apply_frame(diff_transcript(&second_batch, &live), None, cx);
-            let reveal = &transcript.read(cx).tool_group_reveals[&row_id];
+            let reveal = transcript.read(cx).row_model.arrival(&row_id).unwrap();
             assert_eq!(reveal.starts.len(), 6);
             assert!(
                 reveal.starts[5].is_some(),
@@ -14216,44 +13769,6 @@ mod tests {
                 "tools accumulated while away must not acquire entrance animations in either catch-up batch"
             );
         });
-    }
-
-    #[test]
-    fn background_preparation_reuses_unchanged_rows_and_replaces_same_length_text() {
-        let mut worker = TranscriptPreparation::default();
-        let original = vec![
-            assistant(
-                "a",
-                MessageStatus::Complete,
-                vec![MessagePart::Text {
-                    id: "p".into(),
-                    text: "alpha".into(),
-                }],
-            ),
-            assistant("b", MessageStatus::Complete, vec![tool_part("t", "pwd")]),
-        ];
-        let first = worker
-            .prepare(&zuse_doc::TranscriptUpdate {
-                frame: zuse_doc::TranscriptFrame::reset(&original),
-                context_usage: None,
-                replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&original)),
-            })
-            .unwrap();
-        let mut changed = original.clone();
-        changed[0].parts = vec![MessagePart::Text {
-            id: "p".into(),
-            text: "omega".into(),
-        }];
-        let next = worker
-            .prepare(&zuse_doc::TranscriptUpdate {
-                frame: zuse_doc::diff_transcript(&original, &changed),
-                context_usage: None,
-                replay_baseline: None,
-            })
-            .unwrap();
-        assert!(Arc::ptr_eq(&first.rows["b"], &next.rows["b"]));
-        assert!(!Arc::ptr_eq(&first.rows["a"], &next.rows["a"]));
-        assert!(diff_rows(&first.rows["a"], &next.rows["a"]).is_some());
     }
 
     #[gpui::test]
@@ -14292,12 +13807,12 @@ mod tests {
             });
             transcript.update(cx, |this, cx| this.sync(cx));
             let open_ms = start.elapsed().as_millis();
-            assert!(!transcript.read(cx).rows.is_empty());
+            assert!(!transcript.read(cx).row_model.rows().is_empty());
             assert!(
                 transcript
                     .read(cx)
-                    .tool_group_reveals
-                    .values()
+                    .row_model
+                    .arrivals()
                     .all(|r| r.starts.iter().all(Option::is_none))
             );
             let start = Instant::now();
@@ -14313,8 +13828,8 @@ mod tests {
             assert!(
                 transcript
                     .read(cx)
-                    .tool_group_reveals
-                    .values()
+                    .row_model
+                    .arrivals()
                     .all(|r| r.starts.iter().all(Option::is_none))
             );
             FORBID_ROW_PREPARATION.with(|flag| flag.set(false));
@@ -14369,13 +13884,13 @@ mod tests {
             let assert_settled = |expected_tools, cx: &mut gpui::App| {
                 let this = transcript.read(cx);
                 assert_eq!(
-                    this.tool_group_reveals
-                        .values()
+                    this.row_model
+                        .arrivals()
                         .map(|r| r.starts.len())
                         .sum::<usize>(),
                     expected_tools
                 );
-                for reveal in this.tool_group_reveals.values() {
+                for reveal in this.row_model.arrivals() {
                     assert!(
                         reveal.header_started_at.is_none(),
                         "historical header replayed"
@@ -14419,208 +13934,16 @@ mod tests {
             });
             transcript.update(cx, |this, cx| this.sync(cx));
             let this = transcript.read(cx);
-            let tail = &this.tool_group_reveals[&SharedString::from("turn#g1")];
+            let tail = this
+                .row_model
+                .arrival(&SharedString::from("turn#g1"))
+                .unwrap();
             assert!(tail.header_started_at.is_none());
             assert!(
                 tail.starts[0].is_none(),
                 "existing tool must remain settled"
             );
             assert!(tail.starts[1].is_some(), "new live tool must still animate");
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_replay_cutoff_survives_coalesced_live_updates(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let history = vec![assistant(
-                "tools",
-                MessageStatus::Streaming,
-                vec![tool_part("call", "pwd"), tool_part("away", "ls")],
-            )];
-            let mut live = history.clone();
-            live[0].parts.push(tool_part("live", "git diff"));
-            live.push(assistant(
-                "new-live-group",
-                MessageStatus::Streaming,
-                vec![tool_part("new", "git status")],
-            ));
-            state.update(cx, |state, cx| {
-                let frame = zuse_doc::diff_transcript(&state.transcript, &history);
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame,
-                            context_usage: None,
-                            replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&history)),
-                        },
-                        cx,
-                    )
-                    .unwrap();
-                // Both updates land before the transcript observes/render them.
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::diff_transcript(&history, &live),
-                            context_usage: None,
-                            replay_baseline: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                let reveal = &this.tool_group_reveals[&SharedString::from("tools#g0")];
-                assert!(reveal.header_started_at.is_none());
-                assert!(reveal.starts[..2].iter().all(Option::is_none));
-                assert!(
-                    reveal.starts[2].is_some(),
-                    "live tail was swallowed by the replay"
-                );
-                let new_group = &this.tool_group_reveals[&SharedString::from("new-live-group#g0")];
-                assert!(new_group.header_started_at.is_some());
-                assert!(new_group.starts[0].is_some());
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_interleaved_history_preserves_live_animation_epochs(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let apply = |entries: &[SessionMessageEntry], baseline, cx: &mut gpui::App| {
-                state.update(cx, |state, cx| {
-                    let frame = zuse_doc::diff_transcript(&state.transcript, entries);
-                    state
-                        .receive_transcript_update(
-                            zuse_doc::TranscriptUpdate {
-                                frame,
-                                replay_baseline: baseline,
-                                context_usage: None,
-                            },
-                            cx,
-                        )
-                        .unwrap();
-                });
-                transcript.update(cx, |this, cx| this.sync(cx));
-            };
-            // Two live tools are already animating when older work arrives
-            // before and between them in the same group.
-            let mut entries = vec![assistant(
-                "mixed",
-                MessageStatus::Streaming,
-                vec![tool_part("live-a", "pwd"), tool_part("live-b", "pwd")],
-            )];
-            apply(&entries, None, cx);
-            let row: SharedString = "mixed#g0".into();
-            let starts = transcript.read(cx).tool_group_reveals[&row].starts.clone();
-            assert!(starts.iter().all(Option::is_some));
-            let header = transcript.read(cx).tool_group_reveals[&row].header_started_at;
-            entries[0].parts.insert(0, tool_part("old-a", "pwd"));
-            entries[0].parts.insert(2, tool_part("old-b", "pwd"));
-            let mut historical = entries.clone();
-            historical[0].parts.retain(|p| p.id().starts_with("old"));
-            apply(
-                &entries,
-                Some(zuse_doc::TranscriptBaseline::capture(&historical)),
-                cx,
-            );
-            let reveal = &transcript.read(cx).tool_group_reveals[&row];
-            assert_eq!(reveal.starts, vec![None, starts[0], None, starts[1]]);
-            assert_eq!(reveal.header_started_at, header);
-            // A further mixed frame must animate only its new live activity.
-            entries[0].parts.push(tool_part("old-c", "pwd"));
-            historical[0].parts.push(tool_part("old-c", "pwd"));
-            entries[0].parts.push(tool_part("live-c", "pwd"));
-            apply(
-                &entries,
-                Some(zuse_doc::TranscriptBaseline::capture(&historical)),
-                cx,
-            );
-            let reveal = &transcript.read(cx).tool_group_reveals[&row];
-            assert_eq!(reveal.starts[..5], [None, starts[0], None, starts[1], None]);
-            assert!(reveal.starts[5].is_some());
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_first_live_arrival_after_empty_replay_animates(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            state.update(cx, |state, cx| {
-                state.select_chat(Some("new-chat".into()), cx);
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::TranscriptFrame::reset(&[]),
-                            context_usage: None,
-                            replay_baseline: Some(Default::default()),
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| this.sync(cx));
-            let live = vec![assistant(
-                "first",
-                MessageStatus::Streaming,
-                vec![tool_part("first-call", "pwd")],
-            )];
-            state.update(cx, |state, cx| {
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::diff_transcript(&[], &live),
-                            context_usage: None,
-                            replay_baseline: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                let reveal = &this.tool_group_reveals[&SharedString::from("first#g0")];
-                assert!(reveal.header_started_at.is_some());
-                assert!(reveal.starts[0].is_some());
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_live_reset_does_not_become_history(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let mut live = state.read(cx).transcript.clone();
-            for ix in 0..5 {
-                live.push(assistant(
-                    &format!("live-{ix}"),
-                    MessageStatus::Streaming,
-                    vec![tool_part("call", "pwd")],
-                ));
-            }
-            state.update(cx, |state, cx| {
-                let frame = zuse_doc::diff_transcript(&state.transcript, &live);
-                assert!(matches!(&frame, zuse_doc::TranscriptFrame::Reset { .. }));
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame,
-                            context_usage: None,
-                            replay_baseline: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                for ix in 0..5 {
-                    let reveal =
-                        &this.tool_group_reveals[&SharedString::from(format!("live-{ix}#g0"))];
-                    assert!(reveal.header_started_at.is_some());
-                    assert!(reveal.starts[0].is_some());
-                }
-            });
         });
     }
 
@@ -14641,7 +13964,7 @@ mod tests {
             // Cached replay can land without an intervening pending frame.
             replay_tool_group(&state, &transcript, "chat-a", cx);
             transcript.update(cx, |this, cx| {
-                let row = this.rows[0].clone();
+                let row = this.row_model.rows()[0].clone();
                 // A settled turn folds under its work header; the user's
                 // pin on that header survives the replay.
                 let RowKind::ToolGroup {
@@ -14676,7 +13999,7 @@ mod tests {
             });
             transcript.update(cx, |this, cx| {
                 this.sync(cx);
-                let row = this.rows.last().unwrap().clone();
+                let row = this.row_model.rows().last().unwrap().clone();
                 let RowKind::ToolGroup {
                     tools,
                     live,
@@ -14696,11 +14019,11 @@ mod tests {
                     &Theme::dark(),
                     cx,
                 );
-                let reveal = &this.tool_group_reveals[&row.id];
+                let reveal = this.row_model.arrival(&row.id).unwrap();
                 assert!(reveal.header_started_at.is_some());
                 assert!(reveal.starts.iter().all(Option::is_some));
                 // The live tail starts collapsed like any other group.
-                assert_eq!(reveal.rendered_open, Some(false));
+                assert_eq!(this.tool_group_bodies[&row.id].rendered_open, Some(false));
             });
         });
     }
@@ -15305,7 +14628,11 @@ mod tests {
         Arc::new(parse_full(text))
     }
 
-    fn assistant(id: &str, status: MessageStatus, parts: Vec<MessagePart>) -> SessionMessageEntry {
+    pub(super) fn assistant(
+        id: &str,
+        status: MessageStatus,
+        parts: Vec<MessagePart>,
+    ) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
             role: MessageRole::Assistant,
@@ -15318,7 +14645,7 @@ mod tests {
         }
     }
 
-    fn text_part(id: &str, text: &str) -> MessagePart {
+    pub(super) fn text_part(id: &str, text: &str) -> MessagePart {
         MessagePart::Text {
             id: id.into(),
             text: text.into(),
@@ -16158,7 +15485,7 @@ mod tests {
                 Some("image/png"),
             ));
             transcript.update(cx, |this, cx| {
-                this.rows = entries
+                *this.row_model.rows_mut() = entries
                     .iter()
                     .flat_map(|entry| rows_for_entry(entry, false, false, &mut parse))
                     .collect();
@@ -16168,7 +15495,7 @@ mod tests {
                         path,
                         mime_type,
                         ..
-                    } = &this.rows[ix].kind
+                    } = &this.row_model.rows()[ix].kind
                     else {
                         panic!("image row")
                     };
@@ -16194,7 +15521,7 @@ mod tests {
                     assert!(!keys.contains(&("fixture-owner".into(), path.clone())));
                 }
                 this.refresh_protected_attachments(cx);
-                this.rows.clear();
+                this.row_model.rows_mut().clear();
                 assert!(this.protected_attachment_keys(cx).is_empty());
                 this.refresh_protected_attachments(cx);
             });
@@ -16830,7 +16157,8 @@ mod tests {
             });
             let work_id: SharedString = "a1#work".into();
             let folded = |this: &Transcript| {
-                this.rows
+                this.row_model
+                    .rows()
                     .iter()
                     .filter(|row| row.compact_fold.is_some())
                     .count()
@@ -16845,7 +16173,12 @@ mod tests {
                 assert!(folded(this) > 0, "opening mounts the body rows");
                 // A settled-open fold carries its measured total into the
                 // close tween's start.
-                for row in this.rows.iter().filter(|row| row.compact_fold.is_some()) {
+                for row in this
+                    .row_model
+                    .rows()
+                    .iter()
+                    .filter(|row| row.compact_fold.is_some())
+                {
                     this.compact_fold_heights
                         .insert(row.id.clone(), Rc::new(Cell::new(100.0)));
                 }
@@ -16892,7 +16225,8 @@ mod tests {
         cx.run_until_parked();
         transcript.update(cx, |this, _| {
             let folded = this
-                .rows
+                .row_model
+                .rows()
                 .iter()
                 .filter(|row| row.compact_fold.is_some())
                 .count();
@@ -17012,7 +16346,7 @@ mod tests {
         );
     }
 
-    fn tool_part(id: &str, command: &str) -> MessagePart {
+    pub(super) fn tool_part(id: &str, command: &str) -> MessagePart {
         MessagePart::Tool {
             id: id.into(),
             call: ToolCall::Exec {
@@ -17524,7 +16858,7 @@ mod tests {
             with_transcript(|this, _| {
                 // The reader sits 50px into the first loaded row, which
                 // carries both the first-row gap and the history strip.
-                this.rows = vec![viewport_row("b", "b"), viewport_row("c", "c")];
+                *this.row_model.rows_mut() = vec![viewport_row("b", "b"), viewport_row("c", "c")];
                 this.list.reset(2);
                 this.pinned = false;
                 this.history_loader = Some("b".into());
@@ -17544,15 +16878,16 @@ mod tests {
                 );
 
                 // An older page lands above it.
-                let old_first = this.rows.first().map(|row| row.id.clone());
-                this.rows = ["z", "a", "b", "c"]
+                let old_first = this.row_model.rows().first().map(|row| row.id.clone());
+                *this.row_model.rows_mut() = ["z", "a", "b", "c"]
                     .into_iter()
                     .map(|id| viewport_row(id, id))
                     .collect();
                 this.list.splice(0..0, 2);
                 assert!(this.place_history_loader(true, anchor, old_first));
                 assert_eq!(this.history_loader.as_deref(), Some("z"));
-                let inner_lead = top_gap_for(this.rows.get(1), &this.rows[2]);
+                let inner_lead =
+                    top_gap_for(this.row_model.rows().get(1), &this.row_model.rows()[2]);
                 assert_eq!(this.row_lead(2), inner_lead);
                 let top = this.list.logical_scroll_top();
                 assert_eq!(top.item_ix, 2, "the same message stays on screen");
@@ -17568,7 +16903,7 @@ mod tests {
                     offset_in_item: px(80.0),
                 });
                 let anchor = this.history_anchor(false);
-                let first = this.rows.first().map(|row| row.id.clone());
+                let first = this.row_model.rows().first().map(|row| row.id.clone());
                 assert!(this.place_history_loader(false, anchor, first.clone()));
                 assert_eq!(this.history_loader, None);
                 assert_eq!(
@@ -17687,13 +17022,14 @@ mod tests {
                     vec![workflow_part(None, Some(SubagentStatus::Running))],
                 );
                 transcript.update(cx, |this, cx| {
-                    this.rows = rows_for_entry(&entry, false, false, &mut parse);
+                    *this.row_model.rows_mut() = rows_for_entry(&entry, false, false, &mut parse);
                     assert!(
-                        this.rows
+                        this.row_model
+                            .rows()
                             .iter()
                             .any(|row| matches!(row.kind, RowKind::WorkflowRun { .. }))
                     );
-                    this.list.reset(this.rows.len());
+                    this.list.reset(this.row_model.rows().len());
                     this.rail_enabled = false;
                     cx.notify();
                 });
@@ -17747,11 +17083,12 @@ mod tests {
                     }
                 });
                 let row_id = transcript.update(cx, |this, cx| {
-                    this.rows = rows_for_entry(&entry, false, false, &mut parse);
-                    this.list.reset(this.rows.len());
+                    *this.row_model.rows_mut() = rows_for_entry(&entry, false, false, &mut parse);
+                    this.list.reset(this.row_model.rows().len());
                     this.rail_enabled = false;
                     cx.notify();
-                    this.rows
+                    this.row_model
+                        .rows()
                         .iter()
                         .find(|row| matches!(row.kind, RowKind::WorkflowRun { .. }))
                         .map(|row| row.id.clone())
@@ -17834,7 +17171,10 @@ mod tests {
                 transcript.update(cx, |this, cx| {
                     feed(this, entries, cx);
                     assert!(
-                        this.tool_group_reveals[&SharedString::from("reply#g0")].starts[0]
+                        this.row_model
+                            .arrival(&SharedString::from("reply#g0"))
+                            .unwrap()
+                            .starts[0]
                             .is_some()
                     );
                     this.pinned = true;
@@ -18150,7 +17490,7 @@ mod tests {
         fn runway_short_chat_glides_from_its_bottom_aligned_position() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
+                    *this.row_model.rows_mut() = vec![viewport_row("prompt", "prompt")];
                     this.list.reset(1);
                     this.rail_enabled = false;
                     cx.notify();
@@ -18187,7 +17527,7 @@ mod tests {
         fn first_send_holds_the_prompt_at_the_top_without_a_glide() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
+                    *this.row_model.rows_mut() = vec![viewport_row("prompt", "prompt")];
                     this.list.reset(1);
                     this.rail_enabled = false;
                     cx.notify();
@@ -18211,15 +17551,18 @@ mod tests {
         }
 
         fn append_runway_rows(this: &mut Transcript, count: usize, cx: &mut Context<Transcript>) {
-            let old_last = this.rows.len() - 1;
-            let mut rows = this.rows.clone();
+            let old_last = this.row_model.rows().len() - 1;
+            let mut rows = this.row_model.rows().to_vec();
             for ix in 0..count {
                 rows.push(viewport_row(&format!("reply-{}", old_last + ix), "reply"));
             }
             // Isolate the row-splice layout boundary; the streaming tests
             // below exercise the real row builder and sync as well.
-            this.list.splice(this.rows.len()..this.rows.len(), count);
-            this.rows = rows;
+            this.list.splice(
+                this.row_model.rows().len()..this.row_model.rows().len(),
+                count,
+            );
+            *this.row_model.rows_mut() = rows;
             this.list.remeasure_items(old_last..old_last + 1);
             this.remeasure_last_row();
             this.own_turn_kick = true;
@@ -18230,7 +17573,7 @@ mod tests {
         fn runway_append_consumes_space_before_the_first_paint() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
+                    *this.row_model.rows_mut() = vec![viewport_row("prompt", "prompt")];
                     this.list.reset(1);
                     this.rail_enabled = false;
                     this.on_own_send("chat".into(), "prompt".into(), cx);
@@ -18605,7 +17948,7 @@ mod tests {
         fn runway_wheel_down_cannot_enter_a_temporary_gap_or_reverse() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
+                    *this.row_model.rows_mut() = vec![viewport_row("prompt", "prompt")];
                     this.list.reset(1);
                     this.rail_enabled = false;
                     this.on_own_send("chat".into(), "prompt".into(), cx);
@@ -18840,7 +18183,7 @@ mod tests {
             }
             with_window(|transcript, _, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
+                    *this.row_model.rows_mut() = vec![viewport_row("prompt", "prompt")];
                     this.list.reset(1);
                     this.rail_enabled = false;
                     this.on_own_send("chat".into(), "prompt".into(), cx);
@@ -18881,7 +18224,7 @@ mod tests {
         fn runway_direct_jump_to_an_unmeasured_tail_does_not_reserve_unknown_rows() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = (0..100)
+                    *this.row_model.rows_mut() = (0..100)
                         .map(|ix| viewport_row(&format!("row-{ix}"), &format!("entry-{ix}")))
                         .collect();
                     this.list.reset(100);
@@ -19044,7 +18387,7 @@ mod tests {
                     row.kind = RowKind::ErrorChip {
                         message: "line\n".repeat(12).into(),
                     };
-                    this.rows = vec![row];
+                    *this.row_model.rows_mut() = vec![row];
                     this.list.reset(1);
                     this.pinned = false;
                     this.rail_enabled = false;
@@ -19066,7 +18409,7 @@ mod tests {
                 let before = transcript.read(cx).list.bounds_for_item(0).unwrap();
                 transcript.update(cx, |this, cx| {
                     // Simulate completion removing content from the last row.
-                    this.rows[0].kind = RowKind::ErrorChip {
+                    this.row_model.rows_mut()[0].kind = RowKind::ErrorChip {
                         message: "done".into(),
                     };
                     this.list.remeasure_items(0..1);
@@ -19085,7 +18428,7 @@ mod tests {
                     "the runway absorbs the shrink"
                 );
                 transcript.update(cx, |this, cx| {
-                    this.rows[0].kind = RowKind::ErrorChip {
+                    this.row_model.rows_mut()[0].kind = RowKind::ErrorChip {
                         message: "line\n".repeat(100).into(),
                     };
                     this.list.remeasure_items(0..1);
@@ -19186,7 +18529,8 @@ mod tests {
                 transcript.update(cx, |this, cx| {
                     this.pinned = false;
                     let ix = this
-                        .rows
+                        .row_model
+                        .rows()
                         .iter()
                         .position(|row| row.id.as_ref() == "reply#text.1")
                         .unwrap();
@@ -19200,7 +18544,8 @@ mod tests {
                 let fence_height = |cx: &gpui::App| {
                     let this = transcript.read(cx);
                     let ix = this
-                        .rows
+                        .row_model
+                        .rows()
                         .iter()
                         .position(|row| row.id.as_ref() == "reply#text.1")
                         .unwrap();
@@ -19395,10 +18740,10 @@ mod tests {
         fn send_glide_never_crosses_the_prompt_during_remeasurement() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = (0..12)
+                    *this.row_model.rows_mut() = (0..12)
                         .map(|ix| viewport_row(&format!("row-{ix}"), &format!("entry-{ix}")))
                         .collect();
-                    this.list.reset(this.rows.len());
+                    this.list.reset(this.row_model.rows().len());
                     this.rail_enabled = false;
                     cx.notify();
                 });
@@ -19454,10 +18799,10 @@ mod tests {
         fn background_overflow_retires_hold_before_the_tail_is_measured() {
             with_window(|transcript, window, cx| {
                 transcript.update(cx, |this, cx| {
-                    this.rows = (0..100)
+                    *this.row_model.rows_mut() = (0..100)
                         .map(|ix| viewport_row(&format!("row-{ix}"), &format!("entry-{ix}")))
                         .collect();
-                    this.list.reset(this.rows.len());
+                    this.list.reset(this.row_model.rows().len());
                     this.list.scroll_to(ListOffset {
                         item_ix: 0,
                         offset_in_item: px(0.0),
@@ -19492,7 +18837,7 @@ mod tests {
         #[test]
         fn wheel_down_releases_stale_hold_before_a_background_frame_can_run() {
             with_transcript(|this, cx| {
-                this.rows = vec![
+                *this.row_model.rows_mut() = vec![
                     viewport_row("prompt", "prompt"),
                     viewport_row("reply", "reply"),
                 ];
@@ -21083,7 +20428,7 @@ impl Transcript {
 
     /// Open agent `index` of the first workflow board, as a row click would.
     pub fn fixture_open_workflow_agent(&mut self, index: u32, cx: &mut Context<Self>) {
-        let row = self.rows.iter().find_map(|row| {
+        let row = self.row_model.rows().iter().find_map(|row| {
             matches!(row.kind, RowKind::WorkflowRun { .. }).then(|| row.id.clone())
         });
         if let Some(row) = row {
@@ -21094,7 +20439,7 @@ impl Transcript {
     /// Open or close every tool group and image chip, as clicks would.
     pub fn fixture_tool_images(&mut self, open: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        for row in &self.rows {
+        for row in self.row_model.rows() {
             let RowKind::ToolGroup { tools, .. } = &row.kind else {
                 continue;
             };
@@ -21118,7 +20463,7 @@ impl Transcript {
 
     /// Open every Zapper turn's full prompt, as clicking "Show full prompt" would.
     pub fn fixture_open_zapper_prompts(&mut self, cx: &mut Context<Self>) {
-        for row in &self.rows {
+        for row in self.row_model.rows() {
             if matches!(
                 row.kind,
                 RowKind::User {
@@ -21141,15 +20486,20 @@ impl Transcript {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(paths) = self.rows.iter().find_map(|row| match &row.kind {
-            RowKind::User { attachments, .. } if !attachments.is_empty() => Some(
-                attachments
-                    .iter()
-                    .map(|att| att.path.to_string())
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        }) else {
+        let Some(paths) = self
+            .row_model
+            .rows()
+            .iter()
+            .find_map(|row| match &row.kind {
+                RowKind::User { attachments, .. } if !attachments.is_empty() => Some(
+                    attachments
+                        .iter()
+                        .map(|att| att.path.to_string())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+        else {
             return false;
         };
         let devices = self.attachment_device_ids(cx);
