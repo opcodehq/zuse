@@ -274,9 +274,10 @@ impl Analytics {
             .try_send(Message::Event(state.generation, payload));
     }
 
+    /// Best-effort delivery with a short exit budget, including queued retries.
     pub async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
-        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        let _ = tokio::time::timeout(Duration::from_millis(200), async {
             if self.0.sender.send(Message::Shutdown(tx)).await.is_ok() {
                 let _ = rx.await;
             }

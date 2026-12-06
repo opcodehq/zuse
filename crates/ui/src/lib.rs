@@ -314,7 +314,9 @@ pub fn run_app(config: UiConfig) {
             // on the runtime so a cancelled UI observer cannot cancel it too.
             let completion = quit_shutdown.start(&quit_runtime, async move {
                 let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
+                    // Leave time for engine cleanup before GPUI stops polling UI
+                    // tasks; telemetry must not hold up durable shutdown.
+                    std::time::Duration::from_millis(100),
                     futures::future::join_all(drains),
                 )
                 .await;

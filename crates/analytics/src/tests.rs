@@ -597,3 +597,33 @@ fn older_status_does_not_authorize_native_observations() {
         serde_json::from_value(json!({"enabled": true, "configured": true})).unwrap();
     assert!(status.collection_epoch.is_empty());
 }
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_a_stalled_upload() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (accepted, request) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        assert!(socket.read(&mut bytes).await.unwrap() > 0);
+        let _ = accepted.send(());
+        // Keep the connection open without returning an HTTP response.
+        std::future::pending::<()>().await;
+        drop(socket);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let analytics = Analytics::start(dir.path(), "test".into(), url, true);
+    analytics.capture("app closed", json!({}));
+    let result = tokio::time::timeout(Duration::from_secs(1), analytics.shutdown()).await;
+    let received = tokio::time::timeout(Duration::from_secs(1), request).await;
+    server.abort();
+    assert!(
+        result.is_ok(),
+        "telemetry delayed shutdown for over a second"
+    );
+    assert!(
+        received.unwrap().is_ok(),
+        "final upload was never attempted"
+    );
+}
