@@ -50,6 +50,8 @@ pub struct LinkStatus {
     pub rtt_ms: Option<u32>,
     pub resumable: bool,
     pub compressed: bool,
+    /// Every known route, best kind first; false once one stopped answering here.
+    pub routes: Vec<(Route, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,8 +260,23 @@ impl Link {
     /// The network changed or the app returned to the foreground. Sockets
     /// may have died silently, and a better route may now be reachable.
     pub fn network_changed(&mut self, network: &str, now: u64) -> Effects {
-        self.table.network_changed(network);
+        let changed = self.table.network_changed(network);
         self.next_probe = now;
+        if let Mode::Reattaching { deadline, .. } = self.mode {
+            self.mode = Mode::Reattaching {
+                deadline,
+                next_attempt: now,
+                backoff: REATTACH_BACKOFF_START_MS,
+            };
+        }
+        let dialing = matches!(self.mode, Mode::Connecting | Mode::Reattaching { .. });
+        if dialing && changed {
+            // Dials made on the old network would otherwise wait out their timeout.
+            for id in self.socket_ids(Role::Primary) {
+                self.discard(id);
+            }
+            self.start_race(now);
+        }
         if let Some(socket) = self.current.and_then(|id| self.sockets.get_mut(&id)) {
             socket.heartbeat.expedite(now, PATH_CHANGE_CHECK_MS);
         }
@@ -918,12 +935,17 @@ impl Link {
             state: match self.mode {
                 Mode::Connecting => LinkState::Connecting,
                 Mode::Reattaching { .. } => LinkState::Reattaching,
-                _ => LinkState::Connected,
+                Mode::Connected => LinkState::Connected,
+                Mode::Ended => self
+                    .published
+                    .as_ref()
+                    .map_or(LinkState::Connecting, |status| status.state),
             },
             rtt_ms: route.as_ref().and_then(|route| self.table.rtt(route)),
             route,
             resumable: self.session.is_some(),
             compressed: self.compress,
+            routes: self.table.reachability(),
         }
     }
 }
@@ -1346,6 +1368,69 @@ mod tests {
         let effects = link.network_changed("elsewhere", 200);
         assert!(!effects.write.is_empty(), "an immediate heartbeat is due");
         assert_eq!(effects.open.len(), 1);
+    }
+
+    #[test]
+    fn a_network_change_while_connecting_dials_again_at_once() {
+        let invitation = Invitation::generate().unwrap();
+        let (mut link, first) = Link::open(relay(), invitation, Some(saved_lan()), "home", 0);
+        let second = link.tick(RACE_STAGGER_MS);
+        let stuck = vec![first.open[0].0, second.open[0].0];
+        // Nothing new: the dials under way may still answer.
+        let same = link.network_changed("home", 900);
+        assert!(same.open.is_empty() && same.close.is_empty());
+        // Tailscale came up, or Wi-Fi dropped: those dials belong to a network that is gone.
+        let changed = link.network_changed("cellular", 1_000);
+        assert_eq!(changed.close, stuck);
+        assert_eq!(changed.open.len(), 1);
+        assert!(changed.ended.is_none());
+        assert_eq!(link.tick(1_000 + RACE_STAGGER_MS).open.len(), 1);
+    }
+
+    #[test]
+    fn a_network_change_while_reattaching_dials_again_at_once() {
+        let (mut link, _, _) = connected(None);
+        let lost = link.socket_closed(link.current.unwrap(), 10);
+        let stuck = lost.open[0].0;
+        let changed = link.network_changed("cellular", 500);
+        assert_eq!(changed.close, vec![stuck]);
+        assert_eq!(changed.open.len(), 1);
+        // Between attempts, any sign of a change skips the rest of the wait.
+        let mut now = 600;
+        let mut effects = changed;
+        for _ in 0..6 {
+            for (id, _) in std::mem::take(&mut effects.open) {
+                effects = link.socket_closed(id, now);
+            }
+            now += effects.wait_ms;
+            effects = link.tick(now);
+        }
+        for (id, _) in std::mem::take(&mut effects.open) {
+            effects = link.socket_closed(id, now);
+        }
+        assert!(effects.open.is_empty());
+        assert_eq!(link.network_changed("cellular", now + 1).open.len(), 1);
+    }
+
+    #[test]
+    fn status_lists_every_route_and_which_did_not_answer() {
+        let (mut link, mut host, _) = connected(Some(on_relay_with_lan_known()));
+        let id = link.current.unwrap();
+        let record = host.seal(&session::routes_frame(&[lan()]).unwrap());
+        link.record(id, record, 10);
+        link.table.record_failure(&lan(), 20);
+        let status = link.tick(30).status.unwrap();
+        assert_eq!(status.routes, vec![(lan(), false), (relay(), true)]);
+    }
+
+    #[test]
+    fn ending_does_not_report_a_connection() {
+        let invitation = Invitation::generate().unwrap();
+        let (mut link, effects) = Link::open(relay(), invitation, None, "home", 0);
+        let ended = link.socket_closed(effects.open[0].0, 1);
+        let status = ended.status.unwrap();
+        assert_eq!(status.state, LinkState::Connecting);
+        assert_eq!(status.routes, vec![(relay(), false)]);
     }
 
     #[test]

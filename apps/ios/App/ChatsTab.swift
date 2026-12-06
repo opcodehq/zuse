@@ -288,6 +288,7 @@ struct ChatsListView: View {
   /// surface once they become a problem.
   private var showsConnectionBanner: Bool {
     workspace.connectionIssue || workspace.connectionNoticeVisible
+      || workspace.showsLinkInterruption
   }
 
   // MARK: Ask
@@ -959,14 +960,14 @@ struct ConnectionBanner: View {
       Spacer(minLength: 4)
       if !connecting {
         VStack(alignment: .trailing, spacing: 8) {
-          if workspace.computerUnreachable, let pairAgain {
+          if workspace.pairingAgainHelps, let pairAgain {
             Button("Pair again", action: pairAgain).font(.subheadline.weight(.semibold))
               .buttonStyle(.borderless).tint(AppTheme.accent)
               .accessibilityIdentifier("connection-pair-again")
           }
           Button("Retry") { workspace.retry() }.font(.subheadline.weight(.medium))
             .buttonStyle(.borderless)
-            .tint(workspace.computerUnreachable ? .secondary : AppTheme.accent)
+            .tint(workspace.pairingAgainHelps ? .secondary : AppTheme.accent)
         }
       }
     }

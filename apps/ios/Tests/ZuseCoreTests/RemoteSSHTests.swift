@@ -129,11 +129,53 @@ private let fragment =
   #expect(ComputerStatusText.line(.unreachable) == "Can’t reach")
   #expect(ComputerStatusText.line(.idle) == "Not connected")
   #expect(ComputerStatusText.ago(now.addingTimeInterval(-7200), now: now) == "2 hours ago")
+}
+
+@Test func unreachableComputersExplainEveryRoute() {
+  func tip(_ routes: Set<RouteKind>, tailscale: Bool) -> String? {
+    ComputerStatusText.unreachableTip(routes: routes, name: "Studio", tailscale: tailscale)
+  }
   #expect(
-    ComputerStatusText.unreachableTip(route: .tailnet, name: "Studio")
-      == "Turn on Tailscale on this phone (Headscale works too).")
+    tip([.lan, .tailnet], tailscale: false)
+      == "Turn on Tailscale on this device, or join the same Wi‑Fi as Studio.")
   #expect(
-    ComputerStatusText.unreachableTip(route: .lan, name: "Studio")
-      == "Join the same Wi‑Fi as Studio, or use Tailscale or SSH to reach it from anywhere.")
-  #expect(ComputerStatusText.unreachableTip(route: nil, name: "Studio") == nil)
+    tip([.lan, .tailnet], tailscale: true)
+      == "Tried its local network and Tailscale. Check that Studio is awake with Zuse and Tailscale on."
+  )
+  #expect(
+    tip([.tailnet], tailscale: false) == "Turn on Tailscale on this device to reach Studio.")
+  #expect(tip([.lan], tailscale: true)?.hasPrefix("Join the same Wi‑Fi as Studio.") == true)
+  #expect(tip([], tailscale: true) == nil)
+}
+
+@Test func routeRowsShowEveryWayToAComputer() throws {
+  let home = ComputerRoute(kind: .lan, address: "192.168.1.5")
+  let office = ComputerRoute(kind: .lan, address: "10.0.0.8")
+  let tailnet = ComputerRoute(kind: .tailnet, address: "100.100.1.1")
+  func states(_ rows: [ComputerRouteRow]) -> [ComputerRouteRow.State] { rows.map(\.state) }
+
+  let connected = ComputerRouteRow.rows([home, office, tailnet], current: .lan, tailscale: true)
+  #expect(connected.map(\.kind) == [.lan, .tailnet])
+  #expect(states(connected) == [.inUse, .saved])
+  #expect(connected[0].addressText == "192.168.1.5 and 1 more")
+  #expect(
+    states(ComputerRouteRow.rows([home, tailnet], current: .lan, tailscale: false))
+      == [.inUse, .needsTailscale])
+  let lost = ComputerRoute(kind: .lan, address: "192.168.1.5", answers: false)
+  #expect(
+    states(ComputerRouteRow.rows([lost, tailnet], current: .tailnet, tailscale: true))
+      == [.noAnswer, .inUse])
+  #expect(
+    states(ComputerRouteRow.rows([home], current: .lan, tailscale: true)) == [.inUse, .missing])
+
+  // Routes survive a save, and computers saved before they existed still decode.
+  var computer = RemoteConnection(address: "ws://192.168.1.5:27657/api/paired-rpc/a", token: "")
+  #expect(computer.knownRoutes == [home])
+  computer.routes = [home, tailnet]
+  let saved = try JSONDecoder().decode(
+    RemoteConnection.self, from: JSONEncoder().encode(computer))
+  #expect(saved.knownRoutes == [home, tailnet])
+  #expect(
+    ComputerRoute(kind: .tailnet, origin: "http://[fd7a:115c:a1e0::1]:27657", answers: true)?
+      .address == "fd7a:115c:a1e0::1")
 }

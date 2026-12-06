@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#endif
+
 /// How a paired connection reaches its computer, as the native link reports it.
 /// Mirrors the Rust route classes so labels match every other client.
 public enum RouteKind: String, Codable, Sendable, CaseIterable {
@@ -87,6 +91,98 @@ public enum RouteKind: String, Codable, Sendable, CaseIterable {
     if halves.count == 1 { return head.count == 8 ? head : nil }
     guard let tail = groups(halves[1]), head.count + tail.count < 8 else { return nil }
     return head + Array(repeating: 0, count: 8 - head.count - tail.count) + tail
+  }
+}
+
+/// One address a computer answers at. Holds no secrets.
+public struct ComputerRoute: Codable, Sendable, Hashable {
+  public let kind: RouteKind
+  /// The host alone, such as `192.168.1.5`.
+  public let address: String
+  /// False once it stopped answering on the network this device is on now.
+  public let answers: Bool
+
+  public init(kind: RouteKind, address: String, answers: Bool = true) {
+    self.kind = kind
+    self.address = address
+    self.answers = answers
+  }
+  public init?(kind: RouteKind?, origin: String?, answers: Bool) {
+    guard let kind, let origin, let host = URLComponents(string: origin)?.host, !host.isEmpty
+    else { return nil }
+    self.init(kind: kind, address: RouteKind.bare(host), answers: answers)
+  }
+  /// As kept between launches, when nothing is known about what answers.
+  public var remembered: ComputerRoute { ComputerRoute(kind: kind, address: address) }
+}
+
+/// One line of a computer's route list: every address of a kind, best kind first.
+public struct ComputerRouteRow: Sendable, Equatable, Identifiable {
+  public enum State: Sendable, Equatable { case inUse, saved, noAnswer, needsTailscale, missing }
+  public let kind: RouteKind
+  public let addresses: [String]
+  public let state: State
+  public var id: RouteKind { kind }
+
+  /// "192.168.1.5", or "192.168.1.5 and 2 more" for a computer known on several networks.
+  public var addressText: String? {
+    guard let first = addresses.first else { return nil }
+    return addresses.count == 1 ? first : "\(first) and \(addresses.count - 1) more"
+  }
+
+  /// `current` is the route in use; `tailscale` is whether this device's own Tailscale is on.
+  /// A computer known only on its local network also gets a line saying Tailscale isn't set up.
+  public static func rows(_ routes: [ComputerRoute], current: RouteKind?, tailscale: Bool)
+    -> [ComputerRouteRow]
+  {
+    let groups = Dictionary(grouping: routes.filter { $0.kind != .loopback }, by: \.kind)
+    var rows = RouteKind.allCases.compactMap { kind -> ComputerRouteRow? in
+      guard let group = groups[kind] else { return nil }
+      var addresses: [String] = []
+      for route in group where !addresses.contains(route.address) {
+        addresses.append(route.address)
+      }
+      let state: State =
+        kind == current
+        ? .inUse
+        : kind == .tailnet && !tailscale
+          ? .needsTailscale : group.contains(where: \.answers) ? .saved : .noAnswer
+      return ComputerRouteRow(kind: kind, addresses: addresses, state: state)
+    }
+    if groups[.lan] != nil, groups[.tailnet] == nil {
+      rows.append(ComputerRouteRow(kind: .tailnet, addresses: [], state: .missing))
+    }
+    return rows
+  }
+}
+
+/// Whether this device's own Tailscale (or Headscale) connection is on.
+public enum TailnetPresence {
+  public static var isActive: Bool {
+    #if canImport(Darwin)
+      var head: UnsafeMutablePointer<ifaddrs>?
+      guard getifaddrs(&head) == 0 else { return false }
+      defer { freeifaddrs(head) }
+      var next = head
+      while let entry = next?.pointee {
+        next = entry.ifa_next
+        guard let address = entry.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+          entry.ifa_flags & UInt32(IFF_UP) != 0,
+          // Cellular carriers use the same range, on their own interfaces.
+          String(cString: entry.ifa_name).hasPrefix("utun")
+        else { continue }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard
+          getnameinfo(
+            address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0,
+            NI_NUMERICHOST) == 0
+        else { continue }
+        let text = String(
+          decoding: host.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        if RouteKind.isSharedAddressSpace(text) { return true }
+      }
+    #endif
+    return false
   }
 }
 

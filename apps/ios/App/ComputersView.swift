@@ -69,9 +69,23 @@ struct ComputersButton: View {
 struct ComputersSheet: View {
   @Bindable var workspace: WorkspaceModel
   @Environment(\.dismiss) private var dismiss
+  @State private var path = NavigationPath()
   var body: some View {
-    NavigationStack {
+    NavigationStack(path: $path) {
       ComputersView(workspace: workspace)
+        #if DEBUG
+          .navigationDestination(for: ComputerReference.self) {
+            ComputerDetailView(workspace: workspace, reference: $0)
+          }
+          .task {
+            // Previews open straight on the computer, for screenshots.
+            if ProcessInfo.processInfo.arguments.contains(where: {
+              $0.hasPrefix("--computer-preview=")
+            }), path.isEmpty, let first = workspace.savedConnections.first {
+              path.append(ComputerReference.saved(first.id))
+            }
+          }
+        #endif
         .toolbar {
           ToolbarItem(placement: .sheetClose) { SheetCloseButton { dismiss() } }
         }
@@ -254,9 +268,19 @@ struct ComputerDetailView: View {
   }
   private var tip: String? {
     guard state == .unreachable, let connection else { return nil }
-    return ComputerStatusText.unreachableTip(
-      route: connection.ssh?.tunnel == true ? nil : connection.expectedRoute, name: name,
-      usesSSH: connection.ssh?.tunnel == true)
+    let tip = connection.unreachableTip(tailscale: workspace.tailscaleOn)
+    // The header already says it for the computer being connected to.
+    return isActive && tip == workspace.connectionProblem ? nil : tip
+  }
+  private var routes: [ComputerRouteRow] {
+    connection.map { workspace.routeRows(for: $0) } ?? []
+  }
+  private var routesFooter: String {
+    if routes.contains(where: { $0.state == .missing }) {
+      return
+        "Turn on Tailscale on \(name) and on this device, then connect once. Zuse remembers it and switches when you leave this Wi‑Fi."
+    }
+    return "Zuse uses the best one and switches by itself."
   }
 
   var body: some View {
@@ -279,8 +303,20 @@ struct ComputerDetailView: View {
         }.padding(.vertical, 6)
       }.listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+      if !routes.isEmpty {
+        Section {
+          ForEach(routes) { row in
+            ComputerRouteRowView(
+              row: row, rttMs: row.state == .inUse ? workspace.linkRoute?.rttMs : nil)
+          }
+        } header: {
+          Text("Ways to connect")
+        } footer: {
+          Text(routesFooter)
+        }
+      }
       Section {
-        LabeledContent("Route", value: routeText)
+        if routes.isEmpty { LabeledContent("Route", value: routeText) }
         LabeledContent(
           "Connected through",
           value: environment != nil ? "Zuse account" : connection?.connectedThrough ?? "—")
@@ -384,6 +420,52 @@ struct ComputerDetailView: View {
   }
 }
 
+/// One way to reach a computer: what it is, its address, and whether it's in use.
+struct ComputerRouteRowView: View {
+  let row: ComputerRouteRow
+  let rttMs: Int?
+  private var symbol: String {
+    switch row.kind {
+    case .loopback: "desktopcomputer"
+    case .lan: "wifi"
+    case .tailnet: "point.3.connected.trianglepath.dotted"
+    case .public: "globe"
+    case .relay: "cloud"
+    }
+  }
+  private var status: String {
+    switch row.state {
+    case .inUse: rttMs.map { "In use · \($0) ms" } ?? "In use"
+    case .saved: "Saved"
+    case .noAnswer: "No answer"
+    case .needsTailscale: "Off on this device"
+    case .missing: "Not set up"
+    }
+  }
+  var body: some View {
+    HStack(spacing: 12) {
+      Image(systemName: symbol).font(.system(size: 16))
+        .foregroundStyle(row.state == .missing ? .tertiary : .secondary).frame(width: 26)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(row.kind.label).foregroundStyle(row.state == .missing ? .secondary : .primary)
+        if let address = row.addressText {
+          Text(address).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            .truncationMode(.middle)
+        }
+      }
+      Spacer(minLength: 8)
+      HStack(spacing: 6) {
+        if row.state == .inUse { ComputerStatusDot(state: .connected, size: 7) }
+        Text(status).font(.footnote)
+          .foregroundStyle(row.state == .needsTailscale ? Color.orange : Color.secondary)
+      }
+    }
+    .padding(.vertical, 2)
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("computer-route-\(row.kind.rawValue)")
+  }
+}
+
 // MARK: - Checklists
 
 struct CheckStep: Identifiable, Equatable {
@@ -455,7 +537,8 @@ enum NetworkSnapshot {
           : path.usesInterfaceType(.cellular)
             ? "Cellular" : path.usesInterfaceType(.wiredEthernet) ? "Ethernet" : "Network"
         // VPN tunnels, Tailscale included, usually appear as "other" interfaces.
-        let tunnel = path.availableInterfaces.contains { $0.type == .other }
+        let tunnel =
+          TailnetPresence.isActive || path.availableInterfaces.contains { $0.type == .other }
         monitor.cancel()
         continuation.resume(
           returning: Value(online: path.status == .satisfied, medium: medium, tunnel: tunnel))
@@ -513,13 +596,15 @@ struct ConnectionCheckView: View {
       $0.detail = path.online ? path.medium : nil
       $0.fix = path.online ? nil : "Turn off Airplane Mode or join a Wi‑Fi network."
     }
-    let expectsTailnet = ssh?.tunnel != true && connection.expectedRoute == .tailnet
+    let kinds = Set(connection.knownRoutes.map(\.kind))
+    // With a local route too, Tailscale is only needed away from that network.
+    let expectsTailnet = ssh?.tunnel != true && kinds.contains(.tailnet) && !kinds.contains(.lan)
     update("vpn") {
       $0.state = path.tunnel ? .passed : (expectsTailnet ? .failed : .info)
       $0.detail = path.tunnel ? "A VPN is active" : "No VPN detected"
       $0.fix =
         !path.tunnel && expectsTailnet
-        ? "Turn on Tailscale on this phone (Headscale works too)." : nil
+        ? "Turn on Tailscale on this device (Headscale works too)." : nil
     }
     guard path.online else {
       skip(["ssh", "reach", "rtt"])
@@ -559,10 +644,8 @@ struct ConnectionCheckView: View {
       update("reach") {
         $0.state = .failed
         $0.detail = error.localizedDescription
-        $0.fix =
-          ComputerStatusText.unreachableTip(
-            route: ssh?.tunnel == true ? nil : connection.expectedRoute, name: name,
-            usesSSH: ssh?.tunnel == true)
+        let tip = connection.unreachableTip(tailscale: workspace.tailscaleOn)
+        $0.fix = tip == error.localizedDescription ? nil : tip
       }
       skip(["rtt"])
     }

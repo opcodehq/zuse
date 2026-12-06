@@ -577,6 +577,9 @@ struct WorkspaceView: View {
       if arguments.contains("--new-chat-preview") {
         openNewChat(cloud: false, focus: arguments.contains("--focus-composer"))
       }
+      if arguments.contains(where: { $0.hasPrefix("--computer-preview=") }), launchTab == nil {
+        showComputers = true
+      }
       if arguments.contains("--pairing-preview") { connectionMethod = .add }
       if arguments.contains("--chat-actions-preview"), let session = selection {
         try? await Task.sleep(for: .milliseconds(500))

@@ -11,6 +11,20 @@ public struct PairedRouteStatus: Sendable, Equatable {
   public let label: String?
   public let rttMs: Int?
   public let resumable: Bool
+  /// Every route known to this computer, best kind first.
+  public let routes: [ComputerRoute]
+
+  public init(
+    state: String, kind: RouteKind?, label: String?, rttMs: Int?, resumable: Bool,
+    routes: [ComputerRoute] = []
+  ) {
+    self.state = state
+    self.kind = kind
+    self.label = label
+    self.rttMs = rttMs
+    self.resumable = resumable
+    self.routes = routes
+  }
 }
 
 /// Lets the app tell live paired connections that the network may have changed.
@@ -150,7 +164,12 @@ actor PairedTransport {
         PairedRouteStatus(
           state: state, kind: status["kind"].string.flatMap(RouteKind.init(rawValue:)),
           label: status["label"].string, rttMs: status["rttMs"].int,
-          resumable: status["resumable"].bool))
+          resumable: status["resumable"].bool,
+          routes: status["routes"].array.compactMap {
+            ComputerRoute(
+              kind: $0["kind"].string.flatMap(RouteKind.init(rawValue:)),
+              origin: $0["origin"].string, answers: $0["answers"].bool)
+          }))
     }
     if result["connected"].bool, !connected {
       ZuseTrace.log(
@@ -279,7 +298,7 @@ actor PairedTransport {
     let error =
       endedReason == "unreachable"
       ? ClientError(
-        "No answer from its saved address.", code: ClientError.computerUnreachable)
+        "No answer on any saved route.", code: ClientError.computerUnreachable)
       : ClientError("Paired connection closed.")
     let waiting = starters
     starters = []

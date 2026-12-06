@@ -152,6 +152,8 @@ ios_info = {
   'NSAppTransportSecurity' => {
     'NSAllowsLocalNetworking' => true,
     'NSExceptionDomains' => {
+      # Tailscale's address range counts as public to iOS. Pairing over them is encrypted by WireGuard.
+      '100.64.0.0/10' => { 'NSExceptionAllowsInsecureHTTPLoads' => true },
       'ts.net' => { 'NSIncludesSubdomains' => true, 'NSExceptionAllowsInsecureHTTPLoads' => true }
     }
   },
