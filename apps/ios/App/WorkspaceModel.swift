@@ -244,10 +244,58 @@ struct CloudStartupStatus: Equatable {
           "\(linkRoute.state) kind=\(linkRoute.kind?.rawValue ?? "-") \(linkRoute.label ?? "")"
             + " rtt=\(linkRoute.rttMs.map(String.init) ?? "-")")
       }
-      if let kind = linkRoute?.kind, kind != oldValue?.kind, connectionState == "Connected" {
-        recordActiveComputer(route: kind)
+      if let linkRoute, linkRoute.kind != nil,
+        ["Connected", "Synchronizing…"].contains(connectionState),
+        linkRoute.kind != oldValue?.kind
+          || Set(linkRoute.routes.map(\.remembered))
+            != Set(oldValue?.routes.map(\.remembered) ?? [])
+      {
+        recordActiveComputer(route: linkRoute.kind)
       }
+      updateLinkInterruption()
     }
+  }
+  /// The open connection lost its route and is still looking for another. Set only after a
+  /// moment, so a quick move between Wi‑Fi and Tailscale stays invisible.
+  private(set) var linkInterrupted = false
+  var showsLinkInterruption: Bool { linkInterrupted && connectionState == "Connected" }
+  private var linkInterruptionTask: Task<Void, Never>?
+  private func updateLinkInterruption() {
+    guard linkRoute?.state == "reattaching" else {
+      linkInterruptionTask?.cancel()
+      linkInterruptionTask = nil
+      linkInterrupted = false
+      return
+    }
+    guard linkInterruptionTask == nil else { return }
+    linkInterruptionTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(1500))
+      guard !Task.isCancelled, let self, self.linkRoute?.state == "reattaching" else { return }
+      self.linkInterrupted = true
+    }
+  }
+  /// The routes to a computer, with what the open connection has learned about them.
+  func routeRows(for connection: RemoteConnection) -> [ComputerRouteRow] {
+    guard connection.pairingLink != nil, connection.ssh?.tunnel != true else { return [] }
+    let live = activeConnectionID == connection.id ? linkRoute : nil
+    let routes = live.map(\.routes).flatMap { $0.isEmpty ? nil : $0 } ?? connection.knownRoutes
+    return ComputerRouteRow.rows(
+      routes, current: state(for: connection) == .connected ? live?.kind : nil,
+      tailscale: tailscaleOn)
+  }
+  /// Whether this device's own Tailscale is on.
+  var tailscaleOn: Bool {
+    #if DEBUG
+      if let preview = Self.computerPreview { return preview != "away" }
+    #endif
+    return TailnetPresence.isActive
+  }
+  /// Pairing again only helps a computer whose one saved address may have moved.
+  var pairingAgainHelps: Bool {
+    guard computerUnreachable, let id = activeConnectionID,
+      let saved = savedConnections.first(where: { $0.id == id })
+    else { return false }
+    return !saved.knownRoutes.contains { $0.kind == .tailnet }
   }
   private var linkResumes: Bool { linkRoute?.resumable == true && rpc != nil }
   /// Held while the open connection runs through an SSH port forward.
@@ -255,6 +303,7 @@ struct CloudStartupStatus: Equatable {
   private var sshForwardPort: Int?
   /// The connection state, plus the route it is using once there is one.
   var connectionSummary: String {
+    if connectionState == "Connected", linkInterrupted { return "Reconnecting…" }
     guard connectionState == "Connected", let label = activeRouteLabel else {
       return connectionState
     }
@@ -294,7 +343,7 @@ struct CloudStartupStatus: Equatable {
   }
   private var activeState: ComputerState {
     switch connectionState {
-    case "Connected": return .connected
+    case "Connected": return linkInterrupted ? .connecting : .connected
     case "Not connected": return .idle
     default: return connectionIssue ? .unreachable : .connecting
     }
@@ -328,6 +377,9 @@ struct CloudStartupStatus: Equatable {
     var updated = savedConnections
     updated[index].lastConnectedAt = Date()
     if let route, active.ssh?.tunnel != true { updated[index].lastRoute = route }
+    if let routes = linkRoute?.routes, !routes.isEmpty, active.ssh?.tunnel != true {
+      updated[index].routes = routes.map(\.remembered)
+    }
     do {
       try Vault.write(JSONEncoder().encode(updated), key: "computers")
       savedConnections = updated
@@ -424,6 +476,11 @@ struct CloudStartupStatus: Equatable {
         // A resumable link moves itself; a new connection would discard its session.
         if recovered && self.foreground && self.source != nil && !self.linkResumes {
           self.reconnect()
+        } else if available, self.foreground, self.computerUnreachable, self.rpc == nil,
+          self.connectionState == "Offline · reconnecting"
+        {
+          // Tailscale just came on, or another Wi‑Fi joined: a new route may answer right away.
+          self.reconnect()
         }
       }
     }
@@ -442,9 +499,41 @@ struct CloudStartupStatus: Equatable {
       }
       if ProcessInfo.processInfo.arguments.contains("--native-preview") {
         do { try loadPreview() } catch { self.error = error.localizedDescription }
+        loadComputerPreview()
       }
     #endif
   }
+  #if DEBUG
+    private static let computerPreview = ProcessInfo.processInfo.arguments.first {
+      $0.hasPrefix("--computer-preview=")
+    }?.dropFirst("--computer-preview=".count)
+    /// `--computer-preview=<lan|tailscale|lan-only|away>`: one paired computer and its routes.
+    private func loadComputerPreview() {
+      guard let name = Self.computerPreview else { return }
+      var computer = RemoteConnection(
+        address: "ws://192.168.1.5:27657/api/paired-rpc/preview", token: "",
+        environmentID: "preview", label: "Studio Mac", pairingLink: "preview")
+      computer.lastConnectedAt = Date(timeIntervalSinceNow: -300)
+      let lan = ComputerRoute(kind: .lan, address: "192.168.1.5", answers: name == "lan")
+      let tailnet = ComputerRoute(kind: .tailnet, address: "100.101.102.103")
+      computer.routes = name == "lan-only" ? [lan.remembered] : [lan.remembered, tailnet]
+      savedConnections = [computer]
+      source = .remote(computer)
+      connectedComputer = computer.displayName
+      if name == "away" {
+        connectionState = "Offline · reconnecting"
+        computerUnreachable = true
+        connectionIssue = true
+        connectionProblem = computer.unreachableTip(tailscale: tailscaleOn)
+        return
+      }
+      let kind: RouteKind = name == "tailscale" ? .tailnet : .lan
+      linkRoute = PairedRouteStatus(
+        state: "connected", kind: kind, label: kind.label, rttMs: kind == .lan ? 4 : 31,
+        resumable: true, routes: name == "lan-only" ? [lan.remembered] : [lan, tailnet])
+      connectionState = "Connected"
+    }
+  #endif
   var cloud: CloudClient {
     #if DEBUG
       if CloudPreview.enabled { return CloudPreview.client() }
@@ -983,8 +1072,10 @@ struct CloudStartupStatus: Equatable {
             verified.environmentID = identity ?? connection.environmentID
             verified.label = connection.label ?? descriptor["label"].string
             verified.lastConnectedAt = Date()
-            let savedRoute = savedConnections.first { $0.id == connection.id }?.lastRoute
-            verified.lastRoute = linkRoute?.kind ?? savedRoute ?? connection.lastRoute
+            let saved = savedConnections.first { $0.id == connection.id }
+            verified.lastRoute = linkRoute?.kind ?? saved?.lastRoute ?? connection.lastRoute
+            let live = connection.ssh?.tunnel == true ? [] : linkRoute?.routes ?? []
+            verified.routes = live.isEmpty ? saved?.routes : live.map(\.remembered)
             let profiles = ConnectionProfiles.saving(verified, in: savedConnections)
             try Vault.write(JSONEncoder().encode(profiles), key: "computers")
             try Vault.write(nil, key: "remote")
@@ -1092,7 +1183,8 @@ struct CloudStartupStatus: Equatable {
           case .remote(let connection) = source
         {
           computerUnreachable = true
-          connectionProblem = Self.unreachableProblem(connection)
+          let saved = savedConnections.first { $0.id == connection.id } ?? connection
+          connectionProblem = saved.unreachableTip(tailscale: tailscaleOn)
           connectionIssue = true
         }
         if let rpc { await rpc.close() }
@@ -1399,6 +1491,9 @@ struct CloudStartupStatus: Equatable {
   /// The user asked to try again: always a fresh attempt.
   func retry() {
     guard let source else { return }
+    #if DEBUG
+      if Self.computerPreview != nil { return }
+    #endif
     guard !enqueueing else {
       scheduleRecovery()
       return
@@ -1948,11 +2043,6 @@ struct CloudStartupStatus: Equatable {
   /// Starts the bounded deadline for a fresh connect. If the socket has not come up by then the
   /// attempt is torn down and resolved to a retryable state, then retried with backoff — a stuck
   /// route or an asleep computer can no longer leave the UI on "Connecting…" forever.
-  private static func unreachableProblem(_ connection: RemoteConnection) -> String {
-    let address = URLComponents(string: connection.address)?.host ?? "its saved address"
-    return "No answer at \(address). If it’s on another Wi‑Fi now, pair it again from there; "
-      + "if it’s asleep, wake it."
-  }
   private static func traceDescription(_ source: Source) -> String {
     switch source {
     case .remote(let connection):

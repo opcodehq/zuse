@@ -44,19 +44,28 @@ public enum ComputerStatusText {
     }
   }
 
-  /// A one-line suggestion for an unreachable computer, from the route it last used.
-  public static func unreachableTip(route: RouteKind?, name: String, usesSSH: Bool = false)
-    -> String?
-  {
+  /// What to do about an unreachable computer, from every route this device knows to it and
+  /// whether this device's own Tailscale is on.
+  public static func unreachableTip(
+    routes: Set<RouteKind>, name: String, tailscale: Bool, usesSSH: Bool = false
+  ) -> String? {
     if usesSSH {
       return "Check that \(name) is on and that SSH (Remote Login) is allowed, then reconnect."
     }
-    switch route {
-    case .tailnet: return "Turn on Tailscale on this phone (Headscale works too)."
-    case .lan, .loopback:
-      return "Join the same Wi‑Fi as \(name), or use Tailscale or SSH to reach it from anywhere."
-    case .public, .relay: return "Check that \(name) is on and Zuse is running, then reconnect."
-    case nil: return nil
+    if routes.contains(.tailnet) {
+      guard tailscale else {
+        return routes.contains(.lan)
+          ? "Turn on Tailscale on this device, or join the same Wi‑Fi as \(name)."
+          : "Turn on Tailscale on this device to reach \(name)."
+      }
+      return routes.contains(.lan)
+        ? "Tried its local network and Tailscale. Check that \(name) is awake with Zuse and Tailscale on."
+        : "Check that \(name) is awake with Zuse and Tailscale on."
     }
+    if routes.contains(.lan) || routes.contains(.loopback) {
+      return
+        "Join the same Wi‑Fi as \(name). To reach it from anywhere, set up Tailscale on both devices."
+    }
+    return routes.isEmpty ? nil : "Check that \(name) is on and Zuse is running, then reconnect."
   }
 }

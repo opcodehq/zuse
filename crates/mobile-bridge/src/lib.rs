@@ -10,6 +10,7 @@ use std::{
     collections::HashMap,
     ffi::{CString, c_char},
     hash::{DefaultHasher, Hash, Hasher},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
@@ -248,13 +249,33 @@ static LINKS: OnceLock<Mutex<HashMap<u64, LinkEntry>>> = OnceLock::new();
 /// An opaque fingerprint of this device's current network, for remembering
 /// which route won here. A hash, so saved routes hold no local addresses.
 fn network_id() -> String {
-    let mut addresses: Vec<_> = if_addrs::get_if_addrs()
+    let interfaces: Vec<(String, IpAddr)> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|interface| !interface.is_loopback())
-        .map(|interface| interface.ip())
+        .map(|interface| {
+            let ip = interface.ip();
+            (interface.name, ip)
+        })
+        .collect();
+    fingerprint(&interfaces)
+}
+/// Only what identifies a place: IPv6 privacy addresses rotate by themselves and
+/// the cellular address changes with the tower, so either would make one place
+/// look like a new one every time. A VPN address counts, as it opens new routes.
+fn fingerprint(interfaces: &[(String, IpAddr)]) -> String {
+    let mut addresses: Vec<_> = interfaces
+        .iter()
+        .filter(|(name, ip)| {
+            let IpAddr::V4(v4) = ip else { return false };
+            let cellular = ["pdp_ip", "ipsec", "rmnet", "ccmni"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            !cellular && !v4.is_loopback() && !v4.is_link_local()
+        })
+        .map(|(_, ip)| *ip)
         .collect();
     addresses.sort();
+    addresses.dedup();
     let mut hasher = DefaultHasher::new();
     addresses.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -299,6 +320,9 @@ fn link_output(entry: Option<&LinkEntry>, effects: Effects) -> Value {
             "rttMs": status.rtt_ms,
             "resumable": status.resumable,
             "compressed": status.compressed,
+            "routes": status.routes.iter().map(|(route, answers)| json!({
+                "kind": route.kind, "origin": route.origin, "answers": answers,
+            })).collect::<Vec<_>>(),
         });
     }
     if let Some(info) = effects.engine_info {
@@ -343,8 +367,16 @@ fn open_link(link: &str, store: Option<&str>, place: Option<&str>) -> Result<Val
         let shared = directory.join(file);
         // Routes this invitation learned before its host was known carry over once.
         let own = directory.join(&invitation_file);
-        if !shared.exists() && own.exists() {
-            let _ = std::fs::rename(&own, &shared);
+        if let Some(learned) = read_saved(&Some(own.clone())) {
+            let mut saved = read_saved(&Some(shared.clone())).unwrap_or_default();
+            for route in learned.learned {
+                if !saved.learned.contains(&route) {
+                    saved.learned.push(route);
+                }
+            }
+            saved.best_by_network.extend(learned.best_by_network);
+            write_saved(&shared, &saved);
+            let _ = std::fs::remove_file(&own);
         }
         shared
     });
@@ -520,6 +552,56 @@ mod tests {
                 .is_some()
         );
         call(json!({"op":"close", "handle":handle}));
+    }
+    #[test]
+    fn a_place_keeps_its_fingerprint_until_its_network_changes() {
+        let interface = |name: &str, ip: &str| (name.to_owned(), ip.parse().unwrap());
+        let home = [interface("en0", "192.168.1.7")];
+        let same = [
+            interface("lo0", "127.0.0.1"),
+            interface("en0", "2001:db8::1"),
+            interface("pdp_ip0", "100.70.1.2"),
+            interface("en0", "192.168.1.7"),
+        ];
+        assert_eq!(fingerprint(&home), fingerprint(&same));
+        let tailscale = [home[0].clone(), interface("utun3", "100.100.1.9")];
+        assert_ne!(fingerprint(&home), fingerprint(&tailscale));
+        assert_ne!(
+            fingerprint(&home),
+            fingerprint(&[interface("pdp_ip0", "10.1.1.1")])
+        );
+    }
+    #[test]
+    fn pairing_again_adds_to_the_route_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let invitation = zuse_remote::Invitation::generate().unwrap();
+        let target =
+            PairedTarget::for_route("http://192.168.1.5:27657", invitation.clone()).unwrap();
+        let shared = directory.path().join("host-env-1.json");
+        let lan = br#"{"learned":[{"kind":"lan","origin":"http://192.168.9.9:27657"}],"bestByNetwork":{"a":"http://192.168.9.9:27657"}}"#;
+        let tailnet = br#"{"learned":[{"kind":"tailnet","origin":"http://100.100.1.1:27657"}],"bestByNetwork":{}}"#;
+        std::fs::write(&shared, lan).unwrap();
+        let own = format!("{}.json", invitation.id.as_str());
+        std::fs::write(directory.path().join(&own), tailnet).unwrap();
+        let open = call(json!({
+            "op":"linkOpen", "link":target.export_link().unwrap(),
+            "store":directory.path().to_str().unwrap(), "place":"env-1",
+        }));
+        let routes = open["status"]["routes"].as_array().unwrap();
+        let origins: Vec<_> = routes
+            .iter()
+            .map(|route| route["origin"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                "http://192.168.1.5:27657",
+                "http://192.168.9.9:27657",
+                "http://100.100.1.1:27657"
+            ]
+        );
+        assert!(!directory.path().join(own).exists());
+        call(json!({"op":"linkClose", "handle":open["handle"]}));
     }
     #[test]
     fn invitations_to_one_host_share_its_route_memory() {
