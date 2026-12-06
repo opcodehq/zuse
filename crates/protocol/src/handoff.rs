@@ -46,6 +46,20 @@ pub const EXPORT_CLOUD: &str = "ExportHandoffCheckpoint";
 /// Destination engine: move a cloud chat here (device-addressable). Never
 /// served by a cloud computer.
 pub const MOVE_CLOUD_CHAT: &str = "MoveCloudChat";
+/// This computer's engine: the latest handoff of a cloud chat (or null), so
+/// a cloud chat can show "Moved to <device>".
+pub const CLOUD_HANDOFF_STATUS: &str = "CloudHandoffStatus";
+
+/// `CloudHandoffStatus` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudHandoffStatusRequest {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub expected_account_id: String,
+    #[serde(default)]
+    pub expected_organization_id: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
