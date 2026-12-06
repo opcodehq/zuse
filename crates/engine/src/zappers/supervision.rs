@@ -1,6 +1,7 @@
 //! Model-free reconciliation and durable delivery. Unknown execution keeps its slot.
 use super::*;
-use crate::{DocHost, SessionsEngine, WorkspaceHost};
+use crate::chat_runtime::{Delivery, Wake};
+use crate::{ChatRuntime, DocHost, SessionsEngine, WorkspaceHost};
 use sha2::{Digest, Sha256};
 use zuse_doc::SessionCommandPayload;
 use zuse_protocol::{ChatConfig, SandboxLevel, SessionStatus, WorktreeSpec};
@@ -20,6 +21,7 @@ impl ZapperSupervisor {
         sessions: SessionsEngine,
         workspace: WorkspaceHost,
         docs: DocHost,
+        chats: ChatRuntime,
     ) -> Option<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         Some(Self(runtime.spawn(async move {
@@ -33,7 +35,7 @@ impl ZapperSupervisor {
                     Ok(links) => workspace.sync_zapper_bindings(&links),
                     Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
                 }
-                if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &bindings) {
+                if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings) {
                     tracing::warn!(%error, "Zapper supervision needs reconciliation");
                 }
             }
@@ -89,6 +91,20 @@ fn config(model: &ZapperModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
         sandbox: sandbox.unwrap_or(SandboxLevel::Auto),
     })
 }
+/// A Zapper message to a coordinator or worker, keyed by its outbox or wake
+/// id. It always starts a turn, so the outbox can wait for that turn, and
+/// carries no source: dispatch tags Zapper turns itself.
+fn delivery(id: String, text: String, worktree: Option<WorktreeSpec>) -> Delivery {
+    Delivery {
+        id,
+        text,
+        instruction: None,
+        source: None,
+        wake: Wake::Always,
+        worktree,
+    }
+}
+
 pub(super) fn event_id(parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(parts.join("\0")))
 }
@@ -193,6 +209,7 @@ fn reconcile(
     sessions: &SessionsEngine,
     workspace: &WorkspaceHost,
     docs: &DocHost,
+    chats: &ChatRuntime,
     bindings: &std::collections::HashSet<(String, String)>,
 ) -> Result<()> {
     reconcile_with_pending(
@@ -200,6 +217,7 @@ fn reconcile(
         sessions,
         workspace,
         docs,
+        chats,
         bindings,
         pending_wake_messages,
     )
@@ -210,6 +228,7 @@ fn reconcile_with_pending(
     sessions: &SessionsEngine,
     workspace: &WorkspaceHost,
     docs: &DocHost,
+    chats: &ChatRuntime,
     bindings: &std::collections::HashSet<(String, String)>,
     read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
 ) -> Result<()> {
@@ -549,38 +568,25 @@ fn reconcile_with_pending(
                         .map(|(id, _)| id.as_str())
                         .collect::<Vec<_>>(),
                 );
-                if let Some(mut request) =
-                    docs.request_from_chat_row(&zapper.coordinator_chat_id, &notice)
-                {
-                    request.plan = false;
-                    // The transcript shows this line instead of every update.
-                    let events: Vec<ZapperEvent> =
-                        pending.iter().map(|(_, event)| event.clone()).collect();
-                    zappers.record_turn_summary(&id, &turns::turn_summary(&events))?;
-                    if let Some(pending) = &mut pending_wakes {
-                        pending.insert(id.clone());
-                        zappers.prune_turn_summaries(pending.clone())?;
-                    }
-                    docs.queue_identified_command(
-                        &zapper.coordinator_chat_id,
-                        SessionCommandPayload::Run {
-                            request,
-                            message_id: id.clone(),
-                        },
-                        vec![],
-                        id,
+                // The transcript shows this line instead of every update.
+                let events: Vec<ZapperEvent> =
+                    pending.iter().map(|(_, event)| event.clone()).collect();
+                zappers.record_turn_summary(&id, &turns::turn_summary(&events))?;
+                if let Some(pending) = &mut pending_wakes {
+                    pending.insert(id.clone());
+                    zappers.prune_turn_summaries(pending.clone())?;
+                }
+                chats.deliver(&zapper.coordinator_chat_id, delivery(id, notice, None))?;
+                let db = zappers
+                    .inner
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+                for (id, _) in &pending {
+                    db.execute(
+                        "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
+                        [id],
                     )?;
-                    let db = zappers
-                        .inner
-                        .db
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
-                    for (id, _) in &pending {
-                        db.execute(
-                            "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
-                            [id],
-                        )?;
-                    }
                 }
             }
         }
@@ -675,7 +681,7 @@ fn reconcile_with_pending(
             tx.execute("DELETE FROM zapper_queue WHERE id=?1", [&id])?;
             tx.commit()?;
         }
-        let delivery: Result<()> = (|| {
+        let sent: Result<()> = (|| {
             if stopping && workspace.chat(&chat)?.is_none() {
                 // A cancelled queued delegate never created a conversation.
                 // Stop has nothing to interrupt; archive still needs a durable
@@ -685,7 +691,7 @@ fn reconcile_with_pending(
                 }
                 return Ok(());
             }
-            let payload = match &action {
+            match &action {
                 ZapperAction::Delegate {
                     worker,
                     model,
@@ -707,46 +713,37 @@ fn reconcile_with_pending(
                         None,
                         None,
                     )?;
-                    let mut request = docs
-                        .request_from_chat_row(
-                            &chat,
-                            &zuse_protocol::presentation::zapper_message::envelope(
-                                zapper,
-                                &worker.objective,
-                            ),
-                        )
-                        .context("worker conversation unavailable")?;
-                    request.worktree = Some(WorktreeSpec {
+                    let text = zuse_protocol::presentation::zapper_message::envelope(
+                        zapper,
+                        &worker.objective,
+                    );
+                    let worktree = WorktreeSpec {
                         repo_path: space.path,
                         base: base.clone(),
                         space_id: Some(space.id),
-                    });
-                    SessionCommandPayload::Run {
-                        request,
-                        message_id: id.clone(),
-                    }
+                    };
+                    chats.deliver(&chat, delivery(id.clone(), text, Some(worktree)))?;
                 }
-                ZapperAction::MessageWorker { text, .. } => SessionCommandPayload::Run {
-                    request: docs
-                        .request_from_chat_row(
-                            &chat,
-                            &zuse_protocol::presentation::zapper_message::envelope(zapper, text),
-                        )
-                        .context("worker conversation unavailable")?,
-                    message_id: id.clone(),
-                },
+                ZapperAction::MessageWorker { text, .. } => {
+                    let text = zuse_protocol::presentation::zapper_message::envelope(zapper, text);
+                    chats.deliver(&chat, delivery(id.clone(), text, None))?;
+                }
                 ZapperAction::StopWorker { .. } | ZapperAction::ArchiveWorker { .. } => {
-                    SessionCommandPayload::Interrupt {}
+                    docs.queue_identified_command(
+                        &chat,
+                        SessionCommandPayload::Interrupt {},
+                        vec![],
+                        id.clone(),
+                    )?;
                 }
                 _ => bail!("unsupported Zapper delivery"),
-            };
-            docs.queue_identified_command(&chat, payload, vec![], id.clone())?;
+            }
             if matches!(action, ZapperAction::ArchiveWorker { .. }) {
                 workspace.set_chat_archived(&chat, true)?;
             }
             Ok(())
         })();
-        match delivery {
+        match sent {
             Ok(()) => zappers.outbox_phase(&id, if stopping { "settled" } else { "sent" }, None)?,
             Err(error) => {
                 zappers.outbox_phase(&id, "sending", Some(&error.to_string()))?;
@@ -967,6 +964,7 @@ mod abort_tests {
             &core.sessions,
             &core.workspace,
             &core.doc_host,
+            &core.chat_runtime,
             &bindings,
             |_, _| anyhow::bail!("injected coordinator command read failure"),
         )
@@ -1018,6 +1016,7 @@ mod abort_tests {
             &core.sessions,
             &core.workspace,
             &core.doc_host,
+            &core.chat_runtime,
             &bindings,
         )
         .unwrap();

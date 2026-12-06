@@ -7,7 +7,9 @@
 //! the sessions engine as its executor, and the sessions engine reaches the
 //! doc host weakly, so a retired runtime frees without severing anything.
 //! Embedders (the cloud guest, its mailbox) drive the lifecycle through this
-//! interface instead of reaching into either half.
+//! interface instead of reaching into either half. Messages from outside a
+//! chat (Slack, pull requests, Zappers) come in through [`ChatRuntime::deliver`].
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +20,14 @@ use crate::execution::ExecutionDrain;
 use crate::sessions::SessionsEngine;
 use crate::{EngineError, execution_progress};
 
+mod delivery;
+pub use delivery::{Delivered, Delivery, Wake, key};
+
 #[derive(Clone)]
 pub struct ChatRuntime {
     docs: DocHost,
     runs: SessionsEngine,
+    notes: Arc<delivery::Notes>,
 }
 
 /// Execution closed for a memory-preserving sleep (see [`ChatRuntime::park`]).
@@ -31,11 +37,15 @@ pub struct ParkedExecution {
 
 impl ChatRuntime {
     /// Wire the doc host and the sessions engine. Drains pending in docs that
-    /// are already open start now.
-    pub fn new(docs: DocHost, runs: SessionsEngine) -> Self {
+    /// are already open start now. Context kept for next turns is saved
+    /// under `store_root`, or only in memory without one.
+    pub fn new(docs: DocHost, runs: SessionsEngine, store_root: Option<&Path>) -> Self {
         runs.set_doc_host(docs.downgrade());
         docs.set_sessions(runs.clone());
-        Self { docs, runs }
+        let notes = Arc::new(delivery::Notes::open(store_root));
+        let taken = notes.clone();
+        runs.set_prompt_context(Arc::new(move |chat: &str| taken.take(chat)));
+        Self { docs, runs, notes }
     }
 
     /// Admit an authenticated mailbox command to the chat's durable queue.

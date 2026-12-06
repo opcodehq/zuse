@@ -7151,8 +7151,6 @@ impl DocHost {
         })
     }
 
-    /// Automation never interrupts an active turn, bypasses a queued message,
-    /// or thaws a queue the user paused with Stop.
     /// The conversation's persisted messages, for engine-side readers.
     pub(crate) fn chat_entries(
         &self,
@@ -7161,6 +7159,8 @@ impl DocHost {
         Ok(self.open(chat_id)?.doc.read_entries()?)
     }
 
+    /// Automation never interrupts an active turn, bypasses a queued message,
+    /// or thaws a queue the user paused with Stop.
     pub(crate) fn ci_repair_idle(&self, chat_id: &str) -> Result<bool, EngineError> {
         let Some(sessions) = self.sessions() else {
             return Ok(false);
@@ -7199,6 +7199,11 @@ impl DocHost {
                 .any(|c| c.status == SessionCommandStatus::Pending))
     }
 
+    /// Start a CI repair turn now, or return `false` when the chat is busy.
+    /// It skips the command queue that [`crate::ChatRuntime::deliver`] uses
+    /// on purpose: the idle check, the attempt reservation and the dispatch
+    /// happen under both drain locks, so nothing the user sends or stops in
+    /// between is overtaken, and a queued run would thaw a paused queue.
     pub(crate) async fn dispatch_ci_repair(
         &self,
         chat_id: &str,

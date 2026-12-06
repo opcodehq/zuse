@@ -394,7 +394,11 @@ impl EngineCore {
         )?;
         workspace.set_zappers(zappers.clone());
         doc_host.set_workspace(workspace.clone());
-        let chat_runtime = ChatRuntime::new(doc_host.clone(), sessions.clone());
+        let chat_runtime = ChatRuntime::new(
+            doc_host.clone(),
+            sessions.clone(),
+            Some(profile.store_root()),
+        );
         match sessions.recover_stale() {
             Ok(0) => {}
             Ok(recovered) => tracing::info!(recovered, "stale sessions recovered on boot"),
@@ -661,11 +665,13 @@ impl EngineCore {
             sessions.clone(),
             workspace.clone(),
             doc_host.clone(),
+            chat_runtime.clone(),
         );
         let pull_request_links = pull_request_links::PullRequestLinks::new(
             profile.store_root(),
             workspace.clone(),
             doc_host.clone(),
+            chat_runtime.clone(),
             sessions.clone(),
             pr_watches.clone(),
         );
@@ -674,6 +680,7 @@ impl EngineCore {
             zappers.clone(),
             workspace.clone(),
             doc_host.clone(),
+            chat_runtime.clone(),
             sessions.clone(),
         );
         let core = Self {

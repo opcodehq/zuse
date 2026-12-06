@@ -5,7 +5,11 @@
 //! - a Stop sent right after a steer stops the turn (00560822);
 //! - a held queue stays held across an engine restart;
 //! - a Stop admitted while the computer is still preparing cancels the first
-//!   message before it can start.
+//!   message before it can start;
+//! - an outside message (Slack, pull request, Zapper) is one message and one
+//!   turn however often it is delivered, context-only activity starts no
+//!   turn and reaches the next one once, and archived or unattended chats
+//!   are not woken.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -19,8 +23,11 @@ use zuse_doc::{
     MessageRole, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus,
     SessionMessageEntry,
 };
+use zuse_engine::chat_runtime::{Delivered, Delivery, Wake};
 use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry};
+use zuse_protocol::pull_request_links::PullRequestEventKind;
 use zuse_protocol::session_commands::CommandBasedOn;
+use zuse_protocol::slack::MessageSource;
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
@@ -487,5 +494,193 @@ async fn a_stop_admitted_while_preparing_cancels_the_first_message() {
     );
     assert!(!runtime.turn_in_flight(CHAT));
     assert!(rig.entries().iter().all(|entry| entry.id != "message-1"));
+    rig.core.shutdown().await;
+}
+
+fn outside(id: &str, text: &str, source: MessageSource, wake: Wake) -> Delivery {
+    Delivery {
+        id: id.into(),
+        text: text.into(),
+        instruction: Some("Handle it."),
+        source: Some(source),
+        wake,
+        worktree: None,
+    }
+}
+
+fn slack() -> MessageSource {
+    MessageSource::Slack {
+        text: "ship it".into(),
+        author: Some("Ada".into()),
+        channel: None,
+    }
+}
+
+fn github() -> MessageSource {
+    MessageSource::GitHub {
+        text: "merged".into(),
+        repository: "acme/app".into(),
+        number: 7,
+        url: "https://github.com/acme/app/pull/7".into(),
+        event: PullRequestEventKind::Merged,
+        author: None,
+    }
+}
+
+impl Rig {
+    fn runs_for(&self, id: &str) -> usize {
+        self.core
+            .chat_runtime
+            .reopen(CHAT)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap()
+            .iter()
+            .filter(|c| matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if message_id == id))
+            .count()
+    }
+}
+
+/// An inbox redelivers after a crash between delivering and acknowledging:
+/// the second delivery must not write a second message or start a second
+/// turn, and the message keeps its attribution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_message_delivered_twice_is_one_message_and_one_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    let reply = outside("slack-1", "Reply from Ada", slack(), Wake::Always);
+    assert_eq!(
+        runtime.deliver(CHAT, reply.clone()).unwrap(),
+        Delivered::Woke
+    );
+    wait_for(|| !rig.prompts().is_empty(), "the turn to start").await;
+    assert_eq!(runtime.deliver(CHAT, reply).unwrap(), Delivered::Woke);
+    runtime.drain(CHAT).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    assert_eq!(
+        rig.prompts(),
+        vec!["Reply from Ada\n\nHandle it.".to_owned()]
+    );
+    assert_eq!(rig.runs_for("slack-1"), 1);
+    let written: Vec<_> = rig
+        .entries()
+        .into_iter()
+        .filter(|e| e.id == "slack-1")
+        .collect();
+    assert_eq!(written.len(), 1);
+    assert!(written[0].parts.iter().any(|p| matches!(
+        p,
+        zuse_model::MessagePart::MessageSource { source, .. } if source.is_slack()
+    )));
+    rig.finish.send(()).unwrap();
+    rig.core.shutdown().await;
+}
+
+/// Context-only activity must not start a turn or thaw a queue the user
+/// held, must reach the next turn exactly once even when redelivered, and
+/// a waking delivery thaws the held queue as a typed message does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_only_activity_starts_no_turn_and_reaches_the_next_one_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    let handle = runtime.pause(CHAT).unwrap();
+    let note = outside("github-1", "acme/app#7 was merged", github(), Wake::Never);
+    assert_eq!(
+        runtime.deliver(CHAT, note.clone()).unwrap(),
+        Delivered::Kept
+    );
+    assert_eq!(runtime.deliver(CHAT, note).unwrap(), Delivered::Kept);
+    runtime.drain(CHAT).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(rig.prompts().is_empty(), "context started a turn");
+    assert_eq!(rig.runs_for("github-1"), 0);
+    assert!(handle.queue_paused(), "context thawed a held queue");
+    let shown = rig
+        .entries()
+        .into_iter()
+        .find(|e| e.id == "github-1")
+        .unwrap();
+    assert!(shown.parts.iter().any(|p| matches!(
+        p,
+        zuse_model::MessagePart::Text { text, .. } if text == "acme/app#7 was merged"
+    )));
+
+    let reply = outside("slack-1", "Reply from Ada", slack(), Wake::Always);
+    runtime.deliver(CHAT, reply).unwrap();
+    wait_for(|| !rig.prompts().is_empty(), "the turn to start").await;
+    let prompt = rig.prompts()[0].clone();
+    // A first turn also carries the transcript so far, written as history.
+    assert!(
+        prompt.ends_with(
+            "Activity since your last turn (no action was requested):\n\n\
+             acme/app#7 was merged\n\nReply from Ada\n\nHandle it."
+        ),
+        "{prompt}"
+    );
+    assert_eq!(prompt.matches("Activity since your last turn").count(), 1);
+    wait_for(
+        || !handle.queue_paused(),
+        "the woken turn to thaw the queue",
+    )
+    .await;
+    rig.finish.send(()).unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
+
+    let again = outside("slack-2", "Another reply", slack(), Wake::Always);
+    runtime.deliver(CHAT, again).unwrap();
+    wait_for(|| rig.prompts().len() == 2, "the second turn").await;
+    let second = rig.prompts()[1].clone();
+    assert!(second.ends_with("Another reply\n\nHandle it."), "{second}");
+    assert!(
+        !second.contains("Activity since your last turn"),
+        "{second}"
+    );
+    rig.finish.send(()).unwrap();
+    rig.core.shutdown().await;
+}
+
+/// An archived chat never wakes for activity that asks politely (it is
+/// kept as context), refuses a message that must start a turn (the sender
+/// retries), and a source that keeps talking with nobody answering stops
+/// waking the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archived_and_unattended_chats_are_not_woken() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    let followed = Wake::WhileFollowed { recent: None };
+
+    rig.core.workspace.set_chat_archived(CHAT, true).unwrap();
+    let review = outside("github-1", "bob reviewed", github(), followed);
+    assert_eq!(runtime.deliver(CHAT, review).unwrap(), Delivered::Kept);
+    let reply = outside("slack-1", "Reply from Ada", slack(), Wake::Always);
+    assert!(runtime.deliver(CHAT, reply).is_err());
+    assert_eq!(rig.runs_for("github-1") + rig.runs_for("slack-1"), 0);
+
+    rig.core.workspace.set_chat_archived(CHAT, false).unwrap();
+    // The refused reply was still written, so ten more from this source.
+    for i in 2..12 {
+        let note = outside(
+            &format!("github-{i}"),
+            "more activity",
+            github(),
+            Wake::Never,
+        );
+        runtime.deliver(CHAT, note).unwrap();
+    }
+    let review = outside("github-12", "bob reviewed again", github(), followed);
+    assert_eq!(runtime.deliver(CHAT, review).unwrap(), Delivered::Kept);
+    let from_slack = outside("slack-2", "Reply from Ada", slack(), followed);
+    assert_eq!(
+        runtime.deliver(CHAT, from_slack).unwrap(),
+        Delivered::Woke,
+        "another source's messages count as a person"
+    );
+    wait_for(|| !rig.prompts().is_empty(), "the turn to start").await;
+    rig.finish.send(()).unwrap();
     rig.core.shutdown().await;
 }

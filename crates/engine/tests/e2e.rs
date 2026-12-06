@@ -3127,7 +3127,7 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
             edge: None,
         },
     );
-    let runtime = zuse_engine::ChatRuntime::new(host.clone(), sessions.clone());
+    let runtime = zuse_engine::ChatRuntime::new(host.clone(), sessions.clone(), None);
     sessions
         .dispatch(CHAT, HarnessId::Mock, run_request("image"), None)
         .await

@@ -10,18 +10,17 @@
 //! both sides: posts are keyed by the completed turn, and inbound messages by
 //! their Slack event, so a crash between steps never duplicates either.
 
+use crate::chat_runtime::{Delivery, Wake, key};
 use crate::cloud::identity::CloudIdentity;
-use crate::{DocHost, SessionsEngine, WorkspaceHost};
+use crate::{ChatRuntime, DocHost, SessionsEngine, WorkspaceHost};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
-use zuse_doc::{SessionCommandPayload, SessionMessageEntry};
-use zuse_model::{MessagePart, MessageRole, MessageStatus};
+use zuse_model::{MessagePart, MessageRole};
 use zuse_protocol::slack::{ChatLink, InboxMessage, Persona};
 use zuse_protocol::{SessionStatus, methods};
 
@@ -39,6 +38,7 @@ struct Inner {
     zappers: crate::zappers::Zappers,
     workspace: WorkspaceHost,
     docs: DocHost,
+    chats: ChatRuntime,
     sessions: SessionsEngine,
     identity: Mutex<Option<CloudIdentity>>,
     started: OnceLock<()>,
@@ -78,15 +78,6 @@ fn chat_id_param(params: &Value) -> Result<String> {
         .context("Choose a chat to link.")
 }
 
-fn short_id(parts: &[&str]) -> String {
-    let mut hash = Sha256::new();
-    for part in parts {
-        hash.update(part.as_bytes());
-        hash.update([0]);
-    }
-    format!("{:x}", hash.finalize())[..32].to_owned()
-}
-
 pub fn handles(method: &str) -> bool {
     matches!(
         method,
@@ -104,6 +95,7 @@ impl SlackLinks {
         zappers: crate::zappers::Zappers,
         workspace: WorkspaceHost,
         docs: DocHost,
+        chats: ChatRuntime,
         sessions: SessionsEngine,
     ) -> Self {
         let path = store_root.join("slack-links.json");
@@ -118,6 +110,7 @@ impl SlackLinks {
                 zappers,
                 workspace,
                 docs,
+                chats,
                 sessions,
                 identity: Mutex::new(None),
                 started: OnceLock::new(),
@@ -439,7 +432,7 @@ impl SlackLinks {
                     &["v1", "cloud", "slack", "links", "post"],
                     Some(json!({
                         "chatKey": chat_key(&chat),
-                        "messageId": short_id(&[&chat, &turn]),
+                        "messageId": key(&[&chat, &turn]),
                         "text": zuse_protocol::slack::mirror_text(&text),
                         "persona": self.persona(&chat),
                     })),
@@ -524,8 +517,10 @@ impl SlackLinks {
             if !synced {
                 continue;
             }
-            match self.deliver(chat, &message) {
-                Ok(()) => handled.push(message.sequence),
+            let delivered =
+                delivery(chat, &message).and_then(|d| Ok(self.inner.chats.deliver(chat, d)?));
+            match delivered {
+                Ok(_) => handled.push(message.sequence),
                 Err(error) => tracing::warn!(%error, "Slack reply could not be queued"),
             }
         }
@@ -541,60 +536,29 @@ impl SlackLinks {
         }
         Ok(())
     }
+}
 
-    fn deliver(&self, chat: &str, message: &InboxMessage) -> Result<()> {
-        let text = message.text.trim();
-        ensure!(!text.is_empty(), "empty Slack reply");
-        let source = zuse_protocol::slack::MessageSource::Slack {
-            text: text.to_owned(),
-            author: message.author.clone(),
-            channel: message.channel.clone(),
-        };
-        let prompt = format!(
+/// A reply written in `chat`'s linked thread. It always starts a turn; an
+/// archived chat refuses it and the inbox keeps it until the chat returns.
+fn delivery(chat: &str, message: &InboxMessage) -> Result<Delivery> {
+    let text = message.text.trim();
+    ensure!(!text.is_empty(), "empty Slack reply");
+    let source = zuse_protocol::slack::MessageSource::Slack {
+        text: text.to_owned(),
+        author: message.author.clone(),
+        channel: message.channel.clone(),
+    };
+    Ok(Delivery {
+        id: format!("slack-{}", key(&[chat, &message.event_id])),
+        text: format!(
             "Reply from {} in this chat's linked Slack thread:\n\n{text}",
             source.sender_name()
-        );
-        let id = format!("slack-{}", short_id(&[chat, &message.event_id]));
-        let mut request = self
-            .inner
-            .docs
-            .request_from_chat_row(chat, &prompt)
-            .context("This chat can't take messages right now.")?;
-        request.plan = false;
-        let doc = self.inner.docs.open(chat)?.doc_arc();
-        // Written first, with its Slack attribution; the run reuses this entry by id.
-        if !doc.read_entries()?.iter().any(|e| e.id == id) {
-            doc.push_message(&SessionMessageEntry {
-                id: id.clone(),
-                role: MessageRole::User,
-                parts: vec![
-                    MessagePart::Text {
-                        id: "t0".into(),
-                        text: prompt.clone(),
-                    },
-                    MessagePart::MessageSource {
-                        id: "source".into(),
-                        source,
-                    },
-                ],
-                created_at: chrono::Utc::now().timestamp_millis(),
-                device_id: self.inner.docs.device_id().to_owned(),
-                status: Some(MessageStatus::Complete),
-                continuation_of: None,
-                duration_ms: None,
-            })?;
-        }
-        self.inner.docs.queue_identified_command(
-            chat,
-            SessionCommandPayload::Run {
-                request,
-                message_id: id.clone(),
-            },
-            vec![],
-            id,
-        )?;
-        Ok(())
-    }
+        ),
+        instruction: None,
+        source: Some(source),
+        wake: Wake::Always,
+        worktree: None,
+    })
 }
 
 impl Drop for Inner {
@@ -615,13 +579,40 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    fn reply(event: &str, text: &str) -> InboxMessage {
+        InboxMessage {
+            sequence: 1,
+            chat_key: "chat:c1".into(),
+            event_id: event.into(),
+            text: text.into(),
+            author: Some("Ada".into()),
+            channel: Some("eng".into()),
+        }
+    }
+
+    /// A redelivered Slack event must reuse its message id (one message, one
+    /// turn), the same event in another chat must not, and the reply always
+    /// starts a turn with its Slack attribution.
     #[test]
-    fn post_ids_are_stable_per_chat_and_turn() {
-        assert_eq!(short_id(&["a", "t1"]), short_id(&["a", "t1"]));
-        assert_ne!(short_id(&["a", "t1"]), short_id(&["a", "t2"]));
-        // Separators keep ("ab","c") and ("a","bc") apart.
-        assert_ne!(short_id(&["ab", "c"]), short_id(&["a", "bc"]));
-        assert_eq!(short_id(&["a"]).len(), 32);
+    fn a_reply_wakes_the_chat_once_per_event_with_its_attribution() {
+        let first = delivery("c1", &reply("e1", "  ship it \n")).unwrap();
+        assert_eq!(first, delivery("c1", &reply("e1", "ship it")).unwrap());
+        assert_ne!(
+            first.id,
+            delivery("c2", &reply("e1", "ship it")).unwrap().id
+        );
+        assert_ne!(
+            first.id,
+            delivery("c1", &reply("e2", "ship it")).unwrap().id
+        );
+        assert!(first.id.starts_with("slack-"));
+        assert_eq!(first.wake, Wake::Always);
+        assert!(first.text.ends_with("linked Slack thread:\n\nship it"));
+        assert!(matches!(
+            &first.source,
+            Some(zuse_protocol::slack::MessageSource::Slack { text, .. }) if text == "ship it"
+        ));
+        assert!(delivery("c1", &reply("e3", "  ")).is_err());
     }
 
     #[test]

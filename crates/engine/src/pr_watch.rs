@@ -1484,7 +1484,7 @@ mod tests {
         }));
         let journal = Arc::new(crate::RunJournal::open(temp.path().join("journals")).unwrap());
         let sessions = crate::SessionsEngine::new("host".into(), journal, registry);
-        crate::ChatRuntime::new(host.clone(), sessions.clone());
+        crate::ChatRuntime::new(host.clone(), sessions.clone(), None);
         let config = zuse_protocol::ChatConfig {
             plan,
             harness: zuse_protocol::HarnessId::Mock,

@@ -354,8 +354,9 @@ struct Inner {
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
-    /// Text to put before a chat's next prompt (pull request activity kept
-    /// as context); taken once it is handed to a run.
+    /// Text to put before a chat's next prompt (outside activity kept as
+    /// context by [`crate::ChatRuntime::deliver`]); taken once it is handed
+    /// to a run.
     prompt_context: OnceLock<PromptContext>,
     /// This engine hosts cloud chats that can run commands on the owner's
     /// computers; their agents get the computer tools up front.
