@@ -6,7 +6,7 @@ use zuse_i18n::messages as msg;
 
 /// Width of the property rows' label column (icon and name).
 pub(super) const PROPERTY_LABEL: f32 = 112.0;
-const PROPERTY_HEIGHT: f32 = 30.0;
+const PROPERTY_HEIGHT: f32 = 32.0;
 /// A description this long starts clamped behind Show more.
 const DESCRIPTION_LONG_BYTES: usize = 360;
 const DESCRIPTION_LONG_LINES: usize = 8;
@@ -312,7 +312,7 @@ pub(crate) fn property_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(crate::typography::text_sm())
+                .text_size(crate::typography::text_xs())
                 .text_color(theme.text_muted)
                 .child(
                     crate::icons::icon(glyph)
@@ -331,7 +331,7 @@ pub(crate) fn property_row(
                 .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(crate::typography::text_sm())
+                .text_size(crate::typography::text_xs())
                 .child(content),
         )
 }
@@ -1375,7 +1375,7 @@ impl PullRequestDetailPage {
                             .id("pr-review-preview")
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
+                            .gap(px(16.0))
                             .children(feedback.iter().take(FEEDBACK_PREVIEW).map(
                                 |(index, comment)| {
                                     self.feedback_row(*index, comment, theme, window, cx)
@@ -1537,6 +1537,7 @@ impl PullRequestDetailPage {
                 )
             })
             .children(description)
+            .children(self.stack_section(detail, theme))
             .child(div().h(px(24.0)).flex_none())
             .child(checks_toggle)
             .children(checks_list)
@@ -1544,6 +1545,148 @@ impl PullRequestDetailPage {
             .child(section_gap())
             .child(agent_toggle)
             .children(agent)
+    }
+
+    /// The stack this pull request is part of, top first, down to its
+    /// trunk: one line each, joined by a rail; this one is highlighted and
+    /// the others open on click.
+    fn stack_section(
+        &self,
+        detail: &ChangeRequestDetail,
+        theme: &Theme,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let stack = &detail.stack;
+        let position = stack
+            .iter()
+            .position(|entry| entry.number == detail.number)?;
+        let count = stack.len();
+        let trunk = stack.last()?.base_ref_name.clone();
+        // The rail from each state mark down to the next, ending at the
+        // trunk's dot.
+        let rail = || {
+            div()
+                .absolute()
+                .left(px(14.0))
+                .top(px(26.0))
+                .bottom(px(-8.0))
+                .w(px(1.0))
+                .bg(theme.border)
+        };
+        let rows = stack.iter().enumerate().map(|(ix, entry)| {
+            let current = ix == position;
+            let url = entry.url.clone();
+            let (glyph, color, _) = state_style("OPEN", entry.is_draft, theme);
+            div()
+                .id(SharedString::from(format!("pr-stack-{}", entry.number)))
+                .debug_selector({
+                    let number = entry.number;
+                    move || format!("pr-stack-{number}")
+                })
+                .relative()
+                .min_w_0()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .when(current, |el| el.bg(theme.glass_hover()))
+                .when(!current, |el| {
+                    el.cursor_pointer()
+                        .role(gpui::Role::Link)
+                        .tab_index(0)
+                        .hover(|style| style.bg(theme.glass_hover().opacity(0.6)))
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenPullRequest(url.clone(), None)), cx)
+                        })
+                })
+                .child(rail())
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .child(crate::icons::icon(glyph).size(px(13.0)).text_color(color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(crate::typography::text_sm())
+                                .text_color(if current {
+                                    theme.text_strong
+                                } else {
+                                    theme.text
+                                })
+                                .child(entry.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(format!("#{} · {}", entry.number, entry.head_ref_name)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .pt(px(2.0))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(format!("{}/{count}", count - ix)),
+                )
+        });
+        Some(
+            div()
+                .id("pr-stack")
+                .debug_selector(|| "pr-stack".into())
+                .mt(px(24.0))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text_muted)
+                        .child("Stack")
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .child(format!("{} of {count}", count - position)),
+                        ),
+                )
+                .children(rows)
+                .child(
+                    div()
+                        .relative()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text_muted)
+                        .child(
+                            div().w(px(13.0)).flex().justify_center().child(
+                                div()
+                                    .size(px(9.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme.text_muted),
+                            ),
+                        )
+                        .child(trunk),
+                ),
+        )
     }
 
     fn check_row(
@@ -1592,7 +1735,7 @@ impl PullRequestDetailPage {
             .id(SharedString::from(format!("pr-check-{index}")))
             .debug_selector(move || format!("pr-check-{index}"))
             .group(group.clone())
-            .min_h(px(30.0))
+            .min_h(px(24.0))
             .px(px(8.0))
             .rounded(px(6.0))
             .flex()
@@ -1601,12 +1744,12 @@ impl PullRequestDetailPage {
             .child(if tone == StatusTone::Warning {
                 crate::loaders::retro_loader(
                     format!("pr-check-running-{index}"),
-                    13.0,
+                    12.0,
                     theme.loader_glyph(),
                 )
             } else {
                 crate::icons::icon(glyph)
-                    .size(px(13.0))
+                    .size(px(12.0))
                     .flex_none()
                     .text_color(color)
                     .into_any_element()
@@ -1618,7 +1761,7 @@ impl PullRequestDetailPage {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(crate::typography::text_sm())
+                    .text_size(crate::typography::text_xs())
                     .child(name.clone()),
             )
             .child(
@@ -1721,16 +1864,14 @@ impl PullRequestDetailPage {
         div()
             .id(SharedString::from(format!("pr-review-preview-{index}")))
             .min_w_0()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border)
             .flex()
             .flex_col()
+            .gap(px(4.0))
             .child(
                 div()
                     .min_w_0()
-                    .px(px(12.0))
-                    .py(px(8.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -1769,34 +1910,33 @@ impl PullRequestDetailPage {
                             .child(activity_time(time)),
                     )
                     .when_some(thread, |el, thread| {
-                        el.child(
+                        el.when(thread.is_outdated, |el| {
+                            el.child(super::status_pill(
+                                "Outdated",
+                                crate::icons::DANGER_TRIANGLE,
+                                theme.warning,
+                            ))
+                        })
+                        .child(
                             div()
                                 .id(SharedString::from(format!(
                                     "pr-feedback-resolution-{index}"
                                 )))
                                 .debug_selector(move || format!("pr-feedback-resolution-{index}"))
-                                .flex_none()
-                                .text_size(crate::typography::text_xs())
-                                .text_color(if thread.is_resolved {
-                                    theme.success
-                                } else {
-                                    theme.warning
-                                })
                                 .child(if thread.is_resolved {
-                                    "Resolved"
+                                    super::status_pill(
+                                        "Resolved",
+                                        crate::icons::CHECK_CIRCLE,
+                                        theme.success,
+                                    )
                                 } else {
-                                    "Unresolved"
+                                    super::status_pill(
+                                        "Unresolved",
+                                        crate::icons::INFO_CIRCLE,
+                                        theme.text_muted,
+                                    )
                                 }),
                         )
-                        .when(thread.is_outdated, |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(crate::typography::text_xs())
-                                    .text_color(theme.text_muted)
-                                    .child("Outdated"),
-                            )
-                        })
                     })
                     .child(
                         div()
@@ -1869,8 +2009,7 @@ impl PullRequestDetailPage {
                         .filter(|location| !location.is_empty())
                         .map(|location| {
                             div()
-                                .px(px(12.0))
-                                .pb(px(6.0))
+                                .pl(px(34.0))
                                 .font_family(theme.font_mono.clone())
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
@@ -1884,10 +2023,9 @@ impl PullRequestDetailPage {
                         .map(|body| {
                             div()
                                 .debug_selector(move || format!("pr-feedback-body-{index}"))
-                                .px(px(12.0))
-                                .py(px(10.0))
-                                .border_t_1()
-                                .border_color(theme.border)
+                                .pl(px(34.0))
+                                .pr(px(8.0))
+                                .py(px(2.0))
                                 .min_w_0()
                                 .child(rich_text(
                                     &if thread.is_some() {
@@ -1909,8 +2047,12 @@ impl PullRequestDetailPage {
                     el.child(
                         div()
                             .debug_selector(move || format!("pr-feedback-diff-{index}"))
-                            .border_t_1()
+                            .ml(px(34.0))
+                            .mr(px(8.0))
+                            .rounded(px(6.0))
+                            .border_1()
                             .border_color(theme.border)
+                            .overflow_hidden()
                             .min_w_0()
                             .children(hunk)
                             .when(hunk_unavailable, |el| {
@@ -1929,8 +2071,7 @@ impl PullRequestDetailPage {
                     el.child(
                         div()
                             .id(SharedString::from(format!("pr-feedback-activity-{index}")))
-                            .px(px(12.0))
-                            .pb(px(8.0))
+                            .pl(px(34.0))
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text_muted)
                             .cursor_pointer()

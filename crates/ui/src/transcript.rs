@@ -707,8 +707,32 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
             }
         }
-        Block::BlockQuote { children } => {
+        Block::Details { summary, children } => {
+            let bold: Vec<InlineRun> = summary
+                .iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    r.style.bold = true;
+                    r
+                })
+                .collect();
+            wrap_styled_runs(&bold, indent, out);
+            for child in children {
+                thought_block_lines(child, indent + 2, out);
+            }
+        }
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
             let mark = out.len();
+            if let Block::Callout { kind, .. } = block {
+                let label = InlineRun {
+                    text: kind.label().to_owned(),
+                    style: InlineStyle {
+                        bold: true,
+                        ..InlineStyle::default()
+                    },
+                };
+                wrap_styled_runs(&[label], indent + 2, out);
+            }
             for (ix, child) in children.iter().enumerate() {
                 if ix > 0 {
                     out.push(Vec::new());
@@ -15695,6 +15719,9 @@ mod tests {
                             alt: "Downloading and ready-to-restart preview".into(),
                             title: String::new(),
                             link: None,
+                            width: None,
+                            height: None,
+                            dark_source: None,
                         },
                         "markdown-image-preview".into(),
                         Theme::of(cx),

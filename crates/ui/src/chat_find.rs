@@ -82,7 +82,13 @@ pub fn block_texts(block: &Block, out: &mut Vec<String>) {
     match block {
         Block::Paragraph { runs } | Block::Heading { runs, .. } => out.push(runs_text(runs)),
         Block::CodeBlock { code, .. } => out.extend(code.lines().map(str::to_owned)),
-        Block::BlockQuote { children } => {
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            for child in children {
+                block_texts(child, out);
+            }
+        }
+        Block::Details { summary, children } => {
+            out.push(runs_text(summary));
             for child in children {
                 block_texts(child, out);
             }

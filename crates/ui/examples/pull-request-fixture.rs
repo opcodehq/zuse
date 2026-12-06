@@ -250,6 +250,13 @@ fn main() -> anyhow::Result<()> {
                 shot(cx, "04-detail-loading")?;
                 pause(cx, 7000).await;
                 shot(cx, "05-summary")?;
+                let summary = window
+                    .update(cx, |s, _, _| s.fixture_pull_request_detail())?
+                    .ok_or_else(|| anyhow::anyhow!("detail did not open"))?;
+                summary.update(cx, |d, cx| d.fixture_scroll_page(480.0, cx));
+                pause(cx, 500).await;
+                shot(cx, "05a-summary-scrolled")?;
+                summary.update(cx, |d, cx| d.fixture_scroll_page(0.0, cx));
                 let detail = window
                     .update(cx, |s, _, _| s.fixture_pull_request_detail())?
                     .ok_or_else(|| anyhow::anyhow!("detail did not open"))?;
@@ -287,6 +294,12 @@ fn main() -> anyhow::Result<()> {
                 detail.update(cx, |d, cx| d.fixture_select_tab(3, cx));
                 pause(cx, 800).await;
                 shot(cx, "10-activity")?;
+                for (ix, distance) in [(1, 420.0), (2, 1200.0)] {
+                    detail.update(cx, |d, cx| d.fixture_scroll_page(distance, cx));
+                    pause(cx, 500).await;
+                    shot(cx, &format!("10a-activity-scrolled-{ix}"))?;
+                }
+                detail.update(cx, |d, cx| d.fixture_scroll_page(0.0, cx));
                 detail.update(cx, |d, cx| d.fixture_type_comment("Looks good @", cx));
                 pause(cx, 500).await;
                 shot(cx, "10b-mention")?;

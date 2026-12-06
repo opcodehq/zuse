@@ -43,7 +43,7 @@ const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner,isDraft,reviewDecision";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl(size: 64) } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
-const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } } pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } } pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url headRefName baseRefName isDraft isCrossRepository } } pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
 fn remove_nulls(value: &mut serde_json::Value) {
     match value {
@@ -1001,6 +1001,7 @@ impl GitHubCli {
                 // reviews included, before you've commented here.
                 detail.viewer_login = metadata.viewer_login.clone();
                 detail.mentionable = std::mem::take(&mut metadata.mentionable);
+                detail.stack = pull_request_stack(detail.number, &metadata.open);
                 let avatars = metadata.avatars();
                 for actor in std::iter::once(&mut detail.author)
                     .chain(
@@ -1114,6 +1115,7 @@ impl GitHubCli {
             .filter(|login| !login.is_empty())
             .map(str::to_owned);
         metadata.mentionable = mentionable_people(&value["data"]["repository"]["assignableUsers"]);
+        metadata.open = open_pull_requests(&value["data"]["repository"]["pullRequests"]);
         Ok(metadata)
     }
 
@@ -2017,6 +2019,74 @@ struct GhPrMetadata {
     /// The repository's assignable users, read beside the pull request.
     #[serde(skip)]
     mentionable: Vec<zuse_protocol::ChangeRequestPerson>,
+    /// The repository's open same-repository pull requests (newest 100), for
+    /// finding this one's stack.
+    #[serde(skip)]
+    open: Vec<zuse_protocol::ChangeRequestStackEntry>,
+}
+
+/// `pullRequests` nodes from this repository (forks' branch names can
+/// collide with ours, so cross-repository ones are left out).
+fn open_pull_requests(
+    connection: &serde_json::Value,
+) -> Vec<zuse_protocol::ChangeRequestStackEntry> {
+    connection["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|node| node["isCrossRepository"].as_bool() != Some(true))
+        .filter_map(|node| {
+            Some(zuse_protocol::ChangeRequestStackEntry {
+                number: node["number"].as_u64()?,
+                title: node["title"].as_str()?.to_owned(),
+                url: node["url"].as_str()?.to_owned(),
+                head_ref_name: node["headRefName"].as_str()?.to_owned(),
+                base_ref_name: node["baseRefName"].as_str()?.to_owned(),
+                is_draft: node["isDraft"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// The chain of open pull requests through `number`, top first: down
+/// through the one whose head is each base, up while exactly one is based
+/// on each head (a fork in the stack ends it). Fewer than two is no stack.
+fn pull_request_stack(
+    number: u64,
+    open: &[zuse_protocol::ChangeRequestStackEntry],
+) -> Vec<zuse_protocol::ChangeRequestStackEntry> {
+    let Some(current) = open.iter().find(|pr| pr.number == number) else {
+        return Vec::new();
+    };
+    let mut chain = vec![current.clone()];
+    // Down to the trunk; the seen check stops a cycle.
+    let mut below = current;
+    while let Some(parent) = open.iter().find(|pr| {
+        pr.head_ref_name == below.base_ref_name
+            && !chain.iter().any(|seen| seen.number == pr.number)
+    }) {
+        chain.push(parent.clone());
+        below = parent;
+    }
+    chain.reverse();
+    // Up while the stack doesn't branch.
+    let mut above = current;
+    loop {
+        let mut children = open.iter().filter(|pr| {
+            pr.base_ref_name == above.head_ref_name
+                && !chain.iter().any(|seen| seen.number == pr.number)
+        });
+        let (Some(child), None) = (children.next(), children.next()) else {
+            break;
+        };
+        chain.push(child.clone());
+        above = child;
+    }
+    if chain.len() < 2 {
+        return Vec::new();
+    }
+    chain.reverse();
+    chain
 }
 
 /// `assignableUsers` nodes as people to mention; nameless and blank
@@ -3624,6 +3694,46 @@ mod tests {
         let view = &runner.requests()[0];
         let fields = view.args.iter().skip_while(|arg| *arg != "--json").nth(1);
         assert!(fields.is_some_and(|fields| !fields.contains("baseRefOid")));
+    }
+
+    #[test]
+    fn stacks_follow_bases_down_and_single_children_up() {
+        let pr = |number: u64, head: &str, base: &str| zuse_protocol::ChangeRequestStackEntry {
+            number,
+            title: format!("PR {number}"),
+            url: format!("https://github.com/a/b/pull/{number}"),
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+            is_draft: false,
+        };
+        let open = vec![
+            pr(1, "checkpoint", "main"),
+            pr(2, "server", "checkpoint"),
+            pr(3, "export", "server"),
+            pr(4, "ui", "export"),
+            pr(9, "unrelated", "main"),
+        ];
+        let numbers = |number| -> Vec<u64> {
+            pull_request_stack(number, &open)
+                .iter()
+                .map(|pr| pr.number)
+                .collect()
+        };
+        assert_eq!(numbers(3), [4, 3, 2, 1], "top first, whichever one is open");
+        assert_eq!(numbers(1), [4, 3, 2, 1]);
+        assert!(numbers(9).is_empty(), "a lone pull request is no stack");
+        assert!(numbers(42).is_empty());
+        // Two pull requests on the same head: the stack stops below the fork.
+        let mut forked = open.clone();
+        forked.push(pr(5, "ui-alt", "export"));
+        let numbers: Vec<u64> = pull_request_stack(2, &forked)
+            .iter()
+            .map(|pr| pr.number)
+            .collect();
+        assert_eq!(numbers, [3, 2, 1]);
+        // A cycle ends instead of looping.
+        let cycle = vec![pr(7, "x", "y"), pr(8, "y", "x")];
+        assert_eq!(pull_request_stack(7, &cycle).len(), 2);
     }
 
     #[tokio::test]

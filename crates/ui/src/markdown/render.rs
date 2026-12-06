@@ -26,7 +26,7 @@ use zuse_syntax::{HighlightKind, HighlightSpan, HighlightedDocument};
 
 use crate::theme::Theme;
 
-use super::parser::{Block, BlockTree, InlineRun, TableAlign};
+use super::parser::{Block, BlockTree, CalloutKind, InlineRun, TableAlign};
 use super::veil::{RowVeil, apply_veil, slice_spans};
 
 /// Gap between markdown blocks inside one message (zuse mdBlockGap).
@@ -539,7 +539,9 @@ pub(crate) fn code_block_indices(block: &Block, ix: usize) -> Vec<usize> {
     fn collect(block: &Block, ix: usize, out: &mut Vec<usize>) {
         match block {
             Block::CodeBlock { .. } => out.push(ix),
-            Block::BlockQuote { children } => {
+            Block::BlockQuote { children }
+            | Block::Callout { children, .. }
+            | Block::Details { children, .. } => {
                 for (child_ix, child) in children.iter().enumerate() {
                     collect(child, quote_child_ix(ix, child_ix), out);
                 }
@@ -635,6 +637,115 @@ pub fn render_block(
                 )
             }))
             .into_any_element(),
+        Block::Callout { kind, children } => {
+            let (glyph, tint) = match kind {
+                CalloutKind::Note => (crate::icons::INFO_CIRCLE, theme.accent),
+                CalloutKind::Tip => (crate::icons::CHECK_CIRCLE, theme.success),
+                CalloutKind::Important => (crate::icons::INFO_CIRCLE, theme.syntax.keyword),
+                CalloutKind::Warning => (crate::icons::DANGER_TRIANGLE, theme.warning),
+                CalloutKind::Caution => (crate::icons::DANGER_TRIANGLE, theme.danger),
+            };
+            div()
+                .border_l_2()
+                .border_color(tint.opacity(0.7))
+                .pl(px(12.0))
+                .pr(px(10.0))
+                .py(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(crate::typography::text_sm())
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(tint)
+                        .child(
+                            crate::icons::icon(glyph)
+                                .size(px(13.0))
+                                .flex_none()
+                                .text_color(tint),
+                        )
+                        .child(kind.label()),
+                )
+                .children(children.iter().enumerate().map(|(ci, child)| {
+                    render_block(
+                        child,
+                        top_ix,
+                        quote_child_ix(ix, ci),
+                        opts,
+                        theme,
+                        window,
+                        None,
+                    )
+                }))
+                .into_any_element()
+        }
+        Block::Details { summary, children } => {
+            // Open state lives with the surface's row key, so it survives
+            // re-renders and is independent per comment.
+            let key: SharedString = format!("{}:details:{top_ix}:{ix}", opts.row_key).into();
+            let open = details_open(&key);
+            let summary_text: String = summary.iter().map(|run| run.text.as_str()).collect();
+            let row = div()
+                .id(SharedString::from(format!("{key}:summary")))
+                .role(gpui::Role::Button)
+                .aria_expanded(open)
+                .tab_index(0)
+                .w_full()
+                .min_h(px(28.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text_muted)
+                .hover(|style| style.text_color(theme.text))
+                .child(div().flex_1().min_w_0().truncate().child(summary_text))
+                .child(
+                    crate::icons::icon(if open {
+                        crate::icons::ALT_ARROW_DOWN
+                    } else {
+                        crate::icons::ALT_ARROW_RIGHT
+                    })
+                    .size(px(11.0))
+                    .flex_none()
+                    .text_color(theme.text_muted),
+                )
+                .on_click(move |_, window, _| {
+                    toggle_details(&key);
+                    window.refresh();
+                });
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(row)
+                .when(open, |el| {
+                    el.child(
+                        div()
+                            .pl(px(12.0))
+                            .pb(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .children(children.iter().enumerate().map(|(ci, child)| {
+                                render_block(
+                                    child,
+                                    top_ix,
+                                    quote_child_ix(ix, ci),
+                                    opts,
+                                    theme,
+                                    window,
+                                    None,
+                                )
+                            })),
+                    )
+                })
+                .into_any_element()
+        }
         Block::List {
             ordered_start,
             items,
@@ -1642,6 +1753,25 @@ struct RegEntry {
 }
 
 thread_local! {
+    /// Collapsible sections the reader opened, by surface row key and block.
+    static OPEN_DETAILS: RefCell<std::collections::HashSet<SharedString>> =
+        RefCell::new(std::collections::HashSet::new());
+}
+
+fn details_open(key: &SharedString) -> bool {
+    OPEN_DETAILS.with(|open| open.borrow().contains(key))
+}
+
+fn toggle_details(key: &SharedString) {
+    OPEN_DETAILS.with(|open| {
+        let mut open = open.borrow_mut();
+        if !open.remove(key) {
+            open.insert(key.clone());
+        }
+    });
+}
+
+thread_local! {
     static REGISTRY: RefCell<Vec<RegEntry>> = const { RefCell::new(Vec::new()) };
     /// The surface currently painting: set by its reset canvas, which paints
     /// before any of its text, and stamped onto each entry it registers.
@@ -2066,12 +2196,32 @@ fn text_element(
                     theme,
                 ));
             }
-            return div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .children(elements)
-                .into_any_element();
+            // Icons and badges with a declared size flow with the text;
+            // pictures stack.
+            let inline = runs
+                .iter()
+                .filter_map(|run| run.style.image.as_ref())
+                .all(|image| {
+                    image.height.or(image.width).is_some_and(|side| side <= 48)
+                        && image.width.is_none_or(|width| width <= 160)
+                });
+            return if inline {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(elements)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(elements)
+                    .into_any_element()
+            };
         }
     }
     if let Some(lines) = opts

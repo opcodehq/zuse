@@ -577,20 +577,63 @@ impl PullRequestDetailPage {
                 .flex_none()
                 .text_color(theme.text_muted.opacity(0.8)),
             )
-            .child(status_badge(status, theme))
             .child(
-                // The full path; a long one gives up its leading folders
-                // first, so the file name stays readable.
+                crate::file_icons::icon(
+                    crate::file_icons::FileIconIdentity::file(&path),
+                    theme.appearance,
+                )
+                .size(px(14.0))
+                .flex_none(),
+            )
+            .child({
+                // The file name leads; its folder follows quietly and gives
+                // up its leading folders first when space runs out.
+                let (folder, name) = match path.rsplit_once('/') {
+                    Some((folder, name)) => (format!("{folder}/"), name.to_owned()),
+                    None => (String::new(), path.clone()),
+                };
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .text_size(crate::typography::text_sm())
-                    .text_color(if viewed { theme.text_muted } else { theme.text })
-                    .child(path.clone()),
-            )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(gpui::relative(0.7))
+                            .truncate()
+                            .text_size(crate::typography::text_sm())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if viewed { theme.text_muted } else { theme.text })
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis_start()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(folder),
+                    )
+            })
+            .when(status != crate::changes::FileStatus::Modified, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(match status {
+                            crate::changes::FileStatus::Added => "added",
+                            crate::changes::FileStatus::Deleted => "deleted",
+                            crate::changes::FileStatus::Renamed => "renamed",
+                            crate::changes::FileStatus::Modified => "",
+                        }),
+                )
+            })
             // Unfolded, the row heads a diff and offers its path.
             .when(!collapsed, |el| {
                 el.child(
