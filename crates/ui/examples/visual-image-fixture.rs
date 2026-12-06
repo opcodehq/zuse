@@ -4,6 +4,8 @@
 //!   cargo run -p zuse-ui --example visual-image-fixture --features browser-fixture -- \
 //!     <output.png> <script.luau> name=path [name=path ...]
 //!
+//! Set ZUSE_VISUAL_ASLEEP to show a cloud visual whose computer is asleep.
+//!
 //! On Linux, run it on its own X display (`Xvfb :99` with a window manager);
 //! ImageMagick's `import` captures the window.
 use gpui::{
@@ -85,8 +87,13 @@ fn main() -> anyhow::Result<()> {
                         ..Default::default()
                     },
                     |_, cx| {
-                        let visual =
-                            cx.new(|cx| visuals::VisualFrame::fixture(&script, assets, state, cx));
+                        // ZUSE_VISUAL_ASLEEP: a cloud chat's visual while its
+                        // computer sleeps.
+                        let visual = if std::env::var_os("ZUSE_VISUAL_ASLEEP").is_some() {
+                            cx.new(|cx| visuals::VisualFrame::fixture_asleep(state, cx))
+                        } else {
+                            cx.new(|cx| visuals::VisualFrame::fixture(&script, assets, state, cx))
+                        };
                         cx.new(|_| Fixture { visual })
                     },
                 )

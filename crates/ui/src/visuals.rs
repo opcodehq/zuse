@@ -183,6 +183,8 @@ pub struct VisualFrame {
     /// `ui.image` assets, decoded once per script with their pixel size;
     /// `None` for one that isn't a displayable image.
     images: HashMap<String, Option<(Arc<gpui::Image>, u32, u32)>>,
+    /// The reader clicked the asleep placeholder to wake the computer.
+    wake_requested: bool,
     _watch: gpui::Subscription,
 }
 
@@ -221,10 +223,23 @@ impl VisualFrame {
             read_task: None,
             retry_task: None,
             images: HashMap::new(),
+            wake_requested: false,
             _watch: watch,
         };
         frame.start(script, assets, cx);
         frame
+    }
+
+    /// A cloud chat's visual whose computer is asleep, before it loads.
+    pub fn fixture_asleep(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        state.update(cx, |state, _| state.hosted_on_cloud_computer = true);
+        let source = VisualSource {
+            state,
+            path: "/data/uploads/v_1-visual.luau".into(),
+            publisher: "computer".into(),
+            fallbacks: Vec::new(),
+        };
+        Self::new("fixture#v:1".into(), "Visual".into(), source, cx)
     }
 }
 
@@ -396,6 +411,7 @@ impl VisualFrame {
             read_task: None,
             retry_task: None,
             images: HashMap::new(),
+            wake_requested: false,
             _watch: watch,
         };
         frame.begin_load(cx);
@@ -517,6 +533,7 @@ impl VisualFrame {
             Ok(visual) => {
                 let visual = visual.with_assets(assets);
                 self.images.clear();
+                self.wake_requested = false;
                 self.runtime = Some(Rc::new(RefCell::new(visual)));
                 self.load = Load::Ready;
                 self.rerender(cx);
@@ -780,14 +797,10 @@ impl Render for VisualFrame {
                     line
                 }
             }
-            (Load::Waiting, _) => {
-                let message = if self.source.state.read(cx).cloud_computer_asleep() {
-                    "Visual loads when the computer wakes"
-                } else {
-                    "Loading visual…"
-                };
-                status_line(message.into(), theme.text_faint)
+            (Load::Waiting, _) if self.source.state.read(cx).cloud_computer_asleep() => {
+                self.asleep_placeholder(&theme, cx)
             }
+            (Load::Waiting, _) => status_line("Loading visual…".into(), theme.text_faint),
             (Load::Ready, Some(tree)) => {
                 let palette = Palette::new(&theme);
                 let root = self.id.to_string();
@@ -814,6 +827,63 @@ impl Render for VisualFrame {
                     theme.danger,
                 ))
             })
+    }
+}
+
+impl VisualFrame {
+    /// Stands in for a visual while its cloud computer sleeps: a quiet,
+    /// disabled tile that wakes the computer when clicked. The visual loads
+    /// as soon as the computer connects.
+    fn asleep_placeholder(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.source.state.read(cx);
+        let failure = state.cloud_wake_failure.clone();
+        let waking = self.wake_requested && failure.is_none();
+        let label: SharedString = match (&failure, waking) {
+            (Some(failure), _) => format!("{failure} Click to try again.").into(),
+            (None, true) if state.cloud_computer_online => "Connecting to the computer…".into(),
+            (None, true) => "Waking the computer…".into(),
+            (None, false) => "Computer is asleep · Click to wake and show this visual".into(),
+        };
+        div()
+            .id(self.element_id("asleep"))
+            .debug_selector(|| "visual-asleep".into())
+            .w_full()
+            .h(px(180.0))
+            .rounded(px(8.0))
+            .bg(theme.glass_hover())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0))
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .when(!waking, |el| {
+                el.tab_index(0)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.glass_hover().opacity(1.0)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.wake_requested = true;
+                        this.source
+                            .state
+                            .update(cx, |state, cx| state.request_cloud_wake(cx));
+                        cx.notify();
+                    }))
+            })
+            .child(
+                crate::icons::icon(crate::icons::GALLERY)
+                    .size(px(22.0))
+                    .text_color(theme.text_faint),
+            )
+            .child(
+                div()
+                    .px(px(16.0))
+                    .text_center()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(label),
+            )
+            .into_any_element()
     }
 }
 
@@ -3317,6 +3387,44 @@ mod tests {
             harness.settle(cx, &rpc);
             assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
             assert!(devices.reads.lock().unwrap().iter().all(Option::is_none));
+        }
+
+        /// Asleep, the visual is a disabled tile; clicking it wakes the
+        /// computer once and says so.
+        #[gpui::test]
+        fn an_asleep_visual_wakes_its_computer_when_clicked(cx: &mut gpui::TestAppContext) {
+            let runtime = fixture::runtime();
+            fixture::init(cx);
+            let _entered = runtime.enter();
+            let (frame, cx) = cx.add_window_view(|_, cx| {
+                let state = fixture::state(cx, None);
+                state.update(cx, |state, _| state.hosted_on_cloud_computer = true);
+                let source = VisualSource {
+                    state,
+                    path: PATH.into(),
+                    publisher: "computer".into(),
+                    fallbacks: Vec::new(),
+                };
+                VisualFrame::new("e1#v:1".into(), "Chart".into(), source, cx)
+            });
+            cx.run_until_parked();
+            let tile = cx.debug_bounds("visual-asleep").expect("the asleep tile");
+            assert!(tile.size.height >= px(160.0));
+            let requests = |cx: &mut gpui::VisualTestContext| {
+                frame.read_with(cx, |frame, cx| {
+                    frame.source.state.read(cx).cloud_wake_requests
+                })
+            };
+            assert_eq!(requests(cx), 0);
+            cx.simulate_click(tile.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(requests(cx), 1);
+            frame.read_with(cx, |frame, _| assert!(frame.wake_requested));
+            // Waking: a second click doesn't ask again.
+            let tile = cx.debug_bounds("visual-asleep").unwrap();
+            cx.simulate_click(tile.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(requests(cx), 1);
         }
 
         #[gpui::test]
