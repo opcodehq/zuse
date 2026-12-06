@@ -415,8 +415,17 @@ impl Shell {
                             if state.cloud_user_id() == Some(target.subject.as_str())
                                 && state.cloud_organization_id() == target.organization.as_deref()
                             {
-                                state.begin_cloud_sidebar_archive(&target.workspace, cx);
-                                state.acknowledge_cloud_sidebar_archive(&target.workspace, cx);
+                                if let Some(write) =
+                                    state.begin_cloud_sidebar_archive(&target.workspace, cx)
+                                {
+                                    state.acknowledge_cloud_sidebar_archive(
+                                        &target.workspace,
+                                        write,
+                                        cx,
+                                    );
+                                } else {
+                                    state.retry_cloud_sidebar(cx);
+                                }
                                 cx.notify();
                             }
                         });

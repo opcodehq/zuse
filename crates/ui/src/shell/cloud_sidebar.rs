@@ -273,9 +273,6 @@ impl Shell {
             return;
         };
         motion::set_hover(&format!("chat-{id}-hover"), false, true);
-        if self.cloud_archiving.contains(workspace) {
-            return;
-        }
         let row = self.cloud_sidebar_row(workspace, cx);
         let Some(target) = row.and_then(|row| self.cloud_row_target(&row, cx)) else {
             return;
@@ -291,23 +288,24 @@ impl Shell {
             return;
         }
         let workspace = workspace.to_owned();
-        self.cloud_archiving.insert(workspace.clone());
         // The row leaves at once and stays out of every list, including one
         // read before the server records the archive, until it is confirmed.
-        self.state.update(cx, |state, cx| {
-            if state.begin_cloud_sidebar_archive(&workspace, cx) {
-                cx.notify();
-            }
-        });
+        // A row already archiving is hidden, so it cannot be sent twice.
+        let Some(write) = self.state.update(cx, |state, cx| {
+            let write = state.begin_cloud_sidebar_archive(&workspace, cx);
+            cx.notify();
+            write
+        }) else {
+            return;
+        };
         let command = uuid::Uuid::new_v4().to_string();
         cx.spawn(async move |this, cx| {
             let result = target.archive(&command).await;
             let _ = this.update(cx, |this, cx| {
-                this.cloud_archiving.remove(&workspace);
                 match result {
                     Ok(_) => {
                         this.state.update(cx, |state, cx| {
-                            state.acknowledge_cloud_sidebar_archive(&workspace, cx);
+                            state.acknowledge_cloud_sidebar_archive(&workspace, write, cx);
                             cx.notify();
                         });
                         this.show_notice(
@@ -318,9 +316,8 @@ impl Shell {
                     }
                     Err(error) => {
                         this.state.update(cx, |state, cx| {
-                            if state.fail_cloud_sidebar_archive(&workspace, cx) {
-                                cx.notify();
-                            }
+                            state.fail_cloud_sidebar_archive(&workspace, write, cx);
+                            cx.notify();
                         });
                         this.show_notice(
                             crate::toast::ToastKind::Error,
@@ -1310,8 +1307,14 @@ mod tests {
                 "the failure is reported: {:?}",
                 shell.sidebar_notice
             );
-            assert!(shell.cloud_archiving.is_empty());
+            assert_eq!(rows[0]["desiredState"], "paused", "as the server listed it");
         });
+        // The failed write no longer holds the row: Archive sends again.
+        shell.update(cx, |shell, cx| {
+            shell.archive_cloud_sidebar_row("cloud:task-1", cx);
+        });
+        settle(&runtime, &archiver, 2, cx);
+        assert_eq!(archiver.calls.lock().unwrap().len(), 2);
     }
 
     /// The whole chat sidebar, as the app draws it (including the per-render

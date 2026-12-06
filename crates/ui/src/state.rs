@@ -91,6 +91,7 @@ mod cloud_availability;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+mod overlay;
 pub(crate) use cloud_availability::{Access, CloudAvailability, Controls, Lifecycle, Tools};
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
@@ -971,15 +972,6 @@ pub(crate) struct CanvasTarget {
     device: Option<String>,
 }
 
-/// Local archive intent stays visible until both the RPC and registry agree.
-struct PendingChatArchive {
-    request_id: u64,
-    archived: bool,
-    authoritative: bool,
-    observed: bool,
-    accepted: bool,
-}
-
 /// How long a row removed here stays hidden from older queue frames.
 const REMOVED_QUEUED_GRACE_MS: i64 = 10_000;
 /// How long a sent queued row stays hidden when no newer queue read
@@ -1007,6 +999,24 @@ pub(crate) enum OptimisticState {
     Saved(i64),
     /// Not sent; the row offers Retry and Remove.
     Failed(String),
+}
+
+/// Registry frames arrive in order and never lag for good: a change holds
+/// until a frame agrees.
+impl overlay::Record for Chat {
+    const POLICY: overlay::Policy = overlay::Policy {
+        created: None,
+        archived: None,
+    };
+    fn key(&self) -> &str {
+        &self.id
+    }
+    fn archived(&self) -> bool {
+        self.archived
+    }
+    fn set_archived(&mut self, archived: bool, _: &Self) {
+        self.archived = archived;
+    }
 }
 
 /// Root application state. Reducer methods (`apply_*`, [`Self::session_for`], …)
@@ -1054,21 +1064,18 @@ pub struct AppState {
     pub spaces: Vec<Space>,
     /// Sorted (see [`sort_chats`]); includes archived rows — views filter.
     pub chats: Vec<Chat>,
-    /// Created conversations awaiting their first registry watch frame.
-    pub(crate) pending_thread_conversations: HashMap<String, Chat>,
+    /// Chats created, archived or restored here that the registry has not
+    /// confirmed: a new conversation awaiting its first registry frame, a
+    /// fork whose RPC beat its row, a cloud conversation its computer has
+    /// not installed yet, an archive in flight. Each shows over
+    /// [`Self::chats`] until a frame confirms it.
+    chat_changes: overlay::Overlay<Chat>,
     pub(crate) runtime_generation: u64,
-    pending_chat_archives: HashMap<String, PendingChatArchive>,
-    next_archive_request_id: u64,
     pub(crate) chat_configuration: crate::chat_configuration::ChatConfiguration,
-    /// Fork RPC may arrive ahead of its registry row on a remote device.
-    pending_side_chat: Option<Chat>,
-    /// `pending_side_chat` was started by hand and nothing has minted it:
-    /// no registry row, no doc, until its first send.
+    /// This side chat's state holds its chat as created and it was started
+    /// by hand: nothing has minted it, no registry row, no doc, until its
+    /// first send.
     unsaved_side_chat: bool,
-    /// A cloud conversation the server registered that the computer has not
-    /// installed yet (it does on its first run): kept in the list until the
-    /// computer's own list has it, so its selection survives attaching.
-    pub(crate) pending_cloud_conversation: Option<Chat>,
     pub sessions: Vec<Session>,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
@@ -1326,14 +1333,10 @@ impl AppState {
             connectivity_observed: false,
             spaces: Vec::new(),
             chats: Vec::new(),
-            pending_thread_conversations: HashMap::new(),
+            chat_changes: Default::default(),
             runtime_generation: 0,
-            pending_chat_archives: HashMap::new(),
-            next_archive_request_id: 0,
             chat_configuration: Default::default(),
-            pending_side_chat: None,
             unsaved_side_chat: false,
-            pending_cloud_conversation: None,
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
@@ -1872,79 +1875,47 @@ impl AppState {
         Some(attention_label(policy.state(now), now))
     }
 
-    /// Apply intent synchronously. One worker per chat serializes rapid toggles;
+    /// Show `chat_id` archived (or restored) at once. Returns the write to
+    /// send, or `None` when nothing needs sending; one writer per chat sends
+    /// rapid toggles in turn (see [`Self::finish_chat_archive`]), and
     /// archiving different chats never cancels an earlier request.
-    pub(crate) fn begin_chat_archive(&mut self, chat_id: &str, archived: bool) -> Option<u64> {
-        let chat = self.chats.iter_mut().find(|chat| chat.id == chat_id)?;
-        if chat.archived == archived {
-            return None;
-        }
-        let previous = chat.archived;
-        chat.archived = archived;
-        self.next_archive_request_id = self.next_archive_request_id.wrapping_add(1);
-        let request_id = self.next_archive_request_id;
-        if let Some(pending) = self.pending_chat_archives.get_mut(chat_id) {
-            pending.archived = archived;
-            pending.observed = false;
-            // An accepted write has no running worker; start another one.
-            if !std::mem::replace(&mut pending.accepted, false) {
-                return None;
-            }
-            pending.request_id = request_id;
-        } else {
-            self.pending_chat_archives.insert(
-                chat_id.to_owned(),
-                PendingChatArchive {
-                    request_id,
-                    archived,
-                    authoritative: previous,
-                    observed: false,
-                    accepted: false,
-                },
-            );
-        }
-        Some(request_id)
+    pub(crate) fn begin_chat_archive(
+        &mut self,
+        chat_id: &str,
+        archived: bool,
+    ) -> Option<overlay::Write> {
+        self.chat_changes
+            .archive(&mut self.chats, chat_id, archived)
     }
 
     /// A restore on another surface supersedes this projection. Its own RPC
     /// and watch updates now own the row, including any failure recovery.
     pub(crate) fn clear_chat_archive_intent(&mut self, chat_id: &str) {
-        if let Some(pending) = self.pending_chat_archives.remove(chat_id)
-            && let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id)
-        {
-            chat.archived = pending.authoritative;
-        }
+        self.chat_changes
+            .take_back_archive(&mut self.chats, chat_id);
     }
 
-    /// Finish a write, returning newer intent for the same worker to send next.
+    /// The engine answered `write`. Returns the newer write for the same
+    /// writer to send next; a failure puts the row back.
     pub(crate) fn finish_chat_archive(
         &mut self,
         chat_id: &str,
-        request_id: u64,
-        sent: bool,
+        write: overlay::Write,
         succeeded: bool,
-    ) -> Option<bool> {
-        let pending = self.pending_chat_archives.get_mut(chat_id)?;
-        if pending.request_id != request_id {
-            return None;
-        }
-        if pending.archived != sent {
-            if succeeded {
-                pending.authoritative = sent;
-            }
-            pending.observed = false;
-            return Some(pending.archived);
-        }
-        if succeeded {
-            pending.accepted = true;
-            if !pending.observed {
-                return None;
-            }
-        } else if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id) {
-            chat.archived = pending.authoritative;
-        }
-        self.pending_chat_archives.remove(chat_id);
-        None
+    ) -> Option<overlay::Write> {
+        self.chat_changes
+            .settle(&mut self.chats, chat_id, write, succeeded)
+    }
+
+    /// `chat` was created here: list it now and keep it listed until a
+    /// registry frame has it.
+    pub(crate) fn note_created_chat(&mut self, chat: Chat) {
+        self.chat_changes.create(&mut self.chats, chat);
+    }
+
+    /// The chat created here, until a registry frame lists it.
+    pub(crate) fn created_chat(&self, id: &str) -> Option<&Chat> {
+        self.chat_changes.created(id)
     }
 
     /// Reconcile a pending row only with a direct read from its owning host.
@@ -1954,7 +1925,7 @@ impl AppState {
         id: &str,
         current: Option<Chat>,
     ) -> bool {
-        let Some(pending) = self.pending_thread_conversations.get(id) else {
+        let Some(pending) = self.chat_changes.created(id) else {
             return false;
         };
         if current
@@ -1963,7 +1934,7 @@ impl AppState {
         {
             return false;
         }
-        self.pending_thread_conversations.remove(id);
+        self.chat_changes.drop_created(|chat| chat.id == id);
         let mut chats = self.chats.clone();
         chats.retain(|chat| chat.id != id);
         if let Some(chat) = current {
@@ -1976,42 +1947,7 @@ impl AppState {
     /// identical lists (presence and sync churn elsewhere in the doc), and
     /// each notify re-renders the whole shell.
     pub fn apply_chats(&mut self, mut chats: Vec<Chat>) -> bool {
-        let mut changed = false;
-        self.pending_thread_conversations.retain(|id, pending| {
-            if chats.iter().any(|chat| &chat.id == id) {
-                false
-            } else {
-                chats.push(pending.clone());
-                true
-            }
-        });
-        if let Some(pending) = &self.pending_side_chat {
-            if chats.iter().any(|chat| chat.id == pending.id) {
-                self.pending_side_chat = None;
-                changed = true;
-            } else {
-                chats.push(pending.clone());
-            }
-        }
-        if let Some(pending) = &self.pending_cloud_conversation {
-            if chats.iter().any(|chat| chat.id == pending.id) {
-                self.pending_cloud_conversation = None;
-            } else {
-                chats.push(pending.clone());
-            }
-        }
-        self.pending_chat_archives.retain(|id, pending| {
-            let Some(chat) = chats.iter_mut().find(|chat| &chat.id == id) else {
-                return false;
-            };
-            pending.authoritative = chat.archived;
-            pending.observed = chat.archived == pending.archived;
-            if pending.accepted && pending.observed {
-                return false;
-            }
-            chat.archived = pending.archived;
-            true
-        });
+        let mut changed = self.chat_changes.merge(&mut chats, true);
         self.overlay_chat_configuration(&mut chats);
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
@@ -2392,18 +2328,11 @@ impl AppState {
     /// the chips update on click; the next chats watch frame carries the same
     /// value once the engine applies the LWW write.
     pub fn apply_chat_config(&mut self, chat_id: &str, config: zuse_protocol::ChatConfig) {
-        // The pending side chat's copy is what `apply_chats` re-inserts and
-        // what an unsaved one is minted from.
-        if let Some(chat) = self
-            .pending_side_chat
-            .as_mut()
-            .filter(|chat| chat.id == chat_id)
-        {
-            chat.config = Some(config.clone());
-        }
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-            chat.config = Some(config);
-        }
+        // A side chat held as created is re-listed, and an unsaved one
+        // minted, from the copy held for it.
+        self.chat_changes.edit(&mut self.chats, chat_id, |chat| {
+            chat.config = Some(config.clone())
+        });
     }
 
     /// Returns whether the posture changed. The first frame after attach always
@@ -4151,9 +4080,7 @@ impl AppState {
         self.session_presence_presentation.clear();
         self.spaces.clear();
         self.chats.clear();
-        self.pending_thread_conversations.clear();
-        self.pending_chat_archives.clear();
-        self.pending_side_chat = None;
+        self.chat_changes.clear();
         self.unsaved_side_chat = false;
         self.sessions.clear();
         self.background_settled.clear();
@@ -4207,14 +4134,11 @@ impl AppState {
         let engine = source.engine.clone();
         let mut state = Self::new();
         state.chats = source.chats.clone();
-        if !state.chats.iter().any(|c| c.id == chat.id) {
-            state.chats.push(chat.clone());
-        }
         state.spaces = source.spaces.clone();
         state.devices = source.devices.clone();
         state.data_dir = source.data_dir.clone();
         state.auto_selected = true;
-        state.pending_side_chat = Some(chat.clone());
+        state.note_created_chat(chat.clone());
         state.unsaved_side_chat = unsaved;
         if let Some(engine) = engine {
             state.attach_engine(engine, cx);
@@ -4246,11 +4170,7 @@ impl AppState {
     }
 
     fn is_unsaved_side_chat(&self, chat_id: &str) -> bool {
-        self.unsaved_side_chat
-            && self
-                .pending_side_chat
-                .as_ref()
-                .is_some_and(|chat| chat.id == chat_id)
+        self.unsaved_side_chat && self.chat_changes.created(chat_id).is_some()
     }
 
     /// The `Mutate createChat` params that mint the unsaved side chat
@@ -4259,7 +4179,7 @@ impl AppState {
         if !self.is_unsaved_side_chat(chat_id) {
             return None;
         }
-        let chat = self.pending_side_chat.as_ref()?;
+        let chat = self.chat_changes.created(chat_id)?;
         Some(serde_json::json!({
             "op": "createChat",
             "chatId": chat.id,
@@ -7682,14 +7602,14 @@ mod tests {
     #[test]
     fn a_registered_cloud_conversation_stays_selected_until_its_computer_lists_it() {
         let mut state = AppState::new();
-        state.pending_cloud_conversation = Some(chat("added", 2, None));
+        state.note_created_chat(chat("added", 2, None));
         state.selected_chat = Some("added".into());
         state.apply_chats(vec![chat("first", 0, None)]);
         assert_eq!(state.selected_chat.as_deref(), Some("added"));
         assert!(state.chats.iter().any(|chat| chat.id == "added"));
         // The computer installs it on its first message and lists it.
         state.apply_chats(vec![chat("first", 0, None), chat("added", 3, None)]);
-        assert!(state.pending_cloud_conversation.is_none());
+        assert!(state.created_chat("added").is_none());
         assert_eq!(
             state.chats.iter().filter(|chat| chat.id == "added").count(),
             1
@@ -8039,12 +7959,14 @@ mod tests {
         assert!(state.apply_harness_updates(vec![status(HarnessUpdatePhase::Current)]));
     }
 
+    /// The rules themselves are the overlay's (state/overlay.rs); this is
+    /// the sidebar and selection seeing them.
     #[test]
     fn archive_is_immediate_and_stale_frames_cannot_restore_the_row() {
         let mut state = AppState::new();
         state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
         state.selected_chat = Some("a".into());
-        let request = state.begin_chat_archive("a", true).unwrap();
+        let write = state.begin_chat_archive("a", true).unwrap();
         assert_eq!(
             state
                 .visible_chats()
@@ -8056,115 +7978,16 @@ mod tests {
         assert_eq!(state.archivable_selected_chat(), None);
         state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
         assert!(state.selected_chat_row().unwrap().archived);
-        assert_eq!(state.finish_chat_archive("a", request, true, true), None);
-        // RPC success alone does not retire the overlay.
+        assert_eq!(state.finish_chat_archive("a", write, true), None);
+        // The engine's answer alone does not end it.
         state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
         assert!(state.selected_chat_row().unwrap().archived);
         let mut confirmed = chat("a", 0, None);
         confirmed.archived = true;
         state.apply_chats(vec![confirmed, chat("b", 1, None)]);
-        assert!(state.pending_chat_archives.is_empty());
         // Once confirmed, edits from another device remain authoritative.
         state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
         assert!(!state.selected_chat_row().unwrap().archived);
-    }
-
-    #[test]
-    fn archive_confirmation_can_arrive_before_the_rpc_reply() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        let mut confirmed = chat("a", 0, None);
-        confirmed.archived = true;
-        state.apply_chats(vec![confirmed]);
-        assert_eq!(state.pending_chat_archives.len(), 1);
-        assert_eq!(state.finish_chat_archive("a", request, true, true), None);
-        assert!(state.pending_chat_archives.is_empty());
-    }
-
-    #[test]
-    fn archive_failure_restores_only_the_archive_flag() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert!(state.begin_chat_archive("b", true).is_some());
-        let mut renamed = chat("a", 0, None);
-        renamed.title = Some("Updated title".into());
-        state.apply_chats(vec![renamed, chat("b", 1, None)]);
-        assert_eq!(state.finish_chat_archive("a", request, true, false), None);
-        let restored = state.chats.iter().find(|c| c.id == "a").unwrap();
-        assert!(!restored.archived);
-        assert_eq!(restored.title.as_deref(), Some("Updated title"));
-        assert!(state.chats.iter().find(|c| c.id == "b").unwrap().archived);
-        assert_eq!(state.pending_chat_archives.len(), 1);
-    }
-
-    #[test]
-    fn archive_rapid_toggles_share_one_worker_and_send_latest_intent() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert!(state.begin_chat_archive("a", false).is_none());
-        assert!(!state.chats[0].archived);
-        assert_eq!(
-            state.finish_chat_archive("a", request, true, true),
-            Some(false)
-        );
-        assert_eq!(state.finish_chat_archive("a", request, false, true), None);
-        state.apply_chats(vec![chat("a", 0, None)]);
-        assert!(state.pending_chat_archives.is_empty());
-    }
-
-    #[test]
-    fn archive_new_write_waits_for_its_own_watch_confirmation() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let archive = state.begin_chat_archive("a", true).unwrap();
-        assert_eq!(state.finish_chat_archive("a", archive, true, true), None);
-        let restore = state.begin_chat_archive("a", false).unwrap();
-        assert_ne!(archive, restore);
-        assert_eq!(state.finish_chat_archive("a", restore, false, true), None);
-        assert!(!state.pending_chat_archives.is_empty());
-        let mut stale = chat("a", 0, None);
-        stale.archived = true;
-        state.apply_chats(vec![stale]);
-        assert!(!state.chats[0].archived);
-        state.apply_chats(vec![chat("a", 0, None)]);
-        assert!(state.pending_chat_archives.is_empty());
-    }
-
-    #[test]
-    fn archive_followup_failure_rolls_back_to_the_successful_write() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert!(state.begin_chat_archive("a", false).is_none());
-        assert_eq!(
-            state.finish_chat_archive("a", request, true, true),
-            Some(false)
-        );
-        assert_eq!(state.finish_chat_archive("a", request, false, false), None);
-        assert!(state.chats[0].archived);
-    }
-
-    #[test]
-    fn archive_superseded_reply_cannot_roll_back_a_newer_write() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let old_request = state.begin_chat_archive("a", true).unwrap();
-        state.clear_chat_archive_intent("a");
-        assert!(!state.chats[0].archived);
-        let new_request = state.begin_chat_archive("a", true).unwrap();
-        assert_eq!(
-            state.finish_chat_archive("a", old_request, true, false),
-            None
-        );
-        assert!(state.chats[0].archived);
-        assert_eq!(
-            state.finish_chat_archive("a", new_request, true, false),
-            None
-        );
-        assert!(!state.chats[0].archived);
     }
 
     #[test]
@@ -8243,11 +8066,11 @@ mod tests {
         let mut side = chat("side", 1, None);
         side.parent_chat_id = Some("main".into());
         state.selected_chat = Some(side.id.clone());
-        state.pending_side_chat = Some(side.clone());
+        state.note_created_chat(side.clone());
         state.apply_chats(vec![]);
         assert_eq!(state.selected_chat.as_deref(), Some("side"));
         state.apply_chats(vec![side]);
-        assert!(state.pending_side_chat.is_none());
+        assert!(state.created_chat("side").is_none());
         state.apply_chats(vec![]);
         assert_eq!(state.selected_chat, None);
     }

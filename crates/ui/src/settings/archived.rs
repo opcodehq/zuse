@@ -1837,16 +1837,23 @@ mod tests {
         });
         let page = cx.new(|cx| ArchivedPage::new(state.clone(), cx));
         page.update(cx, |page, _| page.cloud_loaded = true);
+        // A fresh task list, as an archive from the sidebar or a `workspace`
+        // account event brings.
+        let refresh = |state: &mut AppState, cx: &mut gpui::Context<AppState>| {
+            assert!(state.apply_cloud_sidebar_catalog(
+                &serde_json::json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[]}),
+                &serde_json::json!({"accountId":"owner","organizationId":null,"workspaces":[]}),
+                cx,
+            ));
+            cx.notify();
+        };
         // An unrelated state change keeps the loaded archive.
         state.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         assert!(page.read_with(cx, |page, _| page.cloud_loaded));
         // A task archived from the sidebar (or a `workspace` account event
         // refreshing the list) reloads it on the next paint.
-        state.update(cx, |state, cx| {
-            state.acknowledge_cloud_sidebar_archive("task", cx);
-            cx.notify();
-        });
+        state.update(cx, |state, cx| refresh(state, cx));
         cx.run_until_parked();
         assert!(!page.read_with(cx, |page, _| page.cloud_loaded));
         // A cloud action in flight keeps what the page shows, but the change
@@ -1855,10 +1862,7 @@ mod tests {
             page.cloud_loaded = true;
             page.cloud.busy = true;
         });
-        state.update(cx, |state, cx| {
-            state.acknowledge_cloud_sidebar_archive("task", cx);
-            cx.notify();
-        });
+        state.update(cx, |state, cx| refresh(state, cx));
         cx.run_until_parked();
         assert!(page.read_with(cx, |page, _| page.cloud_loaded));
         page.update(cx, |page, _| {
@@ -1871,10 +1875,7 @@ mod tests {
             page.cloud_loaded = true;
             page.cloud_action = Some(cloud_cards::Action::Open("task".into()));
         });
-        state.update(cx, |state, cx| {
-            state.acknowledge_cloud_sidebar_archive("task", cx);
-            cx.notify();
-        });
+        state.update(cx, |state, cx| refresh(state, cx));
         cx.run_until_parked();
         assert!(!page.read_with(cx, |page, _| page.cloud_loaded));
     }

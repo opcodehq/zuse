@@ -692,7 +692,7 @@ impl Shell {
                     let pending = this.update(cx, |this, cx| {
                         let state = this.state.read(cx);
                         state.runtime_generation == runtime_generation
-                            && state.pending_thread_conversations.contains_key(&id)
+                            && state.created_chat(&id).is_some()
                     }).unwrap_or(false);
                     if !pending { break; }
                     let result = engine.client().call_as::<serde_json::Value>(
@@ -736,10 +736,7 @@ impl Shell {
                 let id = chat.id.clone();
                 self.state.update(cx, |state, cx| {
                     if !state.chats.iter().any(|row| row.id == id) {
-                        state
-                            .pending_thread_conversations
-                            .insert(id.clone(), chat.clone());
-                        state.chats.push(chat);
+                        state.note_created_chat(chat);
                         cx.notify();
                     }
                 });

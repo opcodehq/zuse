@@ -3693,8 +3693,8 @@ mod tests {
         assert_eq!(cloud_rows(&root, "cloud:task", &mut cx), ["local"]);
         root.update(&mut cx, |root, cx| {
             root.state.update(cx, |state, cx| {
-                assert!(state.begin_cloud_sidebar_archive("task", cx));
-                state.acknowledge_cloud_sidebar_archive("task", cx);
+                let write = state.begin_cloud_sidebar_archive("task", cx).unwrap();
+                state.acknowledge_cloud_sidebar_archive("task", write, cx);
             })
         });
         remote.update(&mut cx, |remote, cx| seed(remote, false, cx));

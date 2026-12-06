@@ -4,6 +4,7 @@
 //! organization). Every connected computer signed in to a scope reads and
 //! feeds that one catalog, so an archive, a created chat or a fresh list
 //! made through any of them is what all of them show.
+use super::overlay::{Overlay, Policy, Record, Write};
 use super::*;
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -94,6 +95,8 @@ fn read_catalogs(cx: &App) -> Option<&CloudCatalogs> {
 #[derive(Default)]
 struct Catalog {
     projects: Vec<Value>,
+    /// The listed tasks with [`Self::changes`] written in, including rows
+    /// shown archived ahead of the server, which reads leave out.
     workspaces: Vec<Value>,
     projects_fresh: bool,
     workspaces_fresh: bool,
@@ -110,16 +113,11 @@ struct Catalog {
     /// account event) or a task is archived here, so views of archived
     /// tasks reload without polling.
     workspaces_revision: u64,
-    /// Tasks archived from this sidebar, by workspace id. They stay out of
-    /// every list (saved, fresh, or refreshed by a hint) until a fresh list
-    /// shows the server recorded the archive, so a list read before the
-    /// archive landed cannot put the row back.
-    pending_archive: HashMap<String, PendingArchive>,
-    /// Chats this app just created, by workspace id, until a fresh list has
-    /// them. The account list is read on events; one read before the create
-    /// landed (or no event at all) must not leave a new chat out of the
-    /// sidebar after its pending row is gone.
-    created: Vec<CreatedWorkspace>,
+    /// Tasks archived from this sidebar and chats this app just created,
+    /// until a fresh list confirms them. A list read before the archive
+    /// landed cannot put the row back, and one read before the create
+    /// landed (or no event at all) cannot leave a new chat out.
+    changes: Overlay<Value>,
     /// The computers that fed this catalog, first one first.
     readers: Vec<gpui::WeakEntity<AppState>>,
 }
@@ -176,32 +174,43 @@ pub(crate) struct CloudChatActivity {
     /// A turn finished while it was not in front.
     pub unseen: bool,
 }
-/// A chat the server confirmed creating, shown until a fresh list has it.
-struct CreatedWorkspace {
-    row: Value,
-    at: std::time::Instant,
-}
-/// How long a created chat stays listed while fresh lists still omit it.
-/// Lists normally catch up within one read; past this the server's list
-/// wins (the chat was deleted elsewhere, say).
-const CREATED_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
-/// A task hidden while its archive is in flight or not yet listed.
-struct PendingArchive {
-    /// The row as it was listed, restored if the archive fails.
-    row: Value,
-    /// When the server acknowledged the archive. Until then the row is
-    /// always hidden; afterwards for at most [`ARCHIVE_CONFIRM_WINDOW`].
-    acknowledged: Option<std::time::Instant>,
-}
-/// How long an acknowledged archive keeps hiding a row that fresh lists still
-/// show as active. Lists normally catch up within seconds; past this the
-/// server's list wins.
-const ARCHIVE_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 fn archived_row(row: &Value) -> bool {
     matches!(
         row["state"].as_str(),
         Some("deleted" | "archived" | "archiving")
     ) || matches!(row["desiredState"].as_str(), Some("deleted" | "archived"))
+}
+/// A task row in an account's workspace list.
+impl Record for Value {
+    /// Lists normally catch up within a read or a few seconds. Past these
+    /// the server's list wins: a created chat it still omits was deleted
+    /// elsewhere, an archived one it still shows active was restored.
+    const POLICY: Policy = Policy {
+        created: Some(std::time::Duration::from_secs(120)),
+        archived: Some(std::time::Duration::from_secs(60)),
+    };
+    fn key(&self) -> &str {
+        self["workspaceId"].as_str().unwrap_or_default()
+    }
+    fn archived(&self) -> bool {
+        archived_row(self)
+    }
+    fn set_archived(&mut self, archived: bool, server: &Self) {
+        if archived {
+            self["desiredState"] = json!("archived");
+            return;
+        }
+        for field in ["state", "desiredState"] {
+            match server.get(field) {
+                Some(value) => self[field] = value.clone(),
+                None => {
+                    if let Some(row) = self.as_object_mut() {
+                        row.remove(field);
+                    }
+                }
+            }
+        }
+    }
 }
 fn access_denied(error: &RpcError) -> bool {
     matches!(error,RpcError::Capability(code) if code=="workspace_access_denied"||code=="workspace_not_found")
@@ -220,35 +229,19 @@ impl Catalog {
     fn bump(&mut self) {
         self.workspaces_revision = self.workspaces_revision.wrapping_add(1);
     }
-    /// Listed rows and the created chats no list has yet.
+    /// The rows the sidebar lists: listed and created chats, less any
+    /// archived ahead of the server.
     fn workspaces(&self) -> Vec<Value> {
-        let mut rows = self.workspaces.clone();
-        rows.extend(self.unlisted_created().cloned());
-        rows
+        self.workspaces
+            .iter()
+            .filter(|row| !archived_row(row))
+            .cloned()
+            .collect()
     }
     fn workspace(&self, workspace: &str) -> Option<&Value> {
         self.workspaces
             .iter()
-            .find(|row| row["workspaceId"].as_str() == Some(workspace))
-            .or_else(|| {
-                self.unlisted_created()
-                    .find(|row| row["workspaceId"].as_str() == Some(workspace))
-            })
-    }
-    /// Created chats the current list does not have yet.
-    fn unlisted_created(&self) -> impl Iterator<Item = &Value> {
-        self.created
-            .iter()
-            .map(|created| &created.row)
-            .filter(|row| {
-                !self
-                    .workspaces
-                    .iter()
-                    .any(|listed| listed["workspaceId"] == row["workspaceId"])
-                    && !row["workspaceId"]
-                        .as_str()
-                        .is_some_and(|id| self.pending_archive.contains_key(id))
-            })
+            .find(|row| row.key() == workspace && !archived_row(row))
     }
 }
 impl CloudCatalogs {
@@ -326,42 +319,13 @@ impl CloudCatalogs {
             }
             Part::Workspaces => {
                 catalog.workspaces_loaded = true;
-                // A fresh list confirms an acknowledged archive once it no
-                // longer lists the task as active; one still unconfirmed past
-                // its window yields to the server's list.
-                if !provisional {
-                    catalog.pending_archive.retain(|workspace, pending| {
-                        let Some(acknowledged) = pending.acknowledged else {
-                            return true;
-                        };
-                        let active = rows.iter().any(|row| {
-                            row["workspaceId"].as_str() == Some(workspace.as_str())
-                                && !archived_row(row)
-                        });
-                        active && acknowledged.elapsed() < ARCHIVE_CONFIRM_WINDOW
-                    });
-                }
-                // A fresh list that has a created chat takes over its row;
-                // one still missing it keeps the row for a while.
-                if !provisional {
-                    catalog.created.retain(|created| {
-                        let listed = rows
-                            .iter()
-                            .any(|row| row["workspaceId"] == created.row["workspaceId"]);
-                        !listed && created.at.elapsed() < CREATED_CONFIRM_WINDOW
-                    });
-                }
-                let pending = &catalog.pending_archive;
-                catalog.workspaces = rows
+                let mut rows: Vec<Value> = rows
                     .iter()
-                    .filter(|row| {
-                        !archived_row(row)
-                            && !row["workspaceId"]
-                                .as_str()
-                                .is_some_and(|id| pending.contains_key(id))
-                    })
+                    .filter(|row| !archived_row(row))
                     .cloned()
                     .collect();
+                catalog.changes.merge(&mut rows, !provisional);
+                catalog.workspaces = rows;
                 catalog.workspaces_fresh = !provisional;
                 if !provisional {
                     catalog.bump();
@@ -395,7 +359,7 @@ impl CloudCatalogs {
         if access_denied(error) {
             catalog.projects.clear();
             catalog.workspaces.clear();
-            catalog.created.clear();
+            catalog.changes.drop_created(|_| true);
             catalog.denied_through = catalog.denied_through.max(Some(read));
             catalog.projects_fresh = false;
             catalog.workspaces_fresh = false;
@@ -403,114 +367,56 @@ impl CloudCatalogs {
     }
     fn revoke(&mut self, scope: &CloudSidebarScope, revoked: &[Value]) {
         if let Some(catalog) = self.catalogs.get_mut(scope) {
-            catalog
-                .workspaces
-                .retain(|row| !revoked.iter().any(|id| row["workspaceId"] == *id));
+            let gone = |row: &Value| revoked.contains(&row["workspaceId"]);
+            catalog.changes.drop_created(gone);
+            catalog.workspaces.retain(|row| !gone(row));
         }
     }
     fn note_created(&mut self, scope: &CloudSidebarScope, row: Value) {
         let catalog = self.catalog_mut(scope);
-        catalog
-            .created
-            .retain(|created| created.row["workspaceId"] != row["workspaceId"]);
-        catalog.created.push(CreatedWorkspace {
-            row,
-            at: std::time::Instant::now(),
-        });
+        catalog.changes.create(&mut catalog.workspaces, row);
     }
     fn set_title(&mut self, scope: &CloudSidebarScope, workspace: &str, update: &Value) {
         let Some(catalog) = self.catalogs.get_mut(scope) else {
             return;
         };
-        for row in catalog
-            .workspaces
-            .iter_mut()
-            .chain(catalog.created.iter_mut().map(|created| &mut created.row))
-        {
-            if row["workspaceId"].as_str() == Some(workspace)
-                && row["revision"].as_i64() <= update["revision"].as_i64()
-            {
-                row["title"] = update["title"].clone();
-                row["renamedTitle"] = update["renamedTitle"].clone();
-                row["revision"] = update["revision"].clone();
-            }
-        }
+        catalog
+            .changes
+            .edit(&mut catalog.workspaces, workspace, |row| {
+                if row["revision"].as_i64() <= update["revision"].as_i64() {
+                    row["title"] = update["title"].clone();
+                    row["renamedTitle"] = update["renamedTitle"].clone();
+                    row["revision"] = update["revision"].clone();
+                }
+            });
     }
-    /// Archiving `workspace` starts: drop its row at once and keep it out of
-    /// every list until the server confirms. False when it is not listed.
-    fn begin_archive(&mut self, scope: &CloudSidebarScope, workspace: &str) -> bool {
-        let Some(catalog) = self.catalogs.get_mut(scope) else {
-            return false;
-        };
-        let listed = catalog
-            .workspaces
-            .iter()
-            .position(|row| row["workspaceId"].as_str() == Some(workspace));
-        let row = match listed {
-            Some(index) => catalog.workspaces.remove(index),
-            // A chat created here that no list has yet. Its created record
-            // stays (hidden while the archive is pending), so a failed
-            // archive brings it back with its original retention.
-            None => {
-                let Some(created) = catalog
-                    .created
-                    .iter()
-                    .find(|created| created.row["workspaceId"].as_str() == Some(workspace))
-                else {
-                    return false;
-                };
-                created.row.clone()
-            }
-        };
-        catalog.pending_archive.insert(
-            workspace.to_owned(),
-            PendingArchive {
-                row,
-                acknowledged: None,
-            },
-        );
+    /// Archiving `workspace` starts: its row leaves at once and stays out
+    /// of every list until the server confirms. Returns the write to send;
+    /// `None` when it is not listed or already archiving.
+    fn begin_archive(&mut self, scope: &CloudSidebarScope, workspace: &str) -> Option<Write> {
+        let catalog = self.catalogs.get_mut(scope)?;
+        let write = catalog
+            .changes
+            .archive(&mut catalog.workspaces, workspace, true)?;
         catalog.bump();
-        true
+        Some(write)
     }
-    /// The server accepted the archive. The row stays hidden until a fresh
-    /// list no longer shows it active.
-    fn acknowledge_archive(&mut self, scope: &CloudSidebarScope, workspace: &str) {
+    /// The server answered the archive. Accepted, the row stays hidden
+    /// until a fresh list no longer shows it active; refused, it is back.
+    fn settle_archive(
+        &mut self,
+        scope: &CloudSidebarScope,
+        workspace: &str,
+        write: Write,
+        succeeded: bool,
+    ) {
         let Some(catalog) = self.catalogs.get_mut(scope) else {
             return;
         };
-        if let Some(pending) = catalog.pending_archive.get_mut(workspace) {
-            pending.acknowledged = Some(std::time::Instant::now());
-        }
-        // Archived for good: a created record must not bring it back.
         catalog
-            .created
-            .retain(|created| created.row["workspaceId"].as_str() != Some(workspace));
+            .changes
+            .settle(&mut catalog.workspaces, workspace, write, succeeded);
         catalog.bump();
-    }
-    /// The archive failed: put the row back unless a list already has it.
-    fn fail_archive(&mut self, scope: &CloudSidebarScope, workspace: &str) -> bool {
-        let Some(catalog) = self.catalogs.get_mut(scope) else {
-            return false;
-        };
-        let Some(pending) = catalog.pending_archive.remove(workspace) else {
-            return false;
-        };
-        // A created chat no list has yet shows again from its created
-        // record, which kept its retention.
-        let created = catalog
-            .created
-            .iter()
-            .any(|created| created.row["workspaceId"].as_str() == Some(workspace));
-        if !created
-            && !catalog
-                .workspaces
-                .iter()
-                .any(|row| row["workspaceId"].as_str() == Some(workspace))
-        {
-            catalog.workspaces.push(pending.row);
-        }
-        catalog.bump();
-        true
     }
     /// One open conversation (`view`) of `workspace` reports its activity,
     /// or `None` once it closes. A turn that ends while that conversation is
@@ -795,45 +701,47 @@ impl AppState {
         self.cloud_feed.loading = true;
         cx.notify();
     }
-    /// Archiving `workspace` starts: drop its row at once and keep it out of
-    /// every list until the server confirms. False when it is not listed.
+    /// Archiving `workspace` starts: its row leaves at once and stays out
+    /// of every list until the server confirms. Returns the write to send;
+    /// `None` when it is not listed or already archiving.
     pub(crate) fn begin_cloud_sidebar_archive(
         &mut self,
         workspace: &str,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Write> {
         self.update_cloud_catalog(cx, |catalogs, scope| {
             catalogs.begin_archive(scope, workspace)
         })
-        .unwrap_or(false)
+        .flatten()
     }
     /// The server accepted the archive. The row stays hidden until a fresh
     /// list no longer shows it active; a fresh list is asked for right away.
     pub(crate) fn acknowledge_cloud_sidebar_archive(
         &mut self,
         workspace: &str,
+        write: Write,
         cx: &mut Context<Self>,
     ) {
         self.update_cloud_catalog(cx, |catalogs, scope| {
-            catalogs.acknowledge_archive(scope, workspace)
+            catalogs.settle_archive(scope, workspace, write, true)
         });
         self.retry_cloud_sidebar(cx);
     }
-    /// The archive failed: put the row back unless a list already has it.
+    /// The archive failed: the row is back.
     pub(crate) fn fail_cloud_sidebar_archive(
         &mut self,
         workspace: &str,
+        write: Write,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         self.update_cloud_catalog(cx, |catalogs, scope| {
-            catalogs.fail_archive(scope, workspace)
-        })
-        .unwrap_or(false)
+            catalogs.settle_archive(scope, workspace, write, false)
+        });
     }
     #[cfg(test)]
     pub(crate) fn cloud_sidebar_archive_pending(&self, workspace: &str, cx: &App) -> bool {
         self.cloud_catalog(cx)
-            .is_some_and(|catalog| catalog.pending_archive.contains_key(workspace))
+            .is_some_and(|catalog| catalog.changes.holds(workspace))
     }
     /// One open conversation (`view`) of `workspace` reports its activity,
     /// or `None` once it closes. Returns whether the chat's status changed.
@@ -1166,9 +1074,9 @@ mod tests {
             );
             assert!(state.cloud_sidebar_workspace("fresh", cx).is_some());
             // Archive, then it fails: the row is back as a created row...
-            assert!(state.begin_cloud_sidebar_archive("fresh", cx));
+            let write = state.begin_cloud_sidebar_archive("fresh", cx).unwrap();
             assert!(state.cloud_sidebar_workspace("fresh", cx).is_none());
-            assert!(state.fail_cloud_sidebar_archive("fresh", cx));
+            state.fail_cloud_sidebar_archive("fresh", write, cx);
             assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
             // ...so a list that doesn't have it yet still keeps it.
             assert!(state.apply_cloud_sidebar_catalog(&context, &empty, cx));
@@ -1177,8 +1085,8 @@ mod tests {
                 "a failed archive keeps the created row's retention"
             );
             // A successful archive does not bring it back.
-            assert!(state.begin_cloud_sidebar_archive("fresh", cx));
-            state.acknowledge_cloud_sidebar_archive("fresh", cx);
+            let write = state.begin_cloud_sidebar_archive("fresh", cx).unwrap();
+            state.acknowledge_cloud_sidebar_archive("fresh", write, cx);
             assert!(state.apply_cloud_sidebar_catalog(&context, &empty, cx));
             assert!(state.cloud_sidebar_workspace("fresh", cx).is_none());
             // Access denied: a created row goes with the rest.
@@ -1222,7 +1130,7 @@ mod tests {
         cx.run_until_parked();
         heard.set(0);
         first.update(cx, |state, cx| {
-            assert!(state.begin_cloud_sidebar_archive("task", cx));
+            assert!(state.begin_cloud_sidebar_archive("task", cx).is_some());
             state.note_created_cloud_workspace(
                 &json!({"workspaceId":"new","initialSessionId":"s"}),
                 &json!({"projectId":"p","firstMessage":"hi"}),
@@ -1317,11 +1225,7 @@ mod tests {
             .collect()
     }
     fn pending(catalogs: &CloudCatalogs, workspace: &str) -> bool {
-        catalogs
-            .catalog(&owner())
-            .unwrap()
-            .pending_archive
-            .contains_key(workspace)
+        catalogs.catalog(&owner()).unwrap().changes.holds(workspace)
     }
     fn offline() -> RpcError {
         RpcError::Transport("offline".into())
@@ -1374,8 +1278,8 @@ mod tests {
             first,
         );
         let stale = catalogs.begin_read();
-        assert!(catalogs.begin_archive(&owner(), "gone"));
-        catalogs.acknowledge_archive(&owner(), "gone");
+        let write = catalogs.begin_archive(&owner(), "gone").unwrap();
+        catalogs.settle_archive(&owner(), "gone", write, true);
         let confirming = catalogs.begin_read();
         catalogs.apply(
             &owner(),
@@ -1439,7 +1343,7 @@ mod tests {
                 read,
             );
         }
-        assert!(catalogs.begin_archive(&owner(), "task"));
+        assert!(catalogs.begin_archive(&owner(), "task").is_some());
         let newer = catalogs.begin_read();
         catalogs.apply(
             &scopes[1],
@@ -1548,10 +1452,10 @@ mod tests {
         let refreshed = revision(&catalogs);
         assert_ne!(refreshed, start);
         // Archiving from the sidebar hides the row before the event arrives.
-        assert!(catalogs.begin_archive(&owner(), "saved"));
+        assert!(catalogs.begin_archive(&owner(), "saved").is_some());
         assert!(ids(&catalogs, &owner()).is_empty());
         assert_ne!(revision(&catalogs), refreshed);
-        assert!(!catalogs.begin_archive(&owner(), "saved"));
+        assert!(catalogs.begin_archive(&owner(), "saved").is_none());
     }
 
     #[test]
@@ -1565,7 +1469,7 @@ mod tests {
             &listed(false, both.clone()),
             read
         ));
-        assert!(catalogs.begin_archive(&owner(), "gone"));
+        let write = catalogs.begin_archive(&owner(), "gone").unwrap();
         assert_eq!(ids(&catalogs, &owner()), ["kept"]);
         // While the archive is in flight, a list read before the server
         // recorded it still lists the task as active; it stays hidden.
@@ -1579,7 +1483,7 @@ mod tests {
         assert_eq!(ids(&catalogs, &owner()), ["kept"]);
         // Acknowledged, the next stale list (read replica, or a read that
         // raced the archive) still cannot bring it back.
-        catalogs.acknowledge_archive(&owner(), "gone");
+        catalogs.settle_archive(&owner(), "gone", write, true);
         let read = catalogs.begin_read();
         assert!(catalogs.apply(
             &owner(),
@@ -1605,56 +1509,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_absent_from_a_fresh_list_confirms_its_archive() {
-        let mut catalogs = CloudCatalogs::default();
-        let read = catalogs.begin_read();
-        catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, active(&["gone"])),
-            read,
-        );
-        assert!(catalogs.begin_archive(&owner(), "gone"));
-        // A list before the acknowledgement never clears the hold.
-        let read = catalogs.begin_read();
-        catalogs.apply(&owner(), Part::Workspaces, &listed(false, json!([])), read);
-        assert!(pending(&catalogs, "gone"));
-        catalogs.acknowledge_archive(&owner(), "gone");
-        let read = catalogs.begin_read();
-        catalogs.apply(&owner(), Part::Workspaces, &listed(false, json!([])), read);
-        assert!(!pending(&catalogs, "gone"));
-    }
-
-    #[test]
-    fn an_unconfirmed_archive_yields_to_the_server_after_its_window() {
-        let mut catalogs = CloudCatalogs::default();
-        let read = catalogs.begin_read();
-        catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, active(&["task"])),
-            read,
-        );
-        assert!(catalogs.begin_archive(&owner(), "task"));
-        catalogs.acknowledge_archive(&owner(), "task");
-        let catalog = catalogs.catalogs.get_mut(&owner()).unwrap();
-        catalog
-            .pending_archive
-            .get_mut("task")
-            .unwrap()
-            .acknowledged = Some(std::time::Instant::now() - ARCHIVE_CONFIRM_WINDOW);
-        let read = catalogs.begin_read();
-        catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, active(&["task"])),
-            read,
-        );
-        assert_eq!(ids(&catalogs, &owner()), ["task"]);
-        assert!(!pending(&catalogs, "task"));
-    }
-
-    #[test]
     fn a_failed_archive_restores_the_row() {
         let mut catalogs = CloudCatalogs::default();
         let read = catalogs.begin_read();
@@ -1662,16 +1516,15 @@ mod tests {
             {"workspaceId":"kept","state":"paused","initialSessionId":"k"},
             {"workspaceId":"task","state":"paused","initialSessionId":"s","title":"Fix login"}]);
         catalogs.apply(&owner(), Part::Workspaces, &listed(false, rows), read);
-        assert!(catalogs.begin_archive(&owner(), "task"));
+        let write = catalogs.begin_archive(&owner(), "task").unwrap();
         assert_eq!(ids(&catalogs, &owner()), ["kept"]);
         let revision = catalogs.catalog(&owner()).unwrap().workspaces_revision;
-        assert!(catalogs.fail_archive(&owner(), "task"));
+        catalogs.settle_archive(&owner(), "task", write, false);
         assert_eq!(ids(&catalogs, &owner()), ["kept", "task"]);
         let catalog = catalogs.catalog(&owner()).unwrap();
         assert_eq!(catalog.workspace("task").unwrap()["title"], "Fix login");
         assert_ne!(catalog.workspaces_revision, revision);
         assert!(!pending(&catalogs, "task"));
-        assert!(!catalogs.fail_archive(&owner(), "task"));
     }
 
     /// A turn that finishes while its chat is in front is seen as it ends;

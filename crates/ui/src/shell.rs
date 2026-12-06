@@ -2621,7 +2621,6 @@ pub struct Shell {
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
-    cloud_archiving: std::collections::HashSet<String>,
     /// Repaints the update strip and dialog as the app-level update
     /// lifecycle ([`crate::app_update`]) moves. `None` when the app runs
     /// without a desktop checker (tests).
@@ -3356,7 +3355,6 @@ impl Shell {
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             sidebar_notice: None,
-            cloud_archiving: Default::default(),
             update_restart: None,
             update_restart_task: None,
             _app_update_observation: crate::app_update::AppUpdate::global(cx).map(|update| {
@@ -7739,11 +7737,11 @@ impl Shell {
             cx.notify();
             start
         });
-        if let Some(request_id) = start {
+        if let Some(mut write) = start {
             let state = self.state.clone();
             cx.spawn(async move |this, cx| {
-                let mut archived = archived;
                 loop {
+                    let archived = write.archived;
                     let result = engine.client().call(methods::MUTATE,
                         serde_json::json!({ "op": "setChatArchived", "chatId": chat_id, "archived": archived }),
                     ).await;
@@ -7751,7 +7749,7 @@ impl Shell {
                         if !state.engine().is_some_and(|current| current.same_connection(&engine)) {
                             return None;
                         }
-                        let next = state.finish_chat_archive(&chat_id, request_id, archived, result.is_ok());
+                        let next = state.finish_chat_archive(&chat_id, write, result.is_ok());
                         cx.notify();
                         next
                     });
@@ -7769,7 +7767,7 @@ impl Shell {
                         });
                     }
                     match next {
-                        Some(next) => archived = next,
+                        Some(next) => write = next,
                         _ => break,
                     }
                 }

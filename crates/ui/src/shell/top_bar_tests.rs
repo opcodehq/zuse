@@ -211,7 +211,7 @@ fn new_conversation_remains_open_across_stale_registry_updates(cx: &mut TestAppC
 
         shell.state.update(cx, |state, _| {
             state.apply_chats(vec![root.clone(), created.clone()]);
-            assert!(state.pending_thread_conversations.is_empty());
+            assert!(state.created_chat(&created.id).is_none());
             state.apply_chats(vec![root]);
             assert!(!state.chats.iter().any(|chat| chat.id == created.id));
         });
@@ -232,7 +232,7 @@ fn new_conversation_completion_from_replaced_runtime_is_ignored(cx: &mut TestApp
             .update(cx, |state, cx| state.prepare_runtime_replacement(cx));
         shell.finish_thread_conversation(generation, &root.id, Ok(created), cx);
         assert!(shell.state.read(cx).chats.is_empty());
-        assert!(shell.state.read(cx).pending_thread_conversations.is_empty());
+        assert!(shell.state.read(cx).created_chat("created-chat").is_none());
     });
 }
 
@@ -257,7 +257,7 @@ fn pending_conversation_uses_owner_read_to_confirm_deletion(cx: &mut TestAppCont
             let mut promoted = created.clone();
             promoted.thread_id = None;
             state.reconcile_pending_thread_conversation(&created.id, Some(promoted));
-            assert!(state.pending_thread_conversations.is_empty());
+            assert!(state.created_chat(&created.id).is_none());
             assert!(
                 state
                     .chats
@@ -265,9 +265,7 @@ fn pending_conversation_uses_owner_read_to_confirm_deletion(cx: &mut TestAppCont
                     .any(|chat| chat.id == created.id && chat.thread_id.is_none())
             );
             // Recreate a pending row to exercise confirmed deletion too.
-            state
-                .pending_thread_conversations
-                .insert(created.id.clone(), created.clone());
+            state.note_created_chat(created.clone());
             state.reconcile_pending_thread_conversation(&created.id, None);
             assert!(!state.chats.iter().any(|chat| chat.id == created.id));
             assert!(state.selected_chat.is_none());

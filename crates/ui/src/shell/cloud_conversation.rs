@@ -949,10 +949,7 @@ impl CloudConversation {
         self.registering = true;
         self.remember_conversation(chat.clone());
         self.state.update(cx, |state, cx| {
-            state.pending_cloud_conversation = Some(chat.clone());
-            if !state.chats.iter().any(|row| row.id == chat.id) {
-                state.chats.push(chat);
-            }
+            state.note_created_chat(chat);
             cx.notify();
         });
         self.composer
@@ -1309,8 +1306,16 @@ impl CloudConversation {
             return;
         };
         if projection_changed {
-            self.state
-                .update(cx, |state, cx| state.prepare_runtime_replacement(cx));
+            // The conversation itself carries over to the new runtime: a row
+            // its computer has not listed yet stays held.
+            let session = self.target.initial_session.clone();
+            self.state.update(cx, |state, cx| {
+                let held = state.created_chat(&session).cloned();
+                state.prepare_runtime_replacement(cx);
+                if let Some(chat) = held {
+                    state.note_created_chat(chat);
+                }
+            });
             self.apply(availability::Event::RuntimeReplaced, cx);
         }
         let saved_title = head
@@ -1369,7 +1374,7 @@ impl CloudConversation {
             && value["admission"].is_null();
         if registered_only {
             self.state.update(cx, |state, _| {
-                state.pending_cloud_conversation = Some(head.chat.clone());
+                state.note_created_chat(head.chat.clone());
             });
         }
         // Never inject saved pages into the live watch's delta baseline.
