@@ -24,6 +24,8 @@ export interface Preferences {
   sidebarOpen: boolean;
   collapsedProjects: string[];
   rightPanelWidth: number;
+  /** Set once the user drags the panel seam, so opening the panel restores that width instead of re-splitting. */
+  rightPanelSized?: boolean;
   language: string;
   /** New-chat defaults (Settings → Default models). Null model follows the composer's own choice. */
   defaultPermissionMode: "approval-required" | "auto" | "full-access";
