@@ -2,6 +2,14 @@
 
 Agent `show_visual` publications are persisted as sandboxed Luau programs and assets attached to the conversation. The desktop retains its existing native visual renderer. The browser now opens the same programs through an execution-host runtime, instead of showing only a visual label.
 
+## Images
+
+`ui.image { asset, alt, height }` shows a PNG, JPEG or WebP asset as it is: upright, at its own proportions, as wide as the column allows (never wider than its pixels) and at most `height` tall (capped at 720). The check fails for a missing asset, an undecodable file, an HDR map or a path-like name, so the agent hears about it before the reader does. The desktop decodes each asset once per script. `visual-image-fixture` renders a script with assets through the production renderer for screenshots.
+
+## Asleep computers
+
+A cloud chat's visual can't load while its computer sleeps. It shows a disabled tile (image glyph, "Computer is asleep · Click to wake and show this visual") instead of a status line; clicking it asks the chat's conversation to wake the computer (`AppState::request_cloud_wake`, the same wake file tabs use), the tile reads "Waking the computer…" (or "Connecting to the computer…" once it's up), and the visual loads when the connection arrives. A failed wake shows its reason and takes another click.
+
 ## Browser behavior
 
 Open visual loads a transient session. It renders stacks/grids, rich text, statistics, tables with fixed/flexible column widths, cell alignment, hover rows and empty cells, buttons, tabs, switches, sliders, links, and bar/line/area/scatter charts. Charts support multiple series, gaps, negative values, explicit domains, stacking and horizontal bars. Canvas draw functions run on the execution host and return themed vector paths/text; browser canvases support pointer input, click handlers, responsive dimensions and paced animation. Buttons, switches, tabs, sliders, links and interactive canvases are keyboard reachable. Enter/Space uses toolkit activation; sliders support arrows, Page Up/Down and Home/End, and keyboard canvas activation targets its center. Controls expose roles, current values and focus feedback. This does not establish complete screen-reader acceptance. Closing or reopening a visual explicitly discards that view's interactive state. The stored program and assets remain available in conversation history.
@@ -28,4 +36,4 @@ A disposable real server runs a scripted ACP provider that publishes through the
 
 The disposable browser scenario is retained as `node scripts/acceptance/visuals.mjs`; it requires the built host binary, `dist/web`, Node and `agent-browser`. Its ACP and browser observers live under `scripts/acceptance/fixtures` and never modify the running preview or its profile.
 
-Browser 3D scenes/shaders, complete chart axes/hover and layout parity, full screen-reader/accessibility acceptance, physical input/GPU and actual paired-device rendering remain open. Desktop scene/shader rendering remains available. Embedded web previews are implemented separately; paired preview tunneling remains unfinished; see `browser.md`. This milestone does not establish full native/browser visual parity.
+Browser 3D scenes/shaders and `ui.image` (the browser receives the node, not the asset bytes, and shows a note), complete chart axes/hover and layout parity, full screen-reader/accessibility acceptance, physical input/GPU and actual paired-device rendering remain open. Desktop scene/shader rendering remains available. Embedded web previews are implemented separately; paired preview tunneling remains unfinished; see `browser.md`. This milestone does not establish full native/browser visual parity.

@@ -760,6 +760,13 @@ pub struct PullRequestDetailPage {
     page_width: Option<f32>,
     scroll: widgets::PageScroll,
     comment_input: Entity<crate::composer::ComposerInput>,
+    /// The merge menu's optional comment, posted once a merge is accepted.
+    merge_comment: Entity<crate::composer::ComposerInput>,
+    /// That comment, held while its merge is in flight.
+    merge_comment_outbox: Option<String>,
+    /// A comment sent beside a merge: reload once it settles, since its
+    /// completion retires reads started before it.
+    refresh_after_comment: bool,
     comment_subscription: Option<Subscription>,
     /// A comment is being posted.
     submission: Option<Entity<CommentSubmission>>,
@@ -770,7 +777,7 @@ pub struct PullRequestDetailPage {
     handoff_error: Option<String>,
     handoff_device: Option<String>,
     mention_token: Option<crate::composer::MentionToken>,
-    mention_choices: Vec<String>,
+    mention_choices: Vec<interactions::MentionChoice>,
     mention_index: usize,
     image_preview: Option<crate::attachments::PreviewImage>,
     image_focus: gpui::FocusHandle,
@@ -792,7 +799,9 @@ impl PullRequestDetailPage {
 
 impl PullRequestDetailPage {
     pub(crate) fn has_unsent_edits(&self, cx: &App) -> bool {
-        self.edit_mode.is_some() || !self.comment_input.read(cx).is_empty()
+        self.edit_mode.is_some()
+            || !self.comment_input.read(cx).is_empty()
+            || !self.merge_comment.read(cx).is_empty()
     }
 
     pub(crate) fn new(
@@ -889,13 +898,22 @@ impl PullRequestDetailPage {
             scroll: widgets::PageScroll::default(),
             comment_input: cx.new(|cx| {
                 crate::composer::ComposerInput::with_context(
-                    "Write a comment… Type @ to mention someone",
+                    "Leave a comment · @ to mention someone",
                     crate::composer::MESSAGE_COMPOSER_CONTEXT,
                     cx,
                 )
                 .with_viewport_height(120.0)
                 .with_tab_stop()
             }),
+            merge_comment: cx.new(|cx| {
+                crate::composer::ComposerInput::new("Leave a comment (optional)", cx)
+                    .with_text_metrics(13.0, 20.0)
+                    .with_viewport_height(96.0)
+                    .with_enter_newline()
+                    .with_tab_stop()
+            }),
+            merge_comment_outbox: None,
+            refresh_after_comment: false,
             comment_subscription: None,
             submission: None,
             submission_subscription: None,
@@ -1175,18 +1193,19 @@ impl PullRequestDetailPage {
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .text_size(crate::typography::text_sm())
                     .whitespace_nowrap()
                     .children(
                         state.map(|(state, draft)| summary::state_mark(&state, draft, &theme)),
                     )
-                    .children(number.map(|number| {
+                    .child(
                         div()
-                            .flex_none()
-                            .text_color(theme.text_muted)
-                            .child(format!("#{number}"))
-                    })),
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(title),
+                    ),
             )
             .children(self.link_control.clone())
             .children(merge)
@@ -1279,6 +1298,27 @@ impl PullRequestDetailPage {
                     .child(crate::popover::menu_separator())
                     .when(has_detail, |el| {
                         el.child(
+                            row("pr-edit-title", crate::icons::PEN, "Edit title").on_click(
+                                cx.listener(|page, _, window, cx| {
+                                    if page.edit_mode.is_some() || page.updating_pr {
+                                        return;
+                                    }
+                                    let Some(title) =
+                                        page.detail.as_ref().map(|detail| detail.title.clone())
+                                    else {
+                                        return;
+                                    };
+                                    page.edit_title
+                                        .update(cx, |input, cx| input.set_text(&title, cx));
+                                    page.edit_mode = Some(EditMode::Title);
+                                    page.update_notice = None;
+                                    page.more_open = false;
+                                    page.select_tab(Tab::Summary, cx);
+                                    window.focus(&page.edit_title.read(cx).focus_handle(cx), cx);
+                                }),
+                            ),
+                        )
+                        .child(
                             row("pr-add-reviewers", crate::icons::EYE, "Add reviewers").on_click(
                                 cx.listener(|page, _, window, cx| {
                                     if page.edit_mode.is_some() || page.updating_pr {
@@ -1445,91 +1485,315 @@ impl PullRequestDetailPage {
             .into_any_element()
     }
 
-    /// Where an inline comment sits: its file and line, whether the thread
-    /// is resolved or outdated, and the lines it was left on.
-    fn inline_context(
+    /// One comment or review in Activity: the author line, then its text
+    /// set in under the name. No card: space and type carry the structure.
+    fn activity_message(
         &self,
-        review: &zuse_protocol::ChangeRequestReviewThread,
-        comment: &zuse_protocol::ChangeRequestComment,
         index: usize,
+        nested: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let location = thread_location(review);
-        let link = url::Url::parse(&comment.url)
-            .ok()
-            .filter(|url| url.scheme() == "https" && url.host_str() == Some("github.com"));
+        let Some(comment) = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.activity_comments().nth(index))
+        else {
+            return gpui::Empty.into_any_element();
+        };
+        let avatar = if nested { 16.0 } else { 20.0 };
+        let id = comment.id.clone();
+        let link = comment.url.clone();
+        div()
+            .id(SharedString::from(format!("pr-message-{index}")))
+            .debug_selector(move || format!("pr-message-{index}"))
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(super::pull_request_media::avatar_with_url(
+                        &comment.author.login,
+                        comment.author.avatar_url.as_deref(),
+                        format!("pr-actor-{index}").into(),
+                        avatar,
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(if comment.author.login.is_empty() {
+                                "Deleted account".to_owned()
+                            } else {
+                                comment.author.login.clone()
+                            }),
+                    )
+                    .when(
+                        !comment.state.is_empty()
+                            && !comment.state.eq_ignore_ascii_case("COMMENTED"),
+                        |el| el.child(status_chip(&comment.state, theme)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(activity_time(activity_time_of(comment))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        action("pr-comment-add", "Add to chat", theme).on_click(cx.listener(
+                            move |page, _, window, cx| {
+                                if let Some(context) = page.feedback_context(index, &id) {
+                                    window.dispatch_action(
+                                        Box::new(AddPullRequestContext(context)),
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
+                    )
+                    .when(!link.is_empty(), |el| {
+                        el.child(
+                            action("pr-comment-open", "Open on GitHub", theme)
+                                .on_click(move |_, _, cx| cx.open_url(&link)),
+                        )
+                    }),
+            )
+            .children(
+                self.activity_bodies
+                    .get(index)
+                    .filter(|_| !comment.body.trim().is_empty())
+                    .map(|body| {
+                        div().pl(px(avatar + 8.0)).min_w_0().child(rich_text(
+                            body,
+                            format!("{}activity-{index}", self.selection_prefix),
+                            &self.url,
+                            theme,
+                            window,
+                            self.diagrams.clone(),
+                            cx.weak_entity(),
+                            false,
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// A review, then the inline threads it posted, set in behind a rule.
+    fn activity_review(
+        &self,
+        index: usize,
+        threads: &[usize],
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(self.activity_message(index, false, theme, window, cx))
+            .when(!threads.is_empty(), |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .ml(px(9.0))
+                        .pl(px(19.0))
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(
+                            threads
+                                .iter()
+                                .map(|thread| self.activity_thread(*thread, theme, window, cx)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// An inline thread: one line with its author, status and place, which
+    /// opens to the code it's about and the conversation. Resolved and
+    /// outdated threads start closed.
+    fn activity_thread(
+        &self,
+        thread_ix: usize,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(detail) = self.detail.as_ref() else {
+            return gpui::Empty.into_any_element();
+        };
+        let Some(thread) = detail.review_threads.iter().flatten().nth(thread_ix) else {
+            return gpui::Empty.into_any_element();
+        };
+        let Some(root) = thread.comments.first() else {
+            return gpui::Empty.into_any_element();
+        };
+        let base = thread_base(detail, thread_ix);
+        let key = (
+            if thread.id.is_empty() {
+                format!("thread-{thread_ix}")
+            } else {
+                format!("thread-{}", thread.id)
+            },
+            thread.is_resolved,
+        );
+        let expanded = self
+            .feedback_expanded
+            .get(&key)
+            .copied()
+            .unwrap_or(!(thread.is_resolved || thread.is_outdated));
+        let location = thread_location(thread);
         let commented = match (
-            review.start_line.or(review.original_start_line),
-            review.line.or(review.original_line),
+            thread.start_line.or(thread.original_start_line),
+            thread.line.or(thread.original_line),
         ) {
             (Some(start), Some(end)) => end.saturating_sub(start) as usize + 1,
             _ => 1,
         };
-        // A reply shares its thread's diff; the first comment shows it.
-        let hunk = comment
-            .reply_to
-            .is_none()
-            .then(|| {
-                crate::pull_request_review_hunk::review_hunk(&comment.diff_hunk, commented, theme)
-            })
-            .flatten();
-        let (status, status_color) = if review.is_resolved {
-            ("Resolved", theme.success)
-        } else {
-            ("Unresolved", theme.warning)
-        };
-        div()
-            .debug_selector(move || format!("pr-inline-thread-{index}"))
+        let header = div()
+            .id(SharedString::from(format!("pr-thread-{thread_ix}")))
+            .debug_selector(move || format!("pr-thread-{thread_ix}"))
+            .role(gpui::Role::Button)
+            .aria_expanded(expanded)
+            .tab_index(0)
             .min_w_0()
+            .min_h(px(32.0))
+            .px(px(6.0))
             .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border)
-            .overflow_hidden()
             .flex()
-            .flex_col()
-            .text_size(crate::typography::text_xs())
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.glass_hover()))
+            .child(super::pull_request_media::avatar_with_url(
+                &root.author.login,
+                root.author.avatar_url.as_deref(),
+                format!("pr-thread-avatar-{thread_ix}").into(),
+                16.0,
+                theme,
+            ))
             .child(
                 div()
-                    .min_w_0()
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .bg(theme.ink(0.035))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("pr-inline-location-{index}")))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme.font_mono.clone())
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .tip(location.clone())
-                            .child(short_location(&location))
-                            .when_some(link, |el, url| {
-                                el.debug_selector(move || format!("pr-inline-link-{index}"))
-                                    .role(gpui::Role::Link)
-                                    .aria_label(tr(cx, msg::native::open_review_comment_on_github))
-                                    .tab_index(0)
-                                    .cursor_pointer()
-                                    .hover(|style| style.text_color(theme.text))
-                                    .on_click(move |_, _, cx| cx.open_url(url.as_str()))
-                            }),
-                    )
-                    .when(review.is_outdated, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.text_muted)
-                                .child("Outdated"),
-                        )
-                    })
-                    .child(div().flex_none().text_color(status_color).child(status)),
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(root.author.login.clone()),
             )
-            .children(hunk.map(|hunk| div().border_t_1().border_color(theme.border).child(hunk)))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(activity_time(activity_time_of(root))),
+            )
+            .when(thread.is_outdated, |el| {
+                el.child(status_pill(
+                    "Outdated",
+                    crate::icons::DANGER_TRIANGLE,
+                    theme.warning,
+                ))
+            })
+            .child(if thread.is_resolved {
+                status_pill("Resolved", crate::icons::CHECK_CIRCLE, theme.success)
+            } else {
+                status_pill("Unresolved", crate::icons::INFO_CIRCLE, theme.text_muted)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.font_mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(short_location(&location)),
+            )
+            .child(
+                crate::icons::icon(if expanded {
+                    crate::icons::ALT_ARROW_DOWN
+                } else {
+                    crate::icons::ALT_ARROW_RIGHT
+                })
+                .size(px(11.0))
+                .flex_none()
+                .text_color(theme.text_muted),
+            )
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.feedback_expanded.insert(key.clone(), !expanded);
+                cx.notify();
+            }));
+        let body = expanded.then(|| {
+            let hunk =
+                crate::pull_request_review_hunk::review_hunk(&root.diff_hunk, commented, theme);
+            div()
+                .min_w_0()
+                .pl(px(30.0))
+                .pr(px(6.0))
+                .pb(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .children(hunk.map(|hunk| {
+                    div()
+                        .min_w_0()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .overflow_hidden()
+                        .child(hunk)
+                }))
+                .children(thread.comments.iter().enumerate().map(|(k, comment)| {
+                    let index = base + k;
+                    let content = if k == 0 {
+                        // The header already names the first author.
+                        self.activity_bodies
+                            .get(index)
+                            .filter(|_| !comment.body.trim().is_empty())
+                            .map(|body| {
+                                rich_text(
+                                    body,
+                                    format!("{}activity-{index}", self.selection_prefix),
+                                    &self.url,
+                                    theme,
+                                    window,
+                                    self.diagrams.clone(),
+                                    cx.weak_entity(),
+                                    false,
+                                )
+                            })
+                            .unwrap_or_else(|| gpui::Empty.into_any_element())
+                    } else {
+                        self.activity_message(index, true, theme, window, cx)
+                    };
+                    div()
+                        .debug_selector(move || format!("pr-inline-thread-{index}"))
+                        .min_w_0()
+                        .child(content)
+                }))
+        });
+        div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(body)
             .into_any_element()
     }
 
@@ -2829,10 +3093,84 @@ impl PullRequestDetailPage {
             self.checks_expanded = true;
         }
         match variant {
-            "summary-merge" => self.merge_menu = summary::MergeMenu::Now,
+            "summary-merge"
+            | "summary-merge-unknown"
+            | "summary-merge-blocked"
+            | "summary-merge-armed" => self.merge_menu = summary::MergeMenu::Now,
             "summary-merge-auto" => self.merge_menu = summary::MergeMenu::WhenReady,
             "summary-more" => self.more_open = true,
             _ => {}
+        }
+        // The seeded pull request is ready; these show the menu's other states.
+        if let Some(detail) = self.detail.as_mut() {
+            if variant == "summary-stack" {
+                let entry = |number: u64, title: &str, head: &str, base: &str| {
+                    zuse_protocol::ChangeRequestStackEntry {
+                        number,
+                        title: title.into(),
+                        url: format!("https://github.com/acme/fieldnotes/pull/{number}"),
+                        head_ref_name: head.into(),
+                        base_ref_name: base.into(),
+                        is_draft: number == 2945,
+                    }
+                };
+                detail.stack = vec![
+                    entry(
+                        2945,
+                        "Show signing progress in the handoff sheet",
+                        "swarajbachu/signing-progress",
+                        &detail.head_ref_name,
+                    ),
+                    entry(
+                        detail.number,
+                        &detail.title.clone(),
+                        &detail.head_ref_name.clone(),
+                        "swarajbachu/tax-form-base",
+                    ),
+                    entry(
+                        2940,
+                        "Split the tax form into steps",
+                        "swarajbachu/tax-form-base",
+                        &detail.base_ref_name.clone(),
+                    ),
+                ];
+                self.description_collapsed = true;
+            }
+            match variant {
+                "summary-merge-unknown" => {
+                    detail.mergeable = "UNKNOWN".into();
+                    for check in &mut detail.status_check_rollup {
+                        check.status = "COMPLETED".into();
+                        check.conclusion = "SUCCESS".into();
+                        if !check.state.is_empty() {
+                            check.state = "SUCCESS".into();
+                        }
+                    }
+                    detail.ci =
+                        zuse_protocol::change_request_assessment::ChangeRequestCi::from_checks(
+                            &detail.status_check_rollup,
+                        );
+                }
+                "summary-merge-blocked" | "summary-merge-auto" | "summary-merge-armed" => {
+                    for check in &mut detail.status_check_rollup {
+                        check.status = "IN_PROGRESS".into();
+                        check.conclusion = String::new();
+                        if !check.state.is_empty() {
+                            check.state = "PENDING".into();
+                        }
+                    }
+                    detail.ci =
+                        zuse_protocol::change_request_assessment::ChangeRequestCi::from_checks(
+                            &detail.status_check_rollup,
+                        );
+                    if variant == "summary-merge-armed" {
+                        detail.auto_merge_request = Some(zuse_protocol::ChangeRequestAutoMerge {
+                            merge_method: "SQUASH".into(),
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
         if variant == "code-open" {
             if let Some(path) = self
@@ -2867,6 +3205,22 @@ impl PullRequestDetailPage {
         self.review.list.scroll_by(px(distance));
         self.review.jumped = None;
         cx.notify();
+    }
+
+    /// Scroll the page (not the diff) this far down from the top.
+    pub fn fixture_scroll_page(&mut self, distance: f32, cx: &mut Context<Self>) {
+        self.scroll
+            .scroll
+            .set_offset(gpui::point(px(0.0), px(-distance)));
+        cx.notify();
+    }
+
+    /// Type into the comment box as if from the keyboard, e.g. "@" to open
+    /// the mention suggestions.
+    pub fn fixture_type_comment(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.comment_input
+            .update(cx, |input, cx| input.set_text(text, cx));
+        self.comment_event(&crate::composer::ComposerInputEvent::Edited, cx);
     }
 }
 
@@ -2983,6 +3337,8 @@ fn rich_text(
             }),
             copied_ix: None,
         }),
+        // Checklists read as checkboxes; they change on GitHub, not here.
+        tasks: Some(crate::markdown::render::TaskUi { toggle: None }),
         ..crate::markdown::render::RenderOptions::settled(key.into())
     };
     div()
@@ -2995,6 +3351,125 @@ fn rich_text(
             responsive_diagrams,
         ))
         .into_any_element()
+}
+
+/// One top-level item in Activity.
+enum ActivityEntry {
+    /// A comment or review by its activity index.
+    Message(usize),
+    /// A review and the inline threads it posted.
+    Review(usize, Vec<usize>),
+    /// An inline thread no review claims.
+    Thread(usize),
+}
+
+fn activity_time_of(comment: &zuse_protocol::ChangeRequestComment) -> &str {
+    if comment.created_at.is_empty() {
+        &comment.submitted_at
+    } else {
+        &comment.created_at
+    }
+}
+
+/// Activity in time order: comments, reviews with the inline threads they
+/// posted, and threads no review claims. GitHub doesn't link a thread to
+/// its review here, so a thread joins its author's review submitted closest
+/// to it, within ten minutes. Empty reply reviews (GitHub files one per
+/// thread reply) add nothing and are left out.
+fn activity_entries(detail: &ChangeRequestDetail) -> Vec<ActivityEntry> {
+    let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+    let comments = detail.comments.len();
+    let mut claimed: Vec<Vec<usize>> = vec![Vec::new(); detail.reviews.len()];
+    let mut loose = Vec::new();
+    for (thread_ix, thread) in detail.review_threads.iter().flatten().enumerate() {
+        let Some(root) = thread.comments.first() else {
+            continue;
+        };
+        let at = parse(activity_time_of(root));
+        let review = detail
+            .reviews
+            .iter()
+            .enumerate()
+            .filter(|(_, review)| review.author.login == root.author.login)
+            .filter_map(|(ix, review)| {
+                let gap = (parse(activity_time_of(review))? - at?).num_seconds().abs();
+                (gap <= 600).then_some((ix, gap))
+            })
+            .min_by_key(|(_, gap)| *gap);
+        match review {
+            Some((ix, _)) => claimed[ix].push(thread_ix),
+            None => loose.push(thread_ix),
+        }
+    }
+    let mut entries: Vec<(&str, ActivityEntry)> = Vec::new();
+    for (ix, comment) in detail.comments.iter().enumerate() {
+        entries.push((activity_time_of(comment), ActivityEntry::Message(ix)));
+    }
+    for (ix, (review, threads)) in detail.reviews.iter().zip(claimed).enumerate() {
+        let empty_reply = review.body.trim().is_empty()
+            && threads.is_empty()
+            && (review.state.is_empty() || review.state.eq_ignore_ascii_case("COMMENTED"));
+        if !empty_reply {
+            entries.push((
+                activity_time_of(review),
+                ActivityEntry::Review(comments + ix, threads),
+            ));
+        }
+    }
+    for thread_ix in loose {
+        if let Some(root) = detail
+            .review_threads
+            .iter()
+            .flatten()
+            .nth(thread_ix)
+            .and_then(|thread| thread.comments.first())
+        {
+            entries.push((activity_time_of(root), ActivityEntry::Thread(thread_ix)));
+        }
+    }
+    // RFC 3339 times sort as text.
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// The activity index of a thread's first comment.
+fn thread_base(detail: &ChangeRequestDetail, thread_ix: usize) -> usize {
+    detail.comments.len()
+        + detail.reviews.len()
+        + detail
+            .review_threads
+            .iter()
+            .flatten()
+            .take(thread_ix)
+            .map(|thread| thread.comments.len())
+            .sum::<usize>()
+}
+
+/// A small outlined status, like "Outdated" or "Resolved".
+pub(super) fn status_pill(
+    label: &'static str,
+    glyph: &'static str,
+    color: gpui::Hsla,
+) -> gpui::Div {
+    div()
+        .flex_none()
+        .h(px(20.0))
+        .px(px(7.0))
+        .rounded_full()
+        .border_1()
+        .border_color(color.opacity(0.35))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(crate::typography::text_xs())
+        .text_color(color)
+        .child(
+            crate::icons::icon(glyph)
+                .size(px(11.0))
+                .flex_none()
+                .text_color(color),
+        )
+        .child(label)
 }
 
 fn inline_thread(
@@ -3057,13 +3532,12 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
             | "pr-review-open"
             | "pr-comment-open"
             | "pr-edit-details"
-            | "pr-edit-title"
     );
     let glyph = match id {
         "pr-split" => Some(crate::icons::SPLIT_COLUMNS),
         "pr-fold-all" => Some(crate::icons::FOLD_VERTICAL),
-        "pr-more" => Some(crate::icons::LIST),
-        "pr-edit-details" | "pr-edit-title" => Some(crate::icons::PEN),
+        "pr-more" => Some(crate::icons::MORE_HORIZONTAL),
+        "pr-edit-details" => Some(crate::icons::PEN),
         "pr-copy-patch" | "pr-copy-path" => Some(crate::icons::COPY),
         "pr-retry" | "pr-retry-diff" => Some(crate::icons::REFRESH),
         "pr-open-github" | "pr-review-open" | "pr-comment-open" => {
@@ -3097,7 +3571,7 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
         })
         .children(glyph.map(|glyph| {
             crate::icons::icon(glyph)
-                .size(px(14.0))
+                .size(px(13.0))
                 .text_color(theme.text_muted)
         }))
         .when(!icon_only, |el| el.child(label))
@@ -3231,11 +3705,10 @@ impl Render for PullRequestDetailPage {
                 }))
                 .pb(px(match self.tab {
                     // The comment dock sits below the scroll, not over it.
-                    Tab::Activity => 32.0,
+                    Tab::Activity | Tab::Summary => 32.0,
                     Tab::Timeline => NAV_CLEARANCE,
-                    // The workspace reserves its own room for the navigation.
+                    // The diff's last row reserves its own room.
                     Tab::Code => 0.0,
-                    Tab::Summary => 76.0,
                 }))
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text);
@@ -3304,24 +3777,17 @@ impl Render for PullRequestDetailPage {
                         column = column.child(self.timeline_body(detail, &theme, cx));
                     }
                     Tab::Activity => {
-                        let mut activity: Vec<_> = detail.activity_comments().enumerate().collect();
-                        activity.sort_by_key(|(_, comment)| {
-                            if comment.created_at.is_empty() {
-                                &comment.submitted_at
-                            } else {
-                                &comment.created_at
-                            }
-                        });
-                        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0))
+                        let no_activity = detail.activity_comments().next().is_none();
+                        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0)).gap(px(20.0))
                             // Authors line up with the title and metadata above;
                             // your own replies stay flush with the composer.
                             .pl(px(8.0))
                             .flex()
                             .flex_col()
-                            .when(detail.review_threads.is_none() && !activity.is_empty(), |thread| thread.child(
+                            .when(detail.review_threads.is_none() && !no_activity, |thread| thread.child(
                                 div().mb(px(16.0)).text_color(theme.text_muted)
                                     .child(tr(cx, msg::native::inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e))));
-                        if activity.is_empty() {
+                        if no_activity {
                             thread = thread
                                 .pl_0()
                                 .flex_1()
@@ -3363,127 +3829,18 @@ impl Render for PullRequestDetailPage {
                                     ),
                             );
                         }
-                        for (index, comment) in activity {
-                            thread = thread.child(
-                                div().w_full().flex().mb(px(14.0)).child(
-                                    div()
-                                        .id(SharedString::from(format!("pr-message-{index}")))
-                                        .debug_selector(move || format!("pr-message-{index}"))
-                                        .min_w_0()
-                                        .w_full()
-                                        .px(px(12.0))
-                                        .py(px(10.0))
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .bg(theme.panel_bg().blend(crate::theme::wash(0.025)))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(super::pull_request_media::avatar_with_url(
-                                                    &comment.author.login,
-                                                    comment.author.avatar_url.as_deref(),
-                                                    format!("pr-actor-{index}").into(),
-                                                    20.0,
-                                                    &theme,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .child(
-                                                            if comment.author.login.is_empty() {
-                                                                "Deleted account".to_owned()
-                                                            } else {
-                                                                comment.author.login.clone()
-                                                            },
-                                                        ),
-                                                )
-                                                .when(
-                                                    !comment.state.is_empty()
-                                                        && !comment
-                                                            .state
-                                                            .eq_ignore_ascii_case("COMMENTED"),
-                                                    |el| {
-                                                        el.child(status_chip(
-                                                            &comment.state,
-                                                            &theme,
-                                                        ))
-                                                    },
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::text_xs())
-                                                        .text_color(theme.text_muted)
-                                                        .child(activity_time(
-                                                            if comment.created_at.is_empty() {
-                                                                &comment.submitted_at
-                                                            } else {
-                                                                &comment.created_at
-                                                            },
-                                                        )),
-                                                )
-                                                .child(div().flex_1())
-                                                .child({
-                                                    let id = comment.id.clone();
-                                                    action("pr-comment-add", "Add to chat", &theme)
-                                                        .on_click(cx.listener(
-                                                            move |page, _, window, cx| {
-                                                                if let Some(context) = page
-                                                                    .feedback_context(index, &id)
-                                                                {
-                                                                    window.dispatch_action(
-                                                                        Box::new(
-                                                                            AddPullRequestContext(
-                                                                                context,
-                                                                            ),
-                                                                        ),
-                                                                        cx,
-                                                                    );
-                                                                }
-                                                            },
-                                                        ))
-                                                })
-                                                .when(!comment.url.is_empty(), |el| {
-                                                    let link = comment.url.clone();
-                                                    el.child(
-                                                        action(
-                                                            "pr-comment-open",
-                                                            "Open on GitHub",
-                                                            &theme,
-                                                        )
-                                                        .on_click(move |_, _, cx| {
-                                                            cx.open_url(&link)
-                                                        }),
-                                                    )
-                                                }),
-                                        )
-                                        .children(inline_thread(detail, index).map(|review| {
-                                            self.inline_context(review, comment, index, &theme, cx)
-                                        }))
-                                        .children(self.activity_bodies.get(index).map(|body| {
-                                            div().child(rich_text(
-                                                body,
-                                                format!(
-                                                    "{}activity-{index}",
-                                                    self.selection_prefix
-                                                ),
-                                                &self.url,
-                                                &theme,
-                                                window,
-                                                self.diagrams.clone(),
-                                                cx.weak_entity(),
-                                                false,
-                                            ))
-                                        })),
-                                ),
-                            );
+                        for entry in activity_entries(detail) {
+                            thread = thread.child(match entry {
+                                ActivityEntry::Message(index) => {
+                                    self.activity_message(index, false, &theme, window, cx)
+                                }
+                                ActivityEntry::Review(index, threads) => {
+                                    self.activity_review(index, &threads, &theme, window, cx)
+                                }
+                                ActivityEntry::Thread(thread_ix) => {
+                                    self.activity_thread(thread_ix, &theme, window, cx)
+                                }
+                            });
                         }
                         column = column.child(thread);
                     }
@@ -3496,10 +3853,10 @@ impl Render for PullRequestDetailPage {
                         Some(preview) => summary::detail_header(
                             summary::HeaderFacts {
                                 title: preview.title.clone(),
-                                title_reserve: self.title_reserve(
-                                    &format!("{:?}", preview.state),
-                                    preview.is_draft,
-                                ),
+                                reference: Some(summary::short_reference(
+                                    &self.url,
+                                    preview.number,
+                                )),
                                 author: preview.author.login.clone(),
                                 author_avatar_url: preview.author.avatar_url.clone(),
                                 age: Some(format!(
@@ -3611,7 +3968,9 @@ impl Render for PullRequestDetailPage {
         if self.tab_slide.animating_at(Instant::now()) {
             window.request_animation_frame();
         }
-        let composer = (self.tab == Tab::Activity).then(|| self.comment_composer(&theme, cx));
+        // Comments can be left from the overview as well as the thread.
+        let composer = matches!(self.tab, Tab::Summary | Tab::Activity)
+            .then(|| self.comment_composer(&theme, cx));
         // The pane sizes the page; layouts that depend on it read last
         // frame's width, like the Code tab's file tree.
         let measure = {
@@ -3989,6 +4348,62 @@ mod tests {
             page
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn activity_nests_threads_under_the_review_that_posted_them() {
+        use zuse_protocol::{ChangeRequestActor, ChangeRequestComment, ChangeRequestReviewThread};
+        let by = |login: &str, at: &str, body: &str, state: &str| ChangeRequestComment {
+            author: ChangeRequestActor {
+                login: login.into(),
+                ..Default::default()
+            },
+            created_at: at.into(),
+            body: body.into(),
+            state: state.into(),
+            ..Default::default()
+        };
+        let thread = |id: &str, comment: ChangeRequestComment| ChangeRequestReviewThread {
+            id: id.into(),
+            comments: vec![comment],
+            ..Default::default()
+        };
+        let detail = ChangeRequestDetail {
+            comments: vec![by("ana", "2026-12-01T10:00:00Z", "Opening note", "")],
+            reviews: vec![
+                by(
+                    "bot",
+                    "2026-12-01T11:00:05Z",
+                    "Actionable comments",
+                    "COMMENTED",
+                ),
+                // GitHub's reply review: no text, no threads.
+                by("ana", "2026-12-01T12:00:00Z", "", "COMMENTED"),
+                by("ana", "2026-12-01T13:00:00Z", "", "APPROVED"),
+            ],
+            review_threads: Some(vec![
+                thread("t1", by("bot", "2026-12-01T11:00:00Z", "Major", "")),
+                thread("t2", by("bot", "2026-12-01T11:01:00Z", "Minor", "")),
+                // Another author, or long after any review: on its own.
+                thread("t3", by("cy", "2026-12-01T11:00:00Z", "Question", "")),
+            ]),
+            ..Default::default()
+        };
+        let entries: Vec<String> = activity_entries(&detail)
+            .into_iter()
+            .map(|entry| match entry {
+                ActivityEntry::Message(ix) => format!("message {ix}"),
+                ActivityEntry::Review(ix, threads) => format!("review {ix} {threads:?}"),
+                ActivityEntry::Thread(ix) => format!("thread {ix}"),
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            ["message 0", "thread 2", "review 1 [0, 1]", "review 3 []"]
+        );
+        // Thread comments come after comments and reviews in activity order.
+        assert_eq!(thread_base(&detail, 0), 4);
+        assert_eq!(thread_base(&detail, 2), 6);
     }
 
     #[gpui::test]
@@ -5214,6 +5629,7 @@ mod tests {
         assert!(cx.debug_bounds("pr-timeline").is_none());
         page.update(cx, |page, cx| page.select_tab(Tab::Summary, cx));
         cx.run_until_parked();
+        click(cx, "pr-more");
         click(cx, "pr-edit-title");
         assert!(cx.debug_bounds("pr-detail-title").is_none());
         assert!(cx.debug_bounds("pr-description").is_some());
@@ -5292,7 +5708,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pull_request_title_stays_before_merge(cx: &mut gpui::TestAppContext) {
+    fn pull_request_merge_sits_in_the_header_above_the_title(cx: &mut gpui::TestAppContext) {
         fixture::init(cx);
         let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
         let page = host.read_with(cx, |host, _| host.page.clone());
@@ -5309,9 +5725,14 @@ mod tests {
             let title = cx.debug_bounds("pr-detail-title").unwrap();
             let merge = cx.debug_bounds("pr-primary-merge").unwrap();
             assert!(
-                title.right() <= merge.left(),
+                merge.bottom() <= px(Theme::TITLEBAR_HEIGHT),
+                "{width}: {merge:?}"
+            );
+            assert!(
+                merge.bottom() <= title.top(),
                 "{width}: {title:?} {merge:?}"
             );
+            assert!(merge.right() <= px(width), "{width}: {merge:?}");
         }
     }
 
