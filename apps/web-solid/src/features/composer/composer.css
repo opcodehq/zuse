@@ -18,8 +18,15 @@
 .cmp-root { flex-shrink: 0; display: flex; flex-direction: column; align-items: center; min-width: 0; }
 /* The landing centres the heading and card in the whole pane; the empty transcript yields its space. */
 .app-chat:has(> .cmp-root[data-landing="true"]) > :not(.cmp-root) { flex: 0 1 auto; }
-.cmp-root[data-landing="true"] { flex: 1; justify-content: center; min-height: 0; overflow: auto; }
-
+.cmp-root[data-landing="true"] { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
+/* Auto margins centre the content while it fits. When it does not, they collapse, so the top stays at the scroll
+   origin; justify-content: center would put the overflow above the origin, out of reach of scrolling. */
+.cmp-root[data-landing="true"] > :first-child { margin-top: auto; }
+.cmp-root[data-landing="true"] > :last-child { margin-bottom: auto; }
+/* When the pane is short (a phone keyboard is open) a heading with no actions shrinks and clips first, so the pane
+   scrolls only when the card alone is taller than it. A landing with actions keeps its size and the pane scrolls to them. */
+.cmp-root[data-landing="true"] > .cmp-landing:not(:has(button)) { min-height: 0; overflow: hidden; }
+.cmp-root[data-landing="true"] > .cmp-column { flex-shrink: 0; }
 .cmp-landing { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 24px 28px; text-align: center; }
 .cmp-heading { margin: 0; font-size: 24px; line-height: 32px; font-weight: 500; color: var(--text-strong); letter-spacing: -0.01em; }
 .cmp-onboarding { display: flex; flex-direction: column; align-items: center; }

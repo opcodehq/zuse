@@ -44,7 +44,7 @@
 .t-viewport { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .t-scroller {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; position: relative; scrollbar-gutter: stable;
-  outline: none; contain: strict;
+  overscroll-behavior-y: contain; outline: none; contain: strict;
 }
 .t-scroller:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent); }
 .t-list { position: relative; width: 100%; }

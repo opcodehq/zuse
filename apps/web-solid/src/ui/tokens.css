@@ -95,7 +95,12 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; }
+/* The page is not meant to scroll. iOS Safari still scrolls it under its keyboard despite overflow: hidden, so the
+   root is pinned, and src/shell/viewport.ts sets --app-height to the visible height. It sets --app-top to "0 <px>"
+   while the browser pans the page, and cancels touch drags that would scroll it. */
+html { overflow: hidden; overscroll-behavior: none; }
+#root { position: fixed; top: 0; left: 0; width: 100%; height: var(--app-height, 100%); translate: var(--app-top, none); }
 body {
   background: var(--shell);
   color: var(--text);
