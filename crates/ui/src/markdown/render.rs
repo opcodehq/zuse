@@ -528,9 +528,22 @@ fn quote_child_ix(ix: usize, child_ix: usize) -> usize {
     ix * 100 + child_ix
 }
 
+/// Where a collapsible section's open state lives: under the surface's row
+/// key, so it's independent per comment, and named by the section's summary
+/// and ordinal rather than its position, so a section added above an open one
+/// starts closed and the open one stays open.
+fn details_key(row_key: &str, summary: &[InlineRun], ordinal: usize) -> SharedString {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for run in summary {
+        run.text.hash(&mut hasher);
+    }
+    format!("{row_key}:details:{:x}:{ordinal}", hasher.finish()).into()
+}
+
 /// A collapsible section's children: never the section's own index, so a
-/// nested section (whose open state keys on its index) differs from every
-/// ancestor, the first child of the first block included.
+/// code block nested in a section differs from the section's siblings, the
+/// first child of the first block included.
 fn details_child_ix(ix: usize, child_ix: usize) -> usize {
     ix.wrapping_mul(100).wrapping_add(child_ix + 1)
 }
@@ -693,10 +706,12 @@ pub fn render_block(
                 }))
                 .into_any_element()
         }
-        Block::Details { summary, children } => {
-            // Open state lives with the surface's row key, so it survives
-            // re-renders and is independent per comment.
-            let key: SharedString = format!("{}:details:{top_ix}:{ix}", opts.row_key).into();
+        Block::Details {
+            summary,
+            children,
+            ordinal,
+        } => {
+            let key = details_key(&opts.row_key, summary, *ordinal);
             let open = details_open(&key);
             let chevron = crate::icons::icon(if open {
                 crate::icons::ALT_ARROW_DOWN
@@ -3103,6 +3118,37 @@ mod tests {
             code_block_indices(&tree.blocks[0].block, 0),
             [details_child_ix(inner, 0)]
         );
+    }
+
+    /// Open state follows a section's content: one added above an open
+    /// section keys apart from it, and repeated summaries key apart from
+    /// each other.
+    #[test]
+    fn section_open_state_follows_the_section_not_its_position() {
+        let keys = |source: &str| -> Vec<SharedString> {
+            use crate::markdown::parser::{DETAILS_CLOSE, DETAILS_OPEN, fold_details, parse_full};
+            let source = source
+                .replace('O', &DETAILS_OPEN.to_string())
+                .replace('C', &DETAILS_CLOSE.to_string());
+            let tree = fold_details(parse_full(&source));
+            tree.blocks
+                .iter()
+                .map(|top| match &top.block {
+                    Block::Details {
+                        summary, ordinal, ..
+                    } => details_key("row", summary, *ordinal),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let before = keys("O logs\n\nbody\n\nC\n");
+        let after = keys("O new\n\nfresh\n\nC\n\nO logs\n\nbody\n\nC\n");
+        assert_eq!(after[1], before[0], "the open section keeps its state");
+        assert!(!before.contains(&after[0]), "the new section starts closed");
+        let twins = keys("O logs\n\na\n\nC\n\nO logs\n\nb\n\nC\n");
+        assert_ne!(twins[0], twins[1]);
+        // An unchanged repaint names every section the same way.
+        assert_eq!(twins, keys("O logs\n\na\n\nC\n\nO logs\n\nb\n\nC\n"));
     }
     use crate::markdown::parser::{InlineStyle, parse_full};
     use gpui::TestAppContext;

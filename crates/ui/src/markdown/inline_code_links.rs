@@ -149,11 +149,15 @@ fn link_block(
                 kind: *kind,
                 children,
             }),
-        Block::Details { summary, children } => link_blocks(children, roots, probes, dirs, labels)
-            .map(|children| Block::Details {
-                summary: summary.clone(),
-                children,
-            }),
+        Block::Details {
+            summary,
+            children,
+            ordinal,
+        } => link_blocks(children, roots, probes, dirs, labels).map(|children| Block::Details {
+            summary: summary.clone(),
+            children,
+            ordinal: *ordinal,
+        }),
         Block::List {
             ordered_start,
             items,
@@ -292,7 +296,9 @@ fn code_spans<'a>(block: &'a Block, out: &mut Vec<&'a str>) {
         Block::BlockQuote { children } | Block::Callout { children, .. } => {
             children.iter().for_each(|child| code_spans(child, out))
         }
-        Block::Details { summary, children } => {
+        Block::Details {
+            summary, children, ..
+        } => {
             push(summary);
             children.iter().for_each(|child| code_spans(child, out))
         }
@@ -437,7 +443,9 @@ mod tests {
                 Block::BlockQuote { children } | Block::Callout { children, .. } => {
                     children.iter().for_each(|c| walk(c, out))
                 }
-                Block::Details { summary, children } => {
+                Block::Details {
+                    summary, children, ..
+                } => {
                     out.extend(summary.clone());
                     children.iter().for_each(|c| walk(c, out))
                 }

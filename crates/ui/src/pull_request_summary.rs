@@ -826,6 +826,78 @@ impl PullRequestDetailPage {
         self.update_pr(update, cx);
     }
 
+    /// A merge comment that never posted, once the merge menu is gone
+    /// because the pull request merged or closed: offered to the comment
+    /// box, or dropped.
+    pub(super) fn merge_comment_recovery(
+        &self,
+        detail: &ChangeRequestDetail,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.updating_pr || detail.state.eq_ignore_ascii_case("open") {
+            return None;
+        }
+        let key = (self.target.clone(), self.url.clone());
+        self.cache.borrow().merge_comments.get(&key)?;
+        Some(
+            div()
+                .id("pr-merge-comment-recovery")
+                .debug_selector(|| "pr-merge-comment-recovery".into())
+                .mt(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.text_muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child("Your merge comment wasn't posted."),
+                )
+                .child(
+                    action("pr-merge-comment-move", "Move to comment box", theme).on_click(
+                        cx.listener(|page, _, window, cx| page.move_merge_comment(window, cx)),
+                    ),
+                )
+                .child(
+                    action("pr-merge-comment-discard", "Discard", theme).on_click(cx.listener(
+                        |page, _, _, cx| {
+                            let key = (page.target.clone(), page.url.clone());
+                            page.cache.borrow_mut().merge_comments.remove(&key);
+                            page.merge_comment
+                                .update(cx, |input, cx| input.set_text("", cx));
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Hand the kept merge comment to the comment box, after any draft
+    /// already there, to post like any other comment.
+    pub(super) fn move_merge_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (self.target.clone(), self.url.clone());
+        let Some(body) = self.cache.borrow_mut().merge_comments.remove(&key) else {
+            return;
+        };
+        let draft = self.comment_input.read(cx).text().trim_end().to_owned();
+        let text = if draft.trim().is_empty() {
+            body
+        } else {
+            format!("{draft}\n\n{body}")
+        };
+        self.comment_input
+            .update(cx, |input, cx| input.set_text(&text, cx));
+        self.merge_comment
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.update_notice = None;
+        window.focus(&self.comment_input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
     pub(super) fn update_pr(
         &mut self,
         update: zuse_protocol::ChangeRequestUpdate,
@@ -899,12 +971,22 @@ impl PullRequestDetailPage {
             let mut posted: Option<(String, Result<(), String>)> = None;
             if let (true, Some(body)) = (accepted, comment) {
                 comment_params["body"] = body.clone().into();
-                let outcome = engine
+                // Bounded like the update, so a silent engine can't leave
+                // the page busy; a timed-out comment stays kept, unretried.
+                let call = engine
                     .client()
-                    .call(methods::POST_CHANGE_REQUEST_COMMENT, comment_params)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| failure_reason(&error).to_owned());
+                    .call(methods::POST_CHANGE_REQUEST_COMMENT, comment_params);
+                let deadline = cx.background_executor().timer(Duration::from_secs(60));
+                futures::pin_mut!(call, deadline);
+                let outcome = match futures::future::select(call, deadline).await {
+                    futures::future::Either::Left((result, _)) => result
+                        .map(|_| ())
+                        .map_err(|error| failure_reason(&error).to_owned()),
+                    futures::future::Either::Right(_) => Err(
+                        "The comment request timed out; check GitHub before posting it again."
+                            .into(),
+                    ),
+                };
                 let key = (target.clone(), url.clone());
                 let mut kept = cache.borrow_mut();
                 if outcome.is_ok() && kept.merge_comments.get(&key) == Some(&body) {
@@ -931,13 +1013,14 @@ impl PullRequestDetailPage {
                         }
                     }
                     Some((body, Err(reason))) => {
-                        // Still in the merge menu (and the kept copy) to retry.
+                        // Kept: in the merge menu while the pull request is
+                        // open, offered to the comment box once it merges.
                         if page.merge_comment.read(cx).text().trim().is_empty() {
                             page.merge_comment
                                 .update(cx, |input, cx| input.set_text(&body, cx));
                         }
                         notice = Some(format!(
-                            "Merged, but the comment wasn't posted. {reason} It's kept in the merge menu."
+                            "GitHub took the merge, but the comment wasn't posted. {reason}"
                         ));
                     }
                     None => {}

@@ -70,7 +70,9 @@ fn strip_outside_links(block: &mut Block) {
         Block::BlockQuote { children } | Block::Callout { children, .. } => {
             children.iter_mut().for_each(strip_outside_links)
         }
-        Block::Details { summary, children } => {
+        Block::Details {
+            summary, children, ..
+        } => {
             strip_runs(summary);
             children.iter_mut().for_each(strip_outside_links)
         }
