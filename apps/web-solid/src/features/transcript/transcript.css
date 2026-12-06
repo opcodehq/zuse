@@ -307,8 +307,8 @@
 }
 .t-root .code-body[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Long blocks render in runs of lines; unwrapped, a run's height is exact, so off-screen runs can skip layout. */
-.t-root .code-run { display: block; min-width: calc(var(--cols, 0) * 1ch); }
-.t-root .code-body:not([data-wrap]) .code-run { content-visibility: auto; contain-intrinsic-block-size: calc(var(--lines) * 18px); }
+.t-root .code-run { display: block; }
+.t-root .code-body:not([data-wrap]) .code-run { min-width: calc(var(--cols, 0) * 1ch); content-visibility: auto; contain-intrinsic-block-size: calc(var(--lines) * 18px); }
 
 /* Tool groups, chips and the activity rail */
 .t-root .tool-group, .t-root .tool-fold { min-width: 0; font-size: var(--text-sm); }
