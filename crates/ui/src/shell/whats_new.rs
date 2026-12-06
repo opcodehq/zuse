@@ -2114,7 +2114,7 @@ const HANDOFF_CARD_WIDTH: f32 = 176.0;
 const HANDOFF_CARD_HEIGHT: f32 = 150.0;
 const HANDOFF_SCREEN_WIDTH: f32 = 180.0;
 const HANDOFF_BASE_WIDTH: f32 = 208.0;
-const HANDOFF_BASE_HEIGHT: f32 = 9.0;
+const HANDOFF_BASE_HEIGHT: f32 = 11.0;
 const HANDOFF_HEIGHT: f32 = HANDOFF_CARD_HEIGHT + HANDOFF_BASE_HEIGHT;
 
 /// A cloud chat handed off to a laptop from its computer menu (like
@@ -2311,7 +2311,7 @@ fn handoff_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .child("~/zuse/cloud/handoff/acme-web"),
+                .child("~/zuse/cloud/handoff/web"),
         );
     let screen = scene_panel(theme, k, HANDOFF_SCREEN_WIDTH, 12.0)
         .flex_none()
@@ -2353,7 +2353,7 @@ fn handoff_scene(theme: &Theme, k: Scale) -> AnyElement {
         .rounded_b(k.px(HANDOFF_BASE_HEIGHT / 2.0))
         .border_1()
         .border_color(theme.border_strong)
-        .bg(mix(theme.surface_dialog, theme.text_strong, 0.1))
+        .bg(mix(theme.surface_dialog, theme.text_strong, 0.22))
         .shadow_md()
         .child(
             div()
