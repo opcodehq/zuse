@@ -4,6 +4,8 @@ mod allocation_retry;
 pub mod checkout_sync;
 pub mod environment;
 pub mod events;
+#[cfg(unix)]
+pub mod handoff;
 pub mod hosted;
 pub mod identity;
 pub mod launch;
@@ -742,6 +744,13 @@ impl CloudApi {
                     "{}",
                     pull_request_link_error(error["error"].as_str(), status.as_u16())
                 );
+            }
+            #[cfg(unix)]
+            if path.iter().any(|p| matches!(*p, "handoffs" | "handoff")) {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(message) = error["error"].as_str().and_then(handoff::message) {
+                    anyhow::bail!("{message}");
+                }
             }
             if path
                 .get(2)

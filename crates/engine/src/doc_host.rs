@@ -5804,6 +5804,24 @@ impl DocHost {
         Ok((output_ref, diff_ref))
     }
 
+    /// Save full tool results that moved with a chat from another computer,
+    /// under references of `chat_id`.
+    pub(crate) fn save_moved_tool_blobs(
+        &self,
+        chat_id: &str,
+        blobs: &[(String, String)],
+    ) -> Result<(), EngineError> {
+        if blobs.iter().any(|(reference, _)| {
+            !valid_tool_blob_ref(reference) || !reference.starts_with(&format!("{chat_id}/"))
+        }) {
+            return Err(EngineError::Other("Invalid chat tool reference".into()));
+        }
+        self.inner
+            .store
+            .save_tool_blobs(chat_id, blobs)
+            .map_err(|e| EngineError::Other(e.to_string()))
+    }
+
     pub async fn fetch_tool_blob_page(
         &self,
         blob_ref: &str,
