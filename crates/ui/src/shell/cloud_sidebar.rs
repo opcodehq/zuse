@@ -1060,7 +1060,6 @@ mod tests {
         }
         for selector in [
             "activity-shelf-pinned",
-            "activity-shelf-active",
             "activity-shelf-working",
             "activity-shelf-snoozed",
         ] {
@@ -1069,6 +1068,7 @@ mod tests {
                 "Unexpected shelf header {selector}"
             );
         }
+        assert!(cx.debug_bounds("activity-shelf-active").is_some());
         assert!(cx.debug_bounds("activity-shelf-settled").is_some());
         assert!(
             cx.debug_bounds("chat-setup-mark-cloud:workspace_6d270d98")

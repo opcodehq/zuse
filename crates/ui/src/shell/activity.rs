@@ -52,7 +52,7 @@ impl Shell {
 
     pub(super) fn shelf_collapsed(&self, shelf: ActivityShelf) -> bool {
         match shelf {
-            ActivityShelf::Pinned | ActivityShelf::Active => false,
+            ActivityShelf::Pinned => false,
             _ => self
                 .settings
                 .sidebar_collapsed_shelves
@@ -70,7 +70,7 @@ impl Shell {
         }
         if shelf == ActivityShelf::Pinned {
             self.pinned_open = !self.pinned_open;
-        } else if shelf.quiet() {
+        } else {
             let shelves = &mut self.settings.sidebar_collapsed_shelves;
             if let Some(index) = shelves.iter().position(|key| key == shelf.key()) {
                 shelves.remove(index);
@@ -303,7 +303,7 @@ impl Shell {
             if entry.shelf == ActivityShelf::Settled {
                 settled += 1;
             }
-            entry.selected(self, cx)
+            (entry.shelf != ActivityShelf::Active && entry.selected(self, cx))
                 || (!self.shelf_collapsed(entry.shelf)
                     && (entry.shelf != ActivityShelf::Settled
                         || settled <= self.activity_settled_limit))
@@ -608,7 +608,7 @@ impl Shell {
                 if entry.shelf == ActivityShelf::Settled {
                     settled += 1;
                 }
-                entry.selected(self, cx)
+                (entry.shelf != ActivityShelf::Active && entry.selected(self, cx))
                     || (!self.shelf_collapsed(entry.shelf)
                         && (entry.shelf != ActivityShelf::Settled
                             || settled <= self.activity_settled_limit))
@@ -634,6 +634,7 @@ impl Shell {
     ) -> SidebarSessionRows {
         let mut rendered: Vec<SidebarKeyedRow> = Vec::new();
         let mut lower: Vec<SidebarKeyedRow> = Vec::new();
+        let mut previous_open = false;
         for shelf in ActivityShelf::ALL {
             let member_count = entries
                 .iter()
@@ -646,8 +647,7 @@ impl Shell {
             {
                 continue;
             }
-            let show_header =
-                !matches!(shelf, ActivityShelf::Pinned | ActivityShelf::Active) || dragging;
+            let show_header = shelf != ActivityShelf::Pinned || dragging;
             let collapsed = self.shelf_collapsed(shelf);
             let compact = matches!(shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
             let row_height = sidebar_row_height(compact, true, false);
@@ -668,7 +668,7 @@ impl Shell {
             if body.is_empty() && !collapsed {
                 body.push(
                     div()
-                        .h(px(28.0))
+                        .h(px(ACTIVITY_EMPTY_HEIGHT))
                         .px(px(Theme::SPACE_SM))
                         .flex()
                         .items_center()
@@ -705,19 +705,23 @@ impl Shell {
             let body_height = if body_rows == 0 {
                 0.0
             } else if member_count == 0 {
-                spaces::SIDEBAR_DISCLOSURE_BODY_INSET + 28.0
+                ACTIVITY_EMPTY_HEIGHT
             } else {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET
                     + row_height * (body_rows - usize::from(more)) as f32
                     + if more { 28.0 } else { 0.0 }
                     + SIDEBAR_LIST_GAP * body_rows.saturating_sub(1) as f32
             };
-            let gap = if rendered.is_empty() && shelf != ActivityShelf::Working {
-                0.0
-            } else {
+            // Folded headers sit on one even rhythm (the first one included,
+            // under the Activity heading); only a shelf that follows an open
+            // body keeps a section gap to separate it from those rows.
+            let gap = if previous_open {
                 12.0
+            } else {
+                ACTIVITY_QUIET_GAP
             };
-            let collapsible = shelf.quiet();
+            previous_open = body_rows > 0;
+            let collapsible = shelf != ActivityShelf::Pinned;
             let chevron = if collapsible {
                 self.sidebar_disclosure_chevron(
                     &format!("shelf:{}", shelf.key()),
@@ -745,6 +749,7 @@ impl Shell {
             } else {
                 gpui::Role::Heading
             })
+            .aria_expanded(!collapsed)
             .aria_label(SharedString::from(format!(
                 "{}, {} {}",
                 shelf.label(),
@@ -756,9 +761,18 @@ impl Shell {
                 }
             )))
             .when(collapsible, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_activity_shelf(shelf, cx);
-                }))
+                el.tab_index(0)
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            && !event.is_held
+                        {
+                            this.toggle_activity_shelf(shelf, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_activity_shelf(shelf, cx);
+                    }))
             });
             let first = rendered.is_empty() && lower.is_empty();
             let scroll = self.sidebar_scroll.clone();
@@ -793,7 +807,7 @@ impl Shell {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .when(body_rows > 0, |el| {
+                        .when(body_rows > 0 && member_count > 0, |el| {
                             el.pt(px(spaces::SIDEBAR_DISCLOSURE_BODY_INSET))
                         })
                         .gap(px(SIDEBAR_LIST_GAP))
@@ -831,7 +845,13 @@ impl Shell {
             + SIDEBAR_LIST_GAP * (rendered.len() + lower.len()) as f32
             + Theme::SPACE_SM;
         let viewport = f32::from(self.sidebar_scroll.bounds().size.height);
-        let fill = (viewport - self.activity_list_inset - used - 8.0).max(0.0);
+        // With Active folded away there is nothing to rest the lower shelves
+        // under: they follow it directly instead of leaving an empty gap.
+        let fill = if self.shelf_collapsed(ActivityShelf::Active) {
+            0.0
+        } else {
+            (viewport - self.activity_list_inset - used - 8.0).max(0.0)
+        };
         if fill > 0.0 {
             rendered.push((
                 "activity-spacer".into(),
@@ -849,6 +869,11 @@ impl Shell {
         }
     }
 }
+
+/// The one-line note under an empty, open shelf.
+const ACTIVITY_EMPTY_HEIGHT: f32 = 22.0;
+/// Space between consecutive quiet shelves (Working, Snoozed, Settled).
+const ACTIVITY_QUIET_GAP: f32 = 4.0;
 
 #[cfg(test)]
 mod tests {

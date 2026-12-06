@@ -5468,8 +5468,24 @@ impl Transcript {
                 px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
             )));
         } else if self.own_turn.is_none() {
-            self.list.set_tail_reservation(None);
+            self.list.set_tail_reservation(self.resting_reservation());
         }
+    }
+
+    /// Once a turn's hold retires, its prompt keeps the space below it: a
+    /// short conversation rests at the top instead of sinking to the
+    /// composer, and a later resize (sidebar toggle, window drag) cannot drop
+    /// the last prompt back down (user report). Content taller than the
+    /// viewport consumes it, so long transcripts are unchanged.
+    fn resting_reservation(&self) -> Option<(usize, Pixels)> {
+        if self.doc_override.is_some() {
+            return None;
+        }
+        let ix = self
+            .rows
+            .iter()
+            .rposition(|row| row.turn_start && matches!(row.kind, RowKind::User { .. }))?;
+        Some((ix, px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX)))
     }
 
     fn scroll_own_turn_by(&self, delta: f32) {
