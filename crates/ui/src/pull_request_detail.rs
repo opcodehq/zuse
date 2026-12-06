@@ -487,7 +487,11 @@ fn code_rows(
             kind: LineKind::Meta,
             spans: Vec::new(),
         });
-        for notice in crate::changes::file_notices(&file) {
+        // The file's card header already says added or deleted.
+        let notices = crate::changes::file_notices(&file)
+            .into_iter()
+            .filter(|notice| notice != "New file" && notice != "Deleted file");
+        for notice in notices {
             rows.push(CodeRow {
                 role: RowRole::Notice,
                 text: notice.into(),

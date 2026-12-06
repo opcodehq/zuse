@@ -121,8 +121,12 @@ fn unmodified_before(header: &str, previous: Option<&str>) -> Option<u32> {
     start.checked_sub(covered).filter(|gap| *gap > 0)
 }
 
-/// A quiet rule across the card for the lines a hunk skips.
+/// A quiet rule across the card for the lines a hunk skips; just a little
+/// air when it skips none (a file's first hunk at its first line).
 fn unmodified_separator(lines: Option<u32>, theme: &Theme) -> AnyElement {
+    let Some(lines) = lines else {
+        return div().h(px(6.0)).w_full().flex_none().into_any_element();
+    };
     let rule = || div().flex_1().h(px(1.0)).bg(theme.hairline(0.06));
     div()
         .h(px(28.0))
@@ -135,12 +139,10 @@ fn unmodified_separator(lines: Option<u32>, theme: &Theme) -> AnyElement {
         .text_size(crate::typography::text_xs())
         .text_color(theme.text_faint)
         .child(rule())
-        .children(lines.map(|lines| {
-            div().flex_none().child(format!(
-                "{lines} unmodified {}",
-                if lines == 1 { "line" } else { "lines" }
-            ))
-        }))
+        .child(div().flex_none().child(format!(
+            "{lines} unmodified {}",
+            if lines == 1 { "line" } else { "lines" }
+        )))
         .child(rule())
         .into_any_element()
 }
@@ -644,9 +646,6 @@ impl PullRequestDetailPage {
             .pl(px(STREAM_PAD_X - 4.0))
             .pr(px(STREAM_PAD_X - 6.0))
             .bg(rest)
-            .when(!sticky && !collapsed, |el| {
-                el.border_b_1().border_color(theme.hairline(0.06))
-            })
             .when(sticky, |el| {
                 el.border_b_1()
                     .border_color(paint.border)
