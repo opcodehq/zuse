@@ -7,26 +7,30 @@ const root = document.documentElement;
 
 let keyboardOpen = false;
 
+const setVar = (name: string, value: string | null) => {
+  if (root.style.getPropertyValue(name) === (value ?? "")) return;
+  if (value === null) root.style.removeProperty(name);
+  else root.style.setProperty(name, value);
+};
+
+/** Sizes the root to the visible area. */
 const sync = () => {
   const viewport = window.visualViewport;
   // A pinch zoom is not a keyboard: its height is the zoomed-in part of the page, not the space the keyboard leaves.
   // iOS also zooms on focus, but only for a field under 16px, so those fields are 16px on iOS (composer.css).
   if (!viewport || viewport.scale > 1.01) return;
-  root.style.setProperty("--app-height", `${viewport.height}px`);
+  setVar("--app-height", `${viewport.height}px`);
+  const layoutHeight = root.clientHeight;
   // Only iOS leaves the layout taller than the visible area. The margin keeps a browser toolbar from counting.
-  keyboardOpen = viewport.height < root.clientHeight - 80;
-  // The browser pans the page to show the focused field, or the document scrolls under the keyboard. The root sits
-  // at the top of the page, so it moves with both, and the card keeps its place on the screen.
-  const pan = viewport.offsetTop + window.scrollY;
-  if (pan > 0) root.style.setProperty("--app-top", `0 ${pan}px`);
-  else root.style.removeProperty("--app-top");
+  keyboardOpen = viewport.height < layoutHeight - 80;
+  // The browser pans the visible area down the page to show the focused field. The root follows the pan.
+  setVar("--app-top", viewport.offsetTop > 0 ? `0 ${viewport.offsetTop}px` : null);
 };
 
 // iOS can scroll the document by the height of the keyboard even with overflow: hidden. That drags the app out of
 // place and shows the empty page behind it. While the keyboard is open, a touch drag that would scroll the document
 // is cancelled. A drag inside an element that can scroll still works, except at its edge, where iOS would pass the
-// rest of the drag on to the document. A flick can still push the document after the finger lifts; no touch event
-// arrives then, so the root follows the scroll instead (see sync).
+// rest of the drag on to the document.
 let touchStartX = 0;
 let touchStartY = 0;
 
@@ -66,17 +70,8 @@ document.addEventListener(
   { passive: false },
 );
 
-// iOS reports intermediate values while the keyboard animates. A second pass once it settles keeps the root at the
-// visible height.
-const syncSoon = () => {
-  sync();
-  setTimeout(sync, 300);
-};
-
 if (window.visualViewport) {
-  window.visualViewport.addEventListener("resize", syncSoon);
+  window.visualViewport.addEventListener("resize", sync);
   window.visualViewport.addEventListener("scroll", sync);
-  window.addEventListener("orientationchange", syncSoon);
-  window.addEventListener("scroll", sync);
   sync();
 }
