@@ -214,7 +214,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(conversation) = self.cloud_conversation.clone() {
+        if let Some(conversation) = self.front.cloud().cloned() {
             // The menu can open the synced folder, or the computer over SSH, in
             // this computer's apps.
             self.ensure_open_targets(cx);

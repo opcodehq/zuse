@@ -136,8 +136,8 @@ impl Shell {
                 if self.close_active_surface(window, cx) {
                     return;
                 }
-                if let Some(chat) = self.state.read(cx).selected_chat.clone() {
-                    self.close_thread_conversation(&chat, cx);
+                if let Some(front) = self.front_strip(cx) {
+                    self.close_strip_tab(&front.strip.selected, cx);
                 }
             }
             Command::ToggleLeftSidebar => {
@@ -158,18 +158,18 @@ impl Shell {
                     self.step_desktop_chat(command == Command::NextChat, cx);
                 }
             }
-            Command::NewTab => self.add_thread_conversation(cx),
+            Command::NewTab => self.add_strip_tab(cx),
             Command::NextTab | Command::PrevTab => {
-                let Some((_, rows, _)) = self.thread_conversation_tabs(cx) else {
+                let Some(front) = self.front_strip(cx) else {
                     return;
                 };
-                let order: Vec<_> = rows.into_iter().map(|chat| chat.id).collect();
-                let selected = self.state.read(cx).selected_chat.clone();
-                if let Some(target) =
-                    tabs::cycle_target(&order, selected.as_deref(), command == Command::NextTab)
-                {
-                    self.activate_main_tab(None, cx);
-                    self.open_chat(target, cx);
+                let strip = front.strip;
+                if let Some(target) = tabs::cycle_target(
+                    &strip.open,
+                    Some(strip.selected.as_str()),
+                    command == Command::NextTab,
+                ) {
+                    self.select_strip_tab(&target, cx);
                 }
             }
             Command::SelectTab1
@@ -181,9 +181,10 @@ impl Shell {
             | Command::SelectTab7
             | Command::SelectTab8
             | Command::SelectLastTab => {
-                let Some((_, rows, _)) = self.thread_conversation_tabs(cx) else {
+                let Some(front) = self.front_strip(cx) else {
                     return;
                 };
+                let rows = front.strip.open;
                 let index = match command {
                     Command::SelectTab1 => 0,
                     Command::SelectTab2 => 1,
@@ -195,10 +196,8 @@ impl Shell {
                     Command::SelectTab8 => 7,
                     _ => rows.len().saturating_sub(1),
                 };
-                if let Some(chat) = rows.get(index) {
-                    let id = chat.id.clone();
-                    self.activate_main_tab(None, cx);
-                    self.open_chat(id, cx);
+                if let Some(id) = rows.get(index) {
+                    self.select_strip_tab(id, cx);
                 }
             }
             Command::NextPanel | Command::PrevPanel => {

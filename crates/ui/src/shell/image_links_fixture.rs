@@ -142,7 +142,7 @@ impl Shell {
 
     /// Click the reply's image link, as the transcript does.
     pub fn fixture_click_image_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.cloud_conversation.clone() else {
+        let Some(view) = self.front.cloud().cloned() else {
             return;
         };
         let transcript = view.read(cx).transcript_for_test().clone();

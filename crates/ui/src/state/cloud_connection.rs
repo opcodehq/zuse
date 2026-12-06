@@ -14,6 +14,13 @@ pub struct CloudTarget {
     pub initial_session: String,
 }
 impl CloudTarget {
+    /// The same conversation of the same account's computer.
+    pub(crate) fn same_conversation(&self, other: &CloudTarget) -> bool {
+        self.subject == other.subject
+            && self.organization == other.organization
+            && self.workspace == other.workspace
+            && self.initial_session == other.initial_session
+    }
     /// Cloud deletion belongs to the account control plane, never guest Mutate.
     pub(crate) async fn delete_session(
         &self,

@@ -104,7 +104,7 @@ impl Shell {
     }
 
     pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
-        if let Some(view) = &self.cloud_conversation {
+        if let Some(view) = self.front.cloud() {
             return Some(RowId::cloud_key(&view.read(cx).target.workspace));
         }
         self.state
@@ -420,7 +420,7 @@ impl Shell {
                                 cx.notify();
                             }
                         });
-                        if shell.cloud_conversation.as_ref().is_some_and(|view| {
+                        if shell.front.cloud().is_some_and(|view| {
                             let view = view.read(cx);
                             view.target.workspace == target.workspace
                                 && view.target.subject == target.subject

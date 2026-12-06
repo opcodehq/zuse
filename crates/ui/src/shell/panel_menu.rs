@@ -107,8 +107,9 @@ pub(super) struct PendingPanelChoice {
 impl Shell {
     fn wait_for_panel_computer(&mut self, choice: PanelChoice, cx: &mut Context<Self>) -> bool {
         let Some(view) = self
-            .cloud_conversation
-            .clone()
+            .front
+            .cloud()
+            .cloned()
             .filter(|v| !v.read(cx).ready(cx))
         else {
             return false;
@@ -159,7 +160,7 @@ impl Shell {
         let Some(pending) = &self.pending_panel_choice else {
             return;
         };
-        if self.cloud_conversation.as_ref() != Some(&pending.view)
+        if self.front.cloud() != Some(&pending.view)
             || !matches!(self.route, Route::Chat)
             || !self.right_pane_open(cx)
         {
@@ -226,7 +227,7 @@ impl Shell {
             review_open,
             menu,
         );
-        if self.cloud_conversation.is_some() && settings::cloud_desktop_enabled(cx) {
+        if self.front.cloud().is_some() && settings::cloud_desktop_enabled(cx) {
             choices.insert(1, PanelChoice::Desktop);
         }
         choices
@@ -281,7 +282,7 @@ impl Shell {
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                    choice.label_for_conversation(self.front.cloud().is_some())
                 };
                 div()
                     .id(SharedString::from(fade.clone()))
@@ -363,7 +364,7 @@ impl Shell {
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                    choice.label_for_conversation(self.front.cloud().is_some())
                 };
                 popover::menu_row(&theme, false, fade.clone())
                     .id(SharedString::from(format!("{fade}-row")))

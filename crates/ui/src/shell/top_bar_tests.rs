@@ -206,8 +206,8 @@ fn new_conversation_remains_open_across_stale_registry_updates(cx: &mut TestAppC
             state.apply_chats(vec![root.clone()]);
         });
         shell.open_chat(root.id.clone(), cx);
-        let (_, tabs, _) = shell.thread_conversation_tabs(cx).unwrap();
-        assert!(tabs.iter().any(|chat| chat.id == created.id));
+        let tabs = shell.front_strip(cx).unwrap().strip.open;
+        assert!(tabs.contains(&created.id));
 
         shell.state.update(cx, |state, _| {
             state.apply_chats(vec![root.clone(), created.clone()]);

@@ -33,7 +33,7 @@ impl Render for DropHost {
                 .child(
                     div()
                         .h(px(28.))
-                        .child(shell.render_thread_conversations(cx)),
+                        .children(shell.render_conversation_strip(cx)),
                 )
                 .child(div().h(px(40.)).child(shell.render_right_tab_strip(cx)))
                 // Supply the tree/search payload without needing an engine

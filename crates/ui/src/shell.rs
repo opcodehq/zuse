@@ -142,7 +142,9 @@ mod cloud_info;
 mod cloud_sidebar;
 mod cloud_start;
 mod cloud_tabs;
+mod conversation_strip;
 mod desktop_panel;
+mod front_conversation;
 #[cfg(feature = "cloud-computer-fixture")]
 pub use desktop_panel::fixture_state as desktop_fixture_state;
 #[cfg(feature = "image-links-fixture")]
@@ -2309,12 +2311,10 @@ pub struct Shell {
     update_restart_task: Option<Task<()>>,
     zapper_ui: zappers::ZapperUi,
     state: Entity<AppState>,
-    cloud_conversation: Option<Entity<cloud_conversation::CloudConversation>>,
-    cloud_conversation_events: Option<Subscription>,
+    /// The cloud conversation in front, if any (see `show_front`).
+    front: front_conversation::FrontConversation,
     /// Rerenders a chat's machine image draft bar as its proposals load.
     machine_setup_watch: Option<Subscription>,
-    /// The cloud conversation's transcript events (spawn chips).
-    cloud_transcript_events: Option<Subscription>,
     desktop_panel: desktop_panel::DesktopPanel,
     cloud_tabs: cloud_tabs::CloudTabs,
     /// Live status reports from every open cloud conversation.
@@ -3161,10 +3161,8 @@ impl Shell {
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
-            cloud_conversation: None,
-            cloud_conversation_events: None,
+            front: Default::default(),
             machine_setup_watch: None,
-            cloud_transcript_events: None,
             desktop_panel: Default::default(),
             cloud_tabs: Default::default(),
             cloud_activity: Default::default(),
@@ -3480,7 +3478,7 @@ impl Shell {
         let canvas = if self.settings.appshot_destination
             == crate::appshots::AppshotDestination::Automatic
         {
-            if let Some(view) = &self.cloud_conversation {
+            if let Some(view) = self.front.cloud() {
                 Some(view.read(cx).target.initial_session.clone())
             } else if self.state.read(cx).selected_chat.is_none()
                 && self.state.read(cx).cloud_project.is_some()
@@ -3984,64 +3982,7 @@ impl Shell {
         if !self.pinned_session_drag_is_valid(cx) {
             self.cancel_pinned_session_drag(cx);
         }
-        // Conversation switches restore the owning thread's panel state.
-        // Snap, no tween; tabs in one thread use the same state. The
-        // new-chat canvas is the exception: it always lands with the terminal
-        // hidden.
-        let selected = self
-            .conversation_state(cx)
-            .read(cx)
-            .selected_chat
-            .clone()
-            .unwrap_or_default();
-        if !selected.is_empty() {
-            self.last_appshot_chat = Some(selected.clone());
-        }
-        if selected != self.active_chat {
-            self.suspend_file_images(cx);
-            self.active_chat = selected;
-            // Route history: a chat switch is a navigation. The very first
-            // selection off the untouched boot canvas REPLACES that entry —
-            // zuse's `/` route redirected into the last-used chat, leaving no
-            // dead Back target. Walking history lands here too, but the
-            // destination already equals `current()`, so the push dedups.
-            if matches!(self.route, Route::Chat) {
-                let entry = NavEntry::Chat(self.active_chat.clone());
-                if self.nav.len() == 1 && *self.nav.current() == NavEntry::Chat(String::new()) {
-                    self.nav.replace(entry);
-                } else {
-                    self.nav.push(entry);
-                }
-            }
-            self.clear_panel_transitions();
-            self.terminal_tween = None;
-            self.fit_exits = [None; 3];
-            let key = self.panel_key(cx);
-            self.active_panel_key = key.clone();
-            // Entering the new-chat canvas always lands with the terminal
-            // hidden (user request) — a previously opened canvas drawer must
-            // not pop open on a fresh canvas. The source chat's flag stays in
-            // the map, so returning restores it.
-            let panels = if self.active_chat.is_empty() {
-                self.panels.update(&key, |panels| {
-                    panels.terminal_open = false;
-                });
-                self.panels.get(&key)
-            } else {
-                self.panels.get(&key)
-            };
-            self.right_pane_expanded =
-                !self.active_chat.is_empty() && panels.changes_open && panels.right_expanded;
-            if let Some(panel) = self.terminal.clone() {
-                panel.update(cx, |panel, cx| panel.set_open(panels.terminal_open, cx));
-            }
-            if panels.changes_open
-                && let RightSurface::Diff(id) = self.resolved_right_active(cx)
-                && let Some(changes) = self.diffs.get(&id).cloned()
-            {
-                changes.update(cx, |changes, cx| changes.ensure_content(cx));
-            }
-        }
+        self.follow_selection(cx);
         match state.read(cx).connection {
             ConnectionStatus::Ready => {
                 if self.splash == SplashPhase::Visible {
@@ -4081,38 +4022,6 @@ impl Shell {
         self.conversation_state(cx).read(cx).selected_space_git()
     }
 
-    /// Conversation tabs share their thread's panels and surface tabs. The
-    /// new-chat canvas keeps its own per-space layout.
-    fn panel_key(&self, cx: &App) -> String {
-        if self.active_chat.is_empty() {
-            crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
-        } else if let Some(view) = &self.cloud_conversation {
-            let target = &view.read(cx).target;
-            format!(
-                "cloud-panel:{}:{}:{}",
-                target.subject,
-                target.organization.as_deref().unwrap_or_default(),
-                target.workspace
-            )
-        } else {
-            self.state
-                .read(cx)
-                .chats
-                .iter()
-                .find(|chat| chat.id == self.active_chat)
-                .map(|chat| chat.thread_id().to_owned())
-                .unwrap_or_else(|| self.active_chat.clone())
-        }
-    }
-
-    fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
-        self.active_panel_key = self.panel_key(cx);
-        let panels = self.panels.get(&self.active_panel_key);
-        self.right_pane_expanded = panels.changes_open && panels.right_expanded;
-        self.clear_panel_transitions();
-        self.fit_exits = [None; 3];
-    }
-
     /// Whether the right pane shows. NOT gated on git any more: the pane is
     /// a surface HOST now (terminals work in any space), so only the Git
     /// surface rows check `space_git_detected`. Still hidden on the
@@ -4139,7 +4048,7 @@ impl Shell {
 
     /// The current chat's terminal flag (per-session, in-memory).
     fn terminal_open(&self, cx: &App) -> bool {
-        self.cloud_conversation.is_none() && self.panels.get(&self.panel_key(cx)).terminal_open
+        self.front.cloud().is_none() && self.panels.get(&self.panel_key(cx)).terminal_open
     }
 
     fn right_target(&self, cx: &App) -> f32 {
@@ -4313,7 +4222,7 @@ impl Shell {
     }
 
     fn right_terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
-        if let Some(view) = self.cloud_conversation.clone() {
+        if let Some(view) = self.front.cloud().cloned() {
             return view.update(cx, |view, cx| {
                 if let Some(terminal) = &view.terminal {
                     return terminal.clone();
@@ -4345,11 +4254,12 @@ impl Shell {
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         let terminal = self
-            .cloud_conversation
-            .as_ref()
+            .front
+            .cloud()
             .and_then(|view| view.read(cx).terminal.clone())
             .or_else(|| {
-                self.cloud_conversation
+                self.front
+                    .cloud()
                     .is_none()
                     .then(|| self.right_terminal.clone())
                     .flatten()
@@ -5429,8 +5339,8 @@ impl Shell {
     /// opens a fresh embedded terminal tab.
     fn add_terminal_surface(&mut self, cx: &mut Context<Self>) {
         if self
-            .cloud_conversation
-            .as_ref()
+            .front
+            .cloud()
             .is_some_and(|view| !view.read(cx).ready(cx))
         {
             return;
@@ -6108,16 +6018,13 @@ impl Shell {
         if let Some((key, RightSurface::File(id))) = dirty.into_iter().next() {
             // Its tab stands in for the conversation of the chat it belongs to.
             self.select_main_file_tab(&key, id, cx);
-            if let Some(index) = self.cloud_tabs.conversations().iter().position(|view| {
-                let target = &view.read(cx).target;
-                key == format!(
-                    "cloud-panel:{}:{}:{}",
-                    target.subject,
-                    target.organization.as_deref().unwrap_or_default(),
-                    target.workspace
-                )
-            }) {
-                self.select_cloud_tab(index, cx);
+            if let Some(view) = self
+                .cloud_tabs
+                .conversations()
+                .iter()
+                .find(|view| key == front_conversation::cloud_panel_key(&view.read(cx).target))
+            {
+                self.select_cloud_view(view.clone(), cx);
             } else {
                 self.apply_nav(NavEntry::Chat(key), cx);
             }
@@ -6173,7 +6080,7 @@ impl Shell {
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Cloud tools belong to the task's right sidebar, never the local
         // controller's bottom terminal. Reuse its existing terminal tab.
-        if let Some(conversation) = &self.cloud_conversation {
+        if let Some(conversation) = self.front.cloud() {
             if !conversation.read(cx).ready(cx) {
                 self.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
                 return;
@@ -6509,7 +6416,7 @@ impl Shell {
         }
         // Back on the chat: a cloud turn that finished meanwhile is seen.
         if matches!(self.route, Route::Chat)
-            && let Some(view) = self.cloud_conversation.clone()
+            && let Some(view) = self.front.cloud().cloned()
         {
             self.mark_cloud_conversation_seen(&view, cx);
         }
@@ -6987,12 +6894,17 @@ impl Shell {
         self.suspend_file_images(cx);
         match entry {
             NavEntry::Chat(chat_id) => {
+                // The stack already points here, so the front's push dedups.
+                self.show_front(
+                    if chat_id.is_empty() {
+                        front_conversation::Front::Canvas
+                    } else {
+                        front_conversation::Front::Local(chat_id)
+                    },
+                    cx,
+                );
                 self.set_route(Route::Chat, cx);
                 self.focus_composer(cx);
-                let target = (!chat_id.is_empty()).then_some(chat_id);
-                if self.state.read(cx).selected_chat != target {
-                    self.state.update(cx, |s, cx| s.select_chat(target, cx));
-                }
             }
             NavEntry::PullRequests => {
                 self.enter_pull_requests_route(cx);
@@ -13507,7 +13419,7 @@ impl Shell {
     ) {
         // The cloud computer menu and the app menu over it take their keys
         // before the composer sees them.
-        if let Some(conversation) = self.cloud_conversation.clone()
+        if let Some(conversation) = self.front.cloud().cloned()
             && conversation.update(cx, |view, cx| view.computer_menu_key(event, cx))
         {
             cx.stop_propagation();
@@ -14219,7 +14131,7 @@ impl Shell {
                 .into_any_element();
         }
 
-        if let Some(conversation) = self.cloud_conversation.clone() {
+        if let Some(conversation) = self.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
             let reveal = self.session_info_reveal(true);
             let card = self.render_cloud_session_info(

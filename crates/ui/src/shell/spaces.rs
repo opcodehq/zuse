@@ -3523,7 +3523,7 @@ impl Shell {
     }
 
     fn apply_canvas_project_filter(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_conversation.is_some() || self.state.read(cx).selected_chat.is_some() {
+        if !self.canvas_in_front(cx) {
             return;
         }
         let Some(filter) = self.settings.space_filter.clone() else {
@@ -3584,12 +3584,12 @@ impl Shell {
                 .space_row(&space_id)
                 .map(remote_workspaces::project_filter_id);
         }
-        self.nav.push(NavEntry::Chat(String::new()));
         self.settings.last_space_id = Some(space_id.clone());
-        self.state.update(cx, |s, cx| {
-            s.select_space(Some(space_id), cx);
-            s.select_chat(None, cx);
-        });
+        // The canvas first: leaving a chat puts its own target back, which
+        // the new project then replaces.
+        self.show_front(super::front_conversation::Front::Canvas, cx);
+        self.state
+            .update(cx, |s, cx| s.select_space(Some(space_id), cx));
         self.schedule_save(cx);
         cx.notify();
     }

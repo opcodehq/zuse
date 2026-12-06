@@ -1,0 +1,624 @@
+//! The conversation in front of the chat area: a local chat, a cloud
+//! conversation, the new-chat canvas, or a new cloud chat still being
+//! created. Every navigation goes through [`Shell::show_front`], the one
+//! writer of the local selection, the cloud view and what the shell listens
+//! to on it, the active chat and its panel key, and the history entry.
+use super::cloud_conversation::{CloudConversation, CloudConversationEvent};
+use super::*;
+use crate::state::CloudTarget;
+
+/// Where navigation takes the chat area.
+pub(super) enum Front {
+    /// The new-chat canvas, recorded in history.
+    Canvas,
+    /// The canvas of a new cloud chat still being created. The caller puts
+    /// back its project, device and space.
+    Launch,
+    /// A local chat, recorded in history.
+    Local(String),
+    /// A cloud conversation.
+    Cloud(Entity<CloudConversation>),
+}
+
+/// The cloud conversation in front, with the shell's subscriptions to it.
+#[derive(Default)]
+pub(super) struct FrontConversation {
+    cloud: Option<Entity<CloudConversation>>,
+    events: Option<Subscription>,
+    transcript: Option<Subscription>,
+}
+
+impl FrontConversation {
+    pub(super) fn cloud(&self) -> Option<&Entity<CloudConversation>> {
+        self.cloud.as_ref()
+    }
+    /// Whether the shell listens to the cloud view in front.
+    #[cfg(test)]
+    pub(super) fn listening(&self) -> bool {
+        self.events.is_some() && self.transcript.is_some()
+    }
+}
+
+/// The panel key every conversation on one cloud computer shares.
+pub(super) fn cloud_panel_key(target: &CloudTarget) -> String {
+    format!(
+        "cloud-panel:{}:{}:{}",
+        target.subject,
+        target.organization.as_deref().unwrap_or_default(),
+        target.workspace
+    )
+}
+
+impl Shell {
+    /// Put `front` in front of the chat area.
+    ///
+    /// | to | cloud view | local selection | active chat | history |
+    /// |---|---|---|---|---|
+    /// | `Local(id)` | none | `id` | follows the selection | `id` |
+    /// | `Canvas` | none | none | follows the selection | canvas |
+    /// | `Launch` | none | none | cleared | unchanged |
+    /// | `Cloud(view)` | `view`, listened to | none | its session, panels restored | unchanged |
+    pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
+        let selection = match front {
+            Front::Local(id) => {
+                self.front = FrontConversation::default();
+                self.nav.push(NavEntry::Chat(id.clone()));
+                Some(id)
+            }
+            Front::Canvas => {
+                self.front = FrontConversation::default();
+                self.nav.push(NavEntry::Chat(String::new()));
+                None
+            }
+            Front::Launch => {
+                self.front = FrontConversation::default();
+                self.active_chat.clear();
+                None
+            }
+            Front::Cloud(view) => {
+                let shown = self
+                    .front
+                    .cloud()
+                    .is_some_and(|front| front.entity_id() == view.entity_id());
+                if !shown {
+                    self.front = FrontConversation::default();
+                    self.active_chat = view.read(cx).target.initial_session.clone();
+                    self.front.cloud = Some(view.clone());
+                    self.restore_thread_panels(cx);
+                    self.listen_to_cloud_conversation(&view, cx);
+                }
+                None
+            }
+        };
+        // Notified even when the selection stays (a cloud conversation
+        // leaving for the canvas), so the active chat follows it.
+        self.state.update(cx, |state, cx| {
+            state.select_chat(selection, cx);
+            cx.notify();
+        });
+    }
+
+    /// The account changed under the cloud conversation in front: it goes
+    /// at once, leaving the canvas.
+    pub(super) fn drop_cloud_front(&mut self) {
+        if self.front.cloud.is_some() {
+            self.active_chat.clear();
+        }
+        self.front = FrontConversation::default();
+    }
+
+    /// Whether the new-chat canvas is in front (no chat is).
+    pub(super) fn canvas_in_front(&self, cx: &App) -> bool {
+        self.front.cloud().is_none() && self.state.read(cx).selected_chat.is_none()
+    }
+
+    /// Cloud conversations keep their selected session in task state, not the
+    /// navigation controller. Both kinds need the same chat chrome.
+    pub(super) fn has_conversation(&self, cx: &App) -> bool {
+        self.front.cloud().is_some() || self.state.read(cx).selected_chat_row().is_some()
+    }
+
+    /// Focus and commands follow the displayed conversation, while navigation
+    /// keeps its original controller composer and drafts.
+    pub(super) fn conversation_composer(&self, cx: &App) -> Entity<Composer> {
+        self.front
+            .cloud()
+            .map(|view| view.read(cx).composer.clone())
+            .unwrap_or_else(|| self.composer.clone())
+    }
+
+    /// Task tools never inherit the local controller's execution target.
+    pub(super) fn conversation_state(&self, cx: &App) -> Entity<AppState> {
+        self.front
+            .cloud()
+            .map(|view| view.read(cx).state.clone())
+            .unwrap_or_else(|| self.state.clone())
+    }
+
+    /// Conversation tabs share their thread's panels and surface tabs: a
+    /// local thread's by its root, a cloud computer's by its workspace. The
+    /// new-chat canvas keeps its own per-space layout.
+    pub(super) fn panel_key(&self, cx: &App) -> String {
+        if self.active_chat.is_empty() {
+            crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
+        } else if let Some(view) = self.front.cloud() {
+            cloud_panel_key(&view.read(cx).target)
+        } else {
+            self.state
+                .read(cx)
+                .chats
+                .iter()
+                .find(|chat| chat.id == self.active_chat)
+                .map(|chat| chat.thread_id().to_owned())
+                .unwrap_or_else(|| self.active_chat.clone())
+        }
+    }
+
+    pub(super) fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
+        self.active_panel_key = self.panel_key(cx);
+        let panels = self.panels.get(&self.active_panel_key);
+        self.right_pane_expanded = panels.changes_open && panels.right_expanded;
+        self.clear_panel_transitions();
+        self.fit_exits = [None; 3];
+    }
+
+    /// Boot landing: the most recently active visible chat once the first
+    /// chats frame has synced (manual selection wins; no chats → the
+    /// new-session canvas shows). It replaces the boot canvas in history.
+    pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
+        if self.front.cloud().is_some() {
+            return;
+        }
+        let first = {
+            let state = self.state.read(cx);
+            if !state.chats_synced || state.selected_chat.is_some() || state.auto_selected {
+                return;
+            }
+            state
+                .overview_chats(Utc::now())
+                .first()
+                .map(|(_, c)| c.id.clone())
+        };
+        if let Some(first) = first {
+            self.focus_composer(cx);
+            self.state
+                .update(cx, |s, cx| s.select_chat(Some(first), cx));
+        }
+    }
+
+    /// The selection changed: the active chat follows it, with its thread's
+    /// panels (snap, no tween; tabs in one thread share them). The new-chat
+    /// canvas always lands with the terminal hidden.
+    pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self
+            .conversation_state(cx)
+            .read(cx)
+            .selected_chat
+            .clone()
+            .unwrap_or_default();
+        if !selected.is_empty() {
+            self.last_appshot_chat = Some(selected.clone());
+        }
+        if selected == self.active_chat {
+            return;
+        }
+        self.suspend_file_images(cx);
+        self.active_chat = selected;
+        // Route history: a chat switch is a navigation. The very first
+        // selection off the untouched boot canvas REPLACES that entry —
+        // zuse's `/` route redirected into the last-used chat, leaving no
+        // dead Back target. Walking history lands here too, but the
+        // destination already equals `current()`, so the push dedups.
+        if matches!(self.route, Route::Chat) {
+            let entry = NavEntry::Chat(self.active_chat.clone());
+            if self.nav.len() == 1 && *self.nav.current() == NavEntry::Chat(String::new()) {
+                self.nav.replace(entry);
+            } else {
+                self.nav.push(entry);
+            }
+        }
+        self.clear_panel_transitions();
+        self.terminal_tween = None;
+        self.fit_exits = [None; 3];
+        let key = self.panel_key(cx);
+        self.active_panel_key = key.clone();
+        // Entering the new-chat canvas always lands with the terminal
+        // hidden (user request) — a previously opened canvas drawer must
+        // not pop open on a fresh canvas. The source chat's flag stays in
+        // the map, so returning restores it.
+        if self.active_chat.is_empty() {
+            self.panels.update(&key, |panels| {
+                panels.terminal_open = false;
+            });
+        }
+        let panels = self.panels.get(&key);
+        self.right_pane_expanded =
+            !self.active_chat.is_empty() && panels.changes_open && panels.right_expanded;
+        if let Some(panel) = self.terminal.clone() {
+            panel.update(cx, |panel, cx| panel.set_open(panels.terminal_open, cx));
+        }
+        if panels.changes_open
+            && let RightSurface::Diff(id) = self.resolved_right_active(cx)
+            && let Some(changes) = self.diffs.get(&id).cloned()
+        {
+            changes.update(cx, |changes, cx| changes.ensure_content(cx));
+        }
+    }
+
+    fn listen_to_cloud_conversation(
+        &mut self,
+        view: &Entity<CloudConversation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.mark_cloud_conversation_seen(view, cx);
+        let (session, state, transcript) = {
+            let view = view.read(cx);
+            (
+                view.target.initial_session.clone(),
+                view.state.clone(),
+                view.transcript.clone(),
+            )
+        };
+        self.rebind_cloud_file_tabs(&session, &state, cx);
+        self.rebind_cloud_pr_tabs(&session, &state, cx);
+        // Spawn chips and workflow rows open their agents in the right pane,
+        // fed by this conversation's state: its engine reaches the computer.
+        // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
+        self.front.transcript = Some(cx.subscribe(&transcript, |this, transcript, event, cx| {
+            if matches!(
+                event,
+                TranscriptEvent::OpenSubagent { .. }
+                    | TranscriptEvent::OpenWorkflowAgent { .. }
+                    | TranscriptEvent::UiBlockPlugin(_)
+            ) {
+                this.on_transcript_event(transcript, event, cx);
+            }
+        }));
+        let conversation = view.clone();
+        self.front.events = Some(cx.subscribe(view, move |this, _, event, cx| match event {
+            CloudConversationEvent::Sleep => this.sleep_cloud_computer(conversation.clone(), cx),
+            CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
+            CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
+            CloudConversationEvent::Skills => this.open_skills_page(cx),
+            CloudConversationEvent::Files => {
+                this.pending_workspace_command = Some(crate::composer::WorkspaceCommand::Files);
+                cx.notify();
+            }
+            CloudConversationEvent::OpenFile(path) => {
+                this.pending_chip_file = Some(path.clone());
+                cx.notify();
+            }
+            CloudConversationEvent::OpenPathIn(target, path) => {
+                this.open_path_in(target.clone(), path.clone(), cx);
+            }
+            CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
+            CloudConversationEvent::OpenSubagent {
+                chat_id,
+                doc_id,
+                title,
+            } => this.add_subagent_surface_in(
+                state.clone(),
+                chat_id.clone(),
+                doc_id.clone(),
+                title.clone(),
+                false,
+                cx,
+            ),
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, TestAppContext};
+    use serde_json::{Value, json};
+
+    /// A controller that never answers, so nothing lands from a runtime
+    /// thread the test can't order.
+    struct Silent;
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Silent {
+        async fn handle(
+            &self,
+            method: &str,
+            _: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if matches!(
+                method,
+                zuse_rpc::methods::CLOUD_BILLING_ENTITLEMENTS
+                    | zuse_rpc::methods::LIST_AGENT_ACCOUNTS
+            ) {
+                futures::future::pending::<()>().await;
+            }
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+
+    fn local(id: &str, thread: Option<&str>) -> zuse_protocol::Chat {
+        serde_json::from_value(json!({
+            "id": id, "title": id, "deviceId": "local-device", "archived": false,
+            "threadId": thread, "createdAt": "2026-11-24T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn row(workspace: &str, session: &str) -> Value {
+        json!({"workspaceId":workspace,"initialSessionId":session,"projectId":"p",
+            "title":workspace,"state":"ready","createdAt":1,"updatedAt":1})
+    }
+
+    struct Setup {
+        window: gpui::WindowHandle<Shell>,
+        controller: crate::state::EngineHandle,
+        _dir: tempfile::TempDir,
+    }
+
+    fn setup(runtime: &tokio::runtime::Runtime, cx: &mut TestAppContext) -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(Silent),
+        ));
+        let data_dir = dir.path().to_path_buf();
+        let engine = controller.clone();
+        let window = cx.add_window(move |_, cx| {
+            let state = cx.new(|cx| {
+                let mut state = AppState::new();
+                state.set_test_engine(engine);
+                state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+                assert!(state.apply_cloud_sidebar_catalog(
+                    &json!({"accountId":"owner","organizationId":null,"ownerId":"owner",
+                        "projects":[{"projectId":"p","accountId":"owner","providerId":"boxd",
+                            "repositoryIdentity":"github.com/owner/p"}]}),
+                    &json!({"accountId":"owner","organizationId":null,
+                        "workspaces":[row("w", "s"), row("w2", "s2")]}),
+                    cx,
+                ));
+                state.chats = vec![local("a", None), local("b", Some("a"))];
+                state
+            });
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    target: None,
+                    data_dir,
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        Setup {
+            window,
+            controller,
+            _dir: dir,
+        }
+    }
+
+    fn target(setup: &Setup, workspace: &str, session: &str) -> CloudTarget {
+        CloudTarget {
+            controller: setup.controller.clone(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: workspace.into(),
+            initial_session: session.into(),
+        }
+    }
+
+    /// What is in front, as every reader sees it.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        cloud: Option<String>,
+        listening: bool,
+        selected: Option<String>,
+        active: String,
+        panel: String,
+        history: NavEntry,
+    }
+
+    fn seen(setup: &Setup, cx: &mut TestAppContext) -> Seen {
+        setup
+            .window
+            .update(cx, |shell, _, cx| Seen {
+                cloud: shell
+                    .front
+                    .cloud()
+                    .map(|view| view.read(cx).target.initial_session.clone()),
+                listening: shell.front.listening(),
+                selected: shell.state.read(cx).selected_chat.clone(),
+                active: shell.active_chat.clone(),
+                panel: shell.active_panel_key.clone(),
+                history: shell.nav.current().clone(),
+            })
+            .unwrap()
+    }
+
+    fn step(
+        setup: &Setup,
+        cx: &mut TestAppContext,
+        go: impl FnOnce(&mut Shell, &mut Context<Shell>),
+    ) {
+        setup
+            .window
+            .update(cx, |shell, _, cx| go(shell, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// One transition table: each way into the chat area leaves exactly one
+    /// conversation in front, with its selection, subscriptions, active
+    /// chat, panel key and history entry agreeing.
+    #[gpui::test]
+    fn each_navigation_leaves_one_conversation_in_front(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let setup = setup(&runtime, cx);
+        let cloud_panel = cloud_panel_key(&target(&setup, "w", "s"));
+        let chat = |id: &str| NavEntry::Chat(id.into());
+
+        step(&setup, cx, |shell, cx| shell.open_chat("b".into(), cx));
+        assert_eq!(
+            seen(&setup, cx),
+            Seen {
+                cloud: None,
+                listening: false,
+                selected: Some("b".into()),
+                active: "b".into(),
+                panel: "a".into(),
+                history: chat("b"),
+            },
+            "a local chat shares its thread's panels"
+        );
+
+        let t = target(&setup, "w", "s");
+        step(&setup, cx, |shell, cx| {
+            shell.open_cloud_conversation(t, row("w", "s"), Value::Null, cx)
+        });
+        assert_eq!(
+            seen(&setup, cx),
+            Seen {
+                cloud: Some("s".into()),
+                listening: true,
+                selected: None,
+                active: "s".into(),
+                panel: cloud_panel.clone(),
+                history: chat("b"),
+            },
+            "a cloud row sets the panel key and subscriptions and clears the local selection"
+        );
+
+        step(&setup, cx, |shell, cx| shell.open_chat("a".into(), cx));
+        assert_eq!(
+            seen(&setup, cx),
+            Seen {
+                cloud: None,
+                listening: false,
+                selected: Some("a".into()),
+                active: "a".into(),
+                panel: "a".into(),
+                history: chat("a"),
+            },
+            "a local chat clears the cloud conversation"
+        );
+
+        step(&setup, cx, |shell, cx| {
+            shell.open_cloud_workspace("w", cx);
+        });
+        assert_eq!(seen(&setup, cx).cloud.as_deref(), Some("s"));
+        step(&setup, cx, |shell, cx| shell.show_front(Front::Canvas, cx));
+        let canvas = seen(&setup, cx);
+        assert_eq!(
+            (
+                canvas.cloud,
+                canvas.listening,
+                canvas.selected,
+                canvas.active.as_str()
+            ),
+            (None, false, None, ""),
+        );
+        assert_eq!(canvas.history, chat(""));
+
+        // Back walks history through the same transitions: from the canvas
+        // to the local chat before it.
+        step(&setup, cx, |shell, cx| shell.navigate_back(cx));
+        let back = seen(&setup, cx);
+        assert_eq!(
+            (back.selected.as_deref(), back.active.as_str()),
+            (Some("a"), "a")
+        );
+
+        step(&setup, cx, |shell, cx| shell.open_cloud_workspace("w", cx));
+        step(&setup, cx, |shell, cx| shell.show_front(Front::Launch, cx));
+        let launch = seen(&setup, cx);
+        assert_eq!(
+            (
+                launch.cloud,
+                launch.listening,
+                launch.selected,
+                launch.active.as_str()
+            ),
+            (None, false, None, ""),
+        );
+
+        // Another account: the cloud conversation in front goes at once.
+        step(&setup, cx, |shell, cx| shell.open_cloud_workspace("w", cx));
+        step(&setup, cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                state.apply_cloud_account(json!({"user":{"id":"other"},"orgId":null}))
+            });
+            shell.sync_cloud_tab_scope(cx);
+        });
+        let gone = seen(&setup, cx);
+        assert_eq!(
+            (gone.cloud, gone.listening, gone.active.as_str()),
+            (None, false, "")
+        );
+        setup
+            .window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+
+    /// #548 shared one panel key across a computer's conversations, and a
+    /// cloud chat reopened with a new conversation state left its file tabs
+    /// on the old one (#552). Coming to the front rebinds them by owner.
+    #[gpui::test]
+    fn a_reopened_cloud_chat_rebinds_its_file_tabs(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let setup = setup(&runtime, cx);
+        let first = target(&setup, "w", "s");
+        let file = setup
+            .window
+            .update(cx, |shell, window, cx| {
+                shell.reduced_motion = true;
+                shell.open_cloud_conversation(first.clone(), row("w", "s"), Value::Null, cx);
+                shell.add_file_surface("README.md".into(), window, cx);
+                let Some(main_tabs::MainTab::File(id)) = shell.active_main_tab(cx) else {
+                    panic!("the file is in front");
+                };
+                shell.file_surfaces[&id].clone()
+            })
+            .unwrap();
+        let (old, new) = setup
+            .window
+            .update(cx, |shell, _, cx| {
+                let old = shell.conversation_state(cx);
+                // Another chat opens: the single-tab chat is forgotten, so
+                // reopening it builds a new conversation state.
+                shell.open_cloud_conversation(
+                    target(&setup, "w2", "s2"),
+                    row("w2", "s2"),
+                    Value::Null,
+                    cx,
+                );
+                shell.open_cloud_conversation(first, row("w", "s"), Value::Null, cx);
+                (old, shell.conversation_state(cx))
+            })
+            .unwrap();
+        assert_ne!(old, new);
+        file.read_with(cx, |file, _| assert_eq!(file.state(), &new));
+        setup
+            .window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+}

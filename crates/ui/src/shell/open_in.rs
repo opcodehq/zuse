@@ -534,7 +534,7 @@ impl Shell {
     /// computer (only then can a local app open it).
     pub(super) fn open_in_path(&self, cx: &App) -> Option<(String, bool)> {
         // A cloud chat opens where its repository syncs on this computer.
-        if let Some(conversation) = &self.cloud_conversation {
+        if let Some(conversation) = self.front.cloud() {
             return conversation
                 .read(cx)
                 .synced_folder()

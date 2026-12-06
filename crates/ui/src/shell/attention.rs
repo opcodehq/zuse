@@ -374,7 +374,7 @@ impl Shell {
     ) -> Option<AnyElement> {
         let state = self.state.read(cx);
         let now = Utc::now();
-        let (label, target) = match &self.cloud_conversation {
+        let (label, target) = match self.front.cloud() {
             Some(view) => {
                 let target = AttentionTarget::CloudWorkspace {
                     workspace_id: view.read(cx).target.workspace.clone(),

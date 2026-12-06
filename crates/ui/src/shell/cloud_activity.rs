@@ -116,8 +116,8 @@ impl Shell {
         // Only a conversation on screen sees its turn end.
         let in_front = matches!(self.route, Route::Chat)
             && self
-                .cloud_conversation
-                .as_ref()
+                .front
+                .cloud()
                 .is_some_and(|front| front.entity_id() == id);
         self.state.update(cx, |state, cx| {
             if state.report_cloud_chat_activity(&workspace, id.as_u64(), Some(report), in_front, cx)
@@ -319,8 +319,8 @@ mod tests {
     fn front(shell: &Entity<Shell>, cx: &mut TestAppContext) -> Option<String> {
         shell.read_with(cx, |shell, cx| {
             shell
-                .cloud_conversation
-                .as_ref()
+                .front
+                .cloud()
                 .map(|view| view.read(cx).target.workspace.clone())
         })
     }
@@ -342,7 +342,7 @@ mod tests {
         let window = shell(cx, dir.path());
         let shell = window.entity(cx).unwrap();
         open(&shell, "a", cx);
-        let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let a = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         working(&a, cx);
         assert_eq!(status(&shell, "a", cx), ChatIndicator::Working);
 
@@ -460,10 +460,10 @@ mod tests {
     struct TabsOnly(Entity<Shell>);
     impl Render for TabsOnly {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(900.))
-                .h(px(100.))
-                .children(self.0.update(cx, |shell, cx| shell.render_cloud_tabs(cx)))
+            div().w(px(900.)).h(px(100.)).children(
+                self.0
+                    .update(cx, |shell, cx| shell.render_conversation_strip(cx)),
+            )
         }
     }
     /// Whether the first cloud tab wears the background mark.
@@ -472,7 +472,7 @@ mod tests {
         cx.update_window(host.into(), |_, window, cx| window.draw(cx).clear())
             .unwrap();
         let marked = gpui::VisualTestContext::from_window(host.into(), cx)
-            .debug_bounds("cloud-tab-background-0")
+            .debug_bounds("cloud-conversation-tab-background-0")
             .is_some();
         host.update(cx, |_, window, _| window.remove_window())
             .unwrap();
@@ -493,7 +493,7 @@ mod tests {
         let window = shell(cx, dir.path());
         let shell = window.entity(cx).unwrap();
         open(&shell, "a", cx);
-        let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let a = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         working(&a, cx);
         background(&a, true, cx);
         assert_eq!(status(&shell, "a", cx), ChatIndicator::Working);
@@ -563,11 +563,11 @@ mod tests {
         let window = shell(cx, dir.path());
         let shell = window.entity(cx).unwrap();
         open(&shell, "a", cx);
-        let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let a = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         working(&a, cx);
         open(&shell, "b", cx);
         open(&shell, "a", cx);
-        let reopened = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let reopened = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         assert_eq!(reopened, a, "the same conversation, still working");
         assert_eq!(status(&shell, "a", cx), ChatIndicator::Working);
         close(window, shell, cx);
@@ -585,7 +585,7 @@ mod tests {
         let window = shell(cx, dir.path());
         let shell = window.entity(cx).unwrap();
         open(&shell, "a", cx);
-        let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let a = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         // A local chat comes to the front; A stays in its tab.
         shell.update(cx, |shell, cx| shell.open_chat("local".into(), cx));
         assert_eq!(front(&shell, cx), None);
@@ -612,7 +612,7 @@ mod tests {
         let window = shell(cx, dir.path());
         let shell = window.entity(cx).unwrap();
         open(&shell, "a", cx);
-        let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let a = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         working(&a, cx);
         shell.update(cx, |shell, cx| shell.set_route(Route::Plugins, cx));
         finished(&a, cx);
@@ -634,7 +634,7 @@ mod tests {
         let shell = window.entity(cx).unwrap();
         let state = shell.read_with(cx, |shell, _| shell.state.clone());
         open(&shell, "a", cx);
-        let a = shell.read_with(cx, |shell, _| shell.cloud_conversation.clone().unwrap());
+        let a = shell.read_with(cx, |shell, _| shell.front.cloud().cloned().unwrap());
         working(&a, cx);
         drop(a);
         assert!(state.read_with(cx, |state, cx| {

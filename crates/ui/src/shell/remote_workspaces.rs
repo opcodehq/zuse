@@ -5060,8 +5060,8 @@ mod tests {
             });
         }
         for selector in [
-            "thread-mark-proxy-chat-CLIProxyAPI",
-            "thread-mark-account-sibling-Claude Code",
+            "thread-conversation-mark-proxy-chat-CLIProxyAPI",
+            "thread-conversation-mark-account-sibling-Claude Code",
             "chat-agent-proxy-chat-CLIProxyAPI",
             "chat-agent-account-chat-Claude Code",
         ] {

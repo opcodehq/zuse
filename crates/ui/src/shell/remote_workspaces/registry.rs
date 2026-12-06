@@ -411,8 +411,9 @@ impl Shell {
             .values()
             .map(|side| (side.state.clone(), side.composer.clone()));
         let cloud_chats = self
-            .cloud_conversation
-            .iter()
+            .front
+            .cloud()
+            .into_iter()
             .chain(self.cloud_tabs.conversations())
             .map(|view| (self.state.clone(), view.read(cx).composer.clone()));
         std::iter::once((self.state.clone(), self.composer.clone()))

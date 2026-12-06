@@ -99,7 +99,7 @@ pub(super) struct CloudConversation {
     pub(super) target: CloudTarget,
     pub(super) state: Entity<AppState>,
     pub(super) composer: Entity<Composer>,
-    transcript: Entity<Transcript>,
+    pub(super) transcript: Entity<Transcript>,
     pub(super) terminal: Option<Entity<TerminalPanel>>,
     boot: EngineBootConfig,
     config: Value,
@@ -1987,33 +1987,16 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Cloud conversations keep their selected session in task state, not the
-    /// navigation controller. Both kinds need the same chat chrome.
-    pub(super) fn has_conversation(&self, cx: &App) -> bool {
-        self.cloud_conversation.is_some() || self.state.read(cx).selected_chat_row().is_some()
-    }
-
-    /// Focus and commands follow the displayed conversation, while navigation
-    /// keeps its original controller composer and drafts.
-    pub(super) fn conversation_composer(&self, cx: &App) -> Entity<Composer> {
-        self.cloud_conversation
-            .as_ref()
-            .map(|view| view.read(cx).composer.clone())
-            .unwrap_or_else(|| self.composer.clone())
-    }
-
-    /// Task tools never inherit the local controller's execution target.
-    pub(super) fn conversation_state(&self, cx: &App) -> Entity<AppState> {
-        self.cloud_conversation
-            .as_ref()
-            .map(|view| view.read(cx).state.clone())
-            .unwrap_or_else(|| self.state.clone())
-    }
-    fn sleep_cloud_computer(&mut self, view: Entity<CloudConversation>, cx: &mut Context<Self>) {
+    pub(super) fn sleep_cloud_computer(
+        &mut self,
+        view: Entity<CloudConversation>,
+        cx: &mut Context<Self>,
+    ) {
         let workspace = view.read(cx).target.workspace.clone();
         let drafted = self
-            .cloud_conversation
-            .iter()
+            .front
+            .cloud()
+            .into_iter()
             .chain(self.cloud_tabs.conversations())
             .map(|tab| tab.read(cx))
             .find(|tab| {
@@ -2033,71 +2016,6 @@ impl Shell {
         view.update(cx, |view, cx| view.sleep(cx));
     }
 
-    pub(super) fn subscribe_cloud_conversation(
-        &mut self,
-        view: &Entity<CloudConversation>,
-        cx: &mut Context<Self>,
-    ) {
-        self.mark_cloud_conversation_seen(view, cx);
-        let (session, state, transcript) = {
-            let view = view.read(cx);
-            (
-                view.target.initial_session.clone(),
-                view.state.clone(),
-                view.transcript.clone(),
-            )
-        };
-        self.rebind_cloud_file_tabs(&session, &state, cx);
-        self.rebind_cloud_pr_tabs(&session, &state, cx);
-        // Spawn chips and workflow rows open their agents in the right pane,
-        // fed by this conversation's state: its engine reaches the computer.
-        // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
-        self.cloud_transcript_events =
-            Some(cx.subscribe(&transcript, |this, transcript, event, cx| {
-                if matches!(
-                    event,
-                    TranscriptEvent::OpenSubagent { .. }
-                        | TranscriptEvent::OpenWorkflowAgent { .. }
-                        | TranscriptEvent::UiBlockPlugin(_)
-                ) {
-                    this.on_transcript_event(transcript, event, cx);
-                }
-            }));
-        let conversation = view.clone();
-        self.cloud_conversation_events =
-            Some(cx.subscribe(view, move |this, _, event, cx| match event {
-                CloudConversationEvent::Sleep => {
-                    this.sleep_cloud_computer(conversation.clone(), cx)
-                }
-                CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
-                CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
-                CloudConversationEvent::Skills => this.open_skills_page(cx),
-                CloudConversationEvent::Files => {
-                    this.pending_workspace_command = Some(crate::composer::WorkspaceCommand::Files);
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.clone());
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenPathIn(target, path) => {
-                    this.open_path_in(target.clone(), path.clone(), cx);
-                }
-                CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
-                CloudConversationEvent::OpenSubagent {
-                    chat_id,
-                    doc_id,
-                    title,
-                } => this.add_subagent_surface_in(
-                    state.clone(),
-                    chat_id.clone(),
-                    doc_id.clone(),
-                    title.clone(),
-                    false,
-                    cx,
-                ),
-            }));
-    }
     pub(super) fn open_cloud_conversation(
         &mut self,
         target: CloudTarget,
@@ -2115,27 +2033,21 @@ impl Shell {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        if self.cloud_conversation.as_ref().is_some_and(|view| {
-            view.read(cx).target.subject == target.subject
-                && view.read(cx).target.organization == target.organization
-                && view.read(cx).target.workspace == target.workspace
-                && view.read(cx).target.initial_session == target.initial_session
-        }) {
-            self.state
-                .update(cx, |state, cx| state.select_chat(None, cx));
+        if let Some(front) = self.front.cloud().cloned()
+            && front.read(cx).target.same_conversation(&target)
+        {
+            self.show_front(super::front_conversation::Front::Cloud(front), cx);
             self.set_route(Route::Chat, cx);
             return;
         }
         // Chats left with a single tab are forgotten as this one opens.
         self.cloud_tabs
             .forget_single_tab_chats(&target.workspace, cx);
-        let retained = self.cloud_tabs.retained_index(&target, cx);
-        if let Some(index) = retained {
-            self.select_cloud_tab(index, cx);
+        if let Some(view) = self.cloud_tabs.retained(&target, cx) {
+            self.select_cloud_view(view, cx);
             return;
         }
         self.track_current_cloud_canvas(cx);
-        let session = target.initial_session.clone();
         // A conversation still working in the background comes back as is.
         let view = match self.background_cloud_conversation(&target, cx) {
             Some(view) => view,
@@ -2144,12 +2056,7 @@ impl Shell {
         // The chat shows its own tabs; a canvas still creating a chat keeps
         // it (the sidebar reopens it).
         self.retain_cloud_tab(&view, cx);
-        self.subscribe_cloud_conversation(&view, cx);
-        self.cloud_conversation = Some(view);
-        self.active_chat = session;
-        self.restore_thread_panels(cx);
-        self.state
-            .update(cx, |state, cx| state.select_chat(None, cx));
+        self.show_front(super::front_conversation::Front::Cloud(view), cx);
         self.set_route(Route::Chat, cx);
         cx.notify();
     }
@@ -3923,7 +3830,7 @@ mod tests {
                     "project"
                 );
                 assert_eq!(shell.state.read(cx).cloud_sidebar_projects(cx).len(), 2);
-                assert!(shell.cloud_conversation.is_none());
+                assert!(shell.front.cloud().is_none());
             })
             .unwrap();
         assert_eq!(
@@ -3971,8 +3878,8 @@ mod tests {
                 assert_eq!(shell.sidebar_pane.entity_id(), sidebar);
                 assert_eq!(shell.composer.entity_id(), composer);
                 let conversation = shell
-                    .cloud_conversation
-                    .as_ref()
+                    .front
+                    .cloud()
                     .expect("admission selects current conversation");
                 let task = conversation.read(cx);
                 assert_eq!(task.first_message.as_deref(), Some("One admitted message"));
@@ -3988,15 +3895,7 @@ mod tests {
                     shell.right_terminal.is_none(),
                     "preparing cloud tools must never fall back to local execution"
                 );
-                assert!(
-                    shell
-                        .cloud_conversation
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .terminal
-                        .is_none()
-                );
+                assert!(shell.front.cloud().unwrap().read(cx).terminal.is_none());
             })
             .unwrap();
         assert_eq!(
@@ -4137,13 +4036,7 @@ mod tests {
         assert!(observed[0].1["targetDeviceId"].is_null());
         drop(observed);
         let original = shell.read_with(cx, |shell, cx| {
-            shell
-                .cloud_conversation
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .target
-                .clone()
+            shell.front.cloud().unwrap().read(cx).target.clone()
         });
         shell.update(cx, |shell, cx| {
             let mut other = original.clone();
@@ -4234,7 +4127,7 @@ mod tests {
         });
         let shell = host.read_with(cx, |host, _| host.shell.clone());
         shell.update_in(cx, |shell, window, cx| {
-            let view = shell.cloud_conversation.clone().unwrap();
+            let view = shell.front.cloud().cloned().unwrap();
             let state = view.read(cx).state.clone();
             // The computer's engine reports its own device id; its paths are
             // still never this desktop's.
@@ -4333,7 +4226,7 @@ mod tests {
         });
         let shell = host.read_with(cx, |host, _| host.shell.clone());
         let (transcript, state) = shell.read_with(cx, |shell, cx| {
-            let view = shell.cloud_conversation.clone().unwrap();
+            let view = shell.front.cloud().cloned().unwrap();
             let view = view.read(cx);
             (view.transcript_for_test().clone(), view.state.clone())
         });
@@ -4456,7 +4349,7 @@ mod tests {
         });
         let shell = host.read_with(cx, |host, _| host.shell.clone());
         let (view, state, transcript) = shell.update(cx, |shell, cx| {
-            let view = shell.cloud_conversation.clone().unwrap();
+            let view = shell.front.cloud().cloned().unwrap();
             let state = view.read(cx).state.clone();
             let transcript = view.read(cx).transcript_for_test().clone();
             (view, state, transcript)
@@ -4646,7 +4539,7 @@ mod tests {
         });
         let shell = host.read_with(cx, |host, _| host.shell.clone());
         let (view, state, _transcript) = shell.update(cx, |shell, cx| {
-            let view = shell.cloud_conversation.clone().unwrap();
+            let view = shell.front.cloud().cloned().unwrap();
             let state = view.read(cx).state.clone();
             let transcript = view.read(cx).transcript_for_test().clone();
             (view, state, transcript)
@@ -4724,7 +4617,7 @@ mod tests {
         shell.update_in(cx, |shell, window, cx| {
             shell.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
             assert!(shell.pending_panel_choice.is_some());
-            shell.cloud_conversation = None;
+            shell.drop_cloud_front();
             shell.finish_pending_panel_choice(window, cx);
             assert!(shell.pending_panel_choice.is_none());
         });
@@ -5296,7 +5189,7 @@ mod tests {
                     Value::Null,
                     cx,
                 );
-                let view = shell.cloud_conversation.clone().unwrap();
+                let view = shell.front.cloud().cloned().unwrap();
                 let state = view.read(cx).state.clone();
                 state.update(cx, |state, cx| {
                     state.local_device_id = Some("cloud-computer".into());
@@ -5404,7 +5297,7 @@ mod tests {
                     Value::Null,
                     cx,
                 );
-                let view = shell.cloud_conversation.as_ref().unwrap().clone();
+                let view = shell.front.cloud().unwrap().clone();
                 view.update(cx, |view, cx| {
                     let mut history = retained_history(false);
                     history["head"]["chat"]["sourceContext"] = json!({
@@ -5425,6 +5318,13 @@ mod tests {
             }
         });
         let shell = host.read_with(cx, |host, _| host.shell.clone());
+        let mark = shell.read_with(cx, |shell, cx| {
+            let tab = shell.computer_strip_tabs("task", &["session".into()], cx);
+            let name = tab[0]
+                .brand
+                .map_or("", crate::pickers::harness_display_name);
+            &*Box::leak(format!("cloud-conversation-tab-mark-0-{name}").into_boxed_str())
+        });
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("workspace-app-logo").is_some());
         assert!(
@@ -5433,7 +5333,7 @@ mod tests {
         );
         assert!(cx.debug_bounds("cloud-saved-branch").is_none());
         assert!(
-            cx.debug_bounds("cloud-tab-icon-0").is_some(),
+            cx.debug_bounds(mark).is_some(),
             "cloud tabs lead with an icon like local chat tabs"
         );
         assert!(cx.debug_bounds("native-cloud-computer").is_some());
@@ -5451,9 +5351,7 @@ mod tests {
         let toggle = cx.debug_bounds("toggle-changes").unwrap();
         cx.simulate_click(toggle.center(), gpui::Modifiers::default());
         assert!(!shell.read_with(cx, |shell, cx| shell.right_pane_open(cx)));
-        let view = shell.read_with(cx, |shell, _| {
-            shell.cloud_conversation.as_ref().unwrap().clone()
-        });
+        let view = shell.read_with(cx, |shell, _| shell.front.cloud().unwrap().clone());
         view.update(cx, |view, cx| {
             view.config["branch"] = json!("task/private-saved-branch");
             assert!(view.branch_label().is_some());
@@ -5674,17 +5572,13 @@ mod tests {
                 );
                 // A focus-only state fixture, not authentication or delivery evidence.
                 // Every transport remains in-process and pending; no command can execute.
-                shell
-                    .cloud_conversation
-                    .as_ref()
-                    .unwrap()
-                    .update(cx, |conversation, cx| {
-                        conversation.authorized = true;
-                        let pickers = conversation.composer.read(cx).pickers().clone();
-                        pickers.update(cx, |pickers, cx| {
-                            pickers.seed_cloud_task_catalog_for_test(cx)
-                        });
+                shell.front.cloud().unwrap().update(cx, |conversation, cx| {
+                    conversation.authorized = true;
+                    let pickers = conversation.composer.read(cx).pickers().clone();
+                    pickers.update(cx, |pickers, cx| {
+                        pickers.seed_cloud_task_catalog_for_test(cx)
                     });
+                });
                 shell
             });
             ConversationHost {
@@ -5766,8 +5660,8 @@ mod tests {
                     cx,
                 );
                 shell
-                    .cloud_conversation
-                    .as_ref()
+                    .front
+                    .cloud()
                     .unwrap()
                     .update(cx, |conversation, _| conversation.authorized = true);
                 shell

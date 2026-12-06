@@ -441,7 +441,7 @@ impl Shell {
         {
             return false;
         }
-        let Some(conversation) = self.cloud_conversation.clone() else {
+        let Some(conversation) = self.front.cloud().cloned() else {
             return false;
         };
         // Space stays the composer's.

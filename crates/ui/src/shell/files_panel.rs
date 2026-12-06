@@ -249,14 +249,10 @@ impl Shell {
             .cloud_tabs
             .conversations()
             .iter()
-            .chain(self.cloud_conversation.iter())
+            .chain(self.front.cloud())
         {
-            let target = &view.read(cx).target;
-            live.insert(format!(
-                "cloud-panel:{}:{}:{}",
-                target.subject,
-                target.organization.as_deref().unwrap_or_default(),
-                target.workspace
+            live.insert(super::front_conversation::cloud_panel_key(
+                &view.read(cx).target,
             ));
         }
         // Only the tree is dropped: file tabs stay in the thread's strip.
@@ -295,8 +291,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Entity<FilesSurface>> {
         if self
-            .cloud_conversation
-            .as_ref()
+            .front
+            .cloud()
             .is_some_and(|view| !view.read(cx).ready(cx))
         {
             return None;

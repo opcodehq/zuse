@@ -24,7 +24,7 @@ impl Shell {
         self.set_right_active(RightSurface::Desktop, cx);
         self.set_surfaces_open(true, cx);
         // Opening Desktop asks for the computer: wake it if it sleeps.
-        if let Some(view) = self.cloud_conversation.clone() {
+        if let Some(view) = self.front.cloud().cloned() {
             view.update(cx, |v, cx| v.wake_for_desktop(cx));
         }
     }
@@ -63,10 +63,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|(key, owner, _)| {
                     *key != self.panel_key(cx)
-                        || self
-                            .cloud_conversation
-                            .as_ref()
-                            .is_some_and(|front| front != owner)
+                        || self.front.cloud().is_some_and(|front| front != owner)
                 })
         {
             self.disconnect_desktop(cx);
@@ -88,7 +85,7 @@ impl Shell {
         }
         let key = self.panel_key(cx);
         if self.desktop_panel.live.is_none() {
-            if let Some(view) = self.cloud_conversation.clone() {
+            if let Some(view) = self.front.cloud().cloned() {
                 self.attach_desktop(view, cx);
             } else {
                 let theme = Theme::of(cx).clone();

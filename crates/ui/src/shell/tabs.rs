@@ -97,47 +97,6 @@ pub(super) fn cycle_target<T: Clone + PartialEq<S>, S: ?Sized>(
     Some(order[next].clone())
 }
 
-/// A thread's top-level conversations split into the strip's open tabs (in
-/// strip order: the thread's first conversation, then by creation) and the
-/// closed ones its history menu lists (most recently active first). Pure.
-///
-/// The selected conversation always shows as a tab, even when it was closed
-/// earlier and reopened from elsewhere (the sidebar, a deep link), and the
-/// strip never empties: with everything closed the first conversation stays.
-pub(super) fn split_thread_conversations(
-    mut rows: Vec<zuse_protocol::Chat>,
-    root: &str,
-    closed: &[String],
-    selected: &str,
-) -> (Vec<zuse_protocol::Chat>, Vec<zuse_protocol::Chat>) {
-    rows.sort_by(|a, b| (a.id != root, a.created_at).cmp(&(b.id != root, b.created_at)));
-    let (mut open, mut hidden): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|chat| chat.id == selected || !closed.contains(&chat.id));
-    if open.is_empty() && !hidden.is_empty() {
-        open.push(hidden.remove(0));
-    }
-    hidden.sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at.unwrap_or(chat.created_at)));
-    (open, hidden)
-}
-
-/// The tab to show after closing `closing`: the one to its right, else the
-/// one to its left. Pure.
-pub(super) fn close_neighbour(open: &[String], closing: &str) -> Option<String> {
-    let at = open.iter().position(|id| id == closing)?;
-    open.get(at + 1)
-        .or_else(|| at.checked_sub(1).and_then(|left| open.get(left)))
-        .cloned()
-}
-
-/// "1d ago" for the history menu; a just-active conversation reads "now".
-fn history_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    match crate::state::format_time_ago(at, now) {
-        recent if recent == "now" => recent,
-        ago => format!("{ago} ago"),
-    }
-}
-
 pub(super) fn right_pane_expand_icon(expanded: bool) -> &'static str {
     if expanded {
         icons::COLLAPSE_ARROWS
@@ -309,30 +268,6 @@ impl Shell {
         }
     }
 
-    /// Boot landing: the most recently active visible chat once the first
-    /// chats frame has synced (manual selection wins; no chats → the
-    /// new-session canvas shows).
-    pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_conversation.is_some() {
-            return;
-        }
-        let first = {
-            let state = self.state.read(cx);
-            if !state.chats_synced || state.selected_chat.is_some() || state.auto_selected {
-                return;
-            }
-            state
-                .overview_chats(Utc::now())
-                .first()
-                .map(|(_, c)| c.id.clone())
-        };
-        if let Some(first) = first {
-            self.focus_composer(cx);
-            self.state
-                .update(cx, |s, cx| s.select_chat(Some(first), cx));
-        }
-    }
-
     /// Open a sidebar row: a local chat, a cloud chat, or a new cloud chat
     /// still being created.
     pub(super) fn open_sidebar_row(&mut self, row: RowId, cx: &mut Context<Self>) {
@@ -364,18 +299,13 @@ impl Shell {
         if same_thread {
             self.activate_main_tab(None, cx);
         }
-        self.cloud_conversation = None;
-        self.cloud_conversation_events = None;
-        self.cloud_transcript_events = None;
         self.command_palette = None;
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
         self.set_voice_stage_open(false, cx);
+        self.show_front(super::front_conversation::Front::Local(chat_id), cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
-        self.nav.push(NavEntry::Chat(chat_id.clone()));
-        self.state
-            .update(cx, |s, cx| s.select_chat(Some(chat_id), cx));
         cx.notify();
     }
 
@@ -583,13 +513,9 @@ impl Shell {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        self.cloud_conversation = None;
-        self.cloud_conversation_events = None;
-        self.cloud_transcript_events = None;
         self.command_palette = None;
         self.set_voice_stage_open(false, cx);
         self.set_route(Route::Chat, cx);
-        self.focus_composer(cx);
         // Pre-hide before the selection flips so the state change can't
         // auto-create a canvas tab (the panel's observer runs on the same
         // update). The source chat's flag stays set — returning restores it.
@@ -604,7 +530,6 @@ impl Shell {
                 panel.update(cx, |panel, cx| panel.set_open(false, cx));
             }
         }
-        self.nav.push(NavEntry::Chat(String::new()));
         let target = {
             let state = self.state.read(cx);
             project
@@ -612,11 +537,12 @@ impl Shell {
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
+        // Leaving a chat puts the canvas's own target back; the filter
+        // (an explicit standing choice) then applies on top of it.
+        let restores = self.state.read(cx).canvas_target.is_some();
+        self.show_front(super::front_conversation::Front::Canvas, cx);
+        self.focus_composer(cx);
         self.state.update(cx, |s, cx| {
-            // Leaving a chat puts the canvas's own target back; the filter
-            // (an explicit standing choice) then applies on top of it.
-            let restores = s.canvas_target.is_some();
-            s.select_chat(None, cx);
             if target.is_some() {
                 s.select_space(target, cx);
             } else if !restores && defaults.no_project {
@@ -803,7 +729,7 @@ impl Shell {
             return;
         }
         let still_selected = matches!(self.route, Route::Chat)
-            && self.cloud_conversation.is_none()
+            && self.front.cloud().is_none()
             && self.state.read(cx).selected_chat.as_deref() == Some(origin);
         match result {
             Ok(chat) => {
@@ -828,15 +754,15 @@ impl Shell {
         }
     }
 
-    /// The selected thread's conversations as `(thread id, open tabs, closed)`.
-    pub(super) fn thread_conversation_tabs(
-        &self,
-        cx: &App,
-    ) -> Option<(String, Vec<zuse_protocol::Chat>, Vec<zuse_protocol::Chat>)> {
+    /// The local thread adapter: the selected thread's top-level
+    /// conversations from the chat registry (its first conversation, then
+    /// by creation), with the tabs the user closed kept in settings.
+    pub(super) fn thread_strip(&self, cx: &App) -> Option<super::conversation_strip::FrontStrip> {
+        use super::conversation_strip::{FrontStrip, Owner, Strip};
         let state = self.state.read(cx);
         let selected = state.selected_chat_row()?;
         let root = selected.thread_id().to_owned();
-        let rows: Vec<_> = state
+        let mut rows: Vec<_> = state
             .chats
             .iter()
             .filter(|chat| {
@@ -844,80 +770,55 @@ impl Shell {
             })
             .cloned()
             .collect();
+        rows.sort_by(|a, b| (a.id != root, a.created_at).cmp(&(b.id != root, b.created_at)));
         let closed = self
             .settings
             .closed_thread_conversations
             .get(&root)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let (open, hidden) = split_thread_conversations(rows, &root, closed, &selected.id);
-        Some((root, open, hidden))
+        let order = rows.iter().map(|chat| chat.id.clone()).collect();
+        let owner = Owner::Thread(root.clone());
+        let strip = Strip::new(
+            order,
+            |id| !closed.iter().any(|closed| closed == id),
+            rows,
+            &selected.id,
+            owner.policy(),
+        );
+        Some(FrontStrip { owner, strip })
     }
 
-    /// Close a conversation tab: it leaves the strip but stays in the thread,
-    /// listed in the history menu. The last open tab never closes; closing
-    /// the one on screen shows its neighbour.
-    pub(super) fn close_thread_conversation(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let Some((root, open, _)) = self.thread_conversation_tabs(cx) else {
-            return;
-        };
-        let open: Vec<String> = open.into_iter().map(|chat| chat.id).collect();
-        if open.len() <= 1 {
-            if open.first().is_some_and(|open| open == chat_id)
-                && self.can_close_sidebar_thread_tab(&root, cx)
-            {
-                self.close_sidebar_thread_tab(&root, cx);
-            }
-            return;
-        }
-        let Some(neighbour) = close_neighbour(&open, chat_id) else {
-            return;
-        };
+    /// The tab leaves the thread's strip; the conversation stays in the
+    /// thread, listed in the history menu.
+    pub(super) fn close_thread_tab(&mut self, root: &str, chat_id: &str, cx: &mut Context<Self>) {
         let closed = self
             .settings
             .closed_thread_conversations
-            .entry(root)
+            .entry(root.to_owned())
             .or_default();
         if !closed.iter().any(|id| id == chat_id) {
             closed.push(chat_id.to_owned());
         }
         self.schedule_save(cx);
-        if self.state.read(cx).selected_chat.as_deref() == Some(chat_id) {
-            self.open_chat(neighbour, cx);
-        }
-        cx.notify();
     }
 
-    /// Reopen a closed conversation from the history menu as the active tab.
-    fn restore_thread_conversation(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        if self.cloud_conversation.is_some() {
-            // A cloud chat's conversations live on its computer, not in this
-            // device's thread list: reopen it in a tab of its own.
-            self.close_conversation_history(cx);
-            self.restore_cloud_conversation(chat_id, cx);
-            self.activate_main_tab(None, cx);
-            return;
-        }
-        if let Some((root, ..)) = self.thread_conversation_tabs(cx)
-            && let Some(closed) = self.settings.closed_thread_conversations.get_mut(&root)
-        {
+    /// Reopen a closed conversation of the thread as the tab in front.
+    pub(super) fn reopen_thread_tab(
+        &mut self,
+        root: &str,
+        chat_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(closed) = self.settings.closed_thread_conversations.get_mut(root) {
             closed.retain(|id| *id != chat_id);
             if closed.is_empty() {
-                self.settings.closed_thread_conversations.remove(&root);
+                self.settings.closed_thread_conversations.remove(root);
             }
             self.schedule_save(cx);
         }
-        self.close_conversation_history(cx);
         self.open_chat(chat_id, cx);
-        self.activate_main_tab(None, cx);
     }
-
-    pub(super) fn close_conversation_history(&mut self, cx: &mut Context<Self>) {
-        if self.conversation_history.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.conversation_history);
-        }
-    }
-
     /// The open chat's file and commit-diff tabs as titlebar chips. Local and
     /// cloud conversation strips both end with them, so a file opened from
     /// the Files panel always gets a tab beside the chat it belongs to.
@@ -1034,17 +935,66 @@ impl Shell {
             .collect::<Vec<_>>()
     }
 
-    pub(super) fn render_thread_conversations(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).clone();
-        let Some((thread_id, rows, closed_rows)) = self.thread_conversation_tabs(cx) else {
-            return Empty.into_any_element();
-        };
+    /// How the thread's open tabs draw. Tabs whose agent is mid-turn trade
+    /// their agent icon for the activity glyph, so work in a background tab
+    /// stays visible.
+    pub(super) fn thread_strip_tabs(
+        &self,
+        open: &[String],
+        cx: &App,
+    ) -> Vec<super::conversation_strip::StripTab> {
+        let state = self.state.read(cx);
+        let now = Utc::now();
+        open.iter()
+            .filter_map(|id| state.chats.iter().find(|chat| chat.id == *id))
+            .map(|chat| {
+                let (working, background) = thread_tab_activity(state, chat, now);
+                super::conversation_strip::StripTab {
+                    id: chat.id.clone(),
+                    title: conversation_tab_title(chat.title.as_deref())
+                        .to_owned()
+                        .into(),
+                    brand: chat.config.as_ref().map(crate::pickers::chat_provider),
+                    working,
+                    background,
+                }
+            })
+            .collect()
+    }
+
+    /// A brand-new thread has only its empty initial conversation: its strip
+    /// waits for the first prompt, unless something else needs it.
+    pub(super) fn thread_strip_waits(
+        &self,
+        strip: &super::conversation_strip::Strip,
+        tabs: &[super::conversation_strip::StripTab],
+        cx: &App,
+    ) -> bool {
+        let state = self.state.read(cx);
+        let empty_initial_conversation = state
+            .selected_chat_row()
+            .is_some_and(|selected| selected.last_message_at.is_none())
+            && state.transcript.is_empty()
+            && state.pending_echoes().is_empty()
+            && state.queue.is_empty();
+        strip.open.len() == 1
+            && strip.history.is_empty()
+            && empty_initial_conversation
+            && tabs.iter().all(|tab| !tab.working)
+            && self.review_surface(cx).is_none()
+    }
+
+    /// Side chats of the open conversation list after its siblings; they
+    /// open in the right pane, beside the conversation they branch from.
+    pub(super) fn render_side_chat_chips(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let state = self.state.read(cx);
         let Some(selected) = state.selected_chat_row() else {
-            return Empty.into_any_element();
+            return Vec::new();
         };
-        // Side chats of the open conversation list after its siblings; they
-        // open in the right pane, beside the conversation they branch from.
         let mut side_chats: Vec<_> = state
             .chats
             .iter()
@@ -1054,169 +1004,15 @@ impl Shell {
             .cloned()
             .collect();
         side_chats.sort_by_key(|chat| chat.created_at);
-        // Tabs whose agent is mid-turn trade their harness icon for the
-        // activity glyph, so work in a background tab stays visible.
         let now = Utc::now();
-        let working: std::collections::HashSet<String> = rows
+        let activity: Vec<_> = side_chats
             .iter()
-            .chain(&side_chats)
-            .filter(|chat| {
-                state.display_status_for(chat, now) == zuse_protocol::ChatIndicator::Working
-            })
-            .map(|chat| chat.id.clone())
+            .map(|chat| thread_tab_activity(state, chat, now))
             .collect();
-        // Tabs whose turn ended with background work still running wear
-        // the quieter background mark instead.
-        let background: std::collections::HashMap<String, u32> = rows
-            .iter()
-            .chain(&side_chats)
-            .filter(|chat| {
-                matches!(
-                    state.display_status_for(chat, now),
-                    zuse_protocol::ChatIndicator::Idle | zuse_protocol::ChatIndicator::Completed
-                )
-            })
-            .filter_map(|chat| {
-                let count = state.background_work_for(&chat.id, now);
-                (count > 0).then(|| (chat.id.clone(), count))
-            })
-            .collect();
-        let selected_id = selected.id.clone();
-        let archived = selected.archived;
-        let empty_initial_conversation = selected.last_message_at.is_none()
-            && state.transcript.is_empty()
-            && state.pending_echoes().is_empty()
-            && state.queue.is_empty();
-        let main_tab = self.active_main_tab(cx);
-        let close_sidebar_thread =
-            rows.len() == 1 && self.can_close_sidebar_thread_tab(&thread_id, cx);
-        let closable = rows.len() > 1 || close_sidebar_thread;
-        let tab_spinner = |id: &str, cx: &mut Context<Self>| {
-            div()
-                .size(px(14.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::loaders::mini_glyph_spinner(
-                    format!("thread-conversation-working-{id}"),
-                    2.0,
-                    theme.loader_glyph(),
-                    cx.entity_id(),
-                    cx,
-                ))
-                .into_any_element()
-        };
-        let tab_chip = |id: SharedString, title: SharedString, active: bool| {
-            conversation_tab_chip(id, title, active, &theme)
-        };
-        let close_button =
-            |id: SharedString, label: &'static str, active: bool, group: SharedString| {
-                tab_close_button(id, label, active, group, &theme)
-            };
-        let main_chips = self.render_main_tab_chips(cx);
-        let thread_chips = self.sidebar_thread_tab_chips(&theme, cx);
-        // A brand-new thread has only its empty initial conversation. Show
-        // the strip as soon as a prompt is sent, or when another tab needs it.
-        if rows.len() == 1
-            && closed_rows.is_empty()
-            && side_chats.is_empty()
-            && main_chips.is_empty()
-            && thread_chips.is_empty()
-            && empty_initial_conversation
-            && working.is_empty()
-            && self.review_surface(cx).is_none()
-        {
-            return Empty.into_any_element();
-        }
-        let conversation_chips = rows
+        side_chats
             .into_iter()
-            .map(|chat| {
-                let active = chat.id == selected_id && main_tab.is_none();
-                let title = conversation_tab_title(chat.title.as_deref()).to_owned();
-                let provider = chat.config.as_ref().map(crate::pickers::chat_provider);
-                let brand = provider.map(crate::pickers::harness_brand_icon);
-                let id = chat.id;
-                let mark_id = id.clone();
-                let group = SharedString::from(format!("thread-conversation-{id}"));
-                let (close_id, middle_id) = (id.clone(), id.clone());
-                tab_chip(group.clone(), title.clone().into(), active)
-                    .group(group.clone())
-                    .when(closable, |d| d.pr(px(4.)))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("thread-conversation-{id}")
-                    })
-                    .child(if working.contains(&id) {
-                        tab_spinner(&id, cx)
-                    } else if let Some(&count) = background.get(&id) {
-                        crate::background_work::mark(
-                            format!("thread-conversation-background-{id}"),
-                            14.,
-                            crate::background_work::TAB_LOADER,
-                            count,
-                            &theme,
-                            cx,
-                        )
-                    } else {
-                        match brand {
-                            Some((path, tint)) => div()
-                                .flex_none()
-                                .debug_selector(move || {
-                                    let name =
-                                        provider.map_or("", crate::pickers::harness_display_name);
-                                    format!("thread-mark-{mark_id}-{name}")
-                                })
-                                .child(icons::brand_icon(
-                                    path,
-                                    14.,
-                                    tint.unwrap_or(theme.text_muted),
-                                ))
-                                .into_any_element(),
-                            None => icon(icons::CHAT_ROUND_LINE)
-                                .size(px(14.))
-                                .flex_none()
-                                .text_color(theme.text_muted)
-                                .into_any_element(),
-                        }
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .when(closable, |d| {
-                        d.child(
-                            close_button(
-                                SharedString::from(format!("thread-conversation-close-{id}")),
-                                "Close chat",
-                                false,
-                                group,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.close_thread_conversation(&close_id, cx);
-                                },
-                            )),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_thread_conversation(&middle_id, cx);
-                            }),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.active_chat == id {
-                            this.activate_main_tab(None, cx);
-                        } else {
-                            this.open_chat(id.clone(), cx);
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
-        let side_chips = side_chats
-            .into_iter()
-            .map(|chat| {
+            .zip(activity)
+            .map(|(chat, (working, background))| {
                 let title: SharedString = chat
                     .title
                     .clone()
@@ -1230,20 +1026,34 @@ impl Shell {
                 let id = chat.id;
                 let rename = self.rename_input_for(&id, ChatRenameSurface::Tab);
                 let (open_id, menu_id, rename_id) = (id.clone(), id.clone(), id.clone());
-                tab_chip(
+                conversation_tab_chip(
                     SharedString::from(format!("side-chat-tab-{id}")),
                     title.clone(),
                     false,
+                    theme,
                 )
-                .child(if working.contains(&id) {
-                    tab_spinner(&id, cx)
-                } else if let Some(&count) = background.get(&id) {
+                .child(if working {
+                    div()
+                        .size(px(14.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::loaders::mini_glyph_spinner(
+                            format!("side-chat-working-{id}"),
+                            2.0,
+                            theme.loader_glyph(),
+                            cx.entity_id(),
+                            cx,
+                        ))
+                        .into_any_element()
+                } else if background > 0 {
                     crate::background_work::mark(
                         format!("side-chat-background-{id}"),
                         14.,
                         crate::background_work::TAB_LOADER,
-                        count,
-                        &theme,
+                        background,
+                        theme,
                         cx,
                     )
                 } else {
@@ -1285,167 +1095,7 @@ impl Shell {
                 )
                 .into_any_element()
             })
-            .collect::<Vec<_>>();
-        let strip_button = |id: &'static str, glyph: &'static str, label: &'static str| {
-            strip_button(&theme, id, glyph, label)
-        };
-        let history = self.render_conversation_history_button(&closed_rows, &theme, cx);
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap(px(4.))
-            .child(
-                div()
-                    .id("thread-conversations")
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .gap(px(4.))
-                    .children(thread_chips)
-                    .children(conversation_chips)
-                    .children(side_chips)
-                    .when(!archived, |d| {
-                        d.child(
-                            strip_button(
-                                "add-thread-conversation",
-                                icons::PLUS,
-                                "New chat in this thread",
-                            )
-                            .debug_selector(|| "add-thread-conversation".to_string())
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.add_thread_conversation(cx)),
-                            ),
-                        )
-                    })
-                    .children(main_chips),
-            )
-            .child(div().flex_1())
-            .child(history)
-            .into_any_element()
-    }
-
-    /// The strip's history clock and its menu of `closed` conversations.
-    pub(super) fn render_conversation_history_button(
-        &self,
-        closed: &[zuse_protocol::Chat],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let history_open = self.conversation_history.get().is_some();
-        let history = strip_button(
-            theme,
-            "thread-conversation-history",
-            icons::HISTORY,
-            "Earlier chats",
-        )
-        .aria_expanded(history_open)
-        .when(history_open, |d| d.bg(theme.muted_fill().opacity(0.6)))
-        .block_mouse_except_scroll()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, _| {
-                window.prevent_default();
-                this.conversation_history.note_trigger_press();
-            }),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            if this.conversation_history.take_press_was_open() {
-                this.close_conversation_history(cx);
-            } else {
-                this.conversation_history.open(());
-                cx.notify();
-            }
-        }));
-        if history_open {
-            let closing = self.conversation_history.closing_since();
-            let menu = self.render_conversation_history(closed, theme, cx);
-            history
-                .relative()
-                .child(popover::anchored_menu_below_end(
-                    "thread-conversation-history-menu",
-                    menu,
-                    closing,
-                ))
-                .into_any_element()
-        } else {
-            history.into_any_element()
-        }
-    }
-
-    /// The history menu: this thread's closed conversations, most recent
-    /// first; a row reopens its conversation as the active tab.
-    fn render_conversation_history(
-        &self,
-        closed: &[zuse_protocol::Chat],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = &theme.for_popup();
-        let now = Utc::now();
-        let rows = closed.iter().map(|chat| {
-            let brand = chat
-                .config
-                .as_ref()
-                .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
-            let title: SharedString = chat
-                .title
-                .clone()
-                .or_else(|| chat.last_message_preview.clone())
-                .unwrap_or_else(|| "Untitled chat".into())
-                .into();
-            let id = chat.id.clone();
-            let fade = format!("thread-history-row-{id}");
-            popover::menu_row(theme, false, fade.clone())
-                .id(SharedString::from(fade))
-                .role(gpui::Role::MenuItem)
-                .aria_label(title.clone())
-                .child(icons::brand_icon(
-                    brand.map_or(icons::CHAT_ROUND_LINE, |(path, _)| path),
-                    14.,
-                    brand.and_then(|(_, tint)| tint).unwrap_or(theme.text_muted),
-                ))
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(history_time(
-                            chat.last_message_at.unwrap_or(chat.created_at),
-                            now,
-                        )),
-                )
-                .child(
-                    icon(icons::RESTORE)
-                        .size(px(13.))
-                        .flex_none()
-                        .text_color(theme.text_muted),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.restore_thread_conversation(id.clone(), cx)
-                }))
-                .into_any_element()
-        });
-        popover::popover_card(theme)
-            .w(px(300.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_conversation_history(cx)))
-            .flex()
-            .flex_col()
-            .when(closed.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .text_color(theme.text_muted)
-                        .child(tr(cx, msg::native::no_earlier_chats)),
-                )
-            })
-            .children(rows)
-            .into_any_element()
+            .collect()
     }
 
     pub(super) fn render_session_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1633,23 +1283,21 @@ impl Shell {
             None
         };
         let terminal_toggle =
-            (!takeover && !on_canvas && !no_checkout && self.cloud_conversation.is_none()).then(
-                || {
-                    let open = self.terminal_open(cx);
-                    header_icon_button(
-                        "toggle-bottom-terminal",
-                        icons::PANEL_BOTTOM,
-                        "Toggle bottom terminal",
-                        &theme,
-                        cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                    )
-                    .role(gpui::Role::Button)
-                    .aria_label(tr(cx, msg::common::toggle_bottom_terminal))
-                    .aria_selected(open)
-                    .flex_none()
-                    .when(open, |button| button.bg(theme.text.opacity(0.10)))
-                },
-            );
+            (!takeover && !on_canvas && !no_checkout && self.front.cloud().is_none()).then(|| {
+                let open = self.terminal_open(cx);
+                header_icon_button(
+                    "toggle-bottom-terminal",
+                    icons::PANEL_BOTTOM,
+                    "Toggle bottom terminal",
+                    &theme,
+                    cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                )
+                .role(gpui::Role::Button)
+                .aria_label(tr(cx, msg::common::toggle_bottom_terminal))
+                .aria_selected(open)
+                .flex_none()
+                .when(open, |button| button.bg(theme.text.opacity(0.10)))
+            });
         let identity = (!takeover).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
@@ -1672,14 +1320,11 @@ impl Shell {
                             .children(self.sidebar_thread_tab_chips(&theme, cx)),
                     )
                 })
-                .when(!on_canvas && self.cloud_conversation.is_none(), |row| {
-                    row.child(self.render_thread_conversations(cx))
-                })
                 // A cloud chat's header carries only its tabs: no branch
                 // picker and no startup text. The branch and progress live
                 // in the environment summary.
-                .when(self.cloud_conversation.is_some() && !on_canvas, |row| {
-                    row.children(self.render_cloud_tabs(cx))
+                .when(!on_canvas, |row| {
+                    row.children(self.render_conversation_strip(cx))
                 })
                 .into_any_element()
         });
@@ -1738,6 +1383,22 @@ impl Shell {
         let bar = div().h(px(Theme::TITLEBAR_HEIGHT)).flex_none().child(inner);
         self.titlebar_drag_region("chat-titlebar", bar, cx)
             .into_any_element()
+    }
+}
+
+/// `(working, background work)` for a local conversation's tab: the
+/// background mark shows once its turn has ended.
+fn thread_tab_activity(
+    state: &AppState,
+    chat: &zuse_protocol::Chat,
+    now: DateTime<Utc>,
+) -> (bool, u32) {
+    match state.display_status_for(chat, now) {
+        zuse_protocol::ChatIndicator::Working => (true, 0),
+        zuse_protocol::ChatIndicator::Idle | zuse_protocol::ChatIndicator::Completed => {
+            (false, state.background_work_for(&chat.id, now))
+        }
+        _ => (false, 0),
     }
 }
 
@@ -1827,70 +1488,6 @@ mod panel_titlebar_tests {
             assert_eq!(widths.surface_reveal, 0.0);
             assert_eq!(widths.files_controls, PANEL_TOGGLE_SLOTS);
         }
-    }
-}
-
-#[cfg(test)]
-mod thread_conversation_tests {
-    use super::*;
-
-    fn chat(id: &str, minutes: i64, active_minutes: Option<i64>) -> zuse_protocol::Chat {
-        let base = chrono::DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        serde_json::from_value(serde_json::json!({
-            "id": id, "deviceId": "local", "title": null, "archived": false,
-            "createdAt": base + chrono::Duration::minutes(minutes),
-            "lastMessageAt": active_minutes.map(|m| base + chrono::Duration::minutes(m)),
-            "threadId": "root",
-        }))
-        .unwrap()
-    }
-
-    fn ids(chats: &[zuse_protocol::Chat]) -> Vec<&str> {
-        chats.iter().map(|chat| chat.id.as_str()).collect()
-    }
-
-    #[test]
-    fn closed_conversations_move_to_history_most_recent_first() {
-        let rows = vec![
-            chat("b", 2, Some(5)),
-            chat("root", 0, None),
-            chat("c", 3, Some(90)),
-            chat("d", 4, None),
-        ];
-        let closed = vec!["b".to_owned(), "c".to_owned()];
-        let (open, hidden) = split_thread_conversations(rows, "root", &closed, "root");
-        assert_eq!(ids(&open), ["root", "d"]);
-        assert_eq!(ids(&hidden), ["c", "b"]);
-    }
-
-    #[test]
-    fn the_selected_conversation_always_shows_and_the_strip_never_empties() {
-        let rows = vec![chat("root", 0, None), chat("b", 1, None)];
-        let closed = vec!["root".to_owned(), "b".to_owned()];
-        let (open, hidden) = split_thread_conversations(rows.clone(), "root", &closed, "b");
-        assert_eq!((ids(&open), ids(&hidden)), (vec!["b"], vec!["root"]));
-        // Selection outside the thread (stale): the first conversation stays.
-        let (open, hidden) = split_thread_conversations(rows, "root", &closed, "elsewhere");
-        assert_eq!((ids(&open), ids(&hidden)), (vec!["root"], vec!["b"]));
-    }
-
-    #[test]
-    fn closing_shows_the_right_neighbour_then_the_left() {
-        let open = ["a", "b", "c"].map(String::from);
-        assert_eq!(close_neighbour(&open, "b").as_deref(), Some("c"));
-        assert_eq!(close_neighbour(&open, "c").as_deref(), Some("b"));
-        assert_eq!(close_neighbour(&open, "a").as_deref(), Some("b"));
-        assert_eq!(close_neighbour(&open[..1], "a"), None);
-        assert_eq!(close_neighbour(&open, "gone"), None);
-    }
-
-    #[test]
-    fn history_times_read_as_ago() {
-        let now = Utc::now();
-        assert_eq!(history_time(now, now), "now");
-        assert_eq!(history_time(now - chrono::Duration::days(1), now), "1d ago");
     }
 }
 

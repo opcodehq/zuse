@@ -37,8 +37,8 @@ pub(super) struct CloudTabs {
     /// opens it again as it was); one with tabs added keeps them.
     views: Vec<Entity<CloudConversation>>,
     scope: Option<(String, Option<String>)>,
-    /// Last selected conversation in each retained chat. Cleared with the account scope.
-    last_selected: std::collections::HashMap<String, String>,
+    /// The tab each retained chat last had in front.
+    last_selected: super::conversation_strip::LastSelected,
     /// The cloud new-chat canvas, in front when no chat is.
     canvas: Option<CloudDraft>,
     /// Canvases whose new chat is still being created, set aside.
@@ -56,30 +56,26 @@ pub(super) enum CanvasDestination {
     Cloud(serde_json::Value),
 }
 impl CloudTabs {
-    pub(super) fn retained_index(
+    pub(super) fn retained(
         &self,
         target: &crate::state::CloudTarget,
         cx: &App,
-    ) -> Option<usize> {
-        self.views.iter().position(|view| {
-            let current = &view.read(cx).target;
-            current.subject == target.subject
-                && current.organization == target.organization
-                && current.workspace == target.workspace
-                && current.initial_session == target.initial_session
-        })
+    ) -> Option<Entity<CloudConversation>> {
+        self.views
+            .iter()
+            .find(|view| view.read(cx).target.same_conversation(target))
+            .cloned()
     }
-    /// Return to the conversation last used in this chat, or an open sibling
-    /// if that conversation has since been closed.
-    pub(super) fn preferred_chat_tab(&self, workspace: &str, cx: &App) -> Option<usize> {
-        let tabs = self.chat_tabs(workspace, cx);
-        tabs.iter()
-            .copied()
-            .find(|&index| {
-                self.last_selected.get(workspace)
-                    == Some(&self.views[index].read(cx).target.initial_session)
-            })
-            .or_else(|| tabs.first().copied())
+    /// The tab reopening `workspace`'s chat returns to.
+    pub(super) fn reopen_tab(
+        &self,
+        workspace: &str,
+        cx: &App,
+    ) -> Option<Entity<CloudConversation>> {
+        let open = self.chat_sessions(workspace, cx);
+        let policy = super::conversation_strip::Owner::Computer(workspace.to_owned()).policy();
+        let session = self.last_selected.reopen(policy, workspace, &open)?;
+        self.view(workspace, &session, cx)
     }
     pub(super) fn conversations(&self) -> &[Entity<CloudConversation>] {
         &self.views
@@ -96,14 +92,23 @@ impl CloudTabs {
             scope != Some(&(t.subject.clone(), t.organization.clone()))
         })
     }
-    /// Indices of `workspace`'s open conversations, in tab order.
-    fn chat_tabs(&self, workspace: &str, cx: &App) -> Vec<usize> {
+    /// `workspace`'s open conversations, in tab order.
+    fn chat_sessions(&self, workspace: &str, cx: &App) -> Vec<String> {
         self.views
             .iter()
-            .enumerate()
-            .filter(|(_, view)| view.read(cx).target.workspace == workspace)
-            .map(|(index, _)| index)
+            .map(|view| &view.read(cx).target)
+            .filter(|target| target.workspace == workspace)
+            .map(|target| target.initial_session.clone())
             .collect()
+    }
+    fn view(&self, workspace: &str, session: &str, cx: &App) -> Option<Entity<CloudConversation>> {
+        self.views
+            .iter()
+            .find(|view| {
+                let target = &view.read(cx).target;
+                target.workspace == workspace && target.initial_session == session
+            })
+            .cloned()
     }
     /// Another chat is opening: forget the chats left with a single tab.
     pub(super) fn forget_single_tab_chats(&mut self, opening: &str, cx: &App) {
@@ -113,13 +118,12 @@ impl CloudTabs {
                 .entry(view.read(cx).target.workspace.clone())
                 .or_default() += 1;
         }
-        self.views.retain(|view| {
-            let workspace = &view.read(cx).target.workspace;
+        let keep = |workspace: &str| {
             workspace == opening || counts.get(workspace).copied().unwrap_or_default() > 1
-        });
-        self.last_selected.retain(|workspace, _| {
-            workspace == opening || counts.get(workspace).copied().unwrap_or_default() > 1
-        });
+        };
+        self.views
+            .retain(|view| keep(&view.read(cx).target.workspace));
+        self.last_selected.retain(keep);
     }
 }
 impl Shell {
@@ -128,12 +132,8 @@ impl Shell {
             composer.cloud_canvas_navigation_ready(cx)
         })
     }
-    /// Whether the new-chat canvas is in front (not a chat).
-    fn cloud_canvas_in_front(&self, cx: &App) -> bool {
-        self.cloud_conversation.is_none() && self.state.read(cx).selected_chat.is_none()
-    }
     fn stash_cloud_canvas(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_tabs.canvas.is_none() || !self.cloud_canvas_in_front(cx) {
+        if self.cloud_tabs.canvas.is_none() || !self.canvas_in_front(cx) {
             return;
         }
         let canvas_key = self
@@ -154,7 +154,7 @@ impl Shell {
         }
     }
     pub(super) fn track_current_cloud_canvas(&mut self, cx: &mut Context<Self>) {
-        if !self.cloud_canvas_in_front(cx) {
+        if !self.canvas_in_front(cx) {
             return;
         }
         self.cloud_tabs.left_on = Some(match self.state.read(cx).cloud_project.clone() {
@@ -236,7 +236,7 @@ impl Shell {
     fn set_cloud_canvas_aside(&mut self, cx: &mut Context<Self>) {
         // Only the choices are read here: the new canvas's project, device
         // and space may already be in the state.
-        let choice = self.cloud_canvas_in_front(cx).then(|| {
+        let choice = self.canvas_in_front(cx).then(|| {
             self.composer
                 .read(cx)
                 .pickers()
@@ -359,7 +359,7 @@ impl Shell {
             .as_ref()
             .is_some_and(|scope| Some(scope) != current.as_ref())
             || self.cloud_tabs.foreign_scope(current.as_ref(), cx)
-            || self.cloud_conversation.as_ref().is_some_and(|view| {
+            || self.front.cloud().is_some_and(|view| {
                 let target = &view.read(cx).target;
                 current.as_ref() != Some(&(target.subject.clone(), target.organization.clone()))
             });
@@ -372,10 +372,7 @@ impl Shell {
                 .chain(&self.cloud_tabs.parked)
                 .map(|draft| draft.key.clone())
                 .collect::<Vec<_>>();
-            let active = self.cloud_conversation.is_some();
-            self.cloud_conversation_events = None;
-            self.cloud_transcript_events = None;
-            self.cloud_conversation = None;
+            self.drop_cloud_front();
             self.cloud_tabs = CloudTabs::default();
             self.cloud_activity.clear();
             self.composer
@@ -384,9 +381,6 @@ impl Shell {
                 state.cloud_project = None;
                 cx.notify();
             });
-            if active {
-                self.active_chat.clear();
-            }
             cx.notify();
         }
     }
@@ -398,7 +392,7 @@ impl Shell {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        if let Some(view) = self.cloud_conversation.clone() {
+        if let Some(view) = self.front.cloud().cloned() {
             self.add_cloud_conversation(view, cx);
             return;
         }
@@ -416,12 +410,12 @@ impl Shell {
         self.cloud_tabs.scope = Some((target.subject.clone(), target.organization.clone()));
         self.cloud_tabs
             .forget_single_tab_chats(&target.workspace, cx);
-        if self.cloud_tabs.retained_index(&target, cx).is_none() {
+        if self.cloud_tabs.retained(&target, cx).is_none() {
             self.cloud_tabs.views.push(view.clone());
         }
         self.cloud_tabs
             .last_selected
-            .insert(target.workspace, target.initial_session);
+            .remember(&target.workspace, &target.initial_session);
     }
     /// Open a new conversation on `origin`'s computer as the active tab at
     /// once, from local state: it is the same running computer, so nothing
@@ -482,11 +476,7 @@ impl Shell {
         self.open_cloud_conversation_tab(&origin, session.clone(), true, cx);
         let mut opened = target.clone();
         opened.initial_session = session.clone();
-        let Some(view) = self
-            .cloud_tabs
-            .retained_index(&opened, cx)
-            .map(|index| self.cloud_tabs.views[index].clone())
-        else {
+        let Some(view) = self.cloud_tabs.retained(&opened, cx) else {
             return;
         };
         tracing::info!(workspace = %target.workspace, ms = opened_at.elapsed().as_millis() as u64,
@@ -518,8 +508,8 @@ impl Shell {
             (view.target.clone(), view.sibling_row(&session, cx))
         };
         target.initial_session = session;
-        let index = match self.cloud_tabs.retained_index(&target, cx) {
-            Some(index) => index,
+        let view = match self.cloud_tabs.retained(&target, cx) {
+            Some(view) => view,
             None => {
                 // One still working in the background comes back as is.
                 let view = match self.background_cloud_conversation(&target, cx) {
@@ -528,52 +518,25 @@ impl Shell {
                         self.new_cloud_conversation_view(target, row, serde_json::Value::Null, cx)
                     }
                 };
-                self.cloud_tabs.views.push(view);
-                self.cloud_tabs.views.len() - 1
+                self.cloud_tabs.views.push(view.clone());
+                view
             }
         };
         if focus {
-            self.select_cloud_tab(index, cx);
+            self.select_cloud_view(view, cx);
         }
         cx.notify();
     }
-    /// The conversations on the computer in front that no tab shows, most
-    /// recent first: the history menu lists them, as a local thread's lists
-    /// its closed conversations.
-    pub(super) fn closed_cloud_conversations(&self, cx: &App) -> Vec<zuse_protocol::Chat> {
-        let Some(view) = &self.cloud_conversation else {
-            return Vec::new();
-        };
-        let view = view.read(cx);
-        let open = self
-            .cloud_tabs
-            .views
-            .iter()
-            .map(|tab| &tab.read(cx).target)
-            .filter(|target| target.workspace == view.target.workspace)
-            .map(|target| target.initial_session.clone())
-            .collect::<std::collections::HashSet<_>>();
-        let mut closed = view
-            .conversations(cx)
-            .into_iter()
-            .filter(|chat| chat.id != view.target.initial_session && !open.contains(&chat.id))
-            .collect::<Vec<_>>();
-        closed
-            .sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at.unwrap_or(chat.created_at)));
-        closed
-    }
-    /// Reopen a conversation on the computer in front from the history menu.
-    pub(super) fn restore_cloud_conversation(&mut self, session: String, cx: &mut Context<Self>) {
-        if let Some(view) = self.cloud_conversation.clone() {
-            self.open_cloud_conversation_tab(&view, session, true, cx);
-        }
-    }
-    pub(super) fn select_cloud_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Bring a retained cloud conversation to the front.
+    pub(super) fn select_cloud_view(
+        &mut self,
+        view: Entity<CloudConversation>,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_cloud_tab_scope(cx);
-        if index >= self.cloud_tabs.views.len() || !self.cloud_tab_navigation_ready(cx) {
+        if !self.cloud_tabs.views.contains(&view) || !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        let view = self.cloud_tabs.views[index].clone();
         {
             let target = &view.read(cx).target;
             let state = self.state.read(cx);
@@ -587,15 +550,8 @@ impl Shell {
         let target = &view.read(cx).target;
         self.cloud_tabs
             .last_selected
-            .insert(target.workspace.clone(), target.initial_session.clone());
-        self.cloud_conversation_events = None;
-        self.cloud_transcript_events = None;
-        self.cloud_conversation = Some(view.clone());
-        self.state
-            .update(cx, |state, cx| state.select_chat(None, cx));
-        self.active_chat = view.read(cx).target.initial_session.clone();
-        self.restore_thread_panels(cx);
-        self.subscribe_cloud_conversation(&view, cx);
+            .remember(&target.workspace, &target.initial_session);
+        self.show_front(super::front_conversation::Front::Cloud(view), cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
         cx.notify();
@@ -617,7 +573,7 @@ impl Shell {
         if !is_canvas && set_aside.is_none() {
             return;
         }
-        if is_canvas && matches!(self.route, Route::Chat) && self.cloud_canvas_in_front(cx) {
+        if is_canvas && matches!(self.route, Route::Chat) && self.canvas_in_front(cx) {
             return;
         }
         if !self.cloud_tab_navigation_ready(cx) {
@@ -636,12 +592,8 @@ impl Shell {
         let key = draft.key.clone();
         let device = draft.device.clone();
         let space = draft.space.clone();
-        self.cloud_conversation_events = None;
-        self.cloud_transcript_events = None;
-        self.cloud_conversation = None;
-        self.active_chat.clear();
+        self.show_front(super::front_conversation::Front::Launch, cx);
         self.state.update(cx, |state, cx| {
-            state.select_chat(None, cx);
             state.cloud_project = project.clone();
             if let Some(device) = device {
                 state.select_device(device, cx);
@@ -677,7 +629,7 @@ impl Shell {
             .canvas
             .as_ref()
             .is_some_and(|draft| draft.key == key);
-        let in_front = self.cloud_canvas_in_front(cx) && self.composer.read(cx).current_key == key;
+        let in_front = self.canvas_in_front(cx) && self.composer.read(cx).current_key == key;
         if is_canvas {
             // The chat replaces its canvas; its key stays for the composer.
             self.cloud_tabs.canvas = None;
@@ -691,216 +643,96 @@ impl Shell {
         }
         // The user is elsewhere (Settings, say): the chat takes its canvas's
         // place behind, without bringing them back.
-        let session = target.initial_session.clone();
         let view = self.new_cloud_conversation_view(target, row, launch, cx);
         self.retain_cloud_tab(&view, cx);
-        self.subscribe_cloud_conversation(&view, cx);
-        self.cloud_conversation = Some(view);
-        self.active_chat = session;
-        self.restore_thread_panels(cx);
+        self.show_front(super::front_conversation::Front::Cloud(view), cx);
         cx.notify();
     }
-    fn close_cloud_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.sync_cloud_tab_scope(cx);
-        if index >= self.cloud_tabs.views.len() || !self.cloud_tab_navigation_ready(cx) {
-            return;
+    /// The cloud computer adapter: the strip of `front`'s computer, its
+    /// open conversations in tab order and the others it reports.
+    pub(super) fn computer_strip(
+        &self,
+        front: &Entity<CloudConversation>,
+        cx: &App,
+    ) -> Option<super::conversation_strip::FrontStrip> {
+        use super::conversation_strip::{FrontStrip, Owner, Strip};
+        let view = front.read(cx);
+        let workspace = view.target.workspace.clone();
+        let order = self.cloud_tabs.chat_sessions(&workspace, cx);
+        if order.is_empty() {
+            return None;
         }
-        let view = self.cloud_tabs.views.remove(index);
-        let in_front = self
-            .cloud_conversation
-            .as_ref()
-            .is_some_and(|front| front.entity_id() == view.entity_id());
-        if in_front {
-            let workspace = view.read(cx).target.workspace.clone();
-            let siblings = self.cloud_tabs.chat_tabs(&workspace, cx);
-            // The neighbour in the same chat comes to the front, as closing a
-            // local thread's tab does; closing the last one leaves the chat.
-            match siblings
-                .iter()
-                .find(|sibling| **sibling >= index)
-                .or(siblings.last())
-            {
-                Some(next) => self.select_cloud_tab(*next, cx),
-                None => {
-                    let id = RowId::cloud_key(&workspace);
-                    if !self.close_sidebar_thread_tab(&id, cx) {
-                        self.open_new_session(None, cx);
-                    }
-                }
-            }
-        }
-        cx.notify();
+        let owner = Owner::Computer(workspace);
+        let strip = Strip::new(
+            order,
+            |_| true,
+            view.conversations(cx),
+            &view.target.initial_session,
+            owner.policy(),
+        );
+        Some(FrontStrip { owner, strip })
     }
-    pub(super) fn render_cloud_tabs(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.sync_cloud_tab_scope(cx);
-        // Only a cloud chat has a strip, listing its own conversations; the
-        // new-chat canvas stands alone.
-        let front = self.cloud_conversation.clone()?;
-        if !matches!(self.route, Route::Chat) {
-            return None;
-        }
-        let workspace = front.read(cx).target.workspace.clone();
-        let indices = self.cloud_tabs.chat_tabs(&workspace, cx);
-        if indices.is_empty() {
-            return None;
-        }
-        let theme = Theme::of(cx).clone();
-        // A file or diff tab in front stands in for the conversation, as in
-        // a local chat: the chat tab stays listed but not selected.
-        let main_tab_active = self.active_main_tab(cx).is_some();
-        let main_chips = self.render_main_tab_chips(cx);
-        let thread_chips = self.sidebar_thread_tab_chips(&theme, cx);
-        let tabs = indices
-            .into_iter()
-            .map(|index| {
-                let view = &self.cloud_tabs.views[index];
-                let title = {
-                    let view = view.read(cx);
-                    let row = self
-                        .state
-                        .read(cx)
-                        .cloud_sidebar_workspace(&view.target.workspace, cx);
-                    row.filter(|row| row["initialSessionId"] == view.target.initial_session)
-                        .and_then(|row| row["renamedTitle"].as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| view.tab_title(cx))
-                };
-                let harness = {
-                    let view = view.read(cx);
-                    view.tab_brand(
-                        self.state
-                            .read(cx)
-                            .cloud_sidebar_workspace(&view.target.workspace, cx),
-                        cx,
-                    )
-                };
-                let current = view.entity_id() == front.entity_id();
-                let active = current && !main_tab_active;
-                // Mid-turn, the tab trades its agent icon for the activity
-                // glyph, like a local chat's tab.
+    /// How `workspace`'s open tabs draw: the chat's renamed title on its
+    /// first conversation, the agent, and the turn's live activity.
+    pub(super) fn computer_strip_tabs(
+        &self,
+        workspace: &str,
+        open: &[String],
+        cx: &App,
+    ) -> Vec<super::conversation_strip::StripTab> {
+        let row = self.state.read(cx).cloud_sidebar_workspace(workspace, cx);
+        open.iter()
+            .filter_map(|session| self.cloud_tabs.view(workspace, session, cx))
+            .map(|view| {
+                let view = view.read(cx);
+                let title = row
+                    .filter(|row| row["initialSessionId"] == view.target.initial_session)
+                    .and_then(|row| row["renamedTitle"].as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| view.tab_title(cx));
                 // Background work the turn left running wears the quieter
                 // mark once no turn runs or waits on the user.
-                let live = view.read(cx).live_activity(cx);
-                let working = live.working;
-                let background = if live.awaiting_input {
-                    0
-                } else {
-                    live.background
-                };
-                let group: SharedString = format!("cloud-conversation-tab-{index}").into();
-                crate::surface_chrome::workspace_tab(
-                    ("cloud-conversation-tab", index),
-                    active,
-                    &theme,
-                )
-                .group(group.clone())
-                .flex()
-                .flex_none()
-                .items_center()
-                .min_w_0()
-                .w(px(160.))
-                .h(px(28.))
-                .px(px(9.))
-                .gap(px(8.))
-                .when(active, |tab| {
-                    tab.text_color(super::tabs::active_tab_text_color(&theme))
-                })
-                .when(!active, |tab| tab.text_color(theme.text_muted))
-                .debug_selector(move || format!("cloud-conversation-tab-{index}"))
-                .cursor_pointer()
-                .text_size(crate::typography::text_md())
-                .child(if working {
-                    div()
-                        .id(("cloud-tab-working", index))
-                        .debug_selector(move || format!("cloud-tab-working-{index}"))
-                        .size(px(14.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(crate::loaders::mini_glyph_spinner(
-                            format!("cloud-tab-working-{index}"),
-                            2.0,
-                            theme.loader_glyph(),
-                            cx.entity_id(),
-                            cx,
-                        ))
-                        .into_any_element()
-                } else if background > 0 {
-                    crate::background_work::mark(
-                        format!("cloud-tab-background-{index}"),
-                        14.,
-                        crate::background_work::TAB_LOADER,
-                        background,
-                        &theme,
-                        cx,
-                    )
-                } else {
-                    cloud_tab_icon(harness, index, &theme).into_any_element()
-                })
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .child(
-                    super::tabs::tab_close_button(
-                        SharedString::from(format!("close-cloud-tab-{index}")),
-                        "Close chat",
-                        false,
-                        group,
-                        &theme,
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.close_cloud_tab(index, cx);
-                    })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if current && main_tab_active {
-                        this.activate_main_tab(None, cx);
+                let live = view.live_activity(cx);
+                super::conversation_strip::StripTab {
+                    id: view.target.initial_session.clone(),
+                    title: title.into(),
+                    brand: view.tab_brand(row, cx),
+                    working: live.working,
+                    background: if live.awaiting_input {
+                        0
                     } else {
-                        this.select_cloud_tab(index, cx);
-                    }
-                }))
+                        live.background
+                    },
+                }
             })
-            .collect::<Vec<_>>();
-        // In a cloud chat, plus adds a conversation on the same computer and
-        // the clock lists the computer's conversations no tab shows.
-        let history = {
-            let closed = self.closed_cloud_conversations(cx);
-            Some(self.render_conversation_history_button(&closed, &theme, cx))
-        };
-        let strip = div()
-            .id("cloud-conversation-tabs")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
-            .items_center()
-            .gap(px(4.))
-            .children(thread_chips)
-            .children(tabs)
-            .child(
-                div()
-                    .id("cloud-new-tab")
-                    .debug_selector(|| "cloud-new-tab".into())
-                    .role(gpui::Role::Button)
-                    .aria_label("New chat on this computer")
-                    .cursor_pointer()
-                    .p(px(5.))
-                    .rounded(px(7.))
-                    .hover(|d| d.bg(theme.muted_fill().opacity(0.6)))
-                    .child(icon(icons::PLUS).size(px(14.)).text_color(theme.text_muted))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_new_conversation_tab(cx))),
-            )
-            .children(main_chips);
-        Some(
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(4.))
-                .child(strip)
-                .children(history)
-                .into_any_element(),
-        )
+            .collect()
+    }
+    pub(super) fn select_computer_tab(
+        &mut self,
+        workspace: &str,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.cloud_tabs.view(workspace, session, cx) {
+            self.select_cloud_view(view, cx);
+        }
+    }
+    /// The tab leaves the strip; its conversation stays on the computer.
+    pub(super) fn close_computer_tab(
+        &mut self,
+        workspace: &str,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.cloud_tabs.view(workspace, session, cx) {
+            self.cloud_tabs.views.retain(|open| *open != view);
+        }
+    }
+    /// Reopen a conversation on the computer in front in a tab of its own.
+    pub(super) fn reopen_computer_tab(&mut self, session: String, cx: &mut Context<Self>) {
+        if let Some(view) = self.front.cloud().cloned() {
+            self.open_cloud_conversation_tab(&view, session, true, cx);
+        }
     }
 }
 
@@ -938,78 +770,12 @@ impl Shell {
     }
 }
 
-/// The mark a cloud tab leads with: the same agent icon a local chat tab
-/// shows, the plain chat glyph before the agent is known.
-fn cloud_tab_mark(harness: Option<zuse_protocol::HarnessId>) -> (&'static str, Option<gpui::Hsla>) {
-    harness.map_or((icons::CHAT_ROUND_LINE, None), |harness| {
-        crate::pickers::harness_brand_icon(harness)
-    })
-}
-
-/// The agent's icon with a small cloud badge on its lower right corner, so a
-/// cloud tab reads as the same agent running on a cloud computer.
-fn cloud_tab_icon(
-    harness: Option<zuse_protocol::HarnessId>,
-    index: usize,
-    theme: &Theme,
-) -> AnyElement {
-    let (path, tint) = cloud_tab_mark(harness);
-    div()
-        .id(("cloud-tab-icon", index))
-        .debug_selector(move || format!("cloud-tab-icon-{index}"))
-        .relative()
-        .flex_none()
-        .size(px(16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icons::brand_icon(
-            path,
-            14.,
-            tint.unwrap_or(theme.text_muted),
-        ))
-        .child(
-            div()
-                .absolute()
-                .right(px(-4.))
-                .bottom(px(-3.))
-                .size(px(10.))
-                .rounded_full()
-                .bg(theme.bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    icon(icons::DITHER_CLOUD)
-                        .size(px(8.))
-                        .text_color(theme.text_muted),
-                ),
-        )
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
     use serde_json::{Value, json};
 
-    #[test]
-    fn cloud_tabs_use_the_local_agent_icon_set() {
-        use zuse_protocol::HarnessId;
-        for harness in [
-            HarnessId::Codex,
-            HarnessId::ClaudeCode,
-            HarnessId::Grok,
-            HarnessId::Gemini,
-        ] {
-            assert_eq!(
-                cloud_tab_mark(Some(harness)),
-                crate::pickers::harness_brand_icon(harness)
-            );
-        }
-        assert_eq!(cloud_tab_mark(None), (icons::CHAT_ROUND_LINE, None));
-    }
     struct Pending;
     #[async_trait::async_trait]
     impl zuse_rpc::RpcService for Pending {
@@ -1130,7 +896,8 @@ mod tests {
                     );
                 });
                 assert!(
-                    shell.cloud_tabs.views.is_empty() && shell.render_cloud_tabs(cx).is_none(),
+                    shell.cloud_tabs.views.is_empty()
+                        && shell.render_conversation_strip(cx).is_none(),
                     "plus on the new-chat canvas starts another new chat, never a tab"
                 );
                 shell.composer.update(cx, |c, cx| {
@@ -1159,8 +926,8 @@ mod tests {
                     "scope change drops retained issue content synchronously"
                 );
                 assert!(shell.cloud_tabs.views.is_empty());
-                assert!(shell.cloud_conversation_events.is_none());
-                assert!(shell.cloud_conversation.is_none());
+                assert!(!shell.front.listening());
+                assert!(shell.front.cloud().is_none());
             })
             .unwrap();
         window
@@ -1248,7 +1015,7 @@ mod tests {
                 Some(7),
                 "{from}: choices"
             );
-            assert!(shell.cloud_conversation.is_none());
+            assert!(shell.front.cloud().is_none());
             assert!(shell.state.read(cx).selected_chat.is_none());
         };
         // A local chat, with a draft of its own.
@@ -1406,7 +1173,7 @@ mod tests {
         window.update(cx,|shell,_,cx| {
             shell.open_new_session(None,cx);
             shell.track_current_cloud_canvas(cx);
-            assert!(shell.render_cloud_tabs(cx).is_none(),"the new-chat canvas has no tab strip");
+            assert!(shell.render_conversation_strip(cx).is_none(),"the new-chat canvas has no tab strip");
             let key=shell.composer.read(cx).current_key.clone();
             let request=json!({"idempotencyKey":"one-original-key","projectId":"p","providerId":"e2b","firstMessage":"Keep this task","agent":"mock"});
             shell.composer.update(cx,|composer,cx|{
@@ -1419,8 +1186,8 @@ mod tests {
             assert_eq!(rows[0].project,"p");
             // New thread: a standalone canvas for another new chat.
             shell.open_new_session(None,cx);
-            assert!(shell.render_cloud_tabs(cx).is_none(),"no strip holds the pending chat");
-            assert!(shell.cloud_conversation.is_none());
+            assert!(shell.render_conversation_strip(cx).is_none(),"no strip holds the pending chat");
+            assert!(shell.front.cloud().is_none());
             assert!(shell.cloud_tabs.views.is_empty());
             let c=shell.composer.read(cx);
             assert_ne!(c.current_key,key);
@@ -1433,15 +1200,15 @@ mod tests {
             // Plus on the canvas and another project are new chats too.
             shell.open_new_conversation_tab(cx);
             shell.open_new_cloud_session(json!({"projectId":"q","accountId":"owner"}),cx);
-            assert!(shell.render_cloud_tabs(cx).is_none());
+            assert!(shell.render_conversation_strip(cx).is_none());
             assert!(shell.composer.read(cx).has_cloud_launch(&key),"the launch survives");
             let rows=shell.pending_launch_rows(cx);
             assert_eq!(rows.len(),1,"its sidebar row stays");
             assert_eq!(rows[0].title.as_deref(),Some("Keep this task"));
             // The sidebar row brings it back alone, with its request.
             shell.open_sidebar_row(RowId::Launch(key.clone()),cx);
-            assert!(shell.render_cloud_tabs(cx).is_none());
-            assert!(shell.cloud_conversation.is_none());
+            assert!(shell.render_conversation_strip(cx).is_none());
+            assert!(shell.front.cloud().is_none());
             let c=shell.composer.read(cx);
             assert_eq!(c.current_key,key);
             assert_eq!(c.pending_cloud_creation_for_test(),Some(&request));
@@ -1513,8 +1280,8 @@ mod tests {
                 let c = shell.composer.read(cx);
                 assert!(c.input.read(cx).text().is_empty());
                 assert!(c.drafts.stages_nothing());
-                assert!(shell.cloud_conversation.is_none());
-                assert!(shell.cloud_conversation_events.is_none());
+                assert!(shell.front.cloud().is_none());
+                assert!(!shell.front.listening());
                 assert!(shell.cloud_tabs.views.is_empty());
             })
             .unwrap();
@@ -1651,7 +1418,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().w(px(900.)).h(px(100.)).children(
                 self.shell
-                    .update(cx, |shell, cx| shell.render_cloud_tabs(cx)),
+                    .update(cx, |shell, cx| shell.render_conversation_strip(cx)),
             )
         }
     }
@@ -1669,7 +1436,7 @@ mod tests {
             shell.settings.sidebar_collapsed = false;
             shell.open_new_session(None, cx);
             assert!(
-                shell.render_cloud_tabs(cx).is_none(),
+                shell.render_conversation_strip(cx).is_none(),
                 "the new-chat canvas has no strip"
             );
             shell.open_cloud_conversation(
@@ -1701,13 +1468,7 @@ mod tests {
         shell.read_with(cx, |shell, cx| {
             assert_eq!(shell.cloud_tabs.views.len(), 2);
             assert_eq!(
-                shell
-                    .cloud_conversation
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .target
-                    .workspace,
+                shell.front.cloud().unwrap().read(cx).target.workspace,
                 "task1",
                 "plus adds a conversation on the same computer"
             );
@@ -1742,9 +1503,9 @@ mod tests {
                 Value::Null,
                 cx,
             );
-            let first = shell.cloud_conversation.clone().unwrap();
+            let first = shell.front.cloud().cloned().unwrap();
             shell.open_cloud_conversation_tab(&first, "session2".into(), true, cx);
-            (first, shell.cloud_conversation.clone().unwrap())
+            (first, shell.front.cloud().cloned().unwrap())
         });
         let state = added.read_with(cx, |view, cx| {
             assert_eq!(view.tab_title(cx), "New chat");
@@ -1873,7 +1634,7 @@ mod tests {
                 // at once, never a draft for another computer.
                 shell.open_new_conversation_tab(cx);
                 assert_eq!(shell.cloud_tabs.views.len(), 2);
-                let added = shell.cloud_conversation.clone().unwrap();
+                let added = shell.front.cloud().cloned().unwrap();
                 assert_eq!(added.read(cx).target.workspace, "task1");
                 assert_ne!(added.read(cx).target.initial_session, "session1");
                 assert!(shell.state.read(cx).cloud_project.is_none());
@@ -1881,9 +1642,9 @@ mod tests {
                 // New thread leaves the chat: a standalone canvas, no strip,
                 // whose send creates a new cloud chat on a new computer.
                 shell.open_new_session(None, cx);
-                assert!(shell.cloud_conversation.is_none());
+                assert!(shell.front.cloud().is_none());
                 assert!(
-                    shell.render_cloud_tabs(cx).is_none(),
+                    shell.render_conversation_strip(cx).is_none(),
                     "the new-chat canvas has no tab strip"
                 );
                 assert!(
@@ -1917,7 +1678,7 @@ mod tests {
                     state,
                     "switching reuses the live state and transcript"
                 );
-                assert!(shell.render_cloud_tabs(cx).is_some());
+                assert!(shell.render_conversation_strip(cx).is_some());
                 assert_eq!(strip(shell, cx), vec!["session1".to_owned(), added.clone()]);
                 let panel_key = shell.panel_key(cx);
                 shell.panels.update(&panel_key, |panels| {
@@ -1925,7 +1686,7 @@ mod tests {
                     panels.files_open = true;
                     panels.right_expanded = true;
                 });
-                shell.select_cloud_tab(1, cx);
+                shell.select_strip_tab(&strip(shell, cx)[1], cx);
                 assert_eq!(shell.panel_key(cx), panel_key);
                 assert!(shell.right_pane_open(cx));
                 assert!(shell.panels.get(&panel_key).files_open);
@@ -1950,13 +1711,7 @@ mod tests {
                 let second_tabs = strip(shell, cx);
                 assert_eq!(second_tabs.len(), 2);
                 assert_eq!(
-                    shell
-                        .cloud_conversation
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .target
-                        .workspace,
+                    shell.front.cloud().unwrap().read(cx).target.workspace,
                     "task2"
                 );
                 // Sidebar navigation returns to the last selected tab of
@@ -1973,17 +1728,17 @@ mod tests {
                 shell.open_cloud_workspace("task1", cx);
                 // Explicit selection still opens the requested tab and
                 // becomes the next sidebar destination.
-                shell.select_cloud_tab(0, cx);
+                shell.select_strip_tab(&strip(shell, cx)[0], cx);
                 shell.open_cloud_workspace("task2", cx);
                 shell.open_cloud_workspace("task1", cx);
                 assert_eq!(shell.active_chat, "session1");
                 // Closing the active tab remembers its surviving neighbour.
-                shell.select_cloud_tab(1, cx);
-                shell.close_cloud_tab(1, cx);
+                shell.select_strip_tab(&strip(shell, cx)[1], cx);
+                shell.close_strip_tab(&strip(shell, cx)[1], cx);
                 shell.open_cloud_workspace("task2", cx);
                 shell.open_cloud_workspace("task1", cx);
                 assert_eq!(shell.active_chat, "session1");
-                shell.restore_cloud_conversation(added, cx);
+                shell.restore_strip_tab(added, cx);
                 shell.open_cloud_conversation(
                     second,
                     json!({"workspaceId":"task2","projectId":"p"}),
@@ -2020,7 +1775,7 @@ mod tests {
                         .all(|view| view.read(cx).target.workspace != "task3")
                 );
                 shell.open_new_session(None, cx);
-                assert!(shell.render_cloud_tabs(cx).is_none());
+                assert!(shell.render_conversation_strip(cx).is_none());
                 shell.open_cloud_conversation(
                     target,
                     json!({"workspaceId":"task1","projectId":"p"}),
@@ -2030,19 +1785,19 @@ mod tests {
                 shell.state.update(cx, |state, _| {
                     state.apply_cloud_account(json!({"user":{"id":"other"},"orgId":null}))
                 });
-                assert!(shell.render_cloud_tabs(cx).is_none());
+                assert!(shell.render_conversation_strip(cx).is_none());
                 assert!(
                     shell.cloud_tabs.views.is_empty(),
                     "another account must never see retained titles"
                 );
                 assert!(shell.cloud_tabs.last_selected.is_empty());
-                assert!(shell.cloud_tabs.preferred_chat_tab("task1", cx).is_none());
+                assert!(shell.cloud_tabs.reopen_tab("task1", cx).is_none());
                 assert!(
-                    shell.cloud_conversation.is_none(),
+                    shell.front.cloud().is_none(),
                     "foreign active view is dropped synchronously"
                 );
                 assert!(
-                    shell.cloud_conversation_events.is_none(),
+                    !shell.front.listening(),
                     "foreign Shell subscription is dropped synchronously"
                 );
             })
@@ -2090,7 +1845,7 @@ mod tests {
         window
             .update(cx, |shell, _, cx| {
                 assert_eq!(shell.route, Route::Settings(SettingsSection::General));
-                let view = shell.cloud_conversation.clone().unwrap();
+                let view = shell.front.cloud().cloned().unwrap();
                 assert_eq!(view.read(cx).target.workspace, "fresh");
                 assert!(shell.cloud_tabs.canvas.is_none());
             })
@@ -2102,25 +1857,14 @@ mod tests {
     /// The sessions the strip in front lists, in tab order.
     fn strip(shell: &Shell, cx: &App) -> Vec<String> {
         let workspace = shell
-            .cloud_conversation
-            .as_ref()
+            .front
+            .cloud()
             .unwrap()
             .read(cx)
             .target
             .workspace
             .clone();
-        shell
-            .cloud_tabs
-            .chat_tabs(&workspace, cx)
-            .into_iter()
-            .map(|index| {
-                shell.cloud_tabs.views[index]
-                    .read(cx)
-                    .target
-                    .initial_session
-                    .clone()
-            })
-            .collect()
+        shell.cloud_tabs.chat_sessions(&workspace, cx)
     }
     /// Answers a cloud chat's plus (`CreateThreadSession` through `CloudRpc`)
     /// as the server does, and records every request.
@@ -2203,7 +1947,7 @@ mod tests {
                 shell.open_new_conversation_tab(cx);
                 let ready = clicked.elapsed();
                 assert_eq!(shell.cloud_tabs.views.len(), 2);
-                let front = shell.cloud_conversation.clone().unwrap();
+                let front = shell.front.cloud().cloned().unwrap();
                 assert_ne!(front.read(cx).target.initial_session, "session1");
                 assert!(front.read(cx).registering);
                 eprintln!("cloud plus -> tab ready: {} us", ready.as_micros());
@@ -2228,12 +1972,7 @@ mod tests {
         let recorded = |cx: &mut TestAppContext| {
             window
                 .update(cx, |shell, _, cx| {
-                    !shell
-                        .cloud_conversation
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .registering
+                    !shell.front.cloud().unwrap().read(cx).registering
                 })
                 .unwrap()
         };
@@ -2274,7 +2013,7 @@ mod tests {
         );
         window
             .update(cx, |shell, _, cx| {
-                let front = shell.cloud_conversation.clone().unwrap();
+                let front = shell.front.cloud().cloned().unwrap();
                 let view = front.read(cx);
                 assert_eq!(view.target.workspace, "task1");
                 assert_eq!(view.target.initial_session, session);
@@ -2286,19 +2025,19 @@ mod tests {
                 assert_eq!(view.thread_id().as_deref(), Some("thread1"));
                 assert_eq!(
                     shell.cloud_tabs.views[1].entity_id(),
-                    shell.cloud_conversation.as_ref().unwrap().entity_id()
+                    shell.front.cloud().unwrap().entity_id()
                 );
-                assert!(shell.closed_cloud_conversations(cx).is_empty());
-                assert!(shell.render_cloud_tabs(cx).is_some());
+                assert!(shell.front_strip(cx).unwrap().strip.history.is_empty());
+                assert!(shell.render_conversation_strip(cx).is_some());
 
                 // Closing the new tab keeps its conversation on the computer:
                 // the first conversation's history lists it, and it reopens
                 // in a tab without registering anything again.
-                shell.close_cloud_tab(1, cx);
+                shell.close_strip_tab(&strip(shell, cx)[1], cx);
                 assert_eq!(shell.cloud_tabs.views.len(), 1);
-                let first = shell.cloud_conversation.clone().unwrap();
+                let first = shell.front.cloud().cloned().unwrap();
                 assert_eq!(first.read(cx).target.initial_session, "session1");
-                let closed = shell.closed_cloud_conversations(cx);
+                let closed = shell.front_strip(cx).unwrap().strip.history;
                 assert_eq!(
                     closed
                         .iter()
@@ -2306,13 +2045,13 @@ mod tests {
                         .collect::<Vec<_>>(),
                     vec![session.as_str()]
                 );
-                shell.restore_cloud_conversation(session.clone(), cx);
+                shell.restore_strip_tab(session.clone(), cx);
                 assert_eq!(shell.cloud_tabs.views.len(), 2);
-                let front = shell.cloud_conversation.clone().unwrap();
+                let front = shell.front.cloud().cloned().unwrap();
                 assert_eq!(front.read(cx).target.initial_session, session);
                 assert_eq!(front.read(cx).target.workspace, "task1");
                 // Its tab is reused when it is opened again.
-                shell.restore_cloud_conversation(session.clone(), cx);
+                shell.restore_strip_tab(session.clone(), cx);
                 assert_eq!(shell.cloud_tabs.views.len(), 2);
             })
             .unwrap();
@@ -2380,7 +2119,7 @@ mod tests {
         assert_eq!(attempts().len(), 1);
         window
             .update(cx, |shell, _, cx| {
-                let front = shell.cloud_conversation.clone().unwrap();
+                let front = shell.front.cloud().cloned().unwrap();
                 assert!(front.read(cx).registering, "sends stay held");
                 let composer = front.read(cx).composer.clone();
                 composer.update(cx, |composer, cx| {
@@ -2406,7 +2145,7 @@ mod tests {
         );
         window
             .update(cx, |shell, _, cx| {
-                let front = shell.cloud_conversation.clone().unwrap();
+                let front = shell.front.cloud().cloned().unwrap();
                 assert!(!front.read(cx).registering);
                 assert!(front.read(cx).composer.read(cx).failure.is_none());
                 assert_eq!(shell.cloud_tabs.views.len(), 2);
@@ -2548,14 +2287,14 @@ mod tests {
                     "the account list is read again after the create"
                 );
                 assert!(
-                    shell.cloud_conversation.is_some(),
+                    shell.front.cloud().is_some(),
                     "the conversation takes over in the same tab"
                 );
             })
             .unwrap();
         // The conversation paints, as the shell paints it in this tab.
         let conversation = window
-            .update(cx, |shell, _, _| shell.cloud_conversation.clone().unwrap())
+            .update(cx, |shell, _, _| shell.front.cloud().cloned().unwrap())
             .unwrap();
         let conversation_host = cx.add_window(|_, _| ViewOnly {
             view: conversation.into(),
@@ -2569,7 +2308,7 @@ mod tests {
             .unwrap();
         window
             .update(cx, |shell, _, cx| {
-                let view = shell.cloud_conversation.clone().unwrap();
+                let view = shell.front.cloud().cloned().unwrap();
                 let transcript = view.read(cx).transcript_for_test().clone();
                 assert_eq!(
                     transcript.read(cx).own_send_target().as_deref(),
@@ -2657,7 +2396,7 @@ mod tests {
                     Value::Null,
                     cx,
                 );
-                let view = shell.cloud_conversation.clone().unwrap();
+                let view = shell.front.cloud().cloned().unwrap();
                 view.update(cx, |view, cx| {
                     view.set_admissions_for_test(
                         json!([{"commandId":"c","messageId":"ask",
@@ -2695,7 +2434,9 @@ mod tests {
         {
             let mut visual = gpui::VisualTestContext::from_window(tabs.into(), cx);
             assert!(
-                visual.debug_bounds("cloud-tab-working-0").is_some(),
+                visual
+                    .debug_bounds("cloud-conversation-tab-working-0")
+                    .is_some(),
                 "the tab spins while the agent works"
             );
         }
@@ -2720,7 +2461,11 @@ mod tests {
             .unwrap();
         {
             let mut visual = gpui::VisualTestContext::from_window(tabs.into(), cx);
-            assert!(visual.debug_bounds("cloud-tab-working-0").is_none());
+            assert!(
+                visual
+                    .debug_bounds("cloud-conversation-tab-working-0")
+                    .is_none()
+            );
         }
         tabs.update(cx, |_, window, _| window.remove_window())
             .unwrap();
@@ -2763,7 +2508,7 @@ mod tests {
                     Value::Null,
                     cx,
                 );
-                assert!(shell.cloud_conversation.is_some());
+                assert!(shell.front.cloud().is_some());
                 shell.add_files_surface(window, cx);
                 shell.add_file_surface("README.md".into(), window, cx);
                 let file = shell.active_main_tab(cx).expect("the file is in front");
@@ -2818,7 +2563,7 @@ mod tests {
             shell.close_main_tab(file, cx);
             assert_eq!(shell.active_main_tab(cx), None, "closing returns to chat");
             assert!(shell.main_tab_rows(cx).is_empty());
-            assert!(shell.cloud_conversation.is_some());
+            assert!(shell.front.cloud().is_some());
         });
         draw(cx);
         {
@@ -2883,7 +2628,7 @@ mod tests {
                     Value::Null,
                     cx,
                 );
-                let view = shell.cloud_conversation.clone().unwrap();
+                let view = shell.front.cloud().cloned().unwrap();
                 view.update(cx, |view, cx| {
                     view.set_computer_metadata_for_test(
                         json!({"workspaceId":"stale","state":"paused","runtimeState":"offline"}),

@@ -73,7 +73,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if let Some(cloud) = &self.cloud_conversation {
+        if let Some(cloud) = self.front.cloud() {
             let view = cloud.read(cx);
             let target = view.target.clone();
             let activity: Vec<_> = self

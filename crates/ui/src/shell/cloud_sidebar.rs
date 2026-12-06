@@ -252,8 +252,8 @@ impl Shell {
     /// Open a cloud chat from its sidebar row, a link or a jump.
     pub(super) fn open_cloud_workspace(&mut self, workspace: &str, cx: &mut Context<Self>) {
         self.sync_cloud_tab_scope(cx);
-        if let Some(index) = self.cloud_tabs.preferred_chat_tab(workspace, cx) {
-            self.select_cloud_tab(index, cx);
+        if let Some(view) = self.cloud_tabs.reopen_tab(workspace, cx) {
+            self.select_cloud_view(view, cx);
             return;
         }
         let Some(row) = self.cloud_sidebar_row(workspace, cx) else {
@@ -344,15 +344,11 @@ impl Shell {
     pub(super) fn cloud_row_selected(&self, row: &CloudRow, cx: &App) -> bool {
         let state = self.state.read(cx);
         match row.launch() {
-            Some(key) => {
-                self.cloud_conversation.is_none()
-                    && state.selected_chat.is_none()
-                    && self.composer.read(cx).current_key == key
-            }
+            Some(key) => self.canvas_in_front(cx) && self.composer.read(cx).current_key == key,
             None => {
                 let workspace = row.workspace.as_str();
-                self.cloud_conversation
-                    .as_ref()
+                self.front
+                    .cloud()
                     .is_some_and(|view| view.read(cx).target.workspace == workspace)
                     || state
                         .engine()
@@ -387,8 +383,8 @@ impl Shell {
             .settings
             .sidebar_show_harness
             .then(|| {
-                self.cloud_conversation
-                    .as_ref()
+                self.front
+                    .cloud()
                     .map(|view| view.read(cx))
                     .filter(|view| view.target.workspace == workspace)
                     .and_then(|view| view.tab_brand(Some(&row.raw), cx))
@@ -765,7 +761,7 @@ mod tests {
         cx.simulate_click(pencil.center(), gpui::Modifiers::default());
         shell.read_with(cx, |shell, cx| {
             assert!(matches!(shell.route, Route::Chat));
-            assert!(shell.cloud_conversation.is_none());
+            assert!(shell.front.cloud().is_none());
             assert_eq!(
                 shell.composer.entity_id(),
                 composer,
@@ -1233,7 +1229,7 @@ mod tests {
         shell.read_with(cx, |shell, cx| {
             assert!(shell.state.read(cx).cloud_sidebar_workspaces(cx).is_empty());
             assert!(
-                shell.cloud_conversation.is_none(),
+                shell.front.cloud().is_none(),
                 "archiving does not open the task"
             );
         });
@@ -1541,7 +1537,7 @@ mod tests {
         ] {
             assert!(cx.debug_bounds(item).is_some(), "missing {item}");
         }
-        shell.read_with(cx, |shell, _| assert!(shell.cloud_conversation.is_none()));
+        shell.read_with(cx, |shell, _| assert!(shell.front.cloud().is_none()));
         cx.simulate_click(more.center(), gpui::Modifiers::default());
         redraw(cx);
         shell.read_with(cx, |shell, _| assert!(!shell.chat_menu.is_open()));
@@ -1563,7 +1559,7 @@ mod tests {
                 Some("local-1")
             );
             assert!(shell.can_close_sidebar_thread_tab("local-1", cx));
-            shell.close_thread_conversation("local-1", cx);
+            shell.close_strip_tab("local-1", cx);
             assert_eq!(
                 shell.state.read(cx).selected_chat.as_deref(),
                 Some("local-pin")
