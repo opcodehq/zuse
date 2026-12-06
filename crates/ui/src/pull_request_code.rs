@@ -506,7 +506,7 @@ impl PullRequestDetailPage {
                 meta(row, ix, &theme).unwrap_or_else(|| {
                     div()
                         .debug_selector(move || format!("pr-unified-row-{index}"))
-                        .child(crate::changes::readonly_wrapped_diff_line(
+                        .child(crate::changes::readonly_single_gutter_line(
                             &diff_line(row),
                             &row.spans,
                             &theme,
