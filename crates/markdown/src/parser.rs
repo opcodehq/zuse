@@ -12,6 +12,7 @@
 //! through both paths and assert equality.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -94,6 +95,10 @@ pub enum Block {
     Details {
         summary: Vec<InlineRun>,
         children: Vec<Block>,
+        /// Earlier sections in the document with the same summary text.
+        /// With the summary it names this section across edits elsewhere,
+        /// so state kept for it (open or closed) stays with it.
+        ordinal: usize,
     },
     List {
         ordered_start: Option<u64>,
@@ -166,11 +171,45 @@ pub fn fold_details(tree: BlockTree) -> BlockTree {
             (top.range, top.block)
         })
         .collect();
+    let mut blocks = fold_sequence(items);
+    let mut seen = HashMap::new();
+    for (_, block) in &mut blocks {
+        number_sections(block, &mut seen);
+    }
     BlockTree {
-        blocks: fold_sequence(items)
+        blocks: blocks
             .into_iter()
             .map(|(range, block)| Arc::new(TopBlock { range, block }))
             .collect(),
+    }
+}
+
+/// Give each section its [`Block::Details`] ordinal, in document order.
+fn number_sections(block: &mut Block, seen: &mut HashMap<String, usize>) {
+    match block {
+        Block::Details {
+            summary,
+            children,
+            ordinal,
+        } => {
+            let text: String = summary.iter().map(|run| run.text.as_str()).collect();
+            let count = seen.entry(text).or_default();
+            *ordinal = *count;
+            *count += 1;
+            children
+                .iter_mut()
+                .for_each(|child| number_sections(child, seen));
+        }
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            children
+                .iter_mut()
+                .for_each(|child| number_sections(child, seen));
+        }
+        Block::List { items, .. } => items
+            .iter_mut()
+            .flatten()
+            .for_each(|child| number_sections(child, seen)),
+        _ => {}
     }
 }
 
@@ -237,6 +276,7 @@ impl DetailsFrame {
                 self.summary
             },
             children: self.children,
+            ordinal: 0,
         }
     }
 }
@@ -1108,13 +1148,18 @@ fn find_url_start(text: &str) -> Option<usize> {
 }
 
 /// Byte length of the bare URL at the start of `text`: run to whitespace (or
-/// a delimiter that never appears in pasted URLs), then trim the trailing
-/// punctuation GFM excludes — a closing paren only stays when an opener
+/// a delimiter that never appears in pasted URLs, section markers included,
+/// so `<summary>https://…</summary>` doesn't link through its end marker),
+/// then trim the trailing punctuation GFM excludes — a closing paren only stays when an opener
 /// inside the URL balances it ("…/Foo_(bar))" keeps one, sheds one).
 fn bare_url_len(text: &str) -> usize {
     let end = text
         .char_indices()
-        .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+        .find(|(_, c)| {
+            c.is_whitespace()
+                || matches!(c, '<' | '>' | '"' | '\'' | '`')
+                || DETAILS_MARKERS.contains(c)
+        })
         .map_or(text.len(), |(i, _)| i);
     let mut url = &text[..end];
     while let Some(last) = url.chars().next_back() {
@@ -1702,7 +1747,10 @@ mod tests {
         let blocks: Vec<&Block> = tree.blocks.iter().map(|top| &top.block).collect();
         assert_eq!(blocks.len(), 4, "{blocks:#?}");
         assert_eq!(flat(blocks[0]), "Intro");
-        let Block::Details { summary, children } = blocks[1] else {
+        let Block::Details {
+            summary, children, ..
+        } = blocks[1]
+        else {
             panic!("{:?}", blocks[1])
         };
         assert_eq!(
@@ -1745,7 +1793,9 @@ mod tests {
             .blocks
             .iter()
             .map(|top| match &top.block {
-                Block::Details { summary, children } => format!(
+                Block::Details {
+                    summary, children, ..
+                } => format!(
                     "{} [{}]",
                     summary.iter().map(|r| r.text.as_str()).collect::<String>(),
                     children.iter().map(flat).collect::<Vec<_>>().join(",")
@@ -1754,6 +1804,27 @@ mod tests {
             })
             .collect();
         assert_eq!(summaries, ["Build logs [Body]", "Inline [More]"]);
+    }
+
+    #[test]
+    fn bare_link_summaries_link_without_their_end_marker() {
+        let source = format!(
+            "{o} {s}https://example.com/report{e}\n\nBody\n\n{c}\n",
+            o = DETAILS_OPEN,
+            c = DETAILS_CLOSE,
+            s = DETAILS_SUMMARY_START,
+            e = DETAILS_SUMMARY_END
+        );
+        let tree = fold_details(parse_full(&source));
+        let Block::Details { summary, .. } = &tree.blocks[0].block else {
+            panic!("{:?}", tree.blocks[0].block);
+        };
+        let link = summary.iter().find(|run| run.style.link.is_some()).unwrap();
+        assert_eq!(link.text, "https://example.com/report");
+        assert_eq!(
+            link.style.link.as_deref(),
+            Some("https://example.com/report")
+        );
     }
 
     /// Concatenated visible text of a block (what the user reads).
