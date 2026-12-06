@@ -670,6 +670,10 @@ Scatter series take points = { { x, y }, ... } (x_unit, x_decimals). Axes, gridl
 hover readout are built in.\n\
 - ui.rule {} is a hairline divider; ui.space { size = 16 }; ui.link { label, url = \"https://...\" } \
 opens like a chat link.\n\
+- ui.image { asset = \"screenshot.png\", alt = \"what it shows\", height = 480 }: an image asset \
+(PNG, JPEG, or WebP from show_visual's assets) shown upright at its own proportions, as wide as the \
+column allows and at most height tall. Use it for screenshots and photos; never draw an image through \
+a shader just to display it.\n\
 - Controls: ui.tabs { options = { ... }, value, on_change = function(option) end }, ui.toggle { label, \
 value = bool, on_change = function(on) end }, ui.slider { label, value, min, max, step, unit, on_change \
 = function(n) end }, ui.button { label, on_click = function() end, primary = bool }.\n\

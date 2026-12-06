@@ -67,7 +67,13 @@ fn strip_outside_links(block: &mut Block) {
     }
     match block {
         Block::Paragraph { runs } | Block::Heading { runs, .. } => strip_runs(runs),
-        Block::BlockQuote { children } => children.iter_mut().for_each(strip_outside_links),
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            children.iter_mut().for_each(strip_outside_links)
+        }
+        Block::Details { summary, children } => {
+            strip_runs(summary);
+            children.iter_mut().for_each(strip_outside_links)
+        }
         Block::List { items, .. } => items.iter_mut().flatten().for_each(strip_outside_links),
         Block::Table { header, rows, .. } => {
             header.iter_mut().for_each(|runs| strip_runs(runs));
