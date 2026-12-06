@@ -19,6 +19,13 @@ const DIAL_TIMEOUT_MS: u64 = 10_000;
 const PROBE_TICK_MS: u64 = 2_000;
 const PATH_CHANGE_CHECK_MS: u64 = 3_000;
 const CONFIRM_CHECK_MS: u64 = 15_000;
+/// How long a socket under suspicion may take to answer before a replacement
+/// is dialed beside it: several round trips, within reason.
+const STANDBY_MIN_MS: u64 = 250;
+const STANDBY_MAX_MS: u64 = 1_500;
+const STANDBY_ROUND_TRIPS: u64 = 4;
+/// A message sent with nothing back for this long puts the socket under suspicion.
+const QUIET_AFTER_SEND_MS: u64 = 1_500;
 const REATTACH_BACKOFF_START_MS: u64 = 100;
 const REATTACH_BACKOFF_MAX_MS: u64 = 2_000;
 const IDLE_WAIT_MS: u64 = 60_000;
@@ -117,6 +124,16 @@ enum Mode {
     Ended,
 }
 
+/// A replacement for a current socket that may have died without saying so.
+/// Both are tried: whichever answers first carries the session on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standby {
+    None,
+    /// Dialed at this time unless the current socket answers.
+    Due(u64),
+    Dialing,
+}
+
 pub struct Link {
     invitation: Invitation,
     table: RouteTable,
@@ -133,6 +150,9 @@ pub struct Link {
     takeover: Option<SocketId>,
     /// Records from the old socket, unread so its delivery count stays put.
     held: Vec<Vec<u8>>,
+    standby: Standby,
+    /// When something should have come back for a message already sent.
+    expect_by: Option<u64>,
     /// Sent during a takeover: resent by the rewind, or flushed if it fails.
     unwritten: Vec<Vec<u8>>,
     old_socket_lost: bool,
@@ -211,6 +231,8 @@ impl Link {
             current: None,
             takeover: None,
             held: vec![],
+            standby: Standby::None,
+            expect_by: None,
             unwritten: vec![],
             old_socket_lost: false,
             next_ack: 0,
@@ -234,6 +256,9 @@ impl Link {
     }
 
     pub fn record(&mut self, id: SocketId, record: Vec<u8>, now: u64) -> Effects {
+        if self.current == Some(id) {
+            self.expect_by = None;
+        }
         if self.takeover.is_some() && self.current == Some(id) {
             self.held.push(record);
         } else {
@@ -277,10 +302,54 @@ impl Link {
             }
             self.start_race(now);
         }
-        if let Some(socket) = self.current.and_then(|id| self.sockets.get_mut(&id)) {
-            socket.heartbeat.expedite(now, PATH_CHANGE_CHECK_MS);
-        }
+        self.suspect(now);
         self.finish(now)
+    }
+
+    /// The current socket may be dead: ask it to answer soon, with a
+    /// replacement ready to take over if it stays silent.
+    fn suspect(&mut self, now: u64) {
+        let Some(id) = self.current else { return };
+        let Some(socket) = self.sockets.get_mut(&id) else {
+            return;
+        };
+        socket.heartbeat.expedite(now, PATH_CHANGE_CHECK_MS);
+        let rtt = self.table.rtt(&socket.route).unwrap_or_default();
+        if self.session.is_some() && self.takeover.is_none() && self.standby == Standby::None {
+            let patience = u64::from(rtt) * STANDBY_ROUND_TRIPS;
+            self.standby = Standby::Due(now + patience.clamp(STANDBY_MIN_MS, STANDBY_MAX_MS));
+        }
+    }
+
+    fn start_due_standby(&mut self, now: u64) {
+        let Standby::Due(at) = self.standby else {
+            return;
+        };
+        if now < at {
+            return;
+        }
+        // Another socket is already taking over.
+        if self.mode != Mode::Connected || self.takeover.is_some() {
+            self.standby = Standby::None;
+            return;
+        }
+        self.standby = Standby::Dialing;
+        for probe in self.socket_ids(Role::Probe) {
+            self.discard(probe);
+        }
+        for route in self.table.dial_order(false) {
+            self.open_socket(route, Role::Probe, now);
+        }
+    }
+
+    /// The current socket answered, so nothing replaces it.
+    fn stand_down(&mut self) {
+        if self.standby == Standby::Dialing {
+            for probe in self.socket_ids(Role::Probe) {
+                self.discard(probe);
+            }
+        }
+        self.standby = Standby::None;
     }
 
     pub fn close(&mut self, now: u64) -> Effects {
@@ -445,6 +514,9 @@ impl Link {
             (2, Ok(true)) => self.probe_measured(id, now),
             (2, Ok(false)) => self.drop_failed(id, false, now),
             (_, Ok(true)) => {
+                if self.current == Some(id) {
+                    self.stand_down();
+                }
                 let route = socket_route(&self.sockets, id);
                 let rtt = self
                     .sockets
@@ -471,7 +543,12 @@ impl Link {
             self.discard(id);
             return;
         };
-        match self.table.judge_probe(&current, &route, rtt, now) {
+        let decision = if self.standby == Standby::Dialing {
+            Decision::Switch
+        } else {
+            self.table.judge_probe(&current, &route, rtt, now)
+        };
+        match decision {
             Decision::Switch if self.takeover.is_none() => {
                 if let Some(socket) = self.sockets.get_mut(&id) {
                     socket.phase = Some(Phase::Attaching {
@@ -562,6 +639,12 @@ impl Link {
             self.discard(old);
         }
         self.takeover = None;
+        if let Some(socket) = self.sockets.get_mut(&id) {
+            // No longer a probe, so it is neither stood down nor in the way of new ones.
+            socket.role = Role::Primary;
+        }
+        self.stand_down();
+        self.expect_by = None;
         self.held.clear();
         self.old_socket_lost = false;
         let first = self.mode == Mode::Connecting;
@@ -639,6 +722,9 @@ impl Link {
             return false;
         }
         self.resume.record_sent(wire.clone());
+        if self.mode == Mode::Connected && self.expect_by.is_none() {
+            self.expect_by = Some(now + QUIET_AFTER_SEND_MS);
+        }
         if self.takeover.is_some() {
             self.unwritten.push(wire);
         } else if self.mode == Mode::Connected
@@ -665,6 +751,7 @@ impl Link {
         self.discard(id);
         if self.current == Some(id) {
             self.current = None;
+            self.expect_by = None;
         }
         if self.takeover.is_some() {
             self.old_socket_lost = true;
@@ -675,6 +762,7 @@ impl Link {
             self.end(LinkEnd::Lost);
             return;
         }
+        self.standby = Standby::None;
         for probe in self.socket_ids(Role::Probe) {
             self.discard(probe);
         }
@@ -725,6 +813,7 @@ impl Link {
     fn failed_takeover(&mut self, route: &Route, now: u64) {
         self.table.record_failed_takeover(route, now);
         self.takeover = None;
+        self.standby = Standby::None;
         if self.old_socket_lost {
             self.old_socket_lost = false;
             if self.session.is_some() {
@@ -819,9 +908,13 @@ impl Link {
         for id in expired {
             self.drop_failed(id, false, now);
         }
+        if self.expect_by.take_if(|at| now >= *at).is_some() {
+            self.suspect(now);
+        }
         if let Some(id) = self.current {
             self.drive_heartbeat(id, now);
         }
+        self.start_due_standby(now);
         if let Some(id) = self.current
             && self.session.is_some()
             && now >= self.next_ack
@@ -916,6 +1009,12 @@ impl Link {
             }
             if self.session.is_some() {
                 at = at.min(self.next_ack);
+            }
+            if let Some(expected) = self.expect_by {
+                at = at.min(expected);
+            }
+            if let Standby::Due(due) = self.standby {
+                at = at.min(due);
             }
             let can_improve =
                 socket_route(&self.sockets, id).is_some_and(|route| route.kind > RouteKind::Lan);
@@ -1439,6 +1538,100 @@ mod tests {
         link.tick(21_000);
         let effects = link.tick(36_001);
         assert_eq!(effects.status.unwrap().state, LinkState::Reattaching);
+    }
+
+    /// Answer a standby socket up to the point where it proved it is alive,
+    /// returning what it then asks of the host.
+    fn answer_standby(
+        link: &mut Link,
+        id: SocketId,
+        invitation: &Invitation,
+        now: u64,
+    ) -> (Host, Vec<Vec<u8>>, Effects) {
+        let mut host = Host::new(invitation);
+        let opened = link.socket_opened(id, now);
+        let reply = host.handshake(&writes_to(&opened, id)[0]);
+        let flight = writes_to(&link.record(id, reply, now + 1), id);
+        let answer = heartbeat::response(&host.open(&flight[0]))
+            .unwrap()
+            .unwrap();
+        let record = host.seal(&answer);
+        let effects = link.record(id, record, now + 2);
+        let asked = writes_to(&effects, id);
+        (host, asked, effects)
+    }
+
+    #[test]
+    fn a_silent_socket_is_replaced_without_waiting_out_its_heartbeat() {
+        let (mut link, _, invitation) = connected(None);
+        let old = link.current.unwrap();
+        let checked = link.network_changed("home", 10_000);
+        assert_eq!(writes_to(&checked, old).len(), 1, "asked to answer first");
+        assert!(checked.open.is_empty());
+        assert!(checked.wait_ms <= STANDBY_MIN_MS);
+        let standby = link.tick(10_000 + STANDBY_MIN_MS);
+        assert_eq!(standby.open.len(), 1);
+        let id = standby.open[0].0;
+        let (mut host, asked, _) = answer_standby(&mut link, id, &invitation, 10_260);
+        let request: serde_json::Value = serde_json::from_slice(&host.open(&asked[0])).unwrap();
+        assert_eq!(request["params"]["session"], "s", "the same session moves");
+        // Sent while it moves, so the replacement carries it.
+        assert!(link.send(b"{\"id\":1}", 10_263).0);
+        let record = host.attach_ok(true, 0);
+        let moved = link.record(id, record, 10_264);
+        assert_eq!(link.current, Some(id));
+        assert_eq!(moved.close, vec![old]);
+        assert_eq!(host.open(&writes_to(&moved, id)[0]), b"{\"id\":1}");
+        assert!(moved.ended.is_none());
+    }
+
+    #[test]
+    fn a_socket_that_answers_keeps_the_session_and_the_standby_closes() {
+        let (mut link, mut host, _) = connected(None);
+        let id = link.current.unwrap();
+        let checked = link.network_changed("home", 10_000);
+        let standby = link.tick(10_000 + STANDBY_MIN_MS);
+        let spare = standby.open[0].0;
+        let answer = heartbeat::response(&host.open(&writes_to(&checked, id)[0]))
+            .unwrap()
+            .unwrap();
+        let record = host.seal(&answer);
+        let kept = link.record(id, record, 10_300);
+        assert_eq!(kept.close, vec![spare]);
+        assert_eq!(link.current, Some(id));
+        assert!(link.tick(11_500).open.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_answer_dials_nothing() {
+        let (mut link, mut host, _) = connected(None);
+        let id = link.current.unwrap();
+        let checked = link.network_changed("home", 10_000);
+        let answer = heartbeat::response(&host.open(&writes_to(&checked, id)[0]))
+            .unwrap()
+            .unwrap();
+        let record = host.seal(&answer);
+        link.record(id, record, 10_040);
+        assert!(link.tick(10_000 + STANDBY_MAX_MS).open.is_empty());
+    }
+
+    #[test]
+    fn a_message_with_nothing_back_checks_the_socket() {
+        let (mut link, mut host, _) = connected(None);
+        let id = link.current.unwrap();
+        // Answered in time: nothing happens.
+        assert!(link.send(b"{\"id\":1}", 5_000).0);
+        let record = host.seal(b"{\"id\":1,\"ok\":null}");
+        link.record(id, record, 5_100);
+        link.tick(5_000 + QUIET_AFTER_SEND_MS);
+        assert!(link.standby == Standby::None);
+        // Not answered: the socket is asked, then replaced.
+        let (_, sent) = link.send(b"{\"id\":2}", 7_000);
+        assert!(sent.wait_ms <= QUIET_AFTER_SEND_MS);
+        let due = 7_000 + QUIET_AFTER_SEND_MS;
+        let asked = link.tick(due);
+        assert_eq!(writes_to(&asked, id).len(), 1);
+        assert_eq!(link.tick(due + STANDBY_MIN_MS).open.len(), 1);
     }
 
     #[test]

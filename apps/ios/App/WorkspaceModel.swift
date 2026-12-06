@@ -44,10 +44,6 @@ struct CloudStartupStatus: Equatable {
       guard connectionState != oldValue else { return }
       if connectionState == "Connected" {
         cloudOpenIntent = nil
-        startLiveness()
-      } else if connectionState != "Synchronizing…" {
-        livenessTask?.cancel()
-        livenessTask = nil
       }
       ZuseTrace.log(
         "state", "\(oldValue) → \(connectionState)\(connectionProblem.map { " · " + $0 } ?? "")")
@@ -144,9 +140,10 @@ struct CloudStartupStatus: Equatable {
   var draft = ""
   private(set) var rpc: RPCClient?
   private var connectionTask: Task<Void, Never>?
-  /// Bounds a single connect attempt so the UI never sits on "Connecting…" forever: if the
-  /// attempt has not come up by its deadline it is resolved to a retryable state and retried.
-  private var connectTimeoutTask: Task<Void, Never>?
+  /// Decides when to open, check and replace the connection. Changed only through `drive`.
+  @ObservationIgnored private var owner = ConnectionOwner()
+  private var ownerWakeTask: Task<Void, Never>?
+  private var ownerCheckTask: Task<Void, Never>?
   private var timelineTask: Task<Void, Never>?
   private var selection = UUID()
   private var source: Source?
@@ -177,12 +174,7 @@ struct CloudStartupStatus: Equatable {
   private var draftTask: Task<Void, Never>?
   private var checkpointTask: Task<Void, Never>?
   private var checkpointRevision = UUID()
-  private var recoveryTask: Task<Void, Never>?
   private var heartbeatTask: Task<Void, Never>?
-  /// Checks a live connection on return to the foreground instead of replacing it.
-  private var resumeProbeTask: Task<Void, Never>?
-  /// Pings the open connection so a dead socket is noticed in seconds, not on the next send.
-  private var livenessTask: Task<Void, Never>?
   private var catalogSaveTask: Task<Void, Never>?
   /// Cloud workspaces whose runtime only takes server-admitted commands.
   private var admittedWorkspaces = Set<String>()
@@ -191,6 +183,8 @@ struct CloudStartupStatus: Equatable {
   private struct ParkedComputer {
     let connection: RemoteConnection
     var client: RPCClient?
+    let link: UUID?
+    var route: PairedRouteStatus?
     let projects: [ProjectRow]
     let sessions: [SessionRow]
     let archived: [SessionRow]
@@ -238,12 +232,11 @@ struct CloudStartupStatus: Equatable {
   private var transcriptCoalesceTask: Task<Void, Never>?
   private let transcriptCoalesceInterval: Duration = .milliseconds(50)
   private var sessionGeneration: UUID { sessionActivity.generation }
-  /// Computers are retried at most every 8 seconds, so one that comes back is picked up quickly.
-  private var recoveryBackoff = RetryBackoff(maximum: 8)
-  private var healthySince: ContinuousClock.Instant?
   private var foreground = true
   private var networkAvailable = true
   private let network = NWPathMonitor()
+  /// The paired link `linkRoute` describes; what any other link reports is ignored.
+  private var routedLink: UUID?
   private(set) var linkRoute: PairedRouteStatus? {
     didSet {
       if let linkRoute,
@@ -308,7 +301,14 @@ struct CloudStartupStatus: Equatable {
     else { return false }
     return !saved.knownRoutes.contains { $0.kind == .tailnet }
   }
-  private var linkResumes: Bool { linkRoute?.resumable == true && rpc != nil }
+  /// The open paired link checks its own sockets and moves between routes. One through an SSH
+  /// tunnel can't: its only route ends with the tunnel.
+  private var linkRepairsItself: Bool {
+    guard case .remote(let connection) = source, connection.ssh?.tunnel != true else {
+      return false
+    }
+    return linkRoute?.resumable == true
+  }
   /// Held while the open connection runs through an SSH port forward.
   private var sshLease: SSHSession?
   private var sshForwardPort: Int?
@@ -482,17 +482,8 @@ struct CloudStartupStatus: Equatable {
       PairedNetwork.changed()
       Task { @MainActor in
         guard let self else { return }
-        let recovered = available && !self.networkAvailable
         self.networkAvailable = available
-        // A resumable link moves itself; a new connection would discard its session.
-        if recovered && self.foreground && self.source != nil && !self.linkResumes {
-          self.reconnect()
-        } else if available, self.foreground, self.computerUnreachable, self.rpc == nil,
-          self.connectionState == "Offline · reconnecting"
-        {
-          // Tailscale just came on, or another Wi‑Fi joined: a new route may answer right away.
-          self.reconnect()
-        }
+        self.drive { $0.networkChanged(available: available) }
       }
     }
     network.start(queue: DispatchQueue(label: "sh.zuse.native.network"))
@@ -910,7 +901,8 @@ struct CloudStartupStatus: Equatable {
     {
       dropParkedComputer()
       parked = ParkedComputer(
-        connection: computer, client: rpc, projects: projects, sessions: sessions,
+        connection: computer, client: rpc, link: routedLink, route: linkRoute, projects: projects,
+        sessions: sessions,
         archived: archivedSessions, archive: archive, name: connectedComputer)
       parkingComputer = true
       ZuseTrace.log("connect", "parked \(computer.displayName) behind the cloud chat")
@@ -951,11 +943,12 @@ struct CloudStartupStatus: Equatable {
     let cloudClient = cloud
     loading = true
     connectionState = "Connecting…"
-    linkRoute = nil
     connectionProblem = nil
     let attemptStart = ContinuousClock.now
     ZuseTrace.log("connect", "start \(Self.traceDescription(source)) session=\(sessionID ?? "-")")
-    startConnectWatchdog(source: source, selection: current, generation: accountGeneration)
+    note { $0.opening(within: ConnectionOwner.limit(cloud: source.isCloud)) }
+    let attemptLink = UUID()
+    routedLink = attemptLink
     connectionTask = Task {
       var pendingClient: RPCClient?
       do {
@@ -1019,11 +1012,8 @@ struct CloudStartupStatus: Equatable {
             workspaceID: id, wakeIfPaused: wakePausedCloud,
             progress: { [weak self] _ in
               Task { @MainActor in
-                guard let self, current == self.selection, self.rpc == nil,
-                  self.connectionState == "Connecting…"
-                else { return }
-                self.startConnectWatchdog(
-                  source: source, selection: current, generation: accountGeneration)
+                guard let self, current == self.selection else { return }
+                self.note { $0.progressed() }
               }
             })
         case .environment(let id):
@@ -1067,7 +1057,7 @@ struct CloudStartupStatus: Equatable {
               // tunnel the route is the tunnel, so nothing is remembered.
               place: connection.ssh?.tunnel == true ? nil : connection.environmentID,
               onRoute: { [weak self] status in
-                Task { @MainActor in self?.linkRoute = status }
+                Task { @MainActor in self?.routeChanged(status, of: attemptLink) }
               })
           } else if let pin = connection.certificatePin, address.scheme == "wss" {
             client = try RPCClient(
@@ -1124,11 +1114,8 @@ struct CloudStartupStatus: Equatable {
         rpc = client
         watchClose(of: client)
         ZuseTrace.log("connect", "socket up after \(ZuseTrace.ms(since: attemptStart))ms")
-        healthySince = .now
-        // The socket is up; the post-connect RPC calls carry their own timeouts, so the
-        // connect watchdog has done its job.
-        connectTimeoutTask?.cancel()
-        connectTimeoutTask = nil
+        let repairsItself = linkRepairsItself
+        note { $0.opened(repairsItself: repairsItself) }
         // A cloud chat opened from your computer leaves its Zappers and pull requests there.
         if !(source.isCloud && parked != nil) {
           zappers.attach(client)
@@ -1235,11 +1222,10 @@ struct CloudStartupStatus: Equatable {
         }
         if let rpc { await rpc.close() }
         rpc = nil
-        if let failure = error as? ClientError, failure.requiresUserAction {
-          connectionState = "Connection needs attention"
-        } else {
-          scheduleRecovery()
-        }
+        let needsUser = (error as? ClientError)?.requiresUserAction == true
+        if needsUser { connectionState = "Connection needs attention" }
+        stopFollowingRuns()
+        note { $0.failed(needsUser: needsUser) }
       }
       if current == selection, account.generation == accountGeneration {
         loading = false
@@ -1589,9 +1575,7 @@ struct CloudStartupStatus: Equatable {
       } catch {
         guard !Task.isCancelled, generation == sessionGeneration, selectedSession?.id == sessionID
         else { return }
-        connectionState = "Offline · reconnecting"
-        connectionProblem = error.localizedDescription
-        scheduleRecovery()
+        connectionLost(error)
       }
     }
   }
@@ -1652,24 +1636,15 @@ struct CloudStartupStatus: Equatable {
       }
     }
   }
-  /// Automatic recovery: a fresh attempt unless one is already coming up. Several triggers
-  /// (foreground, network change, backoff, a failed probe) can fire together; restarting on each
-  /// cancelled the attempt that was about to succeed.
-  func reconnect() {
-    if ["Connecting…", "Synchronizing…"].contains(connectionState) {
-      ZuseTrace.log("connect", "reconnect skipped: an attempt is already in flight")
-      return
-    }
-    retry()
-  }
-  /// The user asked to try again: always a fresh attempt.
+  /// A fresh attempt in place of whatever there is.
   func retry() {
     guard let source else { return }
     #if DEBUG
       if Self.computerPreview != nil { return }
     #endif
+    // A message being handed over finishes first.
     guard !enqueueing else {
-      scheduleRecovery()
+      note { $0.failed() }
       return
     }
     let sessionID = selectedSession?.id ?? requestedSessionID
@@ -2029,15 +2004,15 @@ struct CloudStartupStatus: Equatable {
     }
     selection = UUID()
     sessionActivity.restart()
-    recoveryTask?.cancel()
-    heartbeatTask?.cancel()
-    runtimeExpiryTask?.cancel()
+    if !restartingConnection {
+      note { $0.closed() }
+    }
+    ownerCheckTask?.cancel()
+    stopFollowingRuns()
     hydrationTask?.cancel()
     checkpointTask?.cancel()
     checkpointTask = nil
     connectionTask?.cancel()
-    connectTimeoutTask?.cancel()
-    connectTimeoutTask = nil
     sessionCatalogTask?.cancel()
     listsTask?.cancel()
     openingTranscript = false
@@ -2064,6 +2039,8 @@ struct CloudStartupStatus: Equatable {
     sshLease = nil
     sshForwardPort = nil
     source = nil
+    routedLink = nil
+    linkRoute = nil
     connectedComputer = nil
     if let archive, !parkingComputer { Task { await archive.releaseMemory() } }
     archive = nil
@@ -2232,34 +2209,71 @@ struct CloudStartupStatus: Equatable {
     case .environment(let id): return "environment \(id)"
     }
   }
-  private func startConnectWatchdog(source: Source, selection: UUID, generation: UUID) {
-    connectTimeoutTask?.cancel()
-    let isCloud: Bool
-    if case .cloud = source { isCloud = true } else { isCloud = false }
-    let deadline = ConnectionAttempt.timeout(cloud: isCloud)
-    ZuseTrace.log("watchdog", "armed \(deadline)")
-    connectTimeoutTask = Task { [weak self] in
-      try? await Task.sleep(for: deadline)
-      guard !Task.isCancelled else { return }
-      await self?.connectAttemptTimedOut(selection: selection, generation: generation)
+  /// Tells the connection's owner what happened and carries out what it decides.
+  private func drive(_ event: (inout ConnectionOwner) -> ConnectionOwner.Step?) {
+    let step = event(&owner)
+    ownerWakeTask?.cancel()
+    ownerWakeTask = owner.wakeAt.map { wakeAt in
+      Task { [weak self] in
+        try? await Task.sleep(until: wakeAt, clock: .continuous)
+        guard !Task.isCancelled else { return }
+        self?.drive { $0.due() }
+      }
+    }
+    switch step {
+    case nil: break
+    case .dial: retry()
+    case .abandon: abandonAttempt()
+    case .check(let limit): checkConnection(within: limit)
     }
   }
-  private func connectAttemptTimedOut(selection: UUID, generation: UUID) {
-    // Only act on the attempt that is still in flight and still has no socket.
-    guard self.selection == selection, account.generation == generation, rpc == nil,
-      connectionState == "Connecting…"
-    else { return }
-    ZuseTrace.log("watchdog", "fired: attempt still connecting, cancelling it")
-    connectTimeoutTask = nil
-    // Tear the in-flight attempt down; its catch is skipped because it is cancelled, so this
-    // path owns resolving the state and scheduling the retry.
+  private func note(_ event: (inout ConnectionOwner) -> Void) {
+    drive {
+      event(&$0)
+      return nil
+    }
+  }
+  private func abandonAttempt() {
+    ZuseTrace.log("connect", "attempt took too long, given up")
+    // Its own failure handling is skipped once cancelled, so this resolves the state.
     connectionTask?.cancel()
     loading = false
     connectionProblem =
       connectionProblem
       ?? "\(connectedComputer ?? "Your computer") didn’t answer in time. Reconnecting…"
-    connectionState = ConnectionAttempt.retryableState
-    scheduleRecovery()
+    connectionState = "Offline · reconnecting"
+  }
+  private func checkConnection(within limit: Duration) {
+    ownerCheckTask?.cancel()
+    guard let rpc else { return }
+    ownerCheckTask = Task {
+      let answered = await Self.answers(rpc, within: limit)
+      guard !Task.isCancelled, self.rpc === rpc else { return }
+      if !answered { ZuseTrace.log("connect", "no answer within \(limit)") }
+      drive {
+        guard answered else { return $0.silent() }
+        $0.answered()
+        return nil
+      }
+    }
+  }
+  /// The connection stopped working.
+  private func connectionLost(_ error: Error) {
+    connectionProblem = error.localizedDescription
+    connectionState = "Offline · reconnecting"
+    stopFollowingRuns()
+    note { $0.failed() }
+  }
+  private func stopFollowingRuns() {
+    heartbeatTask?.cancel()
+    runtimeExpiryTask?.cancel()
+  }
+  private func routeChanged(_ status: PairedRouteStatus, of link: UUID) {
+    if link == routedLink {
+      linkRoute = status
+    } else if link == parked?.link {
+      parked?.route = status
+    }
   }
   /// Sends one session command. A cloud chat whose runtime only takes server-admitted commands
   /// gets it through the cloud API instead; the first refusal switches that workspace over.
@@ -2309,20 +2323,20 @@ struct CloudStartupStatus: Equatable {
     zappers.attach(client)
     pullRequests.attach(client)
     loading = false
-    healthySince = .now
+    routedLink = computer.link
+    linkRoute = computer.route
     connectionState = "Connected"
     let name = connectedComputer ?? "computer"
     ZuseTrace.log("connect", "back on \(name): reused its open connection")
     let current = selection
-    resumeProbeTask?.cancel()
-    resumeProbeTask = Task {
-      let alive = await Self.answers(client, within: .seconds(3))
-      guard !Task.isCancelled, current == selection, rpc === client else { return }
-      guard alive else {
-        ZuseTrace.log("connect", "the kept connection no longer answers → reconnecting")
-        retry()
-        return
-      }
+    let repairsItself = linkRepairsItself
+    drive {
+      $0.opened(repairsItself: repairsItself)
+      // Unless it repairs itself, it has to show it still answers.
+      return $0.cameToForeground()
+    }
+    connectionTask = Task {
+      guard current == selection, rpc === client else { return }
       if let sessionID {
         do {
           let session = try await CanonicalWorkspace(client).session(id: sessionID)
@@ -2358,9 +2372,7 @@ struct CloudStartupStatus: Equatable {
     else { return }
     ZuseTrace.log("connect", "connection ended on its own → reconnecting now")
     self.rpc = nil
-    connectionProblem = error.localizedDescription
-    connectionState = "Offline · reconnecting"
-    scheduleRecovery()
+    connectionLost(error)
   }
   /// Pings the parked computer; a dead connection is dropped and the list keeps its last
   /// snapshot until you go back.
@@ -2424,61 +2436,6 @@ struct CloudStartupStatus: Equatable {
       }
     }
   }
-  /// Back in the foreground: keep a connection that still answers, finish one that is still
-  /// coming up, and only replace one that is gone. Replacing a healthy link threw its session
-  /// away and blanked the list on every return to the app.
-  private func resumeConnection() {
-    guard source != nil else { return }
-    if ["Connecting…", "Synchronizing…"].contains(connectionState) {
-      ZuseTrace.log("resume", "attempt in flight, left running")
-      return
-    }
-    guard let rpc, connectionState == "Connected" else {
-      reconnect()
-      return
-    }
-    resumeProbeTask?.cancel()
-    let current = selection
-    resumeProbeTask = Task {
-      let alive = await Self.answers(rpc, within: .seconds(3))
-      guard !Task.isCancelled, current == selection, self.rpc === rpc else { return }
-      ZuseTrace.log("resume", alive ? "connection still answers, kept" : "no answer → reconnecting")
-      if alive {
-        startLiveness()
-      } else if connectionState == "Connected" {
-        // Unless a failed stream already started its own reconnect.
-        reconnect()
-      }
-    }
-  }
-  /// While the app is open, a ping every 10 seconds; two misses in a row replace the connection.
-  private func startLiveness() {
-    livenessTask?.cancel()
-    guard foreground, let rpc else { return }
-    let current = selection
-    livenessTask = Task {
-      var misses = 0
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(10))
-        guard !Task.isCancelled, current == selection, self.rpc === rpc,
-          connectionState == "Connected"
-        else { return }
-        if await Self.answers(rpc, within: .seconds(5)) {
-          misses = 0
-          continue
-        }
-        misses += 1
-        ZuseTrace.log("liveness", "no answer (\(misses) in a row)")
-        guard misses >= 2, !Task.isCancelled, current == selection, self.rpc === rpc else {
-          continue
-        }
-        connectionProblem = "The connection stopped answering. Reconnecting…"
-        connectionState = "Offline · reconnecting"
-        reconnect()
-        return
-      }
-    }
-  }
   /// One cheap round trip, bounded: true only if the engine answered in time.
   private nonisolated static func answers(_ rpc: RPCClient, within limit: Duration) async -> Bool {
     await withTaskGroup(of: Bool.self) { group in
@@ -2493,21 +2450,6 @@ struct CloudStartupStatus: Equatable {
       let first = await group.next() ?? false
       group.cancelAll()
       return first
-    }
-  }
-  private func scheduleRecovery() {
-    recoveryTask?.cancel()
-    heartbeatTask?.cancel()
-    runtimeExpiryTask?.cancel()
-    guard foreground, networkAvailable, source != nil else { return }
-    let healthyFor = healthySince.map { Double($0.duration(to: .now).components.seconds) } ?? 0
-    let delay = recoveryBackoff.nextDelay(healthyForSeconds: healthyFor)
-    ZuseTrace.log("recovery", "reconnect in \(delay)s")
-    healthySince = nil
-    recoveryTask = Task {
-      try? await Task.sleep(for: .seconds(delay))
-      guard !Task.isCancelled else { return }
-      reconnect()
     }
   }
   private func startCanonicalRuntime(sessionID: String, generation: UUID) {
@@ -2552,22 +2494,18 @@ struct CloudStartupStatus: Equatable {
           if let epoch = head["streamEpoch"].string, let current = transcript.epoch,
             epoch != current
           {
-            scheduleRecovery()
-            return
+            throw ClientError("The chat restarted on your computer. Reconnecting…")
           }
           if (head["throughVersion"].int ?? 0) > transcript.version {
             try await Task.sleep(for: .seconds(2))
             guard generation == sessionGeneration else { return }
             if (head["throughVersion"].int ?? 0) > transcript.version {
-              scheduleRecovery()
-              return
+              throw ClientError("The chat fell behind your computer. Reconnecting…")
             }
           }
         } catch {
           guard !Task.isCancelled, generation == sessionGeneration else { return }
-          connectionState = "Offline · reconnecting"
-          connectionProblem = error.localizedDescription
-          scheduleRecovery()
+          connectionLost(error)
           return
         }
       }
@@ -2580,15 +2518,13 @@ struct CloudStartupStatus: Equatable {
       // The computer reconnect and the cloud refresh are independent: a stuck computer must not
       // delay cloud chats, and a slow cloud fetch must not delay the computer. A cloud failure
       // stays as a retryable notice rather than a one-shot alert.
-      resumeConnection()
+      drive { $0.cameToForeground() }
       Task { await refreshCloud(reportErrors: false) }
     } else {
       persistDraft(immediate: true)
       // The open chat's streams stay: the connection may well outlive a glance at another app.
-      recoveryTask?.cancel()
-      resumeProbeTask?.cancel()
-      livenessTask?.cancel()
-      livenessTask = nil
+      ownerCheckTask?.cancel()
+      note { $0.leftForeground() }
     }
   }
 
@@ -2609,7 +2545,7 @@ struct CloudStartupStatus: Equatable {
     if activeConnectionID != connection.id {
       openRemote(connection)
     } else if rpc == nil && !loading {
-      reconnect()
+      retry()
     }
     guard await waitForConnection(connection.id, timeout: .seconds(25)), let rpc else {
       throw ClientError(connectionProblem ?? "Couldn’t reach \(connection.displayName).")
