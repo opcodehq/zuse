@@ -1101,6 +1101,35 @@ impl WorkspaceHost {
         Ok(())
     }
 
+    /// Finish adopting a chat moved here from a cloud computer: its title,
+    /// preview and, when its agent CLI's session moved with it, that session.
+    pub(crate) fn finish_moved_chat(
+        &self,
+        chat_id: &str,
+        title: Option<&str>,
+        harness_session: Option<(&str, &str, zuse_protocol::HarnessId)>,
+        preview: &str,
+        updated_at: i64,
+    ) -> Result<(), EngineError> {
+        self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
+            if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+                doc.rename_chat(chat_id, title)?;
+            }
+            if let Some((session, cwd, harness)) = harness_session
+                && !doc.set_chat_owned_harness_session(chat_id, session, cwd, Some(harness))?
+            {
+                return Err(zuse_doc::DocError::Schema("Moved chat was removed".into()));
+            }
+            doc.set_chat_last_message(
+                chat_id,
+                preview,
+                chrono::DateTime::from_timestamp_millis(updated_at).unwrap_or_else(Utc::now),
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     pub fn chat_harness_session_owner(
         &self,
         chat_id: &str,

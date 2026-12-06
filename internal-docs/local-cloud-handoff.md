@@ -36,6 +36,29 @@ Order of operations:
 A handoff never pushes to GitHub. A failure before completion releases the
 fence and leaves the cloud chat where it was.
 
+### On the destination
+
+`MoveCloudChat` (`rpc::cloud_move`) runs the steps above detached from the
+request and streams `preparing`, `uploading`, `restoring`, `starting`, then
+`done` (with the chat, its folder and step timings) or `failed` (with the
+reason, also recorded on the handoff). A repeated request id follows the same
+move; the local chat id comes from the handoff id, so a retry after a
+crash finds the same chat. It is device-addressable and refused on cloud
+computers.
+
+- Server calls go through `cloud::handoff::Server`: create, interrupt (a
+  server-admitted `interrupt` command, which the fence allows), export (wakes
+  the computer and calls `ExportHandoffCheckpoint` there), poll, claim,
+  complete and fail.
+- Parts are downloaded six at a time, opened and written at their offsets;
+  the whole file must match the SHA-256 the computer committed.
+- The project is the user's clone of the repository when one is open here
+  (matched by normalized remote); otherwise the new folder becomes a project.
+- Tool results that moved are saved under the new chat's references. Images
+  and visuals arrive as named placeholders.
+- The note is stored under the engine's data folder and put in front of the
+  next prompt once, so a restart before that prompt keeps it.
+
 ### Checkpoint format 2
 
 `zuse_handoff::v2` captures without changing the source branch, index,
