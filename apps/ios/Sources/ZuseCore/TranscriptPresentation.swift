@@ -367,6 +367,25 @@ public enum ChatTimeline {
     }
   }
 
+  /// Where to start rendering so at least the newest `count` messages show. The start moves back
+  /// to the beginning of its turn: a turn cut in half would render half a reply (and tools
+  /// without their results), and its rows would change identity once the rest of it is shown.
+  public static func windowStart(_ messages: [ChatMessage], keeping count: Int) -> Int {
+    var start = max(0, messages.count - count)
+    while start > 0, !(startsTurn(messages[start]) && !startsTurn(messages[start - 1])) {
+      start -= 1
+    }
+    return start
+  }
+
+  private static func startsTurn(_ message: ChatMessage) -> Bool {
+    switch message.kind {
+    case "user", "user_rich": true
+    case "text", "image": message.role == "user"
+    default: false
+    }
+  }
+
   /// Turns a transcript into display items, interleaving Markdown prose and contiguous groups
   /// of reasoning and tools in their original order.
   /// `running` says the host reports a turn in progress.
