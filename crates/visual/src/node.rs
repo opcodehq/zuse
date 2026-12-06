@@ -85,6 +85,15 @@ pub enum NodeKind {
         label: String,
         url: String,
     },
+    /// An image asset shown as it is (a screenshot, a photo), scaled to
+    /// fit the column and keeping its proportions.
+    Image {
+        asset: String,
+        /// What the image shows, for screen readers.
+        alt: Option<String>,
+        /// The tallest it may be shown, in design pixels.
+        height: Option<f32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
@@ -658,6 +667,22 @@ impl Parser {
                 NodeKind::Link {
                     label: props.string("label")?.unwrap_or_else(|| url.clone()),
                     url,
+                }
+            }
+            "image" => {
+                props.allow(&["asset", "alt", "height"])?;
+                let asset = props.required_string("asset")?;
+                if !crate::assets::valid_name(&asset) {
+                    return Err(
+                        props.error("asset must name a file passed in show_visual's assets")
+                    );
+                }
+                NodeKind::Image {
+                    asset,
+                    alt: props.string("alt")?,
+                    height: props
+                        .number("height")?
+                        .map(|h| (h as f32).clamp(MIN_HEIGHT, MAX_HEIGHT)),
                 }
             }
             "span" => {

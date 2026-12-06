@@ -4,6 +4,81 @@ use crate::localization::message as tr;
 use gpui::Focusable;
 use zuse_i18n::messages as msg;
 
+/// Suggestions shown after typing @.
+const MENTION_LIMIT: usize = 8;
+
+/// Someone the comment can @mention, as the suggestion menu shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MentionChoice {
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// Their part in this pull request, when they have one.
+    pub role: Option<&'static str>,
+}
+
+/// People matching `query` (login or name): the author, reviewers and
+/// commenters first, then the repository's other assignable users. Logins
+/// that start with the query lead; the viewer is left out.
+pub(super) fn mention_candidates(detail: &ChangeRequestDetail, query: &str) -> Vec<MentionChoice> {
+    let query = query.to_lowercase();
+    let viewer = detail.viewer_login.as_deref().unwrap_or_default();
+    let actor = |actor: &zuse_protocol::ChangeRequestActor, role| MentionChoice {
+        login: actor.login.clone(),
+        name: None,
+        avatar_url: actor.avatar_url.clone(),
+        role,
+    };
+    let participants = std::iter::once(actor(&detail.author, Some("Author")))
+        .chain(
+            detail
+                .reviews
+                .iter()
+                .map(|review| actor(&review.author, Some("Reviewer"))),
+        )
+        .chain(
+            detail
+                .activity_comments()
+                .map(|comment| actor(&comment.author, None)),
+        );
+    let teammates = detail.mentionable.iter().map(|person| MentionChoice {
+        login: person.login.clone(),
+        name: person.name.clone(),
+        avatar_url: person.avatar_url.clone(),
+        role: None,
+    });
+    let mut choices: Vec<MentionChoice> = Vec::new();
+    for choice in participants.chain(teammates) {
+        if choice.login.is_empty() || choice.login.eq_ignore_ascii_case(viewer) {
+            continue;
+        }
+        match choices
+            .iter_mut()
+            .find(|seen| seen.login.eq_ignore_ascii_case(&choice.login))
+        {
+            // The first sighting keeps its place; later ones fill gaps.
+            Some(seen) => {
+                seen.name = seen.name.take().or(choice.name);
+                seen.avatar_url = seen.avatar_url.take().or(choice.avatar_url);
+                seen.role = seen.role.or(choice.role);
+            }
+            None => choices.push(choice),
+        }
+    }
+    let matches = |choice: &MentionChoice| {
+        choice.login.to_lowercase().contains(&query)
+            || choice
+                .name
+                .as_ref()
+                .is_some_and(|name| name.to_lowercase().contains(&query))
+    };
+    choices.retain(matches);
+    // Stable: participants keep their lead within each group.
+    choices.sort_by_key(|choice| !choice.login.to_lowercase().starts_with(&query));
+    choices.truncate(MENTION_LIMIT);
+    choices
+}
+
 impl PullRequestDetailPage {
     pub(super) fn comment_event(&mut self, event: &ComposerInputEvent, cx: &mut Context<Self>) {
         match event {
@@ -17,22 +92,10 @@ impl PullRequestDetailPage {
                 let input = self.comment_input.read(cx);
                 self.mention_token =
                     crate::composer::mention_token(input.text(), input.cursor_offset());
-                self.mention_choices.clear();
-                if let (Some(token), Some(detail)) = (&self.mention_token, &self.detail) {
-                    let query = token.query.to_lowercase();
-                    self.mention_choices = std::iter::once(&detail.author.login)
-                        .chain(
-                            detail
-                                .activity_comments()
-                                .map(|comment| &comment.author.login),
-                        )
-                        .filter(|login| !login.is_empty() && login.to_lowercase().contains(&query))
-                        .cloned()
-                        .collect();
-                    self.mention_choices.sort();
-                    self.mention_choices.dedup();
-                    self.mention_choices.truncate(8);
-                }
+                self.mention_choices = match (&self.mention_token, &self.detail) {
+                    (Some(token), Some(detail)) => mention_candidates(detail, &token.query),
+                    _ => Vec::new(),
+                };
                 self.mention_index = 0;
                 self.sync_mention_controls(cx);
             }
@@ -65,7 +128,9 @@ impl PullRequestDetailPage {
     fn accept_person(&mut self, cx: &mut Context<Self>) {
         if let (Some(token), Some(login)) = (
             self.mention_token.take(),
-            self.mention_choices.get(self.mention_index).cloned(),
+            self.mention_choices
+                .get(self.mention_index)
+                .map(|choice| choice.login.clone()),
         ) {
             self.comment_input.update(cx, |input, cx| {
                 input.replace_plain_token(token.range, &format!("@{login}"), cx)
@@ -77,16 +142,55 @@ impl PullRequestDetailPage {
 
     fn send_comment(&mut self, cx: &mut Context<Self>) {
         let body = self.comment_input.read(cx).text().to_owned();
-        if self.submission.is_some() || self.detail.is_none() || body.trim().is_empty() {
+        self.submit_comment(body, true, cx);
+    }
+
+    /// Post a comment written elsewhere, like the merge menu's. If it can't
+    /// go now or fails, it moves to the comment box rather than being lost.
+    pub(super) fn post_comment(&mut self, body: String, cx: &mut Context<Self>) {
+        if self.submission.is_some() {
+            self.keep_in_comment_box(&body, cx);
             return;
         }
-        if body.len() > 60_000 {
-            self.comment_error = Some("Comment is too long (maximum 60,000 bytes).".into());
+        self.refresh_after_comment = true;
+        self.submit_comment(body, false, cx);
+    }
+
+    fn keep_in_comment_box(&mut self, body: &str, cx: &mut Context<Self>) {
+        if self.comment_input.read(cx).is_empty() {
+            self.comment_input
+                .update(cx, |input, cx| input.set_text(body, cx));
+            self.save_draft(cx);
+        }
+    }
+
+    /// `from_box`: the body is the comment box's text, kept as its draft.
+    fn submit_comment(&mut self, body: String, from_box: bool, cx: &mut Context<Self>) {
+        if body.trim().is_empty() {
+            return;
+        }
+        let refusal = if self.submission.is_some() || self.detail.is_none() {
+            Some(None)
+        } else if body.len() > 60_000 {
+            Some(Some("Comment is too long (maximum 60,000 bytes)."))
+        } else if self.route(cx).is_none() {
+            Some(Some(
+                "Connect to the pull request’s device to send your comment.",
+            ))
+        } else {
+            None
+        };
+        if let Some(error) = refusal {
+            if !from_box {
+                self.refresh_after_comment = false;
+                self.keep_in_comment_box(&body, cx);
+            }
+            if let Some(error) = error {
+                self.comment_error = Some(error.into());
+            }
             return;
         }
         let Some(route) = self.route(cx) else {
-            self.comment_error =
-                Some("Connect to the pull request’s device to send your comment.".into());
             return;
         };
         self.task = None;
@@ -95,10 +199,15 @@ impl PullRequestDetailPage {
         let key = (self.target.clone(), self.url.clone());
         let pending = self.cache.borrow().submissions.get(&key).cloned();
         if let Some(pending) = pending {
+            if !from_box {
+                self.keep_in_comment_box(&body, cx);
+            }
             self.observe_submission(pending, cx);
             return;
         }
-        self.save_draft(cx);
+        if from_box {
+            self.save_draft(cx);
+        }
         let submission = cx.new(|_| CommentSubmission {
             body: body.clone(),
             result: None,
@@ -224,9 +333,15 @@ impl PullRequestDetailPage {
                         );
                     }
                 }
-                Err(error) => page.comment_error = Some(error),
+                Err(error) => {
+                    page.keep_in_comment_box(&body, cx);
+                    page.comment_error = Some(error);
+                }
             }
             page.save_draft(cx);
+            if std::mem::take(&mut page.refresh_after_comment) {
+                page.refresh(cx);
+            }
             page.refresh_from_board(cx);
             cx.notify();
         }));
@@ -319,7 +434,7 @@ impl PullRequestDetailPage {
                         )),
                 );
             }
-            for (index, login) in self.mention_choices.iter().enumerate() {
+            for (index, choice) in self.mention_choices.iter().enumerate() {
                 menu = menu.child(
                     crate::popover::menu_row(
                         &popup_theme,
@@ -327,14 +442,31 @@ impl PullRequestDetailPage {
                         format!("pr-mention-{}-{index}", cx.entity_id()),
                     )
                     .id(SharedString::from(format!("pr-mention-{index}")))
+                    .debug_selector(move || format!("pr-mention-{index}"))
                     .w_full()
-                    .child(super::super::pull_request_media::avatar(
-                        login,
+                    .child(super::super::pull_request_media::avatar_with_url(
+                        &choice.login,
+                        choice.avatar_url.as_deref(),
                         format!("pr-mention-avatar-{index}").into(),
-                        20.0,
+                        18.0,
                         theme,
                     ))
-                    .child(format!("@{login}"))
+                    .child(div().flex_none().child(choice.login.clone()))
+                    .children(choice.name.clone().map(|name| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(popup_theme.text_muted)
+                            .child(name)
+                    }))
+                    .child(div().flex_1())
+                    .children(choice.role.map(|role| {
+                        div()
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(popup_theme.text_muted)
+                            .child(role)
+                    }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|page, _, window, cx| {
@@ -451,15 +583,15 @@ impl PullRequestDetailPage {
                 ),
         );
         stack = stack.child(crate::frost::frosted(6.0, 16.0, surface));
-        // Docked in the flow between the thread and the section navigation:
-        // the thread ends above it instead of scrolling behind two stacked
-        // floating layers. Same column as the thread, so their edges align.
+        // Docked in the flow below the thread: the thread ends above it
+        // instead of scrolling behind a floating layer. Same column as the
+        // thread, so their edges align.
         div()
             .id("pr-comment-dock")
             .debug_selector(|| "pr-comment-dock".into())
             .flex_none()
             .w_full()
-            .pb(px(NAV_CLEARANCE))
+            .pb(px(END_CLEARANCE))
             // The content column's gutter, so the dock lines up with the thread.
             .child(
                 widgets::page_column()
@@ -655,6 +787,112 @@ mod tests {
     use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[gpui::test]
+    fn merge_comment_posts_only_after_github_accepts_the_merge(cx: &mut gpui::TestAppContext) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let merges = Arc::new(AtomicUsize::new(0));
+        let posted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let rpc = {
+            let (merges, posted) = (merges.clone(), posted.clone());
+            ScriptedRpc::new(move |method, params| {
+                let (merges, posted) = (merges.clone(), posted.clone());
+                async move {
+                    match method.as_str() {
+                        methods::UPDATE_CHANGE_REQUEST_AT_HEAD => {
+                            // The first attempt is refused, the second accepted.
+                            let refusal = (merges.fetch_add(1, Ordering::SeqCst) == 0)
+                                .then_some("Required checks have not passed");
+                            zuse_rpc::RpcReply::value(&serde_json::json!({ "refusal": refusal }))
+                        }
+                        methods::POST_CHANGE_REQUEST_COMMENT => {
+                            let body = params["body"].as_str().unwrap().to_owned();
+                            posted.lock().unwrap().push(body.clone());
+                            zuse_rpc::RpcReply::value(&zuse_protocol::ChangeRequestComment {
+                                body,
+                                ..Default::default()
+                            })
+                        }
+                        _ => Err(zuse_rpc::RpcError::Failed("offline".into())),
+                    }
+                }
+            })
+        };
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let state = fixture::state(cx, None);
+            let mut page = PullRequestDetailPage::new(
+                state.clone(),
+                "https://github.com/a/b/pull/1".into(),
+                Some("device".into()),
+                Default::default(),
+                None,
+                window,
+                cx,
+            );
+            state.update(cx, |state, _| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(rpc.client()))
+            });
+            page.detail = Some(ChangeRequestDetail {
+                url: "https://github.com/a/b/pull/1".into(),
+                state: "OPEN".into(),
+                // GitHub hasn't assessed it yet: Merge still goes through.
+                mergeable: "UNKNOWN".into(),
+                head_ref_oid: "a".repeat(40),
+                ..Default::default()
+            });
+            page.body = Some(crate::markdown::parse_full(""));
+            page.error = None;
+            page
+        });
+        let merge = |page: &Entity<PullRequestDetailPage>, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| {
+                assert!(super::summary::merge_goes_through(
+                    page.detail.as_ref().unwrap()
+                ));
+                page.submit_merge(
+                    zuse_protocol::ChangeRequestUpdate::Merge {
+                        method: zuse_protocol::ChangeRequestMergeMethod::Squash,
+                    },
+                    cx,
+                );
+            });
+        };
+        page.update(cx, |page, cx| {
+            page.merge_comment
+                .update(cx, |input, cx| input.set_text("Shipping it", cx))
+        });
+        merge(&page, cx);
+        rpc.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| !page.updating_pr)
+        });
+        page.read_with(cx, |page, cx| {
+            assert!(
+                posted.lock().unwrap().is_empty(),
+                "a refused merge posts nothing"
+            );
+            assert_eq!(page.merge_comment.read(cx).text(), "Shipping it");
+            assert!(page.update_notice.is_some());
+        });
+        merge(&page, cx);
+        rpc.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| !page.updating_pr && page.submission.is_none())
+                && !posted.lock().unwrap().is_empty()
+        });
+        rpc.settle(cx, &runtime, |cx| {
+            page.read_with(cx, |page, _| page.submission.is_none())
+        });
+        page.read_with(cx, |page, cx| {
+            assert_eq!(*posted.lock().unwrap(), ["Shipping it"]);
+            assert!(page.merge_comment.read(cx).is_empty());
+            assert!(
+                page.comment_input.read(cx).is_empty(),
+                "the comment box is untouched"
+            );
+        });
+        assert_eq!(merges.load(Ordering::SeqCst), 2);
+    }
+
     fn comment_rpc(calls: Arc<AtomicUsize>) -> Arc<ScriptedRpc> {
         ScriptedRpc::new(move |method, params| {
             let calls = calls.clone();
@@ -730,6 +968,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mentions_offer_participants_then_teammates_without_the_viewer() {
+        let actor = |login: &str| zuse_protocol::ChangeRequestActor {
+            login: login.into(),
+            ..Default::default()
+        };
+        let person = |login: &str, name: Option<&str>| zuse_protocol::ChangeRequestPerson {
+            login: login.into(),
+            name: name.map(Into::into),
+            avatar_url: Some(format!("https://avatars.example/{login}")),
+        };
+        let detail = ChangeRequestDetail {
+            author: actor("octocat"),
+            reviews: vec![zuse_protocol::ChangeRequestComment {
+                author: actor("reviewer"),
+                ..Default::default()
+            }],
+            viewer_login: Some("me".into()),
+            mentionable: vec![
+                person("aaron", Some("Aaron Teammate")),
+                person("me", None),
+                person("Reviewer", Some("Rae Viewer")),
+                person("zed", Some("Octavia Zed")),
+            ],
+            ..Default::default()
+        };
+        let logins = |query: &str| -> Vec<String> {
+            mention_candidates(&detail, query)
+                .into_iter()
+                .map(|choice| choice.login)
+                .collect()
+        };
+        assert_eq!(logins(""), ["octocat", "reviewer", "aaron", "zed"]);
+        // Login prefixes lead; a name match follows.
+        assert_eq!(logins("oct"), ["octocat", "zed"]);
+        assert_eq!(logins("me"), Vec::<String>::new());
+        let reviewer = mention_candidates(&detail, "rev").remove(0);
+        assert_eq!(reviewer.role, Some("Reviewer"));
+        assert_eq!(reviewer.name.as_deref(), Some("Rae Viewer"));
+        assert!(reviewer.avatar_url.is_some());
+    }
+
     #[gpui::test]
     fn pull_request_comment_preserves_mentions_drafts_and_prevents_duplicate_submission(
         cx: &mut gpui::TestAppContext,
@@ -769,7 +1049,12 @@ mod tests {
             page.comment_input
                 .update(cx, |input, cx| input.set_text("Hello @oct", cx));
             page.comment_event(&ComposerInputEvent::Edited, cx);
-            assert_eq!(page.mention_choices, ["octocat"]);
+            let logins: Vec<_> = page
+                .mention_choices
+                .iter()
+                .map(|choice| choice.login.as_str())
+                .collect();
+            assert_eq!(logins, ["octocat"]);
         });
         cx.run_until_parked();
         let menu = cx.debug_bounds("pr-mention-menu").unwrap();

@@ -43,7 +43,7 @@ const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner,isDraft,reviewDecision";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl(size: 64) } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
-const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } } pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
 fn remove_nulls(value: &mut serde_json::Value) {
     match value {
@@ -995,11 +995,12 @@ impl GitHubCli {
                 );
             }
             if zuse_protocol::change_request_assessment::valid_head_oid(&detail.head_ref_oid)
-                && let Ok(metadata) = self.fetch_pr_metadata(&detail.url, &url).await
+                && let Ok(mut metadata) = self.fetch_pr_metadata(&detail.url, &url).await
             {
                 // Who "you" are, so every comment of yours reads as yours,
                 // reviews included, before you've commented here.
                 detail.viewer_login = metadata.viewer_login.clone();
+                detail.mentionable = std::mem::take(&mut metadata.mentionable);
                 let avatars = metadata.avatars();
                 for actor in std::iter::once(&mut detail.author)
                     .chain(
@@ -1112,6 +1113,7 @@ impl GitHubCli {
             .as_str()
             .filter(|login| !login.is_empty())
             .map(str::to_owned);
+        metadata.mentionable = mentionable_people(&value["data"]["repository"]["assignableUsers"]);
         Ok(metadata)
     }
 
@@ -2012,6 +2014,33 @@ struct GhPrMetadata {
     /// The signed-in account, read beside the pull request (`viewer`).
     #[serde(skip)]
     viewer_login: Option<String>,
+    /// The repository's assignable users, read beside the pull request.
+    #[serde(skip)]
+    mentionable: Vec<zuse_protocol::ChangeRequestPerson>,
+}
+
+/// `assignableUsers` nodes as people to mention; nameless and blank
+/// entries keep only what GitHub gave.
+fn mentionable_people(connection: &serde_json::Value) -> Vec<zuse_protocol::ChangeRequestPerson> {
+    let text = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    connection["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            Some(zuse_protocol::ChangeRequestPerson {
+                login: text(&node["login"])?,
+                name: text(&node["name"]),
+                avatar_url: text(&node["avatarUrl"]),
+            })
+        })
+        .collect()
 }
 
 impl GhPrMetadata {
@@ -3595,6 +3624,48 @@ mod tests {
         let view = &runner.requests()[0];
         let fields = view.args.iter().skip_while(|arg| *arg != "--json").nth(1);
         assert!(fields.is_some_and(|fields| !fields.contains("baseRefOid")));
+    }
+
+    #[tokio::test]
+    async fn pr_detail_offers_the_repository_assignable_users_for_mentions() {
+        use serde_json::json;
+        let url = "https://github.com/a/b/pull/12";
+        let head = "b".repeat(40);
+        let runner = FakeProcessRunner::with_responses([
+            command_success(
+                serde_json::to_vec(&json!({"url":url,"number":12,"headRefOid":head})).unwrap(),
+            ),
+            command_success(
+                serde_json::to_vec(&json!({"data":{"viewer":{"login":"me"},"repository":{
+                    "assignableUsers":{"nodes":[
+                        {"login":"octocat","name":"The Octocat","avatarUrl":"https://avatars.example/o"},
+                        {"login":"quiet","name":null,"avatarUrl":null},
+                        {"login":"  ","name":"Blank"}
+                    ]},
+                    "pullRequest":{"headRefOid":head}
+                }}}))
+                .unwrap(),
+            ),
+            command_failure("review threads unavailable"),
+        ]);
+        let detail = GitHubCli::with_runner(runner.clone())
+            .detail(url, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.mentionable,
+            [
+                zuse_protocol::ChangeRequestPerson {
+                    login: "octocat".into(),
+                    name: Some("The Octocat".into()),
+                    avatar_url: Some("https://avatars.example/o".into()),
+                },
+                zuse_protocol::ChangeRequestPerson {
+                    login: "quiet".into(),
+                    ..Default::default()
+                },
+            ]
+        );
     }
 
     #[tokio::test]

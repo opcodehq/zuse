@@ -223,12 +223,11 @@ pub(crate) fn activity(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElemen
 /// The Summary's property rows and description lines.
 pub(crate) fn summary(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElement {
     let rows = [
-        (crate::icons::EYE, "Reviewers", 72.0),
-        (crate::icons::CHECKLIST, "Checks", 120.0),
-        (crate::icons::INFO_CIRCLE, "Status", 140.0),
-        (crate::icons::GIT_BRANCH, "Commit", 56.0),
-        (crate::icons::AGENT, "Hand off", 180.0),
-        (crate::icons::CHECKLIST, "Verify on", 220.0),
+        // The loaded page's facts, in its order.
+        (crate::icons::PULL_REQUEST, "Status", 140.0),
+        (crate::icons::CHECK_CIRCLE, "Checks", 120.0),
+        (crate::icons::GIT_BRANCH, "Branch", 220.0),
+        (crate::icons::EYE, "Reviews", 96.0),
     ]
     .into_iter()
     .enumerate()

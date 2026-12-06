@@ -407,6 +407,46 @@ fn scenes_place_models_textures_environments_and_sprites_from_assets() {
 }
 
 #[test]
+fn images_show_assets_and_the_check_names_what_is_wrong() {
+    let assets = Assets::new(
+        [
+            ("shot.png".to_owned(), png(6, 4).into()),
+            ("notes.txt".to_owned(), b"not an image".to_vec().into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let source = r#"return ui.image { asset = "shot.png", alt = "The merge menu", height = 9999 }"#;
+    let mut visual = Visual::load(source, 1).unwrap().with_assets(assets.clone());
+    assert_eq!(
+        visual.render().unwrap().kind,
+        NodeKind::Image {
+            asset: "shot.png".into(),
+            alt: Some("The merge menu".into()),
+            height: Some(crate::node::MAX_HEIGHT),
+        }
+    );
+    check_with_assets(source, 1, assets.clone()).unwrap();
+    for (body, expected) in [
+        (r#"asset = "gone.png""#, "no asset named 'gone.png'"),
+        (
+            r#"asset = "notes.txt""#,
+            "'notes.txt': not a PNG, JPEG, or WebP image",
+        ),
+        (r#"asset = "../shot.png""#, "asset must name a file"),
+        (r#"asset = "shot.png", radius = 8"#, "no containers"),
+    ] {
+        let error = check_with_assets(&format!("return ui.image {{ {body} }}"), 1, assets.clone())
+            .unwrap_err();
+        assert!(
+            error.message.contains(expected),
+            "{body}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
 fn missing_and_broken_assets_fail_the_check_with_their_names() {
     let script =
         |body: &str| format!("return ui.scene {{ height = 200, draw = function(s) {body} end }}");

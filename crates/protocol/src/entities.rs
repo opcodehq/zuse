@@ -1288,6 +1288,10 @@ pub struct ChangeRequestDetail {
     /// reviews are the viewer's. Absent from older engines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewer_login: Option<String>,
+    /// People a comment can @mention beyond the conversation: the
+    /// repository's assignable users. Empty from older engines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentionable: Vec<ChangeRequestPerson>,
 }
 
 impl ChangeRequestDetail {
@@ -1346,6 +1350,17 @@ pub struct ChangeRequestHeadRepository {
 #[serde(default, rename_all = "camelCase")]
 pub struct ChangeRequestActor {
     pub login: String,
+    pub avatar_url: Option<String>,
+}
+
+/// Someone who can be @mentioned on a pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChangeRequestPerson {
+    pub login: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
 }
 

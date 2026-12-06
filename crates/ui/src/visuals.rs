@@ -180,10 +180,68 @@ pub struct VisualFrame {
     /// The read in flight, and the wait before the next automatic one.
     read_task: Option<Task<()>>,
     retry_task: Option<Task<()>>,
+    /// `ui.image` assets, decoded once per script with their pixel size;
+    /// `None` for one that isn't a displayable image.
+    images: HashMap<String, Option<(Arc<gpui::Image>, u32, u32)>>,
     _watch: gpui::Subscription,
 }
 
 impl EventEmitter<VisualLayoutChanged> for VisualFrame {}
+
+#[cfg(feature = "browser-fixture")]
+impl VisualFrame {
+    /// A frame running `script` with `assets` directly, without reading
+    /// files through a connection: native visual QA.
+    pub fn fixture(
+        script: &str,
+        assets: zuse_visual::Assets,
+        state: Entity<AppState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let watch = cx.observe(&state, |_, _, _| {});
+        let mut frame = Self {
+            id: "fixture#v:1".into(),
+            title: "Visual".into(),
+            load: Load::Loading,
+            runtime: None,
+            tree: None,
+            generation: 0,
+            error: None,
+            link_ui: None,
+            local: Rc::default(),
+            started: Instant::now(),
+            source: VisualSource {
+                state,
+                path: String::new(),
+                publisher: String::new(),
+                fallbacks: Vec::new(),
+            },
+            engine: None,
+            attempts: 0,
+            read_task: None,
+            retry_task: None,
+            images: HashMap::new(),
+            _watch: watch,
+        };
+        frame.start(script, assets, cx);
+        frame
+    }
+}
+
+/// An asset `ui.image` can show, ready for `img`, with its pixel size.
+fn decode_image(bytes: &[u8]) -> Option<(Arc<gpui::Image>, u32, u32)> {
+    let (width, height) = zuse_visual::image::displayable_dimensions(bytes).ok()?;
+    let format = match ::image::guess_format(bytes).ok()? {
+        ::image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+        ::image::ImageFormat::WebP => gpui::ImageFormat::Webp,
+        _ => gpui::ImageFormat::Png,
+    };
+    Some((
+        Arc::new(gpui::Image::from_bytes(format, bytes.to_vec())),
+        width,
+        height,
+    ))
+}
 
 /// View-local state the script doesn't own, keyed by node key or tree path.
 #[derive(Default)]
@@ -337,6 +395,7 @@ impl VisualFrame {
             attempts: 0,
             read_task: None,
             retry_task: None,
+            images: HashMap::new(),
             _watch: watch,
         };
         frame.begin_load(cx);
@@ -457,6 +516,7 @@ impl VisualFrame {
         match zuse_visual::Visual::load(script, seed) {
             Ok(visual) => {
                 let visual = visual.with_assets(assets);
+                self.images.clear();
                 self.runtime = Some(Rc::new(RefCell::new(visual)));
                 self.load = Load::Ready;
                 self.rerender(cx);
@@ -1015,7 +1075,58 @@ impl VisualFrame {
                     }))
                     .into_any_element()
             }
+            NodeKind::Image { asset, alt, height } => {
+                self.image(asset, alt.as_deref(), *height, theme)
+            }
         }
+    }
+
+    /// An image asset at its own proportions: as wide as the column allows,
+    /// never wider than its pixels or taller than `height`.
+    fn image(
+        &mut self,
+        asset: &str,
+        alt: Option<&str>,
+        height: Option<f32>,
+        theme: &Theme,
+    ) -> AnyElement {
+        let runtime = self.runtime.clone();
+        let decoded = self
+            .images
+            .entry(asset.to_owned())
+            .or_insert_with(|| decode_image(&runtime?.borrow().assets().get(asset)?))
+            .clone();
+        let Some((image, width, pixel_height)) = decoded else {
+            return div()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text_muted)
+                .child(format!("Couldn't show {asset}"))
+                .into_any_element();
+        };
+        let aspect = width as f32 / pixel_height as f32;
+        let tallest = height.unwrap_or(zuse_visual::MAX_HEIGHT);
+        let widest = (width as f32).min(tallest * aspect);
+        div()
+            .w_full()
+            .max_w(px(widest))
+            .id(SharedString::from(format!("visual-image-{asset}")))
+            .role(gpui::Role::Image)
+            .when_some(alt, |el, alt| el.aria_label(alt.to_owned()))
+            .child(
+                // The box takes the proportions and the image fills it:
+                // `img` alone falls back to its pixel height whenever its
+                // width is relative to the column.
+                div()
+                    .relative()
+                    .w_full()
+                    .aspect_ratio(aspect)
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .child(gpui::img(image).absolute().inset_0().size_full()),
+            )
+            .into_any_element()
     }
 
     fn stack(
@@ -3276,6 +3387,58 @@ mod tests {
         /// Older engines refuse a missing manifest instead of saying it's
         /// missing: a visual without assets still renders. A listed asset
         /// that can't be read keeps the visual from rendering without it.
+        #[test]
+        fn images_decode_only_displayable_assets_with_their_size() {
+            let mut png = Vec::new();
+            ::image::RgbaImage::from_pixel(40, 20, ::image::Rgba([10, 20, 30, 255]))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut png),
+                    ::image::ImageFormat::Png,
+                )
+                .unwrap();
+            let (image, width, height) = decode_image(&png).unwrap();
+            assert_eq!((width, height), (40, 20));
+            assert_eq!(image.format, gpui::ImageFormat::Png);
+            assert!(decode_image(b"not an image").is_none());
+        }
+
+        #[gpui::test]
+        fn image_visuals_load_their_asset(cx: &mut gpui::TestAppContext) {
+            let mut png = Vec::new();
+            ::image::RgbaImage::from_pixel(40, 20, ::image::Rgba([10, 20, 30, 255]))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut png),
+                    ::image::ImageFormat::Png,
+                )
+                .unwrap();
+            let script: &[u8] = br#"return ui.image { asset = "shot.png", alt = "A screenshot" }"#;
+            let devices = Devices::holding(
+                None,
+                &[
+                    (PATH, script),
+                    ("/data/uploads/v_1-assets.json", br#"["shot.png"]"#),
+                    ("/data/uploads/v_1-asset-shot.png", &png),
+                ],
+            );
+            let rpc = devices.rpc();
+            let frame = harness(
+                cx,
+                Some(&rpc),
+                |state| state.local_device_id = Some("local".into()),
+                &["local"],
+            );
+            frame.settle(cx, &rpc);
+            assert!(rendered(&frame, cx), "{:?}", frame.load(cx));
+            frame.frame.read_with(cx, |frame, _| {
+                assert!(matches!(
+                    &frame.tree.as_ref().unwrap().kind,
+                    NodeKind::Image { asset, .. } if asset == "shot.png"
+                ));
+                let runtime = frame.runtime.as_ref().unwrap().borrow();
+                assert_eq!(runtime.assets().get("shot.png").as_deref(), Some(&png[..]));
+            });
+        }
+
         #[gpui::test]
         fn a_manifest_is_optional_but_its_assets_are_not(cx: &mut gpui::TestAppContext) {
             let devices = Devices::holding(None, &[(PATH, SCRIPT.as_bytes())]);

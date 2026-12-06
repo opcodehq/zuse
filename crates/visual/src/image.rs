@@ -31,6 +31,20 @@ fn reader(bytes: &[u8]) -> Result<image::ImageReader<std::io::Cursor<&[u8]>>, St
         .map_err(|e| format!("unreadable image: {e}"))
 }
 
+/// The size of an image `ui.image` can show as it is (PNG, JPEG or WebP;
+/// an HDR environment map has no display form), without decoding it.
+pub fn displayable_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => {
+            dimensions(bytes)
+        }
+        Ok(image::ImageFormat::Hdr) => {
+            Err("an HDR image lights scenes; show a PNG, JPEG, or WebP instead".into())
+        }
+        _ => Err("not a PNG, JPEG, or WebP image".into()),
+    }
+}
+
 /// The image's size, without decoding it: a cheap validity check.
 pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     let reader = reader(bytes)?;
