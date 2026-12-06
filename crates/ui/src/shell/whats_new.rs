@@ -253,7 +253,7 @@ fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
 
 /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
 #[cfg(test)]
-pub(super) const SCENES: [&str; 9] = [
+pub(super) const SCENES: [&str; 10] = [
     "update-channel",
     "model-picker",
     "computer-approval",
@@ -263,6 +263,7 @@ pub(super) const SCENES: [&str; 9] = [
     "pr-feedback",
     "steady-chat",
     "fast-attachments",
+    "cloud-handoff",
 ];
 
 /// Sizes scaled for the dialog (`k = 1`), a narrow dialog, or the sidebar card.
@@ -2106,6 +2107,294 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Handoff scene in scene units: the paused cloud chat on the left, the
+/// move between them, and the laptop it lands on.
+const HANDOFF_WIDTH: f32 = 476.0;
+const HANDOFF_CARD_WIDTH: f32 = 176.0;
+const HANDOFF_CARD_HEIGHT: f32 = 150.0;
+const HANDOFF_SCREEN_WIDTH: f32 = 180.0;
+const HANDOFF_BASE_WIDTH: f32 = 208.0;
+const HANDOFF_BASE_HEIGHT: f32 = 11.0;
+const HANDOFF_HEIGHT: f32 = HANDOFF_CARD_HEIGHT + HANDOFF_BASE_HEIGHT;
+
+/// A cloud chat handed off to a laptop from its computer menu (like
+/// `cloud_conversation::handoff`): the cloud chat pauses, and the chat and
+/// its uncommitted changes land under `~/zuse/cloud/handoff/…` on the
+/// laptop, where it carries on.
+fn handoff_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // Placeholder lines for the agent's reply.
+    let lines = |widths: [f32; 3]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(k.px(5.0))
+            .children(widths.map(|width| {
+                div()
+                    .flex_none()
+                    .h(k.px(4.0))
+                    .w(k.px(width))
+                    .rounded(k.px(2.0))
+                    .bg(theme.text_faint.opacity(0.35))
+            }))
+    };
+    let bubble = || {
+        div()
+            .flex_none()
+            .self_end()
+            .px(k.px(9.0))
+            .py(k.px(3.0))
+            .rounded(k.px(9.0))
+            .bg(theme.muted_fill())
+            .text_size(k.px(10.5))
+            .line_height(k.px(15.0))
+            .text_color(theme.text)
+            .child("Fix the flaky login test")
+    };
+    // The uncommitted work that travels with the chat.
+    let changes = || {
+        div()
+            .flex_none()
+            .h(k.px(26.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.5))
+            .child(
+                icon(icons::GIT_BRANCH)
+                    .flex_none()
+                    .size(k.px(11.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child("3 files changed"),
+            )
+            .child(div().flex_none().text_color(theme.success).child("+42"))
+            .child(div().flex_none().text_color(theme.danger).child("−8"))
+    };
+    let header = |glyph: &'static str, title: &'static str, status: AnyElement| {
+        div()
+            .flex_none()
+            .h(k.px(28.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(k.px(11.0))
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(12.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(title),
+            )
+            .child(status)
+    };
+    let status = |glyph: &'static str, label: &'static str, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .text_size(k.px(10.0))
+            .text_color(color)
+            .child(icon(glyph).size(k.px(10.0)).text_color(color))
+            .child(label)
+            .into_any_element()
+    };
+    let cloud = scene_panel(theme, k, HANDOFF_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(HANDOFF_CARD_HEIGHT))
+        .overflow_hidden()
+        .child(header(
+            icons::CLOUD,
+            "Cloud",
+            status(icons::MOON, "Paused", theme.text_muted),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .opacity(0.55)
+                .child(bubble())
+                .child(lines([140.0, 116.0, 128.0])),
+        )
+        .child(changes());
+    // The move: the menu's own row above a trail of dots into an arrow.
+    let label = div()
+        .flex_none()
+        .h(k.px(22.0))
+        .px(k.px(8.0))
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(10.5))
+        .text_color(theme.text)
+        .child(
+            icon(icons::LAPTOP)
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Hand off");
+    let trail = div()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .children([0.25, 0.45, 0.7, 1.0].map(|alpha| {
+            div()
+                .flex_none()
+                .size(k.px(4.0))
+                .rounded_full()
+                .bg(theme.accent.opacity(alpha))
+        }))
+        .child(
+            icon(icons::ALT_ARROW_RIGHT)
+                .flex_none()
+                .size(k.px(14.0))
+                .text_color(theme.accent),
+        );
+    let middle = div()
+        .h(k.px(HANDOFF_CARD_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(k.px(8.0))
+        .child(label)
+        .child(trail);
+    // Where the code lands on the laptop.
+    let path = div()
+        .flex_none()
+        .mx(k.px(10.0))
+        .h(k.px(20.0))
+        .px(k.px(6.0))
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .rounded(k.px(6.0))
+        .bg(theme.muted_fill())
+        .text_size(k.px(9.5))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::FOLDER)
+                .flex_none()
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child("~/zuse/cloud/handoff/web"),
+        );
+    let screen = scene_panel(theme, k, HANDOFF_SCREEN_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(HANDOFF_CARD_HEIGHT))
+        .rounded_b(k.px(3.0))
+        .overflow_hidden()
+        .child(header(
+            icons::LAPTOP,
+            "MacBook",
+            status(icons::CHECK, "Moved", theme.success),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .pt(k.px(8.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(path)
+                .child(
+                    div()
+                        .px(k.px(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(k.px(8.0))
+                        .child(bubble())
+                        .child(lines([144.0, 120.0, 96.0])),
+                ),
+        )
+        .child(changes());
+    // The laptop's base, with the notch where the lid opens.
+    let base = div()
+        .flex_none()
+        .w(k.px(HANDOFF_BASE_WIDTH))
+        .h(k.px(HANDOFF_BASE_HEIGHT))
+        .flex()
+        .justify_center()
+        .rounded_t(k.px(2.0))
+        .rounded_b(k.px(HANDOFF_BASE_HEIGHT / 2.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(mix(theme.surface_dialog, theme.text_strong, 0.22))
+        .shadow_md()
+        .child(
+            div()
+                .w(k.px(36.0))
+                .h(k.px(3.0))
+                .rounded_b(k.px(2.0))
+                .bg(theme.border_strong),
+        );
+    let laptop = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(screen)
+        .child(base);
+    div()
+        .w(k.px(HANDOFF_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(HANDOFF_HEIGHT))
+                .flex()
+                .items_end()
+                .child(div().flex_none().pb(k.px(HANDOFF_BASE_HEIGHT)).child(cloud))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(k.px(HANDOFF_BASE_HEIGHT))
+                        .child(middle),
+                )
+                .child(laptop),
+        )
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -2146,6 +2435,10 @@ fn stage(
         ),
         "fast-attachments" => (
             fast_attachments_scene(theme, fit_scale(k, height, FAST_HEIGHT)),
+            None,
+        ),
+        "cloud-handoff" => (
+            handoff_scene(theme, fit_scale(k, height, HANDOFF_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -2983,6 +3276,19 @@ mod tests {
         // Six thumbnails, their gaps and the strip's padding fit the panel.
         let strip = FAST_PROGRESS.len() as f32 * (FAST_THUMB + 8.0) - 8.0 + 24.0;
         assert!(strip <= FAST_WIDTH);
+    }
+
+    #[test]
+    fn handoff_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, HANDOFF_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, HANDOFF_HEIGHT).0;
+        assert!(
+            (HANDOFF_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "handoff scene overflows the sidebar thumbnail"
+        );
+        // The cloud card, the laptop's base and room for the arrow between.
+        assert!(HANDOFF_CARD_WIDTH + HANDOFF_BASE_WIDTH + 88.0 <= HANDOFF_WIDTH);
+        assert!(HANDOFF_WIDTH <= STAGE_DESIGN_WIDTH);
     }
 
     #[test]

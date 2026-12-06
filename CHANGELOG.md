@@ -26,6 +26,45 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.27.17 - 2026-12-06
+
+### Added
+
+- Hand off a cloud chat to one of your devices. Choose Hand off in the chat's computer menu, then pick this computer or another connected Mac or Linux machine. The chat moves with its whole history and its uncommitted code: staged, unstaged and new files. The code lands in `~/zuse/cloud/handoff/<owner>-<repo>/<chat>`, as a worktree of your own clone when one is open, or a fresh clone. The cloud computer pauses, and its menu then reads "Moved to <device>". Nothing is pushed to GitHub. If the same agent runs on the device, it picks up its session where it left off; if not, the next turn starts from the transcript. The agent is told what moved on its next turn. The menu shows each step, and a computer that's too old to hand off offers Update computer.
+- Cloud agents can share out work. A cloud agent can start other chats or separate computers, hand them parts of a task to run in parallel, pick which agent and model they use, message them, answer one that's waiting, and read back their results.
+- Annotate chat text: highlight a passage, add a short note, and the quote and note go into the composer's tray to send with your next message. Works on desktop and in the browser.
+- The PR pane's Summary shows the pull request's stack, and its text renders GitHub alerts, collapsible sections, checklists, bot icons and GIFs. Summary and Activity have a comment box with teammate @mentions.
+- Visuals can show screenshots and images as they are.
+- Web: the hosted app opens on a short setup (Cloud or your own computer, sign-in, plan, GitHub, repositories, agents, and Configure with an agent), then works like the desktop app, with cloud chats in the sidebar.
+
+### Changed
+
+- Cloud chat files upload as soon as you attach them, so Send only has the message left. Removing a file stops its upload and deletes what already landed.
+- Activity is one list across all your computers and includes cloud chats; the computer switcher under it is gone. Archive, pin, snooze, settle, reopen and draft clear can be undone for five seconds with Undo or ⌘Z/Ctrl+Z. Snooze offers one hour, tomorrow or a custom time.
+- Zappers from every computer are in one sidebar list with one "+" button. Creating a Zapper asks which computer it runs on when more than one can.
+- The PR pane is tidier: comments and diff files sit on quiet cards, review threads nest under their review, Summary is more compact, and the diff shows one line-number column. Merge can go through when GitHub hasn't decided yet, with an optional comment posted after it's accepted, and auto-merge and force merge each get their own list of methods.
+- Cloud chats are named from the first line of your message that has words, instead of falling back to the branch name when the message starts with a blank line.
+- A short chat stays at the top of the window instead of sinking to the composer, and the Activity sidebar has tighter spacing.
+- Quitting the desktop app no longer pauses for several seconds.
+- The composer no longer shows the "20 max" attachment label.
+
+### Fixed
+
+- A message the cloud computer lost no longer blocks Send. It stays in the chat with its files and "Didn't go through", with Retry and Dismiss, and your new message goes out. Files uploaded for an older cloud computer that can't read them wait for Update computer instead of being lost.
+- Pull requests load in the PR pane, the Pull requests board and PR cards when the chat's cloud computer is asleep or the chat's device is offline, read through this computer instead.
+- `git push` and `gh` keep working on cloud computers that have been running for a long time. When the computer can't sign in to GitHub, git and gh say why and what to do.
+- Wake in the cloud computer menu wakes the computer: the menu shows "Waking…" and the chat connects, instead of staying on "Sleeping". A Wake pressed while the computer is going to sleep runs once it's asleep.
+- A cloud computer woken by a message shows as running and its reply appears, even without a live connection.
+- Copying selected chat text with ⌘C works again on desktop, and browser selections no longer disappear while a reply streams or the chat scrolls.
+- HTML files outside the project on a cloud computer or another device, such as `/tmp/review.html`, open as a rendered page instead of source.
+- Long highlighted code blocks wrap again when Fit content is on.
+- An asleep cloud chat's visual shows a tile that wakes the computer, and the visual loads once it's up.
+- iPhone: chats open on their latest messages and load older ones as you scroll, so large chats open much faster. The chat list updates by itself, and sending no longer waits for it.
+- iPhone: long chats no longer open on a blank screen, and "Show earlier" keeps your place.
+- iPhone: a computer paired over both Wi-Fi and Tailscale keeps both routes and lists them under Ways to connect. Changing networks reconnects right away.
+- Web: the right panel keeps the width you dragged it to while you type and when it reopens.
+- Web: on a phone, the app shrinks to fit above the on-screen keyboard so the prompt box stays visible.
+
 ## 0.27.16 - 2026-12-05
 
 ### Added

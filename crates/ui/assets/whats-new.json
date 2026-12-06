@@ -1,4 +1,31 @@
 {
+	"0.27.17": {
+		"summary": "Hand off a cloud chat to your computer",
+		"scene": "cloud-handoff",
+		"tint": "sand",
+		"highlights": [
+			{
+				"icon": "laptop",
+				"title": "Hand off to your device",
+				"body": "From a cloud chat's computer menu, move the chat and its uncommitted code to your Mac or Linux machine. It opens there under ~/zuse/cloud/handoff and the cloud computer pauses."
+			},
+			{
+				"icon": "agent",
+				"title": "Cloud agents share the work",
+				"body": "A cloud agent can start other chats or computers, hand them parts of a task, message them and read back their results."
+			},
+			{
+				"icon": "bolt",
+				"title": "Send without the wait",
+				"body": "Files upload the moment you attach them, so Send only has the message left. A message that got lost never blocks the next one."
+			},
+			{
+				"icon": "pull-request",
+				"title": "Pull requests, even asleep",
+				"body": "The PR pane loads while the chat's computer sleeps, has a tidier layout, and Merge goes through when GitHub hasn't decided yet."
+			}
+		]
+	},
 	"0.27.16": {
 		"summary": "Cloud attachments in seconds",
 		"scene": "fast-attachments",
