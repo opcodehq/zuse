@@ -57,6 +57,7 @@ use crate::syntax_cache::{DocumentHighlightKey, SyntaxHighlightCache};
 use crate::theme::Theme;
 use zuse_syntax::LanguageId as Lang;
 
+mod annotation;
 mod find;
 mod image_generation;
 
@@ -3968,6 +3969,8 @@ pub struct Transcript {
     scroll_anim: Option<Task<()>>,
     /// Last pointer sample while markdown selection owns a left-button drag.
     selection_drag_position: Option<Point<Pixels>>,
+    selection_focus: gpui::FocusHandle,
+    annotation: Option<annotation::SelectionAnnotation>,
     /// One-shot timer rescheduled only while the pointer remains in an edge
     /// zone. Dropping it on mouse-up stops all selection scroll work.
     selection_scroll_task: Option<Task<()>>,
@@ -4082,6 +4085,8 @@ enum BlobFetch {
 /// Shell-facing events (the transcript itself hosts no surfaces).
 #[derive(Debug, Clone)]
 pub enum TranscriptEvent {
+    /// Staged alongside other context in the composer that owns this transcript.
+    StageContext(crate::context_items::ContextItem),
     /// A spawn chip's "Open subagent" affordance: open the subagent's
     /// transcript as a right-pane tab. `chat_id` is the doc the chip lives
     /// in (the frozen blob is keyed `{chat_id}/{doc_id}`); `frozen` means
@@ -4550,6 +4555,8 @@ impl Transcript {
             spring_scheduled: false,
             scroll_anim: None,
             selection_drag_position: None,
+            selection_focus: cx.focus_handle(),
+            annotation: None,
             selection_scroll_task: None,
             rail_enabled,
             bottom_clearance: 0.0,
@@ -5133,7 +5140,7 @@ impl Transcript {
     fn on_selection_mouse_down(
         &mut self,
         event: &gpui::MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Text listeners claim the drag before it bubbles here. Stop following
@@ -5142,6 +5149,8 @@ impl Transcript {
         if !crate::markdown::selection::is_dragging() {
             return;
         }
+        self.dismiss_selection_annotation(cx);
+        window.focus(&self.selection_focus, cx);
         self.selection_drag_position = Some(event.position);
         self.discard_pending_viewport();
         self.user_collapse_scroll = None;
@@ -5165,6 +5174,7 @@ impl Transcript {
             cx.write_to_primary(ClipboardItem::new_string(_text));
         }
         if was_selecting {
+            self.show_selection_annotation(cx);
             self.last_scroll_distance = self.distance_from_bottom();
             self.show_jump_button =
                 jump_visibility(self.show_jump_button, self.last_scroll_distance);
@@ -5994,6 +6004,8 @@ impl Transcript {
                 self.own_turn_kick = false;
                 self.own_turn_last_tick = None;
             }
+            self.dismiss_selection_annotation(cx);
+            crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
             self.chat_id = selected;
             self.recent_pdf = None;
             self.rows.clear();
@@ -13743,6 +13755,13 @@ impl Render for Transcript {
             content.into_any_element()
         };
         let root = div()
+            .key_context("TranscriptSelection")
+            .track_focus(&self.selection_focus)
+            .on_action(|_: &crate::composer::Copy, _, cx| {
+                if let Some(text) = crate::markdown::selection::selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            })
             .relative()
             .size_full()
             .min_h_0()
@@ -13762,6 +13781,7 @@ impl Render for Transcript {
                 cx.entity_id().as_u64(),
             ))
             .child(content);
+        let root = root.children(self.render_selection_annotation(cx));
         let root = root.children(self.render_find_bar(cx));
         let root = root.children(self.render_image_menu(cx));
         // Full-size viewer for a clicked user-bubble thumbnail

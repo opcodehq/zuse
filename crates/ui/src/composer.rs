@@ -811,6 +811,9 @@ impl Wizard {
 // Multiline text input (adapted from gpui examples/input.rs)
 // ---------------------------------------------------------------------------
 
+// Use shared editing actions so the native Edit menu reaches every input.
+pub use gpui_base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+
 actions!(
     composer,
     [
@@ -825,7 +828,6 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
-        SelectAll,
         Home,
         End,
         SelectHome,
@@ -842,15 +844,10 @@ actions!(
         DeleteWordRight,
         DeleteToLineStart,
         DeleteToLineEnd,
-        Copy,
-        Cut,
-        Paste,
         Newline,
         MessageNewlineOrAccept,
         ModifiedSubmit,
         Submit,
-        Undo,
-        Redo,
         MentionTab,
         ToggleDictation,
         OutdentList,
@@ -2010,6 +2007,13 @@ pub fn init_with_keymap(
             "tab" | "shift-tab" | "shift-enter" | "up" | "down"
         )
     });
+    // Read-only text has no input context; keep the native copy equivalent available.
+    cx.bind_keys([gpui::KeyBinding::new("cmd-c", Copy, None)]);
+    cx.bind_keys([gpui::KeyBinding::new(
+        "ctrl-c",
+        Copy,
+        Some("TranscriptSelection"),
+    )]);
     cx.bind_keys(project_bindings);
     cx.bind_keys(palette_bindings);
     cx.bind_keys(generic_bindings);

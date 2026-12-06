@@ -30,7 +30,7 @@ export function runLive(chatId: string | null = view.selectedChatId) {
 }
 
 export function hasContent(key = draftKey()) {
-  return draftFor(key).text.trim().length > 0 || attachmentsFor(key).length > 0;
+  return draftFor(key).text.trim().length > 0 || !!draftFor(key).annotations?.length || attachmentsFor(key).length > 0;
 }
 
 export const uploading = (key = draftKey()) => attachmentsFor(key).some((a) => !a.path && !a.error);
@@ -127,7 +127,7 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
   const key = draftKey();
   const draft = snapshotDraft(key);
   const command = workspaceCommandFor(draft.text, !!view.selectedChatId);
-  if (command && attachmentsFor(key).length === 0) {
+  if (command && !draft.annotations?.length && attachmentsFor(key).length === 0) {
     clearDraft(key);
     return runWorkspaceCommand(command, options.openModelPicker);
   }

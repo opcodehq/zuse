@@ -1,3 +1,4 @@
+import { canonicalText } from "./completion";
 import { frameId } from "@/features/connection/multi/model";
 // Editing a queued message in the composer under the host's edit lease.
 import { chatRequest } from "@/core/chat";
@@ -92,7 +93,7 @@ export async function beginQueueEdit(chatId: string, row: QueuedMessage) {
     }
     holdPersistedDraft(chatId, pending.previous ?? { text: "", mentions: [], skills: [] });
     rememberLease({ chatId, id: row.id, leaseId, hash });
-    setDraft(chatId, { text: queueText(typeof reply.text === "string" ? reply.text : row.text), mentions: [], skills: [] });
+    setDraft(chatId, { text: queueText(typeof reply.text === "string" ? reply.text : row.text), mentions: [], skills: [], annotations: [] });
     setEdit({ ...pending, lease: { id: leaseId, baseTextHash: hash, attachments: Array.isArray(reply.attachments) ? (reply.attachments as string[]) : [] } });
     clearInterval(renewTimer);
     renewTimer = setInterval(() => void renew(), 20_000);
@@ -124,7 +125,7 @@ async function finish(action: "commit" | "cancel" | "discard") {
   const current = edit();
   if (!current?.lease || current.finishing) return false;
   setEdit({ ...current, finishing: true });
-  const text = draftFor(current.chatId).text;
+  const text = canonicalText(draftFor(current.chatId));
   try {
     const reply = await rpc.call<Record<string, unknown>>(
       M.FINISH_QUEUED_MESSAGE_EDIT,

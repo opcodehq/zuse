@@ -232,6 +232,20 @@ impl ContextItem {
     }
 }
 
+/// Chat notes use the same staged-context badges as other composer context.
+pub(crate) fn chat_annotation(chat_id: &str, quote: &str, note: &str) -> ContextItem {
+    let quote = quote
+        .lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ContextItem::new(
+        format!("chat-annotation:{chat_id}:{}", uuid::Uuid::new_v4()),
+        "Annotation",
+        format!("{quote}\n\n{}", note.trim()),
+    )
+}
+
 fn escape_label(label: &str) -> String {
     label
         .replace('&', "&amp;")
@@ -415,6 +429,17 @@ pub fn upsert(list: &mut Vec<ContextItem>, item: ContextItem) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_annotation_uses_existing_context_badges_and_prompt_encoding() {
+        let item = chat_annotation("chat", "First line\nSecond line", "  Check this  ");
+        assert_eq!(item.label, "Annotation");
+        assert_eq!(item.body, "> First line\n> Second line\n\nCheck this");
+        let prompt = with_contexts("Keep the draft", &[item]);
+        let (text, badges) = extract_badges(&prompt).unwrap();
+        assert_eq!(badges.len(), 1);
+        assert_eq!(text, "Keep the draft");
+    }
 
     fn item(key: &str, label: &str, body: &str) -> ContextItem {
         ContextItem::new(key, label, body)

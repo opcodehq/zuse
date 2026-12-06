@@ -1661,6 +1661,25 @@ pub(crate) fn selection_test_entry_count(prefix: &str) -> usize {
     })
 }
 
+/// First visible highlighted line, in window coordinates, for an annotation anchor.
+pub(crate) fn selected_bounds(surface: u64) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let spans = super::selection::selected_spans(surface);
+    REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        spans.iter().find_map(|span| {
+            let entry = registry
+                .iter()
+                .find(|entry| entry.surface == surface && entry.key.as_ref() == span.key)?;
+            let range = entry.offsets.as_ref().map_or(span.range.clone(), |map| {
+                map.displayed_range(span.range.clone())
+            });
+            range_rects(&entry.layout, &range, 0.0, 0.0)
+                .into_iter()
+                .next()
+        })
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn selection_test_bounds(key: &str) -> gpui::Bounds<gpui::Pixels> {
     REGISTRY.with(|r| {
