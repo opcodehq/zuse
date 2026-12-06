@@ -50,6 +50,23 @@ pub struct Api {
 }
 
 impl Api {
+    /// The latest handoff of cloud chat `session_id`, if any.
+    pub async fn latest(&self, session_id: &str) -> Result<Option<wire::Handoff>> {
+        self.call(
+            &[
+                "v1",
+                "cloud",
+                "workspaces",
+                &self.workspace,
+                "sessions",
+                session_id,
+                "handoff",
+            ],
+            None,
+        )
+        .await
+    }
+
     pub fn new(
         auth: Auth,
         expected_account: &str,

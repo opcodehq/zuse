@@ -3415,6 +3415,10 @@ impl EngineRpc {
         ) {
             return self.task_checkpoint(method, params).await;
         }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::CLOUD_HANDOFF_STATUS {
+            return self.cloud_handoff_status(params).await;
+        }
         if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
             #[cfg(unix)]
             return self.move_cloud_chat(params).await;

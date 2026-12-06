@@ -7,6 +7,7 @@ mod activity;
 mod checkout_sync;
 mod computer;
 mod environment_card;
+mod handoff;
 mod monitor;
 mod open_menu;
 mod reconnect;
@@ -48,6 +49,8 @@ pub(super) enum CloudConversationEvent {
     OpenPathIn(super::open_in::OpenTarget, String),
     /// Detect this computer's apps again (the Computer menu opened).
     RefreshOpenTargets,
+    /// The chat moved to a device: open it there.
+    OpenLocalChat(String),
     /// The composer's background-work tray asked for a running subagent.
     OpenSubagent {
         chat_id: String,
@@ -2290,6 +2293,10 @@ impl Shell {
                         this.open_path_in(target.clone(), path.clone(), cx);
                     }
                     CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
+                    CloudConversationEvent::OpenLocalChat(chat_id) => {
+                        let chat_id = chat_id.clone();
+                        state.update(cx, |state, cx| state.select_chat(Some(chat_id), cx));
+                    }
                     CloudConversationEvent::OpenSubagent {
                         chat_id,
                         doc_id,

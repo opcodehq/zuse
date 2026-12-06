@@ -129,6 +129,24 @@ impl EngineRpc {
         Ok(RpcReply::Stream(progress_stream(receiver)))
     }
 
+    pub(super) async fn cloud_handoff_status(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let request: zuse_protocol::handoff::CloudHandoffStatusRequest = parse_params(params)?;
+        let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+            .with_account(self.account.clone());
+        let server = transfer::Api::new(
+            auth,
+            &request.expected_account_id,
+            request.expected_organization_id.as_deref(),
+            &request.workspace_id,
+        )
+        .map_err(failed)?;
+        let latest = server.latest(&request.session_id).await.map_err(failed)?;
+        RpcReply::value(&latest)
+    }
+
     /// Run one move and report every step on `progress`. The last value is
     /// `done` or `failed`; a failure is also recorded on the handoff, which
     /// leaves the chat on its cloud computer.
