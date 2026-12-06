@@ -493,7 +493,7 @@ async fn cancelling_a_turn_freezes_the_queue_until_an_explicit_send() {
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .expect("queue interrupt");
     wait_for(
-        || !core.sessions.turn_in_flight(CHAT),
+        || !core.chat_runtime.turn_in_flight(CHAT),
         "the interrupted turn to settle",
     )
     .await;
@@ -748,8 +748,8 @@ async fn batched_remote_steers_preserve_every_message_in_order_exactly_once() {
             })
             .unwrap();
     }
-    core.doc_host.drain_commands(&handle).await;
-    core.doc_host.drain_commands(&handle).await;
+    core.chat_runtime.drain(CHAT).await.unwrap();
+    core.chat_runtime.drain(CHAT).await.unwrap();
     // Mid-turn, the whole burst waits in order in the queue: nothing reached
     // the transcript or the agent, and the runtime was not restarted.
     assert_eq!(queue_texts(&core), expected);
@@ -975,7 +975,7 @@ async fn steer_now_starts_the_next_turn_when_the_previous_turn_is_already_idle()
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .expect("queue interrupt");
     wait_for(
-        || !core.sessions.turn_in_flight(CHAT),
+        || !core.chat_runtime.turn_in_flight(CHAT),
         "the interrupted turn to settle",
     )
     .await;
@@ -1429,7 +1429,7 @@ async fn an_acquired_edit_blocks_turn_end_and_commit_sends_the_new_text() {
     };
     let _ = harness.finish.send(());
     wait_for(
-        || !core.sessions.turn_in_flight(CHAT),
+        || !core.chat_runtime.turn_in_flight(CHAT),
         "opening turn to end",
     )
     .await;

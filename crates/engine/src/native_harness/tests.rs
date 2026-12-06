@@ -1552,7 +1552,7 @@ async fn memory_parking_retains_the_harness_terminal_and_queued_followup() {
         .unwrap()
         .trim()
         .to_owned();
-    let parked = core.park_execution().await.unwrap();
+    let parked = core.chat_runtime.park().await.unwrap();
     assert!(core.sessions.execution_admission().is_closed());
     assert!(!core.sessions.turn_in_flight("chat"));
     assert!(
@@ -1597,7 +1597,7 @@ async fn memory_parking_retains_the_harness_terminal_and_queued_followup() {
         1,
         "a parked queue cannot dispatch an agent"
     );
-    core.resume_execution(parked).unwrap();
+    core.chat_runtime.resume(parked).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if lock(&fixture.seen).len() == 2

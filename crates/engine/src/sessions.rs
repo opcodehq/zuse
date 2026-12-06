@@ -36,7 +36,7 @@ use zuse_protocol::{
 };
 use zuse_providers::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 
-use crate::doc_host::{ChatDocHandle, DocHost};
+use crate::doc_host::{ChatDocHandle, DocHost, WeakDocHost};
 use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
@@ -310,10 +310,9 @@ struct Inner {
     /// previous turn can't be mistaken for this one's.
     turn_starts: Mutex<HashMap<String, u64>>,
     registry: Arc<HarnessRegistry>,
-    /// Set-once (first wins), cleared on runtime retirement: sessions and
-    /// doc-host reference each other through Arcs, so this back-edge must be
-    /// severable for a replaced engine graph to drop.
-    doc_host: Mutex<Option<DocHost>>,
+    /// Set once by [`crate::chat_runtime::ChatRuntime`]. Weak: the doc host
+    /// owns this engine as its executor, never the other way round.
+    doc_host: OnceLock<WeakDocHost>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
@@ -550,7 +549,7 @@ impl SessionsEngine {
                 continuing_turns: Mutex::new(Default::default()),
                 turn_starts: Mutex::new(HashMap::new()),
                 registry,
-                doc_host: Mutex::new(None),
+                doc_host: OnceLock::new(),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
@@ -623,21 +622,10 @@ impl SessionsEngine {
             .store(port, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Wire the doc host (called once at engine assembly; the two services are mutually
-    /// referential by design — sessions stream into docs, docs execute commands here).
-    pub fn set_doc_host(&self, host: DocHost) {
-        // First set wins (the OnceLock contract this slot replaced).
-        let mut slot = lock(&self.inner.doc_host);
-        if slot.is_none() {
-            *slot = Some(host);
-        }
-    }
-
-    /// Sever the doc-host back-edge (runtime retirement; the doc host's
-    /// `shutdown_workers` clears its own sessions edge). Every access site
-    /// already treats a missing doc host as "not wired".
-    pub fn clear_doc_host(&self) {
-        lock(&self.inner.doc_host).take();
+    /// Where runs stream their docs (first wins). Only
+    /// [`crate::chat_runtime::ChatRuntime`] calls this.
+    pub(crate) fn set_doc_host(&self, host: WeakDocHost) {
+        let _ = self.inner.doc_host.set(host);
     }
 
     /// Bind generated-image intake to the same profile store used by attachment RPCs.
@@ -679,7 +667,7 @@ impl SessionsEngine {
             .map_err(|_| EngineError::Other("provider_context_already_configured".into()))
     }
 
-    pub fn set_execution_observer(
+    pub(crate) fn set_execution_observer(
         &self,
         observer: crate::execution_progress::Observer,
     ) -> Result<(), EngineError> {
@@ -715,7 +703,10 @@ impl SessionsEngine {
     /// Turns that report no progress for this long end as stalled when their
     /// agent names no stall window of its own (see the turn-stall watchdog in
     /// `drive_run`). Unset (the default) keeps each agent's own choice only.
-    pub fn set_turn_stall_fallback(&self, window: std::time::Duration) -> Result<(), EngineError> {
+    pub(crate) fn set_turn_stall_fallback(
+        &self,
+        window: std::time::Duration,
+    ) -> Result<(), EngineError> {
         self.inner
             .turn_stall_fallback
             .set(window)
@@ -725,7 +716,7 @@ impl SessionsEngine {
     /// event, or its 15 s liveness tick while the harness stream is open (a
     /// long tool call keeps ticking). `None` when no run is active. The cloud
     /// runtime turns this into the turn heartbeat the server watches.
-    pub fn run_alive_at(&self, chat_id: &str) -> Option<i64> {
+    pub(crate) fn run_alive_at(&self, chat_id: &str) -> Option<i64> {
         lock(&self.inner.runs)
             .get(chat_id)
             .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
@@ -744,24 +735,24 @@ impl SessionsEngine {
         host.open(chat_id)
     }
 
-    pub fn execution_admission(&self) -> &crate::execution::ExecutionAdmission {
+    pub(crate) fn execution_admission(&self) -> &crate::execution::ExecutionAdmission {
         &self.inner.execution
     }
     /// Gate model turns independently of terminal/files and the retained-sleep
     /// execution barrier. A stale preparation attempt cannot reopen a new one.
-    pub fn require_preparation(&self) -> u64 {
+    pub(crate) fn require_preparation(&self) -> u64 {
         let mut state = lock(&self.inner.preparation);
         state.0 = state.0.checked_add(1).expect("preparation epoch exhausted");
         state.1 = false;
         state.0
     }
-    pub fn preparation_epoch(&self) -> u64 {
+    pub(crate) fn preparation_epoch(&self) -> u64 {
         lock(&self.inner.preparation).0
     }
-    pub fn agent_preparation_ready(&self) -> bool {
+    pub(crate) fn agent_preparation_ready(&self) -> bool {
         lock(&self.inner.preparation).1
     }
-    pub fn complete_preparation(&self, epoch: u64) -> Result<(), EngineError> {
+    pub(crate) fn complete_preparation(&self, epoch: u64) -> Result<(), EngineError> {
         let mut state = lock(&self.inner.preparation);
         if state.0 != epoch || state.1 {
             return Err(EngineError::Other(
@@ -818,7 +809,7 @@ impl SessionsEngine {
     }
 
     fn require_unarchived(&self, chat_id: &str) -> Result<(), EngineError> {
-        let host = lock(&self.inner.doc_host).clone();
+        let host = self.inner.doc_host();
         if let Some(workspace) = host.as_ref().and_then(|host| host.workspace()) {
             if workspace.chat(chat_id)?.is_some_and(|chat| chat.archived) {
                 return Err(EngineError::Other(
@@ -876,7 +867,7 @@ impl SessionsEngine {
     /// question it is still owed an answer to (see [`is_active`]). A persistent
     /// session parked BETWEEN turns is not: it holds a warm child with nothing
     /// outstanding, and takes the next prompt straight through its mailbox.
-    pub fn turn_in_flight(&self, chat_id: &str) -> bool {
+    pub(crate) fn turn_in_flight(&self, chat_id: &str) -> bool {
         lock(&self.inner.statuses)
             .get(chat_id)
             .is_some_and(is_active)
@@ -896,7 +887,7 @@ impl SessionsEngine {
     /// An archived chat's status
     /// never counts: its runs are fenced, and a status left behind by one
     /// must not block updates forever.
-    pub fn any_active(&self) -> bool {
+    pub(crate) fn any_active(&self) -> bool {
         self.active_turn_count() > 0
             || lock(&self.inner.runs)
                 .values()
@@ -2475,7 +2466,7 @@ impl SessionsEngine {
     }
 
     /// Graceful shutdown: interrupt every live run so streaming entries settle.
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         self.inner
             .shutting_down
             .store(true, std::sync::atomic::Ordering::Release);
@@ -2949,9 +2940,9 @@ impl Inner {
         }
     }
 
-    /// The doc host, once wired. `None` before assembly or after retirement.
+    /// The doc host, once wired. `None` before assembly or once it dropped.
     fn doc_host(&self) -> Option<DocHost> {
-        lock(&self.doc_host).clone()
+        self.doc_host.get().and_then(WeakDocHost::upgrade)
     }
 
     /// A message the user already sent follows the turn that is ending

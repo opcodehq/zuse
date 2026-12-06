@@ -287,5 +287,5 @@ async fn parked_workflow_progress_updates_its_chip_and_settles() {
     );
     assert_eq!(entries(&core).len(), entry_count);
 
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }

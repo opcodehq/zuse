@@ -64,7 +64,7 @@ impl Publisher {
         // quiet with nothing in flight ends as `stalled` (a long tool call is
         // in flight and keeps it alive). Agents with their own window keep it.
         if let Some(window) = turn_stall_window() {
-            let _ = core.sessions.set_turn_stall_fallback(window);
+            let _ = core.chat_runtime.set_turn_stall_fallback(window);
         }
         let mut db = out.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
@@ -83,8 +83,8 @@ impl Publisher {
         };
         for (command, session, fingerprint) in &stale {
             if core.workspace.chat(session)?.is_some() {
-                core.doc_host
-                    .quarantine_mailbox_command(session, command, fingerprint)?;
+                core.chat_runtime
+                    .quarantine(session, command, fingerprint)?;
             }
         }
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -99,13 +99,14 @@ impl Publisher {
         }
         tx.commit()?;
         let sink = out.clone();
-        core.sessions.set_execution_observer(Arc::new(move |fact| {
-            sink.record(fact).map_err(|_| {
-                sink.fatal.store(true, Ordering::Release);
-                sink.changed.notify_one();
-                zuse_engine::EngineError::Other("runtime_execution_progress_unavailable".into())
-            })
-        }))?;
+        core.chat_runtime
+            .set_execution_observer(Arc::new(move |fact| {
+                sink.record(fact).map_err(|_| {
+                    sink.fatal.store(true, Ordering::Release);
+                    sink.changed.notify_one();
+                    zuse_engine::EngineError::Other("runtime_execution_progress_unavailable".into())
+                })
+            }))?;
         Ok(out)
     }
     fn connect(&self) -> Result<Connection> {
@@ -265,11 +266,11 @@ impl Publisher {
                 .collect::<rusqlite::Result<_>>()?;
             collected
         };
-        let preparing = !core.sessions.agent_preparation_ready();
+        let preparing = !core.chat_runtime.preparation_ready();
         let mut sent = 0;
         for (command, session, state, assistant) in live {
             let alive = core
-                .sessions
+                .chat_runtime
                 .run_alive_at(&session)
                 .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS);
             if !heartbeat_due(&state, alive, preparing) {
@@ -586,7 +587,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert_eq!(core.sessions.run_alive_at("session"), None);
+        assert_eq!(core.chat_runtime.run_alive_at("session"), None);
         assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 0);
         assert!(progress.next().unwrap().is_none());
         core.shutdown().await;
@@ -640,8 +641,8 @@ mod tests {
         let execution_identity = "hmac-sha256:fixture:actor-v1:eyJzdWJqZWN0IjoibWVtYmVyIn0";
         progress.register(&payload, execution_identity).unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":format!("cloud-mailbox:{execution_identity}"),"issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
+        core.chat_runtime
+            .admit("session", entry, None)
             .await
             .unwrap();
         let first = progress.next().unwrap().unwrap();
@@ -660,10 +661,10 @@ mod tests {
             .unwrap();
         assert!(progress.next().unwrap().is_none());
         assert!(core.sessions.watch_sessions().borrow().is_empty());
-        core.sessions
-            .complete_preparation(core.sessions.preparation_epoch())
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
             .unwrap();
-        core.doc_host.kick_drains();
+        core.chat_runtime.kick();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let db = progress.connect().unwrap();
@@ -784,8 +785,8 @@ mod tests {
         let payload = payload(dir.path());
         progress.register(&payload, "hmac-sha256:fixture").unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
+        core.chat_runtime
+            .admit("session", entry, None)
             .await
             .unwrap();
         // A fixture nonce stands for a prior process; the real persisted queue
@@ -812,11 +813,11 @@ mod tests {
             .unwrap();
         assert_eq!(state, "outcome-unknown");
         reopened
-            .sessions
-            .complete_preparation(reopened.sessions.preparation_epoch())
+            .chat_runtime
+            .complete_preparation(reopened.chat_runtime.preparation_epoch())
             .unwrap();
-        let handle = reopened.doc_host.open_local("session").unwrap();
-        reopened.doc_host.drain_commands(&handle).await;
+        let handle = reopened.chat_runtime.reopen("session").unwrap();
+        reopened.chat_runtime.drain("session").await.unwrap();
         assert!(reopened.sessions.watch_sessions().borrow().is_empty());
         assert!(handle.doc().read_entries().unwrap().is_empty());
         assert!(
@@ -844,7 +845,7 @@ mod tests {
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
-        let handle = core.doc_host.open_local("session").unwrap();
+        let handle = core.chat_runtime.reopen("session").unwrap();
         let now = crate::now_ms();
         for (id, issued, expiry) in [
             ("expired", now, 0),
@@ -856,7 +857,7 @@ mod tests {
             let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":id,"payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":issued,"expiresAt":expiry,"status":"pending"})).unwrap();
             handle.doc().queue_command(&entry).unwrap();
         }
-        core.doc_host.drain_commands(&handle).await;
+        core.chat_runtime.drain("session").await.unwrap();
         let db = progress.connect().unwrap();
         for (id, expected) in [
             ("expired", "cancelled"),
@@ -879,27 +880,27 @@ mod tests {
     async fn durable_stop_tombstone_prevents_delayed_run_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let original = setup(dir.path()).await;
-        original.doc_host.require_canonical_cloud_commands();
+        original.chat_runtime.require_canonical_commands();
         original
-            .doc_host
-            .bind_cloud_interrupt("session", "stop", Some(("command", "message")))
+            .chat_runtime
+            .bind_interrupt("session", "stop", Some(("command", "message")))
             .unwrap();
         assert!(
             original
-                .doc_host
-                .bind_cloud_interrupt("session", "stop", Some(("other-command", "other-message")))
+                .chat_runtime
+                .bind_interrupt("session", "stop", Some(("other-command", "other-message")))
                 .is_err()
         );
         assert!(
             original
-                .doc_host
-                .bind_cloud_interrupt("other-session", "stop", Some(("command", "message")))
+                .chat_runtime
+                .bind_interrupt("other-session", "stop", Some(("command", "message")))
                 .is_err()
         );
         original.shutdown().await;
         drop(original);
         let core = setup(dir.path()).await;
-        core.doc_host.require_canonical_cloud_commands();
+        core.chat_runtime.require_canonical_commands();
         let database = EngineProfile::synced(dir.path(), "task", "owner")
             .store_root()
             .join("docs.sqlite3");
@@ -907,15 +908,15 @@ mod tests {
         let payload = payload(dir.path());
         progress.register(&payload, "hmac-sha256:fixture").unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
+        core.chat_runtime
+            .admit("session", entry, None)
             .await
             .unwrap();
-        core.sessions
-            .complete_preparation(core.sessions.preparation_epoch())
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
             .unwrap();
-        let handle = core.doc_host.open_local("session").unwrap();
-        core.doc_host.drain_commands(&handle).await;
+        let handle = core.chat_runtime.reopen("session").unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
         let state: String = progress
             .connect()
             .unwrap()

@@ -654,7 +654,7 @@ async fn run() -> Result<()> {
                 zuse_protocol::cloud_task_commands::VERSION
             ));
     if canonical_task {
-        core.doc_host.require_canonical_cloud_commands();
+        core.chat_runtime.require_canonical_commands();
     }
     let task_progress = if canonical_task {
         Some(zuse_cloud_runtime::task_progress::Publisher::open(
@@ -684,7 +684,7 @@ async fn run() -> Result<()> {
         } else {
             core.rpc_service()
         };
-        let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.sessions.clone(), directory.clone());
+        let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         let ipc_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
             zuse_rpc::serve_ws_listener(ipc, rpc.clone()),
         ));
@@ -909,12 +909,12 @@ async fn run() -> Result<()> {
                     early_start::install(&core, &bootstrap, &directory, *provider, broker.clone(), workload.clone())?;
                 }
             }
-            core.sessions.complete_preparation(core.sessions.preparation_epoch())?;
+            core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?;
             let intent = bootstrap.launch_intent.as_ref().expect("fast start requires initial intent");
             let current = updates.borrow().clone();
             authority.early_agent_ready(&current, &intent.command_id).await?;
             early_ready.notify_one();
-            core.doc_host.kick_drains();
+            core.chat_runtime.kick();
         }
         Ok(())
     };
@@ -1328,8 +1328,8 @@ async fn run() -> Result<()> {
             false,
         )
         .await?;
-        if !core.sessions.agent_preparation_ready() { core.sessions.complete_preparation(core.sessions.preparation_epoch())?; }
-        core.doc_host.kick_drains();
+        if !core.chat_runtime.preparation_ready() { core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?; }
+        core.chat_runtime.kick();
         early_ingress::complete(&directory, &bootstrap, &enrollment)?;
         if let Some(intent) = &bootstrap.launch_intent {
             let head = core
@@ -1716,14 +1716,13 @@ async fn adopt(
     // A Stop sent while the computer was still preparing has no running turn
     // to cancel; it cancels the first message before it can ever start.
     if core
-        .doc_host
-        .open_local(&bootstrap.initial_session_id)?
-        .stop_requested()
+        .chat_runtime
+        .stop_requested(&bootstrap.initial_session_id)?
     {
         return Ok(());
     }
     let fingerprint = command_key.fingerprint(&serde_json::to_vec(intent)?);
-    if core.doc_host.mailbox_command_admitted(
+    if core.chat_runtime.admitted(
         &bootstrap.initial_session_id,
         &intent.command_id,
         &fingerprint,
@@ -1736,7 +1735,7 @@ async fn adopt(
         paths.push(core.uploads.import_cloud_asset(&metadata, &bytes)?);
     }
     if let Some(prompt) = &intent.first_message
-        && !core.doc_host.legacy_launch_admitted(
+        && !core.chat_runtime.launch_admitted(
             &bootstrap.initial_session_id,
             &intent.command_id,
             &intent.turn_id,
@@ -1747,8 +1746,8 @@ async fn adopt(
         let entry: zuse_doc::SessionCommandEntry = serde_json::from_value(
             serde_json::json!({"id":intent.command_id,"payload":{"kind":"run","messageId":intent.turn_id,"request":{"prompt":prompt,"attachments":paths,"harness":harness,"model":intent.model,"reasoning":intent.reasoning,"modelOptions":intent.model_options,"cwd":checkout,"sandbox":sandbox,"autoApprove":auto}},"issuedBy":format!("cloud-mailbox:{fingerprint}"),"issuedAt":zuse_cloud_runtime::now_ms(),"expiresAt":9_007_199_254_740_991i64,"status":"pending"}),
         )?;
-        core.doc_host
-            .admit_mailbox_command(&bootstrap.initial_session_id, entry)
+        core.chat_runtime
+            .admit(&bootstrap.initial_session_id, entry, None)
             .await?;
     }
     Ok(())

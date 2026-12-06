@@ -49,8 +49,8 @@ impl crate::mailbox::Executor for EngineExecutor {
             "mailbox_conversation_scope_rejected"
         );
         self.core
-            .doc_host
-            .quarantine_mailbox_command(session, command, fingerprint)?;
+            .chat_runtime
+            .quarantine(session, command, fingerprint)?;
         Ok(())
     }
 
@@ -66,7 +66,7 @@ impl crate::mailbox::Executor for EngineExecutor {
             chat.id == self.thread || chat.thread_id.as_deref() == Some(&self.thread),
             "mailbox_conversation_scope_rejected"
         );
-        Ok(self.core.doc_host.mailbox_command_admitted(
+        Ok(self.core.chat_runtime.admitted(
             &payload.session_id,
             &payload.command_id,
             fingerprint,
@@ -96,7 +96,7 @@ impl crate::mailbox::Executor for EngineExecutor {
                 (None, None) => None,
                 _ => anyhow::bail!("cloud_interrupt_target_invalid"),
             };
-            self.core.doc_host.bind_cloud_interrupt(
+            self.core.chat_runtime.bind_interrupt(
                 &payload.session_id,
                 &payload.command_id,
                 target,
@@ -135,8 +135,8 @@ impl crate::mailbox::Executor for EngineExecutor {
             resolution: None,
         };
         self.core
-            .doc_host
-            .admit_mailbox_command(&payload.session_id, entry)
+            .chat_runtime
+            .admit(&payload.session_id, entry, None)
             .await?;
         Ok(())
     }
@@ -152,7 +152,7 @@ impl crate::mailbox::Executor for EngineExecutor {
             chat.id == self.thread || chat.thread_id.as_deref() == Some(&self.thread),
             "mailbox_conversation_scope_rejected"
         );
-        Ok(self.core.doc_host.mailbox_command_admitted(
+        Ok(self.core.chat_runtime.admitted(
             &payload.session_id,
             &payload.command_id,
             fingerprint,
@@ -200,8 +200,8 @@ impl crate::mailbox::Executor for EngineExecutor {
             serde_json::json!({"id":payload.command_id,"payload":{"kind":"run","messageId":payload.client_message_id,"request":{"prompt":payload.prompt(),"harness":config.harness,"model":config.model,"reasoning":config.reasoning,"modelOptions":model_options,"cwd":cwd,"sandbox":config.sandbox,"plan":config.plan,"autoApprove":config.sandbox==SandboxLevel::DangerFullAccess}},"issuedBy":format!("cloud-mailbox:{fingerprint}"),"issuedAt":created_at,"expiresAt":9_007_199_254_740_991i64,"status":"pending"}),
         )?;
         self.core
-            .doc_host
-            .admit_mailbox_command_with_source(&payload.session_id, entry, payload.source.as_ref())
+            .chat_runtime
+            .admit(&payload.session_id, entry, payload.source.as_ref())
             .await?;
         Ok(())
     }

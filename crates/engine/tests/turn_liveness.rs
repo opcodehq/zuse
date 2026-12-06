@@ -123,12 +123,12 @@ async fn start(prompt: &str) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
-    core.sessions
+    core.chat_runtime
         .set_turn_stall_fallback(Duration::from_millis(WINDOW_MS))
         .unwrap();
     let facts = Arc::new(Mutex::new(Vec::new()));
     let observed = facts.clone();
-    core.sessions
+    core.chat_runtime
         .set_execution_observer(Arc::new(move |fact| {
             observed.lock().unwrap().push(fact.clone());
             Ok(())
@@ -213,8 +213,8 @@ async fn a_silent_turn_ends_as_stalled_under_the_cloud_fallback_window() {
         Some((State::Failed, Some(FailureReason::Stalled)))
     );
     wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
-    assert_eq!(rig.core.sessions.run_alive_at(CHAT), None);
-    rig.core.sessions.shutdown().await;
+    assert_eq!(rig.core.chat_runtime.run_alive_at(CHAT), None);
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -233,13 +233,17 @@ async fn a_long_tool_call_is_never_stalled_and_keeps_heartbeating() {
         "the turn to start",
     )
     .await;
-    let started = rig.core.sessions.run_alive_at(CHAT).expect("a live run");
+    let started = rig
+        .core
+        .chat_runtime
+        .run_alive_at(CHAT)
+        .expect("a live run");
     // Many stall windows of silence while the build runs.
     tokio::time::sleep(Duration::from_millis(WINDOW_MS * 5)).await;
     assert_eq!(rig.status(), Some(SessionStatus::Working));
     assert_eq!(rig.terminal(), None, "a long tool call is legitimate work");
     assert!(
-        rig.core.sessions.run_alive_at(CHAT).is_some(),
+        rig.core.chat_runtime.run_alive_at(CHAT).is_some(),
         "the run still proves it is alive, so the computer heartbeats"
     );
     // Build output is progress too.
@@ -254,7 +258,7 @@ async fn a_long_tool_call_is_never_stalled_and_keeps_heartbeating() {
     wait_for(
         || {
             rig.core
-                .sessions
+                .chat_runtime
                 .run_alive_at(CHAT)
                 .is_some_and(|at| at > started)
         },
@@ -271,7 +275,7 @@ async fn a_long_tool_call_is_never_stalled_and_keeps_heartbeating() {
         .unwrap();
     wait_for(|| rig.terminal().is_some(), "the turn to complete").await;
     assert_eq!(rig.terminal(), Some((State::Completed, None)));
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -292,5 +296,5 @@ async fn a_failed_turn_reports_its_class_not_its_text() {
         Some((State::Failed, Some(FailureReason::ModelCapacity)))
     );
     assert_eq!(FailureReason::ModelCapacity.as_str(), "model_capacity");
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }

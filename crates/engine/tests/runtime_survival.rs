@@ -382,7 +382,7 @@ async fn sends_with_images_or_respelled_options_join_the_live_runtime() {
         .unwrap();
     settle(&rig, 4).await;
     assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 2);
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Switching models mid-chat on a driver that adopts configuration in place
@@ -437,7 +437,7 @@ async fn a_model_switch_is_adopted_by_the_live_runtime() {
         .unwrap();
     settle(&rig, 4).await;
     assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 2);
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// A message the runtime accepted but died before confirming is replayed as
@@ -496,7 +496,7 @@ async fn a_message_orphaned_by_a_dying_runtime_replays_as_sent() {
         .map(|e| e.id.as_str())
         .collect();
     assert_eq!(orphan, ["m-orphan"], "one entry, under its own id");
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Every distinct completion ping the chat publishes, recorded until the
@@ -608,7 +608,7 @@ async fn a_send_held_for_the_turn_end_runs_as_sent_without_a_ping() {
         vec![last_reply],
         "only the held send's reply pings: the handover to it is not a completion"
     );
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// A Stop cancels what was sent during the turn it stops: a send held for
@@ -688,7 +688,7 @@ async fn stop_cancels_sends_held_for_the_stopped_turn() {
             .any(|(p, _)| p.contains("held before the stop")),
         "a send held for the stopped turn ran after the Stop"
     );
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// A message sent before a Stop whose dispatch only lands once the Stop
@@ -743,7 +743,7 @@ async fn a_message_the_stop_cancelled_never_reaches_a_fresh_runtime() {
         .unwrap();
     settle(&rig, 2).await;
     assert_eq!(rig.ledger.prompts.lock().unwrap()[1].0, "after the stop");
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// "Send now" replaces the in-flight turn but keeps the runtime and its
@@ -828,7 +828,7 @@ async fn send_now_keeps_the_runtime_and_stop_tears_it_down() {
         .unwrap();
     settle(&rig, 3).await;
     assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 2);
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Stop pressed right after Send: controls bypass the prompt drain, and the
@@ -884,7 +884,7 @@ async fn a_stop_right_after_send_stops_that_turn() {
     )
     .await;
     assert_eq!(rig.ledger.prompts.lock().unwrap().len(), spawns);
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Send pressed right after Stop: it used to land in the mailbox of the
@@ -936,7 +936,7 @@ async fn a_send_right_after_stop_runs_in_a_fresh_runtime() {
         2,
         "a fresh runtime"
     );
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// The raw race under the command plane: a routed send accepted into a
@@ -982,7 +982,7 @@ async fn a_send_accepted_by_a_stopping_runtime_is_redispatched() {
         1,
         "the Stop tore it down"
     );
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// An idle thread can still hold a background shell. Archive ends it rather
@@ -1029,7 +1029,7 @@ async fn archive_ends_a_parked_runtime_holding_background_work() {
     assert!(rig.core.workspace.chat(CHAT).unwrap().unwrap().archived);
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 1);
     assert!(!rig.core.sessions.has_run(CHAT));
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// The idle reaper spares a parked runtime holding background work, so the
@@ -1056,11 +1056,11 @@ async fn stop_ends_a_parked_runtime_holding_background_work() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
 
-    assert!(!rig.core.sessions.any_active());
+    assert!(!rig.core.chat_runtime.any_active());
     let turn = rig.ledger.turn.lock().unwrap().clone().unwrap();
     turn.set_background(1);
     assert!(
-        !rig.core.sessions.any_active(),
+        !rig.core.chat_runtime.any_active(),
         "background work must not hold off automatic updates"
     );
     rig.core
@@ -1073,8 +1073,8 @@ async fn stop_ends_a_parked_runtime_holding_background_work() {
     )
     .await;
     assert!(!rig.core.sessions.live_run_steerable(CHAT));
-    assert!(!rig.core.sessions.any_active());
-    rig.core.sessions.shutdown().await;
+    assert!(!rig.core.chat_runtime.any_active());
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1118,7 +1118,7 @@ async fn the_idle_reaper_spares_a_runtime_holding_background_work() {
         "the idle runtime to be reaped",
     )
     .await;
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Completed runtimes release their process promptly, and the durable chat
@@ -1164,7 +1164,7 @@ async fn idle_runtime_releases_after_five_minutes_and_reopens() {
         Some("provider-session"),
         "reopening must resume the provider conversation"
     );
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1183,7 +1183,7 @@ async fn active_turn_survives_the_shorter_idle_window() {
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     assert!(rig.core.sessions.has_run(CHAT));
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -1305,7 +1305,7 @@ async fn receipt_and_boundary_preserve_execution(prompt: &str) {
     let facts = Arc::new(Mutex::new(Vec::new()));
     let observed = facts.clone();
     rig.core
-        .sessions
+        .chat_runtime
         .set_execution_observer(Arc::new(move |fact| {
             observed.lock().unwrap().push(fact.clone());
             Ok(())
@@ -1356,7 +1356,7 @@ async fn provisional_turn_completion_keeps_execution_uncertain_until_redelivery(
     let facts = Arc::new(Mutex::new(Vec::new()));
     let observed = facts.clone();
     rig.core
-        .sessions
+        .chat_runtime
         .set_execution_observer(Arc::new(move |fact| {
             observed.lock().unwrap().push(fact.clone());
             Ok(())

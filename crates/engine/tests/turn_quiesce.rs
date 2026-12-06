@@ -325,7 +325,7 @@ async fn parked_self_continuation_folds_and_requiesces() {
         "self-continued output must fold into a complete transcript entry, got {texts:#?}"
     );
 
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Step 3 of the incident: a steer becomes the next turn, the agent answers,
@@ -387,7 +387,7 @@ async fn missing_turn_end_settles_instead_of_working_forever() {
         "the lost-Done turn's answer must still finalize in the doc, got {texts:#?}"
     );
 
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// The guard the design comment insists on: a long-running tool call is
@@ -448,7 +448,7 @@ async fn open_tool_call_never_quiesces() {
     )
     .await;
 
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// Post-turn noise (the original eternally-running-session bug) must STILL be
@@ -511,7 +511,7 @@ async fn stale_tool_echo_stays_parked() {
         "a stale tool echo must not resume a parked session"
     );
 
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -525,8 +525,8 @@ async fn slack_result_is_recorded_when_the_adapter_omits_done() {
     };
     let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(serde_json::json!({"id":"slack-command","payload":{"kind":"run","messageId":"slack-user","request":run_request("Slack prompt")},"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":chrono::Utc::now().timestamp_millis(),"expiresAt":9_007_199_254_740_991i64,"status":"pending"})).unwrap();
     rig.core
-        .doc_host
-        .admit_mailbox_command_with_source(CHAT, entry, Some(&source))
+        .chat_runtime
+        .admit(CHAT, entry, Some(&source))
         .await
         .unwrap();
     let handle = rig.core.doc_host.open(CHAT).unwrap();

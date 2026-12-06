@@ -214,9 +214,9 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         .unwrap();
     let boot:CloudRuntimeBootstrap=serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"thread","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"providerSandboxId":"machine","agent":"codex","commandAdmissionVersion":2,"commandPolicyRevision":1,"commandDeliveryMode":"server-admitted-v2"})).unwrap();
     let progress = Publisher::open(&database, &boot, &core).unwrap();
-    core.doc_host.require_canonical_cloud_commands();
-    core.sessions
-        .complete_preparation(core.sessions.preparation_epoch())
+    core.chat_runtime.require_canonical_commands();
+    core.chat_runtime
+        .complete_preparation(core.chat_runtime.preparation_epoch())
         .unwrap();
     let asset = Asset {
         asset_id: "asset".into(),
@@ -463,7 +463,7 @@ async fn late_exact_stop_cannot_terminate_a_newer_active_message() {
             .await
             .unwrap()
     );
-    assert!(core.sessions.turn_in_flight("session"));
+    assert!(core.chat_runtime.turn_in_flight("session"));
     assert!(
         core.sessions
             .stop_admitted_message("session", "new-message")
@@ -506,8 +506,8 @@ async fn native_start_error_before_stream_is_unknown_and_never_replayed() {
     let command:CloudSessionCommand=serde_json::from_value(json!({"commandId":"run","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":"."},"payload":{"kind":"run","messageId":"message","request":{"prompt":"controlled startup failure","harness":"codex","model":"fixture","cwd":dir.path(),"sandbox":"workspace-write"}}})).unwrap();
     progress.register(&command, "hmac-sha256:fixture").unwrap();
     let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"run","payload":command.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-    core.doc_host
-        .admit_mailbox_command("session", entry.clone())
+    core.chat_runtime
+        .admit("session", entry.clone(), None)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -529,12 +529,11 @@ async fn native_start_error_before_stream_is_unknown_and_never_replayed() {
     })
     .await
     .unwrap();
-    core.doc_host
-        .admit_mailbox_command("session", entry)
+    core.chat_runtime
+        .admit("session", entry, None)
         .await
         .unwrap();
-    let handle = core.doc_host.open_local("session").unwrap();
-    core.doc_host.drain_commands(&handle).await;
+    core.chat_runtime.drain("session").await.unwrap();
     assert_eq!(harness.requests.lock().unwrap().len(), 1);
     core.shutdown().await;
 }
@@ -570,9 +569,9 @@ async fn a_second_conversation_installs_on_first_run_and_runs_beside_the_first()
         .unwrap();
     let boot:CloudRuntimeBootstrap=serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"thread","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"providerSandboxId":"machine","agent":"codex","commandAdmissionVersion":2,"commandPolicyRevision":1,"commandDeliveryMode":"server-admitted-v2"})).unwrap();
     let progress = Publisher::open(&database, &boot, &core).unwrap();
-    core.doc_host.require_canonical_cloud_commands();
-    core.sessions
-        .complete_preparation(core.sessions.preparation_epoch())
+    core.chat_runtime.require_canonical_commands();
+    core.chat_runtime
+        .complete_preparation(core.chat_runtime.preparation_epoch())
         .unwrap();
     // Nothing here needs the server: no attachments are bound.
     let authority = Authority::new("http://127.0.0.1:9/").unwrap();
@@ -629,8 +628,8 @@ async fn a_second_conversation_installs_on_first_run_and_runs_beside_the_first()
         second.cwd, root.cwd,
         "same checkout as the first conversation"
     );
-    assert!(core.sessions.turn_in_flight("session"));
-    assert!(core.sessions.turn_in_flight("second"));
+    assert!(core.chat_runtime.turn_in_flight("session"));
+    assert!(core.chat_runtime.turn_in_flight("second"));
     for request in harness.requests.lock().unwrap().iter() {
         assert_eq!(
             std::fs::canonicalize(&request.cwd).unwrap(),
@@ -648,13 +647,13 @@ async fn a_second_conversation_installs_on_first_run_and_runs_beside_the_first()
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while core.sessions.turn_in_flight("second") {
+        while core.chat_runtime.turn_in_flight("second") {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
-    assert!(core.sessions.turn_in_flight("session"));
+    assert!(core.chat_runtime.turn_in_flight("session"));
 
     // Pause flushes, and resume reopens, every conversation of the thread.
     let mut family = crate::lifecycle::family(&core, &boot).unwrap();
@@ -672,7 +671,7 @@ async fn a_second_conversation_installs_on_first_run_and_runs_beside_the_first()
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while core.sessions.turn_in_flight("session") {
+        while core.chat_runtime.turn_in_flight("session") {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })

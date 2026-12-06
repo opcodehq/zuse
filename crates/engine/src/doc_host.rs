@@ -304,10 +304,9 @@ struct DocHostInner {
     secret_filter: OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
     store: Arc<DocsStore>,
     config: DocHostConfig,
-    /// Set-once (first wins), cleared by `shutdown_workers`: sessions and
-    /// doc-host reference each other through Arcs, so a retired runtime's
-    /// graph only drops once this back-edge is severed.
-    sessions: Mutex<Option<SessionsEngine>>,
+    /// The executor, set once by [`crate::chat_runtime::ChatRuntime`]. The
+    /// only strong edge between the two: sessions reach this host weakly.
+    sessions: OnceLock<SessionsEngine>,
     workspace: OnceLock<WorkspaceHost>,
     /// Worktree materialization for Run commands (see `set_repos`).
     repos: OnceLock<crate::repos::Repos>,
@@ -535,6 +534,17 @@ impl ChatConnectionSnapshot {
 #[derive(Clone)]
 pub struct DocHost {
     inner: Arc<DocHostInner>,
+}
+
+/// How the sessions engine reaches the doc host: it never keeps the host (or
+/// the engine graph behind it) alive, so retiring a runtime needs no severing.
+#[derive(Clone)]
+pub(crate) struct WeakDocHost(std::sync::Weak<DocHostInner>);
+
+impl WeakDocHost {
+    pub(crate) fn upgrade(&self) -> Option<DocHost> {
+        self.0.upgrade().map(|inner| DocHost { inner })
+    }
 }
 
 /// How a taken queue row reaches the agent.
@@ -1217,7 +1227,7 @@ impl DocHost {
                 secret_filter: OnceLock::new(),
                 store,
                 config,
-                sessions: Mutex::new(None),
+                sessions: OnceLock::new(),
                 workspace: OnceLock::new(),
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
@@ -1293,18 +1303,22 @@ impl DocHost {
     /// The sessions engine, once wired. `None` before assembly or after
     /// `shutdown_workers` — callers treat both as "executor unavailable".
     fn sessions(&self) -> Option<SessionsEngine> {
-        lock(&self.inner.sessions).clone()
+        if self.inner.shutdown.is_cancelled() {
+            return None;
+        }
+        self.inner.sessions.get().cloned()
     }
 
-    /// Wire the sessions engine (engine assembly; see `SessionsEngine::set_doc_host`).
-    pub fn set_sessions(&self, sessions: SessionsEngine) {
+    /// A handle that does not keep this host alive (see [`WeakDocHost`]).
+    pub(crate) fn downgrade(&self) -> WeakDocHost {
+        WeakDocHost(Arc::downgrade(&self.inner))
+    }
+
+    /// Wire the executor (first wins). Only [`crate::chat_runtime::ChatRuntime`] calls this.
+    pub(crate) fn set_sessions(&self, sessions: SessionsEngine) {
         let statuses = sessions.watch_sessions();
-        {
-            // First set wins (the OnceLock contract this slot replaced).
-            let mut slot = lock(&self.inner.sessions);
-            if slot.is_none() {
-                *slot = Some(sessions);
-            }
+        if self.inner.sessions.set(sessions).is_err() {
+            return;
         }
         // Commands may already be pending in warm-opened docs.
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
@@ -1339,9 +1353,9 @@ impl DocHost {
     }
 
     /// Retire this host's workers (runtime replacement, e.g. sign-out): cancel
-    /// and await every spawned task, drop every open chat handle (ending the
-    /// weak-keyed room/join loops and watcher streams), and sever the sessions
-    /// back-edge so the replaced engine graph can actually drop. Idempotent.
+    /// and await every spawned task and drop every open chat handle (ending the
+    /// weak-keyed room/join loops and watcher streams). Drains find no executor
+    /// afterwards. Idempotent.
     pub async fn shutdown_workers(&self) {
         self.inner.shutdown.cancel();
         self.inner.tasks.close();
@@ -1364,14 +1378,13 @@ impl DocHost {
         drop(handles);
         lock(&self.inner.seeding).clear();
         lock(&self.inner.seed_waiting).clear();
-        lock(&self.inner.sessions).take();
     }
 
     /// Freeze every open queue before settling live runs during shutdown.
     /// Interrupting a run publishes Idle, which normally wakes the turn-end
     /// queue drainer; without this barrier quitting the host could promote a
     /// queued row in the narrow window before workers are retired.
-    pub fn pause_all_queues(&self) {
+    pub(crate) fn pause_all_queues(&self) {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
             handle.queue_paused.store(true, Ordering::Release);
@@ -1379,7 +1392,7 @@ impl DocHost {
     }
 
     /// Keep pre-archive queued rows held until an explicit send resumes them.
-    pub fn pause_chat_queue(&self, chat_id: &str) -> Result<(), EngineError> {
+    pub(crate) fn pause_chat_queue(&self, chat_id: &str) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
         handle.queue_paused.store(true, Ordering::Release);
         handle.doc.set_queue_paused(true)?;
@@ -1434,7 +1447,7 @@ impl DocHost {
     /// upload commit lands bytes on this device: a Run or queued row deferred
     /// on those bytes (`pending://` refs not yet on disk) becomes executable
     /// the moment its transfer completes — event-driven, not timer luck.
-    pub fn kick_drains(&self) {
+    pub(crate) fn kick_drains(&self) {
         let handles: Vec<Arc<ChatDocHandle>> =
             lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
@@ -1612,7 +1625,7 @@ impl DocHost {
     }
     /// Managed task v2 execution comes only from authenticated API mailboxes;
     /// peer-editable documents remain a presentation/synchronization surface.
-    pub fn require_canonical_cloud_commands(&self) {
+    pub(crate) fn require_canonical_cloud_commands(&self) {
         self.inner
             .canonical_cloud_commands
             .store(true, Ordering::Release);
@@ -5012,7 +5025,7 @@ impl DocHost {
     }
 
     /// A canonical queued entry proves admission even if its HTTP/local receipt was lost.
-    pub fn mailbox_command_admitted(
+    pub(crate) fn mailbox_command_admitted(
         &self,
         chat_id: &str,
         command_id: &str,
@@ -5037,7 +5050,7 @@ impl DocHost {
 
     /// Private authority metadata is retained outside the replicated document.
     /// A late Stop is bound to one Run and must never retarget a later message.
-    pub fn bind_cloud_interrupt(
+    pub(crate) fn bind_cloud_interrupt(
         &self,
         chat: &str,
         command: &str,
@@ -5063,7 +5076,7 @@ impl DocHost {
     }
     /// Missing terminal delivery receipts are quarantined, never mistaken for
     /// completion merely because their command entered the durable queue.
-    pub fn quarantine_mailbox_command(
+    pub(crate) fn quarantine_mailbox_command(
         &self,
         chat_id: &str,
         command_id: &str,
@@ -5104,7 +5117,7 @@ impl DocHost {
     }
 
     /// Upgrade adapter for launches accepted before canonical mailbox queue receipts existed.
-    pub fn legacy_launch_admitted(
+    pub(crate) fn legacy_launch_admitted(
         &self,
         chat: &str,
         command: &str,
@@ -5133,18 +5146,9 @@ impl DocHost {
     /// Admit an encrypted-mailbox command to the existing durable command queue.
     /// `issued_by` binds the authenticated fingerprint. A retry retains the
     /// original queued request/configuration and never directly dispatches tools.
-    pub async fn admit_mailbox_command(
-        &self,
-        chat_id: &str,
-        entry: SessionCommandEntry,
-    ) -> Result<(), EngineError> {
-        self.admit_mailbox_command_with_source(chat_id, entry, None)
-            .await
-    }
-
     /// Attribution enters with the authenticated, encrypted mailbox payload and
     /// is persisted together with its command before the queue can dispatch.
-    pub async fn admit_mailbox_command_with_source(
+    pub(crate) async fn admit_mailbox_command(
         &self,
         chat_id: &str,
         entry: SessionCommandEntry,
@@ -5829,7 +5833,7 @@ impl DocHost {
 
     /// Drain pending commands (host-only): evaluate → mark processed BEFORE execute →
     /// execute → write the outcome as the sole outcome writer.
-    pub async fn drain_commands(&self, handle: &Arc<ChatDocHandle>) {
+    pub(crate) async fn drain_commands(&self, handle: &Arc<ChatDocHandle>) {
         self.drain_command_kind(handle, false).await;
     }
 
@@ -7357,13 +7361,13 @@ impl DocHost {
     }
 
     /// Explicit fallible snapshot barrier for a retained handle after worker shutdown.
-    pub fn flush_chat_checked(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
+    pub(crate) fn flush_chat_checked(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
         self.persist_fork(handle)
     }
 
     /// Fallible barrier while execution admission is closed. Keeps workers and
     /// retained harness/terminal processes alive for a memory-preserving sleep.
-    pub fn flush_all_checked(&self) -> Result<(), EngineError> {
+    pub(crate) fn flush_all_checked(&self) -> Result<(), EngineError> {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
             self.persist_fork(&handle)?;

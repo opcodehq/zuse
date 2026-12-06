@@ -151,7 +151,7 @@ async fn remote_failed_prepare_after_rotation_preserves_thread_for_retry() {
         .call(methods::STOP_VOICE_V2, envelope(json!(prepared.lease)))
         .await
         .unwrap();
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }
 
 #[cfg(unix)]
@@ -284,7 +284,7 @@ async fn remote_voice_full_control_flow_and_idempotent_prepare_without_host_audi
             .is_err()
     );
     assert!(!temp.path().join("codex-package/helper-wire.jsonl").exists());
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }
 
 #[cfg(unix)]
@@ -352,7 +352,7 @@ async fn remote_cancel_before_prepare_and_owner_drop_preserve_other_calls() {
         .await
         .unwrap();
     drop(next_owner);
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }
 
 #[cfg(unix)]
@@ -509,6 +509,6 @@ async fn remote_voice_crosses_two_engines_and_owner_drop_releases_host_body() {
     assert!(!temp.path().join("codex-package/helper-wire.jsonl").exists());
     drop(relay);
     room.abort();
-    host.sessions.shutdown().await;
-    viewer.sessions.shutdown().await;
+    host.chat_runtime.stop_runs().await;
+    viewer.chat_runtime.stop_runs().await;
 }

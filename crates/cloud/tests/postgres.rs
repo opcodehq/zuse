@@ -2146,15 +2146,19 @@ mod runtime_engine {
         let command = |id: &str, model: &str| -> zuse_doc::SessionCommandEntry {
             serde_json::from_value(json!({"id":id,"issuedBy":format!("cloud-mailbox:hmac-sha256:{id}"),"issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":format!("message-{id}"),"request":{"prompt":format!("Prompt {id}"),"harness":"mock","model":model,"reasoning":"high","modelOptions":{"fast":"enabled"},"cwd":checkout,"sandbox":"workspace-write"}}})).unwrap()
         };
-        core.doc_host
-            .admit_mailbox_command("queue-chat", command("first", "queued-selected-model"))
+        core.chat_runtime
+            .admit(
+                "queue-chat",
+                command("first", "queued-selected-model"),
+                None,
+            )
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), provider.started.notified())
             .await
             .unwrap();
-        core.doc_host
-            .admit_mailbox_command("queue-chat", command("held", "queued-selected-model"))
+        core.chat_runtime
+            .admit("queue-chat", command("held", "queued-selected-model"), None)
             .await
             .unwrap();
         let handle = core.doc_host.open_local("queue-chat").unwrap();
@@ -2264,7 +2268,7 @@ mod runtime_engine {
         );
         provider.release.notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("queue-chat") {
+            while core.chat_runtime.turn_in_flight("queue-chat") {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -2341,7 +2345,7 @@ mod runtime_engine {
         assert_eq!(provider.runs.load(Ordering::SeqCst), 2);
         provider.release.notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("local-queue") {
+            while core.chat_runtime.turn_in_flight("local-queue") {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -3925,7 +3929,7 @@ for line in sys.stdin:
         assert!(start.elapsed() < Duration::from_secs(4));
         wait_command_state(&api, "stop-stalled", "applied").await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("session-bob") {
+            while core.chat_runtime.turn_in_flight("session-bob") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -3964,7 +3968,7 @@ for line in sys.stdin:
         .unwrap();
         assert_eq!(runtime_post_for_url(&endpoint, "bob", &steer).await.0, 202);
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("session-bob") {
+            while core.chat_runtime.turn_in_flight("session-bob") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

@@ -1,23 +1,23 @@
 //! A preparing computer serves diagnostics while agent execution stays gated.
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
-use zuse_engine::SessionsEngine;
+use zuse_engine::ChatRuntime;
 use zuse_rpc::{RpcError, RpcReply, RpcService, methods};
 
 pub struct PreparationRpc {
     inner: Arc<dyn RpcService>,
-    sessions: SessionsEngine,
+    chats: ChatRuntime,
     diagnostic_cwd: PathBuf,
 }
 impl PreparationRpc {
     pub fn new(
         inner: Arc<dyn RpcService>,
-        sessions: SessionsEngine,
+        chats: ChatRuntime,
         diagnostic_cwd: PathBuf,
     ) -> Arc<dyn RpcService> {
         Arc::new(Self {
             inner,
-            sessions,
+            chats,
             diagnostic_cwd,
         })
     }
@@ -29,7 +29,7 @@ impl RpcService for PreparationRpc {
         method: &str,
         mut params: Value,
     ) -> std::result::Result<RpcReply, RpcError> {
-        if !self.sessions.agent_preparation_ready() {
+        if !self.chats.preparation_ready() {
             // Stop must reach a turn even while credentials are still being
             // prepared; the engine itself gates every start, dispatch and steer.
             let interrupt = method == methods::RELAY_COMMAND
@@ -75,16 +75,18 @@ mod tests {
     async fn preparing_rpc_keeps_diagnostic_pty_outside_replaced_checkout_and_rejects_agent_bypass()
     {
         let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "preparing-device".into(),
-            Arc::new(zuse_engine::RunJournal::open(dir.path()).unwrap()),
+        let core = zuse_engine::EngineCore::assemble(
+            dir.path(),
             Arc::new(zuse_engine::HarnessRegistry::new()),
-        );
-        let epoch = sessions.require_preparation();
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let epoch = core.chat_runtime.require_preparation();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let rpc = PreparationRpc::new(
             Arc::new(Recorder(calls.clone())),
-            sessions.clone(),
+            core.chat_runtime.clone(),
             dir.path().into(),
         );
         for method in [
@@ -132,7 +134,7 @@ mod tests {
         )
         .await
         .unwrap();
-        sessions.complete_preparation(epoch).unwrap();
+        core.chat_runtime.complete_preparation(epoch).unwrap();
         rpc.handle(
             methods::QUEUE_COMMAND,
             serde_json::json!({"stableCommandId":"original"}),
@@ -181,12 +183,12 @@ mod core_tests {
         .unwrap();
         core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"session","deviceId":core.device_id,"cwd":dir.path(),"config":{"harness":"mock","model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"launch:task","payload":{"kind":"run","messageId":"turn:task","request":{"prompt":"one saved first message","cwd":dir.path(),"harness":"mock","model":"fixture","sandbox":"workspace-write"}},"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9_007_199_254_740_991i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry.clone())
+        core.chat_runtime
+            .admit("session", entry.clone(), None)
             .await
             .unwrap();
-        let handle = core.doc_host.open_local("session").unwrap();
-        core.doc_host.drain_commands(&handle).await;
+        let handle = core.chat_runtime.reopen("session").unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
         assert!(core.sessions.watch_sessions().borrow().is_empty());
         assert!(handle.doc().read_entries().unwrap().is_empty());
         // A real diagnostic PTY can start while the first command remains held.
@@ -200,10 +202,10 @@ mod core_tests {
                 .write(&terminal.id, "printf 'diagnostic-ready\\n'\n")
                 .unwrap();
         }
-        core.sessions
-            .complete_preparation(core.sessions.preparation_epoch())
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
             .unwrap();
-        core.doc_host.kick_drains();
+        core.chat_runtime.kick();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if handle
@@ -212,7 +214,7 @@ mod core_tests {
                     .unwrap()
                     .iter()
                     .any(|e| e.id == "turn:task")
-                    && !core.sessions.any_active()
+                    && !core.chat_runtime.any_active()
                 {
                     break;
                 }
@@ -221,11 +223,11 @@ mod core_tests {
         })
         .await
         .unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
+        core.chat_runtime
+            .admit("session", entry, None)
             .await
             .unwrap();
-        core.doc_host.drain_commands(&handle).await;
+        core.chat_runtime.drain("session").await.unwrap();
         assert_eq!(
             handle
                 .doc()

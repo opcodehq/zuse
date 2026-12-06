@@ -275,7 +275,7 @@ async fn reaper_spares_a_parked_session_with_a_live_subagent() {
     wait_for(|| feed.is_closed(), "reap after the subagent settled").await;
     assert_eq!(chip_status(&core), Some(SubagentStatus::Done));
 
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }
 
 /// A subagent whose terminal signal never arrives must not pin the child
@@ -308,5 +308,5 @@ async fn reaper_still_ends_a_session_whose_subagent_went_silent() {
     )
     .await;
 
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }

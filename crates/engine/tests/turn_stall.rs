@@ -261,7 +261,7 @@ async fn a_reconnect_notice_rides_the_working_row_and_clears_when_streaming_resu
         "a reconnect is never a transcript error: {:?}",
         transcript_errors(&rig.core)
     );
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn exhausted_retries_end_the_turn_with_one_error_and_free_the_composer() {
     assert_eq!(transcript_errors(&rig.core), vec![failure.to_owned()]);
     // Nothing is running: a new message starts a new run.
     wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -345,7 +345,7 @@ async fn a_silent_turn_ends_with_a_visible_error_after_the_stall_window() {
     .await;
     assert!(transcript_text(&rig.core).contains("Thinking about it."));
     wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -393,7 +393,7 @@ async fn an_open_tool_call_never_stalls() {
     )
     .await;
     assert!(transcript_errors(&rig.core).is_empty());
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 /// A steer boundary resets the transcript segment while a command keeps
@@ -444,5 +444,5 @@ async fn a_tool_call_open_across_a_steer_boundary_never_stalls() {
         "the silent turn to end after the command finished",
     )
     .await;
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }

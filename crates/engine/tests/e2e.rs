@@ -314,7 +314,7 @@ async fn update_deferred_steering_preserves_the_active_turn_and_queued_prompt() 
     )
     .await;
     assert_eq!(harness.starts.load(Ordering::SeqCst), 1);
-    assert!(core.sessions.turn_in_flight(CHAT));
+    assert!(core.chat_runtime.turn_in_flight(CHAT));
     assert!(
         handle
             .doc()
@@ -3127,7 +3127,7 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
             edge: None,
         },
     );
-    sessions.set_doc_host(host.clone());
+    let runtime = zuse_engine::ChatRuntime::new(host.clone(), sessions.clone());
     sessions
         .dispatch(CHAT, HarnessId::Mock, run_request("image"), None)
         .await
@@ -3208,7 +3208,7 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
             .flat_map(|e| &e.parts)
             .any(|p| matches!(p, MessagePart::Error { .. }))
     );
-    sessions.shutdown().await;
+    runtime.stop_runs().await;
 }
 
 /// Real provider + engine smoke, opt-in because it consumes image quota.
@@ -3261,7 +3261,7 @@ async fn real_image_generation_profile_smoke() {
             .unwrap()
             .contains("generated_images/")
     );
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }
 
 /// A harness that fails before streaming (an OpenCode server that never
@@ -3325,7 +3325,7 @@ async fn start_failure_lands_in_the_transcript() {
         assistant.parts.as_slice(),
         [MessagePart::Error { message, .. }] if message.contains("server never booted")
     ));
-    core.sessions.shutdown().await;
+    core.chat_runtime.stop_runs().await;
 }
 
 /// The session row carries how many subagents are streaming, so sidebars on
@@ -3536,7 +3536,7 @@ async fn publish_visual_lands_in_the_live_turn() {
                 e.parts
                     .iter()
                     .any(|p| matches!(p, MessagePart::Visual { .. }))
-            }) && !core.sessions.turn_in_flight(CHAT)
+            }) && !core.chat_runtime.turn_in_flight(CHAT)
         },
         "visual folded",
     )
@@ -3629,7 +3629,7 @@ async fn private_submission_privacy(command: bool) {
         )
         .await
         .unwrap();
-    wait_for(|| core.sessions.turn_in_flight(CHAT), "active turn").await;
+    wait_for(|| core.chat_runtime.turn_in_flight(CHAT), "active turn").await;
     let client = Arc::new(zuse_rpc::memory_client(core.rpc_service()));
     let operation_client = client.clone();
     let operation_input = if command {

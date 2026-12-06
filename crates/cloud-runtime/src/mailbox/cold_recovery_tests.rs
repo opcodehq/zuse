@@ -103,7 +103,7 @@ async fn managed_process_loss_keeps_unknown_receipts_and_never_repeats_tool() {
             while !directory.join("waiting-tool").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            let handle = flusher.doc_host.open_local("session").unwrap();
+            let handle = flusher.chat_runtime.reopen("session").unwrap();
             assert!(
                 handle
                     .doc()
@@ -112,7 +112,7 @@ async fn managed_process_loss_keeps_unknown_receipts_and_never_repeats_tool() {
                     .iter()
                     .any(|entry| entry.id == "message")
             );
-            flusher.doc_host.flush_all_checked().unwrap();
+            flusher.chat_runtime.flush(&handle).unwrap();
             std::fs::write(directory.join("flushed"), "durable").unwrap();
         });
         let key = CommandKey::parse(&B64.encode([73; 32])).unwrap();
@@ -223,7 +223,7 @@ async fn managed_process_loss_keeps_unknown_receipts_and_never_repeats_tool() {
         std::fs::read_to_string(checkout.join("dirty")).unwrap(),
         "preserve uncommitted work"
     );
-    core.doc_host.shutdown_workers().await;
+    core.chat_runtime.retire().await;
 }
 
 #[test]

@@ -138,7 +138,7 @@ async fn remote_steer_batch_reaches_real_muse_with_every_message() {
             based_on: None, expires_at: None, status: zuse_doc::SessionCommandStatus::Pending, resolution: None,
         }).unwrap();
     }
-    core.doc_host.drain_commands(&handle).await;
+    core.chat_runtime.drain(CHAT).await.unwrap();
     wait(
         || completed(&core) == tokens.len(),
         "all remote prompts answered",
@@ -240,7 +240,7 @@ async fn send_now_recall(stage: u8) {
     );
     if stage == 0 || stage == 3 {
         wait(
-            || core.sessions.turn_in_flight(CHAT),
+            || core.chat_runtime.turn_in_flight(CHAT),
             "engine dispatch before SDK readiness",
         )
         .await;
@@ -339,7 +339,7 @@ async fn startup_steering_burst_retains_all_interrupted_messages() {
         assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap());
     }
     wait(
-        || !core.sessions.turn_in_flight(CHAT) && completed(&core) > 0,
+        || !core.chat_runtime.turn_in_flight(CHAT) && completed(&core) > 0,
         "burst recall",
     )
     .await;

@@ -247,7 +247,7 @@ async fn self_continued_turn_parks_on_the_short_window() {
     )
     .await;
 
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -312,5 +312,5 @@ async fn steered_turn_keeps_the_normal_window() {
     )
     .await;
 
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }

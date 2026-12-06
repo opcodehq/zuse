@@ -45,6 +45,8 @@ pub mod browser_access;
 mod change_request_store;
 pub mod change_requests;
 pub mod chat2_host;
+pub mod chat_runtime;
+pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
 pub mod desktop_import;
@@ -60,8 +62,6 @@ mod memory_watchdog;
 pub mod model_prefs;
 pub mod ssh_access;
 pub use cloud::hosted as hosted_cloud;
-mod parking;
-pub use parking::ParkedExecution;
 mod external_chats;
 mod fs_watch;
 mod git_fetch;
@@ -217,6 +217,9 @@ pub struct EngineCore {
     pub harness_models: harness_models::HarnessModels,
     pub plugins: plugins::Plugins,
     pub sessions: SessionsEngine,
+    /// The chat lifecycle (admission, drain, runs, queue holds, preparation,
+    /// turn facts, park and retire) over `doc_host` and `sessions`.
+    pub chat_runtime: ChatRuntime,
     pub pr_watches: pr_watch::PrWatches,
     pub usage: usage::Usage,
     pub doc_host: DocHost,
@@ -391,8 +394,7 @@ impl EngineCore {
         )?;
         workspace.set_zappers(zappers.clone());
         doc_host.set_workspace(workspace.clone());
-        doc_host.set_sessions(sessions.clone());
-        sessions.set_doc_host(doc_host.clone());
+        let chat_runtime = ChatRuntime::new(doc_host.clone(), sessions.clone());
         match sessions.recover_stale() {
             Ok(0) => {}
             Ok(recovered) => tracing::info!(recovered, "stale sessions recovered on boot"),
@@ -694,6 +696,7 @@ impl EngineCore {
             managed_host,
             plugins,
             sessions,
+            chat_runtime,
             doc_host,
             workspace,
             registry,
@@ -950,7 +953,7 @@ impl EngineCore {
         }
         // Freeze admission before any awaited cleanup: an Idle transition must
         // not release another queued command while credentials are draining.
-        self.doc_host.pause_all_queues();
+        self.chat_runtime.pause_all();
         self.simulators.shutdown();
         // Stop cloud-chat commands while the account can still report how
         // they ended; the connector resumes on the next start.
@@ -971,7 +974,7 @@ impl EngineCore {
         self.browser_access.close().await;
         self.relay_access.close().await;
         self.direct_access.close().await;
-        self.sessions.shutdown().await;
+        self.chat_runtime.stop_runs().await;
         self.harness_models.shutdown().await;
         self.model_connections.retire().await;
         self.previews.shutdown().await;
@@ -1003,12 +1006,8 @@ impl EngineCore {
         self.diff_sync.shutdown().await;
         self.workspace_files.shutdown().await;
         self.spaces_sync.shutdown().await;
-        self.doc_host.shutdown_workers().await;
-        self.doc_host.flush_all();
+        self.chat_runtime.retire().await;
         self.workspace.shutdown();
-        // Break the sessions ⇄ doc-host retain cycle so the replaced graph can
-        // actually be freed once the last handle drops.
-        self.sessions.clear_doc_host();
         self.analytics.capture("app closed", serde_json::json!({}));
         self.analytics.shutdown().await;
     }
