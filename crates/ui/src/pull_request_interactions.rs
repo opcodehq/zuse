@@ -688,7 +688,9 @@ impl PullRequestDetailPage {
         self.image_task = Some(cx.spawn(async move |this, cx| {
             use futures::AsyncReadExt;
             let result: Result<_, ()> = async {
-                let mut response = client.get(&source, ().into(), true).await.map_err(|_| ())?;
+                let mut response = crate::pull_request_media::fetch_pr_image(client, &source)
+                    .await
+                    .map_err(|_| ())?;
                 if !response.status().is_success() {
                     return Err(());
                 }
@@ -973,6 +975,161 @@ mod tests {
         page.read_with(cx, |page, cx| {
             assert_eq!(page.merge_comment.read(cx).text(), "Kept")
         });
+    }
+
+    /// Once the pull request has merged the merge menu is gone, so a
+    /// comment that never posted is offered to the comment box instead,
+    /// after the draft already there.
+    #[gpui::test]
+    fn unposted_merge_comment_moves_to_the_comment_box_after_merging(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        fixture::init(cx);
+        let cache: Rc<RefCell<PullRequestCache>> = Default::default();
+        let url = "https://github.com/a/b/pull/1";
+        let key = (Some("device".to_owned()), url.to_owned());
+        cache
+            .borrow_mut()
+            .merge_comments
+            .insert(key.clone(), "Shipping it".to_owned());
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let state = fixture::state(cx, None);
+            let mut page = PullRequestDetailPage::new(
+                state,
+                url.into(),
+                Some("device".into()),
+                cache.clone(),
+                None,
+                window,
+                cx,
+            );
+            page.detail = Some(ChangeRequestDetail {
+                url: url.into(),
+                state: "OPEN".into(),
+                head_ref_oid: "a".repeat(40),
+                ..Default::default()
+            });
+            page.body = Some(crate::markdown::parse_full(""));
+            page.loading = false;
+            page.error = None;
+            page
+        });
+        page.update(cx, |page, cx| {
+            page.comment_input
+                .update(cx, |input, cx| input.set_text("Review later", cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("pr-merge-comment-recovery").is_none(),
+            "an open pull request keeps it in the merge menu"
+        );
+        page.update(cx, |page, cx| {
+            page.detail.as_mut().unwrap().state = "MERGED".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let move_button = cx
+            .debug_bounds("pr-merge-comment-move")
+            .expect("a merged pull request offers the comment");
+        cx.simulate_click(move_button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(
+                page.comment_input.read(cx).text(),
+                "Review later\n\nShipping it"
+            );
+            assert!(page.merge_comment.read(cx).is_empty());
+        });
+        assert!(cache.borrow().merge_comments.get(&key).is_none());
+        assert!(cx.debug_bounds("pr-merge-comment-recovery").is_none());
+    }
+
+    /// An engine that never answers the merge comment can't leave the page
+    /// busy: the post times out like the update, and the comment stays kept.
+    #[gpui::test]
+    fn a_silent_merge_comment_times_out_and_stays_kept(cx: &mut gpui::TestAppContext) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let started = Arc::new(AtomicUsize::new(0));
+        let rpc = {
+            let started = started.clone();
+            ScriptedRpc::new(move |method, _| {
+                let started = started.clone();
+                async move {
+                    match method.as_str() {
+                        methods::UPDATE_CHANGE_REQUEST_AT_HEAD => {
+                            zuse_rpc::RpcReply::value(&serde_json::json!({ "refusal": null }))
+                        }
+                        methods::POST_CHANGE_REQUEST_COMMENT => {
+                            started.fetch_add(1, Ordering::SeqCst);
+                            futures::future::pending().await
+                        }
+                        _ => Err(zuse_rpc::RpcError::Failed("offline".into())),
+                    }
+                }
+            })
+        };
+        let cache: Rc<RefCell<PullRequestCache>> = Default::default();
+        let url = "https://github.com/a/b/pull/1";
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let state = fixture::state(cx, None);
+            state.update(cx, |state, _| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(rpc.client()))
+            });
+            let mut page = PullRequestDetailPage::new(
+                state,
+                url.into(),
+                Some("device".into()),
+                cache.clone(),
+                None,
+                window,
+                cx,
+            );
+            page.detail = Some(ChangeRequestDetail {
+                url: url.into(),
+                state: "OPEN".into(),
+                mergeable: "MERGEABLE".into(),
+                head_ref_oid: "a".repeat(40),
+                ..Default::default()
+            });
+            page.error = None;
+            page
+        });
+        page.update(cx, |page, cx| {
+            page.merge_comment
+                .update(cx, |input, cx| input.set_text("Thanks!", cx));
+            page.submit_merge(
+                zuse_protocol::ChangeRequestUpdate::Merge {
+                    method: zuse_protocol::ChangeRequestMergeMethod::Squash,
+                },
+                cx,
+            );
+        });
+        rpc.settle(cx, &runtime, |_| started.load(Ordering::SeqCst) == 1);
+        assert!(page.read_with(cx, |page, _| page.updating_pr));
+        cx.executor().advance_clock(Duration::from_secs(61));
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert!(!page.updating_pr, "the page is free again");
+            assert!(
+                page.update_notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.contains("timed out")),
+                "{:?}",
+                page.update_notice
+            );
+            assert_eq!(page.merge_comment.read(cx).text(), "Thanks!");
+        });
+        assert_eq!(
+            cache
+                .borrow()
+                .merge_comments
+                .get(&(Some("device".to_owned()), url.to_owned()))
+                .map(String::as_str),
+            Some("Thanks!")
+        );
+        assert_eq!(started.load(Ordering::SeqCst), 1, "never retried");
     }
 
     fn comment_rpc(calls: Arc<AtomicUsize>) -> Arc<ScriptedRpc> {

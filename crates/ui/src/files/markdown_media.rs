@@ -17,7 +17,9 @@ pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
             Block::BlockQuote { children } | Block::Callout { children, .. } => {
                 children.iter().for_each(|b| block(b, out))
             }
-            Block::Details { summary, children } => {
+            Block::Details {
+                summary, children, ..
+            } => {
                 runs(summary, out);
                 children.iter().for_each(|b| block(b, out))
             }

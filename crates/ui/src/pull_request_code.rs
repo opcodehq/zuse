@@ -1132,11 +1132,16 @@ impl PullRequestDetailPage {
                         |page, event: &gpui::ClickEvent, _, cx| {
                             page.files_expanded = false;
                             // The menu's outside press runs first and closes it;
-                            // that same press on the button means "close".
+                            // that same press on the button means "close",
+                            // wherever on the button it's released.
+                            let pressed_at = match event {
+                                gpui::ClickEvent::Mouse(click) => click.down.position,
+                                _ => event.position(),
+                            };
                             let closed_by_this_press = page
                                 .commits_closed_at
                                 .take()
-                                .is_some_and(|at| at == event.position());
+                                .is_some_and(|at| at == pressed_at);
                             if !closed_by_this_press {
                                 page.commits_open = !page.commits_open;
                             }

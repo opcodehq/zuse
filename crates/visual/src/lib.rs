@@ -413,7 +413,9 @@ pub fn check_with_assets(source: &str, seed: u64, assets: Assets) -> Result<Repo
     let mut visual = Visual::load(source, seed)?.with_assets(assets);
     let tree = visual.render()?;
     let mut report = Report::default();
-    exercise_draws(&mut visual, &tree, &mut report)?;
+    // Images that decoded fully, by asset: each is decoded once per check.
+    let mut shown_images = std::collections::HashSet::new();
+    exercise_draws(&mut visual, &tree, &mut report, &mut shown_images)?;
 
     let mut interactions = Vec::new();
     collect_interactions(&tree, &mut interactions);
@@ -427,7 +429,12 @@ pub fn check_with_assets(source: &str, seed: u64, assets: Assets) -> Result<Repo
             .call(id, arg)
             .and_then(|()| {
                 let tree = visual.render()?;
-                exercise_draws(&mut visual, &tree, &mut Report::default())
+                exercise_draws(
+                    &mut visual,
+                    &tree,
+                    &mut Report::default(),
+                    &mut shown_images,
+                )
             })
             .map_err(|e| VisualError::script(format!("after {describe}: {}", e.message)))?;
         report.interactions += 1;
@@ -440,6 +447,7 @@ fn exercise_draws(
     visual: &mut Visual,
     node: &Node,
     report: &mut Report,
+    shown_images: &mut std::collections::HashSet<String>,
 ) -> Result<(), VisualError> {
     report.nodes += 1;
     match &node.kind {
@@ -512,7 +520,7 @@ fn exercise_draws(
                     .map_err(|e| VisualError::script(format!("shader textures: {e}")))?;
             }
         }
-        NodeKind::Image { asset, .. } => {
+        NodeKind::Image { asset, .. } if !shown_images.contains(asset) => {
             visual
                 .assets
                 .require(asset)
@@ -520,11 +528,12 @@ fn exercise_draws(
                     crate::image::check_displayable(&bytes).map_err(|e| format!("'{asset}': {e}"))
                 })
                 .map_err(|e| VisualError::script(format!("ui.image: {e}")))?;
+            shown_images.insert(asset.clone());
         }
         _ => {}
     }
     for child in children(node) {
-        exercise_draws(visual, child, report)?;
+        exercise_draws(visual, child, report, shown_images)?;
     }
     Ok(())
 }

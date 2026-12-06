@@ -3770,6 +3770,7 @@ impl Render for PullRequestDetailPage {
                 column = column.child(widgets::error_strip(&theme, notice.clone()));
             }
             if let Some(detail) = &self.detail {
+                column = column.children(self.merge_comment_recovery(detail, &theme, cx));
                 column = column.when(self.tab == Tab::Activity, |column| {
                     column.child(
                         summary::detail_header(self.header_facts(detail), &theme, cx)
@@ -5794,6 +5795,16 @@ mod tests {
         });
         press(cx);
         page.read_with(cx, |page, _| assert!(page.commits_open));
+        // A press that drifts a little before release still closes it.
+        let trigger = cx.debug_bounds("pr-commits").unwrap();
+        let down = trigger.center();
+        let up = down + gpui::point(px(2.0), px(1.0));
+        cx.simulate_mouse_down(down, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(up, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(!page.commits_open, "a drifting click closes it too")
+        });
     }
 
     #[gpui::test]

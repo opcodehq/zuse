@@ -87,7 +87,9 @@ pub fn block_texts(block: &Block, out: &mut Vec<String>) {
                 block_texts(child, out);
             }
         }
-        Block::Details { summary, children } => {
+        Block::Details {
+            summary, children, ..
+        } => {
             out.push(runs_text(summary));
             for child in children {
                 block_texts(child, out);
