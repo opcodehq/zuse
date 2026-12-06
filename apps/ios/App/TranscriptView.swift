@@ -17,13 +17,18 @@ import ZuseCore
     /// The host reports a turn in progress.
     var running = false
     var bottomInset: CGFloat = 0
+    /// The computer has messages older than `messages`.
+    var hasEarlier = false
+    var loadingEarlier = false
+    var loadEarlier: () -> Void = {}
     var respond: ((ChatMessage, String) async throws -> Void)?
     /// Opens the computer's working changes from a turn's changes card.
     var openChanges: (() -> Void)?
     var openFile: OpenChatFile?
 
     /// How many of the newest messages to render. A long chat opens on its tail and projects only
-    /// that window, so opening is fast; "Show earlier" reveals more from what's already loaded.
+    /// that window, so opening is fast; scrolling back reveals what's already loaded, then asks the
+    /// computer for more.
     @State private var window = Self.initialWindow
     private static let initialWindow = 80
     private static let windowStep = 160
@@ -33,9 +38,12 @@ import ZuseCore
       let windowed = start > 0 ? Array(messages[start...]) : messages
       TranscriptScroll(
         sessionID: sessionID, items: ChatTimeline.project(windowed, running: running),
-        hasEarlier: start > 0,
-        // From what is shown, which a turn boundary may have made longer than the window.
-        showEarlier: { window = min(total, total - start + Self.windowStep) },
+        hasEarlier: start > 0 || hasEarlier, loadingEarlier: start == 0 && loadingEarlier,
+        showEarlier: {
+          // From what is shown, which a turn boundary may have made longer than the window.
+          window = total - start + Self.windowStep
+          if start == 0 { loadEarlier() }
+        },
         rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
         openFile: openFile
       )
@@ -108,8 +116,9 @@ import ZuseCore
   private struct TranscriptScroll: View {
     let sessionID: String
     let items: [TimelineItem]
-    /// More messages are loaded above the window and can be revealed.
+    /// There are messages above the window to reveal.
     var hasEarlier = false
+    var loadingEarlier = false
     var showEarlier: () -> Void = {}
     let rpc: RPCClient?
     let bottomInset: CGFloat
@@ -126,10 +135,12 @@ import ZuseCore
     /// Whether the latest message was in view when the reader's last scroll came to rest; away
     /// from it, a button brings it back.
     @State private var atLatest = true
-    /// The row at the top when "Show earlier" was tapped, so the revealed messages land above it
-    /// and the reader keeps their place instead of jumping to the oldest. It lands by estimated
-    /// heights, within about a message of where it was.
+    /// The row at the top when earlier messages were asked for, so they land above it and the
+    /// reader keeps their place instead of jumping to the oldest. It lands by estimated heights,
+    /// within about a message of where it was.
     @State private var earlierAnchor: String?
+    /// The oldest row when earlier messages were asked for; they are here once it isn't.
+    @State private var earlierTop: String?
 
     var body: some View {
       ScrollView {
@@ -138,14 +149,15 @@ import ZuseCore
           // drawn from the first rows it has. A short button as its first row made every guess
           // far too small, so a long chat opened past the end of its content on a blank screen.
           if hasEarlier {
-            Button {
-              earlierAnchor = items.first?.id
-              showEarlier()
-            } label: {
+            Button(action: revealEarlier) {
+              // The spinner takes the text's place, so the messages below don't move.
               Text("Show earlier messages").font(.footnote.weight(.medium))
+                .opacity(loadingEarlier ? 0 : 1)
+                .overlay { if loadingEarlier { ProgressView().controlSize(.small) } }
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
             }
-            .buttonStyle(.plain).accessibilityIdentifier("show-earlier-messages")
+            .buttonStyle(.plain).disabled(loadingEarlier)
+            .accessibilityIdentifier("show-earlier-messages")
           }
           LazyVStack(spacing: 0) {
             ForEach(items) { item in
@@ -192,6 +204,8 @@ import ZuseCore
           // reply would turn into a redraw per frame.
           following = Self.isAtLatest(context.geometry)
           withAnimation(.easeOut(duration: 0.2)) { atLatest = following }
+          // Scrolling back to the top brings earlier messages in.
+          if !following, Self.isAtOldest(context.geometry) { revealEarlier() }
         }
       }
       // While following, new content and a resized composer bring the end into view exactly.
@@ -199,10 +213,9 @@ import ZuseCore
       .onChange(of: items.count) { old, new in
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
-        if let anchor = earlierAnchor, new > old {
-          // "Show earlier" revealed older rows above: keep the previously-top row in view
-          // rather than settling to the latest. A window starts at a turn, so its rows keep
-          // their identity as it grows.
+        if let anchor = earlierAnchor, new > old, items.first?.id != earlierTop {
+          // Older rows arrived above: keep the previously-top row in view rather than settling
+          // to the latest.
           earlierAnchor = nil
           // The revealed rows exist only after this update, so it is set again on the next pass.
           let scrollToAnchor = {
@@ -249,6 +262,20 @@ import ZuseCore
       .task { settleAtEnd() }
     }
 
+    private func revealEarlier() {
+      guard hasEarlier, !loadingEarlier else { return }
+      earlierTop = items.first?.id
+      // What opens a partly loaded turn changes identity once the rest of it arrives; its
+      // messages don't.
+      let message = items.first {
+        switch $0 {
+        case .user, .reply: true
+        default: false
+        }
+      }
+      earlierAnchor = (message ?? items.first)?.id
+      showEarlier()
+    }
     private func followLatest() {
       guard following, !TranscriptPreviewFlags.startAtTop else { return }
       scrollToEnd()
@@ -292,6 +319,10 @@ import ZuseCore
         - geometry.containerSize.height
       return geometry.contentSize.height > 0 && geometry.contentOffset.y > max(0, end) + 80
     }
+    /// At the very top of what is loaded.
+    private static func isAtOldest(_ geometry: ScrollGeometry) -> Bool {
+      geometry.contentOffset.y + geometry.contentInsets.top < 60
+    }
     /// Within a short distance of the end counts as reading the latest message.
     private static func isAtLatest(_ geometry: ScrollGeometry) -> Bool {
       geometry.visibleRect.maxY >= geometry.contentSize.height - 60
@@ -315,6 +346,9 @@ import ZuseCore
     /// The host reports a turn in progress.
     var running = false
     var bottomInset: CGFloat = 0
+    var hasEarlier = false
+    var loadingEarlier = false
+    var loadEarlier: () -> Void = {}
     var respond: ((ChatMessage, String) async throws -> Void)?
     var openChanges: (() -> Void)?
     var openFile: OpenChatFile?

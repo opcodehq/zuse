@@ -9,3 +9,9 @@
 **Agent orchestration**: Discovering agents, assigning work, exchanging messages, and collecting results across conversations and cloud threads.
 
 **Durable command**: An accepted request whose identity and outcome can be recovered after a connection loss or restart.
+
+**Live list**: One of a computer's lists (chats, projects, running work) held in memory on a phone and kept current by a single watch that carries only changes.
+
+**Chat window**: The newest stretch of a conversation that a viewer has loaded. It grows backwards as the reader scrolls up; the computer keeps the whole conversation.
+
+**Resume hint**: A fingerprint of the chat window a viewer already has, so the computer sends only what is missing.

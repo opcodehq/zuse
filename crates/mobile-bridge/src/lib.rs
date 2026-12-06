@@ -93,6 +93,10 @@ enum Request {
     LinkClose {
         handle: u64,
     },
+    /// What a client already holds of a chat, hashed the way its host checks it.
+    TranscriptResume {
+        entries: Vec<zuse_model::SessionMessageEntry>,
+    },
 }
 fn encoded(records: Vec<Vec<u8>>) -> Value {
     json!(
@@ -131,6 +135,9 @@ pub fn execute(input: &str) -> Value {
         let request: Request = serde_json::from_str(input).map_err(|_| ())?;
         if let Some(output) = link_request(&request) {
             return output;
+        }
+        if let Request::TranscriptResume { entries } = &request {
+            return Ok(json!({"resume": zuse_model::TranscriptResume::capture(entries)}));
         }
         let mut sessions = SESSIONS
             .get_or_init(Default::default)
@@ -717,5 +724,37 @@ mod tests {
                 .get("error")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_resume_hint_from_client_json_matches_the_hosts_own_transcript() {
+        use zuse_model::{MessagePart, MessageRole, SessionMessageEntry, TranscriptResume};
+        let host: Vec<SessionMessageEntry> = (0..3)
+            .map(|index| SessionMessageEntry {
+                id: format!("entry-{index}"),
+                role: MessageRole::User,
+                parts: vec![MessagePart::Text {
+                    id: "text".into(),
+                    text: "本🦀 \"quoted\"".into(),
+                }],
+                created_at: 1_765_000_000_000 + index,
+                device_id: "host".into(),
+                status: None,
+                continuation_of: None,
+                duration_ms: Some(1200),
+            })
+            .collect();
+        let reply = call(json!({"op":"transcriptResume","entries":&host[..2]}));
+        let hint: TranscriptResume = serde_json::from_value(reply["resume"].clone()).unwrap();
+        let zuse_model::TranscriptFrame::Delta { upsert, count, .. } = hint.frame(&host).unwrap()
+        else {
+            panic!("a matching hint resends nothing the client has");
+        };
+        assert_eq!((upsert.len(), count), (1, 3));
+        let mut changed = host;
+        changed[0].created_at += 1;
+        assert!(hint.frame(&changed).is_none());
+        let empty = call(json!({"op":"transcriptResume","entries":[]}));
+        assert!(empty["resume"].is_null());
     }
 }

@@ -1,10 +1,52 @@
 import Foundation
 
-/// Transactional fold of the Rust host's reset, ordered upsert, removal and UTF-8 append frames.
+/// A chat's messages as its host keeps them, loaded newest first.
+///
+/// `watch` asks for the latest part of the chat (or, with `earlier`, for more of it) and `apply`
+/// folds what the host streams back. A chat watched again after a pause keeps what it has and
+/// gets only what changed, when the host confirms the two still match.
 public struct CanonicalTranscript: Sendable {
   private var entries: [JSONValue] = []
+  /// The current watch has delivered its first frame.
   private var initialized = false
+  /// The current watch offered `entries` to build on.
+  private var offeredResume = false
+  private var earlierAnchor: String?
+  /// The host has older messages than these.
+  public private(set) var hasEarlier = false
   public init() {}
+
+  public var isEmpty: Bool { entries.isEmpty }
+  /// The newest messages and bytes a chat opens with; more load as the reader scrolls back.
+  static let openingRows = 32
+  static let openingBytes = 64 * 1024
+
+  /// Starts a new watch and returns its `WatchDocMessages` parameters. `resume` is the hint from
+  /// `TranscriptResume` for what this transcript already holds.
+  public mutating func watch(_ chatID: String, earlier: Bool = false, resume: JSONValue? = nil)
+    -> [String: JSONValue]
+  {
+    initialized = false
+    offeredResume = resume != nil
+    let first = entries.first?["id"].string
+    let anchor = earlier ? earlierAnchor ?? first : first
+    return [
+      "chatId": .string(chatID),
+      // Hosts without paging send a short preview, then everything.
+      "openingTail": .bool(true),
+      "tailLimit": .number(Double(Self.openingRows)),
+      "tailBytes": .number(Double(Self.openingBytes)),
+      "tailAnchor": anchor.map(JSONValue.string) ?? .null,
+      "resume": resume ?? .null,
+    ]
+  }
+  /// The settled messages to hash into a resume hint, unless there is nothing or too much to be
+  /// worth it. A reply still being written has moved on by the time the host compares, which
+  /// would cost resending all of them.
+  public var resumableEntries: [JSONValue]? {
+    let settled = entries.last?["status"].string == "streaming" ? entries.dropLast() : entries[...]
+    return settled.isEmpty || settled.count > 2048 ? nil : Array(settled)
+  }
 
   public mutating func apply(_ update: JSONValue) throws {
     var next = entries
@@ -15,7 +57,9 @@ public struct CanonicalTranscript: Sendable {
       }
       next = reset
     } else {
-      guard initialized else { throw ClientError("Missing transcript reset") }
+      guard initialized || (offeredResume && update["historyResumed"].bool) else {
+        throw ClientError("Missing transcript reset")
+      }
       let removed = Set(update["remove"].array.compactMap(\.string))
       next.removeAll { removed.contains($0["id"].string ?? "") }
       for upsert in update["upsert"].array {
@@ -56,6 +100,14 @@ public struct CanonicalTranscript: Sendable {
       }
     }
     entries = next
+    // Sent with a watch's first frame and whenever it changes.
+    if case .bool(let more) = update["historyHasMore"] {
+      hasEarlier = more
+      earlierAnchor = update["historyNextAnchor"].string
+    } else if !initialized {
+      hasEarlier = false
+      earlierAnchor = nil
+    }
     initialized = true
   }
 

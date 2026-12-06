@@ -33,6 +33,12 @@ public actor RPCClient {
   private var available: Bool
   private var readiness: CheckedContinuation<Void, Error>?
   private var readinessTimer: Task<Void, Never>?
+  /// How the computer described itself when this connection opened.
+  public private(set) var engineInfo: JSONValue = .null
+  /// The computer's chats, projects and running work, each kept current while connected.
+  public private(set) lazy var chats = LiveList("WatchChats", key: "id", rpc: self)
+  public private(set) lazy var spaces = LiveList("WatchSpaces", key: "id", rpc: self)
+  public private(set) lazy var runs = LiveList("WatchSessions", key: "chatId", rpc: self)
 
   public init(
     pairingLink: String, place: String? = nil, session: URLSession = .shared,
@@ -160,7 +166,7 @@ public actor RPCClient {
       do {
         while !Task.isCancelled {
           let data = try await transport.receive()
-          let value = try JSONDecoder().decode(JSONValue.self, from: data)
+          let value = try JSONValue(json: data)
           if case .array(let frames) = value {
             for frame in frames { try await self?.receive(frame) }
           } else {
@@ -197,6 +203,7 @@ public actor RPCClient {
       }
       if canonical {
         let info = try await call("EngineInfo")
+        engineInfo = info
         if let accountIdentity, info["deviceId"].string != accountIdentity {
           throw ClientError("Computer identity changed.")
         }
@@ -438,6 +445,7 @@ public actor RPCClient {
           : .object(["_tag": .string("Interrupt"), "requestId": .string(id)]))
     }
   }
+  public var isOpen: Bool { reader != nil && !closed }
   /// Called once when the connection ends, whether it failed or was closed.
   public func setOnClose(_ handler: @escaping @Sendable (Error) -> Void) {
     if closed {

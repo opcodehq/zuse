@@ -493,8 +493,8 @@ struct WorkspaceView: View {
   }
   private var observedWorkspace: some View {
     routedWorkspace
-      .onChange(of: workspace.selectedSession) { _, session in
-        guard let session else { return }
+      .onChange(of: workspace.selectedSession?.id) {
+        guard let session = workspace.selectedSession else { return }
         // Zapper conversations stay in the stack that opened them.
         if workspace.zappers.keepsChat(session.id) { return }
         // Only a chat the user asked for goes on screen; restores and reconnects stay put.
@@ -1197,11 +1197,21 @@ struct WorkspaceView: View {
         }
         .font(.caption).disabled(workspace.paging || !workspace.sessionReady).padding(6)
       }
+      #if os(macOS)
+        if workspace.hasEarlierMessages {
+          Button(workspace.loadingEarlier ? "Loading…" : "Load earlier messages") {
+            workspace.loadEarlierMessages()
+          }
+          .font(.caption).disabled(workspace.loadingEarlier).padding(6)
+        }
+      #endif
       TranscriptView(
         messages: workspace.transcript.messages, sessionID: session.id, rpc: workspace.rpc,
         running: workspace.transcript.activeTurnID != nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 20,
+        hasEarlier: workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
+        loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
           && !workspace.zappers.keepsChat(session.id) ? { showDiff = true } : nil,
@@ -1214,7 +1224,8 @@ struct WorkspaceView: View {
         if workspace.transcript.messages.isEmpty && workspace.transcript.activeTurnID == nil {
           ChatEmptyState(
             zapper: coordinatedBy(session),
-            loading: !workspace.sessionReady && workspace.connectionState != "Preview · offline"
+            loading: (!workspace.sessionReady || workspace.openingTranscript)
+              && workspace.connectionState != "Preview · offline"
           )
           .padding(.bottom, composerHeight)
           .allowsHitTesting(false)
