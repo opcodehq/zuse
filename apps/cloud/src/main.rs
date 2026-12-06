@@ -780,6 +780,9 @@ async fn main() -> Result<()> {
                         (wait, Reason::Due)
                     }
                 };
+                // While the listener is reconnecting, poll instead of waiting
+                // for wakeups that cannot arrive.
+                let wait = wakeups.bounded(wait);
                 let reason = tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
                     reason = sleep_or_notify(&mut notifications, &interest, wait, timer) => reason,
@@ -1624,6 +1627,18 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
+                    // Unfinished handoffs past their deadline release their
+                    // chat; restored checkpoints leave object storage.
+                    for _ in 0..10 {
+                        match runtime.sweep_handoffs_once(now_ms()).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(code = error.code, "Handoff sweep deferred");
+                                break;
+                            }
+                        }
+                    }
                     asset_cleanup_at = now_ms() + MAINTENANCE_MS;
                 }
                 if once {
@@ -1670,6 +1685,9 @@ async fn main() -> Result<()> {
                     ]);
                     zuse_cloud::db::wake::next_wait(now_ms(), next, cadence)
                 };
+                // While the listener is reconnecting, a resume or allocation
+                // is still picked up within `DEGRADED_POLL`.
+                let wait = wakeups.bounded(wait);
                 let reason = tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
                     result = lifecycle_signal.receive() => {

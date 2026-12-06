@@ -15,7 +15,7 @@ import {
 	AccordionTrigger,
 } from "@/components/ui/accordion";
 import { FAQ_ITEMS } from "@/lib/faq-items";
-import { GITHUB_URL } from "@/lib/site";
+import { DOCS_START_URL, DOWNLOAD_URL, GITHUB_URL } from "@/lib/site";
 
 const getData = (t: WebsiteMessage) =>
 	FAQ_ITEMS.map((item) => ({
@@ -30,13 +30,25 @@ export const FAQ = () => {
 		<section id="faq" className="w-full scroll-mt-24">
 			<Container className="grid grid-cols-1 gap-15 py-20 md:py-30 lg:grid-cols-2">
 				<div className="flex flex-col gap-4 pt-8">
-					<Header>{t("faq:questions_devs_ask_first")}</Header>
+					<Header>{t("faq:heading")}</Header>
 					<div className="landing-prose text-muted-foreground text-base">
 						<WebsiteRichMessage
-							id="faq:more_questions_see_the_project_on_github"
+							id="faq:intro_download_docs_github"
 							values={{}}
 							components={{
 								part0: (
+									<a
+										href={DOWNLOAD_URL}
+										className="text-primary underline underline-offset-3"
+									/>
+								),
+								part1: (
+									<Link
+										href={DOCS_START_URL}
+										className="text-primary underline underline-offset-3"
+									/>
+								),
+								part2: (
 									<Link
 										href={GITHUB_URL}
 										target="_blank"

@@ -70,6 +70,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run test
+      - run: bun run test:edge
       - run: bun run build:cloudflare
       - name: Require the paired transport in the bundle
         run: ls ../../dist/web-solid/assets/*.wasm

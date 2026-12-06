@@ -196,6 +196,163 @@ mod tests {
             .unwrap();
     }
 
+    /// The owner's repro: Opus 5.5 at High picked on this computer (under
+    /// a saved local Claude account), then the destination switched to
+    /// Cloud. The cloud picker lists only the cloud connection, and what the
+    /// launch sends holds only options the cloud catalog offers.
+    #[gpui::test]
+    fn local_pick_then_cloud_sends_only_cloud_catalog_options(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
+                state
+            });
+            Pickers::new(state, cx)
+        });
+        let account = |id: &str, active: bool| -> zuse_protocol::AgentAccount {
+            serde_json::from_value(json!({"id":id,"harness":"claude-code","email":format!("{id}@example.com"),"planLabel":null,"active":active,"switchable":true})).unwrap()
+        };
+        handle
+            .update(cx, |picker, _, cx| {
+                // Local: Claude Code with its static models and two saved accounts.
+                picker.defaults = ComposerDefaults::default();
+                picker.config.harness = Some(HarnessId::ClaudeCode);
+                picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                    HarnessId::ClaudeCode,
+                    "Claude Code",
+                )]);
+                picker.models.insert(
+                    HarnessId::ClaudeCode,
+                    Loadable::Ready(zuse_providers::claude::catalog::static_models()),
+                );
+                picker.apply_account_rows(vec![account("personal", true), account("work", false)], cx);
+                picker.open.open(PickerKind::HarnessModel);
+                assert_eq!(picker.account_choices(HarnessId::ClaudeCode, cx).len(), 2);
+                let index = picker
+                    .model_rows(cx)
+                    .iter()
+                    .position(|row| row.model.id == "claude-opus-5-5" && row.account_id.as_deref() == Some("personal"))
+                    .expect("Opus 5.5 under the active saved account");
+                picker.activate_model_index(index, cx);
+                picker.pick_reasoning(ReasoningLevel::High, cx);
+                picker.set_detail_fast(HarnessId::ClaudeCode, "claude-opus-5-5", true, cx);
+                let local = picker.resolved(cx);
+                assert_eq!(local.model.as_deref(), Some("claude-opus-5-5"));
+                assert_eq!(
+                    local.model_options.get(accounts::OPTION).and_then(|v| v.as_str()),
+                    Some("personal"),
+                    "a local send names the saved account"
+                );
+                picker.close(cx);
+
+                // Cloud: one Claude connection.
+                let catalog = serde_json::to_value(CloudAgentCatalog {
+                    providers: vec![zuse_protocol::cloud_catalog::CloudAgentModels {
+                        id: HarnessId::ClaudeCode,
+                        name: "Claude Code".into(),
+                        default_model: "claude-sonnet-5".into(),
+                        models: zuse_providers::claude::catalog::static_models(),
+                    }],
+                })
+                .unwrap();
+                let mut context = configurable_cloud_context_for_test();
+                context["providerAgentCatalogs"]["boxd"] = catalog;
+                context["agentConnections"] =
+                    json!([{"agent":"claude","state":"connected","connectionId":"claude-cloud"}]);
+                let project = json!({"projectId":"repository","accountId":"fixture-user","providerId":"boxd","defaultBranch":"main","supportsModelConfiguration":true});
+                picker.seed_cloud_creation_for_test(context, project, cx);
+                assert!(picker.cloud_models_active(cx));
+
+                // The rail offers no local accounts on Cloud.
+                assert!(picker.account_choices(HarnessId::ClaudeCode, cx).is_empty());
+                assert_eq!(picker.cloud_connection_for(HarnessId::ClaudeCode).as_deref(), Some("claude-cloud"));
+
+                let cloud = picker.resolved(cx);
+                assert_eq!(cloud.harness, Some(HarnessId::ClaudeCode));
+                assert_eq!(cloud.model.as_deref(), Some("claude-opus-5-5"));
+                assert_eq!(cloud.reasoning, Some(ReasoningLevel::High));
+                let model = zuse_providers::claude::catalog::static_models()
+                    .into_iter()
+                    .find(|m| m.id == "claude-opus-5-5")
+                    .unwrap();
+                for (id, choice) in &cloud.model_options {
+                    assert!(
+                        model.options.iter().any(|o| o.id == *id
+                            && o.choices.iter().any(|c| Some(c.id.as_str()) == choice.as_str())),
+                        "{id}={choice} is not in the cloud catalog: {:?}",
+                        cloud.model_options
+                    );
+                }
+                assert!(cloud.model_options.contains_key("fastMode"), "the cloud-valid pick carries over: {:?}", cloud.model_options);
+                // The card shows what will be sent.
+                assert_eq!(picker.compact_fast_choice(cx).map(|(.., on)| on), Some(true));
+
+                // Back on this computer the saved accounts return.
+                picker.pick_no_project(cx);
+                assert!(!picker.cloud_models_active(cx));
+                assert_eq!(picker.account_choices(HarnessId::ClaudeCode, cx).len(), 2);
+            })
+            .unwrap();
+    }
+
+    /// Follow-up and queued messages in a bound cloud task send the task's
+    /// saved choice: a local-only pick saved in it never reaches the server.
+    #[gpui::test]
+    fn bound_task_choice_sends_only_cloud_catalog_options(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (send, _requests) = tokio::sync::mpsc::channel(1);
+        let (_responses, receive) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let state = cx.new(|_| AppState::new());
+        let pickers = cx.new(|cx| Pickers::new(state, cx));
+        pickers.update(cx, |pickers, cx| {
+            let options = json!({"fastMode":"on","zuseAgentAccount":"personal","zuseClaudeConnection":"direct"});
+            let choice = ChatConfig {
+                harness: HarnessId::ClaudeCode,
+                model: Some("claude-opus-5-5".into()),
+                reasoning: Some(ReasoningLevel::High),
+                model_options: serde_json::from_value(options).unwrap(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                plan: false,
+            };
+            let target = crate::state::CloudTarget {
+                controller,
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            pickers.bind_cloud_task(target, "boxd".into(), Some(choice), cx);
+            // Before the catalog loads, the local-only picks still stay behind.
+            let sent = pickers.cloud_task_choice().unwrap().model_options;
+            assert_eq!(serde_json::Value::Object(sent), json!({"fastMode":"on"}));
+            let catalog = serde_json::to_value(CloudAgentCatalog {
+                providers: vec![zuse_protocol::cloud_catalog::CloudAgentModels {
+                    id: HarnessId::ClaudeCode,
+                    name: "Claude Code".into(),
+                    default_model: "claude-sonnet-5".into(),
+                    models: zuse_providers::claude::catalog::static_models(),
+                }],
+            })
+            .unwrap();
+            pickers.receive_cloud_models(catalog, cx);
+            let sent = pickers.cloud_task_choice().unwrap().model_options;
+            assert_eq!(serde_json::Value::Object(sent), json!({"fastMode":"on"}));
+            assert_eq!(
+                serde_json::Value::Object(pickers.resolved(cx).model_options),
+                json!({"fastMode":"on"})
+            );
+        });
+    }
+
     #[test]
     fn only_transport_and_exact_busy_catalog_failures_are_preparation() {
         assert!(preparation_catalog_error(&zuse_rpc::RpcError::Closed));

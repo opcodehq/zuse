@@ -15,7 +15,7 @@
   --user-bubble: hsl(0 0% 13.5%);
   --settings-nav-selected: #292929;
   --control-selected: hsl(0 0% 13%);
-  --control-shadow: inset 0 1px rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.45);
+  --control-shadow: none;
   --dither-ink: #97b74c;
   --slider-knob: #fff;
   /* Issue status glyphs: one colour per status, the same values as
@@ -31,7 +31,7 @@
   --status-merged: #c084fc;
   --status-remote: var(--busy);
   --code-bg: #1a1a1a;
-  --shadow: inset 0 1px rgb(255 255 255 / 0.05), 0 10px 28px -10px rgb(0 0 0 / 0.5);
+  --shadow: none;
   --popup-bg: color-mix(in srgb, var(--raised) 92%, transparent);
   --popup-border: rgb(255 255 255 / 0.075);
   /* Shared by several areas: settings frames, floating palettes and menus, tooltips. */
@@ -45,7 +45,7 @@
   --scrim: rgb(0 0 0 / 0.35);
   --tooltip: #191c1a;
   --tab-selected: rgb(255 255 255 / 0.09);
-  --tab-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  --tab-shadow: none;
 }
 
 [data-theme="light"] {
@@ -55,7 +55,7 @@
   --composer-border: color-mix(in srgb, var(--border) 70%, transparent);
   --user-bubble: rgb(26 26 26 / 0.04);
   --control-selected: #fff;
-  --control-shadow: inset 0 1px #fff, 0 1px 2px rgb(0 0 0 / 0.14);
+  --control-shadow: none;
   --issue-backlog: #748175;
   --issue-todo: #5a685b;
   --issue-in-progress: #a8870a;
@@ -67,7 +67,7 @@
   --status-merged: #9333ea;
   --status-remote: var(--busy);
   --code-bg: #f6f6f6;
-  --shadow: inset 0 1px rgb(255 255 255 / 0.8), 0 10px 28px -10px rgb(0 0 0 / 0.14);
+  --shadow: none;
   --popup-bg: color-mix(in srgb, var(--card) 92%, transparent);
   --popup-border: rgb(0 0 0 / 0.09);
   --border-alpha: rgb(0 0 0 / 0.12);
@@ -80,7 +80,7 @@
   --scrim: rgb(0 0 0 / 0.2);
   --tooltip: #ffffff;
   --tab-selected: var(--raised);
-  --tab-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.06);
+  --tab-shadow: none;
 }
 
 :root {

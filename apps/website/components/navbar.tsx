@@ -28,7 +28,7 @@ import { VerticalLine } from "./line";
 
 const getNavItems = (t: WebsiteMessage) => [
 	{ label: t("navigation:how_it_works"), href: "/#workflow" },
-	{ label: t("navigation:docs"), href: DOCS_START_URL },
+	{ label: t("navigation:zuse_docs"), href: DOCS_START_URL },
 	{ label: t("navigation:pricing"), href: "/pricing" },
 	{
 		label: t("navigation:compare_agents"),

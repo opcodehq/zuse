@@ -150,6 +150,15 @@ impl CloudHistory {
             if entry["executionState"] == "outcome-unknown" && entry["unknownReviewed"] == true {
                 continue;
             }
+            // Refused by its computer before it ran: it went back to the
+            // draft, never a bubble in the chat.
+            if entry["executionState"] == "failed"
+                && entry["errorCode"].as_str().is_some_and(|code| {
+                    zuse_engine::cloud::task_commands::refusal_message(code).is_some()
+                })
+            {
+                continue;
+            }
             if !seen.insert(id.to_owned()) {
                 continue;
             }

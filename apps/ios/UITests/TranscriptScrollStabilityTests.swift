@@ -24,6 +24,41 @@ final class TranscriptScrollStabilityTests: XCTestCase {
     XCTAssertEqual(reading.frame.minY, before, accuracy: 2, "older message moved while streaming")
   }
 
+  /// A very long chat opens with its latest message on screen. Existence alone isn't enough: a
+  /// lazy list can draw the row yet rest past it, showing nothing.
+  @MainActor func testLongChatOpensOnItsLatestMessage() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["--native-preview", "--large-transcript"]
+    app.launch()
+    let latest = app.staticTexts["Review the changes for task 9999."]
+    XCTAssertTrue(latest.waitForExistence(timeout: 20), "opened at the latest message")
+    // Let rows measure and the composer settle before judging what is on screen.
+    sleep(3)
+    XCTAssertTrue(latest.isHittable, "latest message visible on screen, not blank")
+  }
+
+  /// A long chat opens on its newest turns; scrolling to the top offers the earlier ones, and
+  /// revealing them keeps the message being read on screen instead of jumping away.
+  @MainActor func testShowEarlierRevealsOlderMessagesInPlace() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["--native-preview", "--large-transcript"]
+    app.launch()
+    XCTAssertTrue(
+      app.staticTexts["Review the changes for task 9999."].waitForExistence(timeout: 20))
+    let transcript = app.scrollViews["chat-transcript"]
+    let earlier = app.buttons["show-earlier-messages"]
+    for _ in 0..<40 where !earlier.isHittable { transcript.swipeDown(velocity: .fast) }
+    XCTAssertTrue(earlier.isHittable, "Show earlier is reachable at the top of the window")
+    // The window starts at a turn: the question for task 9918, not half of a reply.
+    let firstShown = app.staticTexts["Review the changes for task 9918."]
+    XCTAssertTrue(firstShown.isHittable, "the window's first message is on screen")
+    earlier.tap()
+    sleep(1)
+    // It lands by estimated heights, so near its place rather than exactly on it.
+    XCTAssertTrue(firstShown.isHittable, "the message being read stayed on screen")
+    XCTAssertTrue(app.staticTexts["Task 9917"].exists, "earlier messages were revealed above it")
+  }
+
   /// Scrolled back, a button brings the latest message into view and then goes away.
   @MainActor func testScrollToLatestButton() throws {
     let app = XCUIApplication()

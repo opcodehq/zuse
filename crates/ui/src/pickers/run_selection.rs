@@ -24,8 +24,8 @@ use zuse_protocol::presentation::{DefaultModelSelection, PermissionMode};
 use zuse_protocol::{ChatConfig, HarnessId, Model, ReasoningLevel, SandboxLevel};
 
 use super::{
-    DraftConfig, accounts, clamp_reasoning, entry, known_model_label, offered_harnesses,
-    offered_options, to_wire,
+    DraftConfig, accounts, clamp_reasoning, cloud_options, entry, known_model_label,
+    offered_harnesses, offered_options, to_wire,
 };
 use crate::popover::Loadable;
 use crate::settings::composer::ComposerDefaults;
@@ -58,13 +58,22 @@ impl ResolvedRunConfig {
         })
     }
 
-    /// A cloud conversation's stored choice, as its next message carries it.
-    pub(crate) fn from_cloud_choice(choice: &ChatConfig) -> Self {
+    /// A cloud conversation's stored choice, as its next message carries it:
+    /// only the options the cloud catalog offers for its model. A choice saved
+    /// before a catalog change, or seeded from this computer, may hold more.
+    pub(crate) fn from_cloud_choice(
+        choice: &ChatConfig,
+        catalog: Option<&CloudAgentCatalog>,
+    ) -> Self {
+        let model = catalog
+            .and_then(|catalog| catalog.providers.iter().find(|p| p.id == choice.harness))
+            .zip(choice.model.as_deref())
+            .and_then(|(provider, model)| provider.resolve_model(model));
         Self {
             harness: Some(choice.harness),
             model: choice.model.clone(),
             reasoning: choice.reasoning,
-            model_options: choice.model_options.clone(),
+            model_options: cloud_options(model, choice.model_options.clone()),
             sandbox: choice.sandbox,
             plan: false,
         }
@@ -173,11 +182,15 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    fn cloud_provider(&self, harness: HarnessId) -> Option<&'a CloudAgentModels> {
+    fn cloud(&self) -> Option<&'a CloudAgentCatalog> {
         match self.source {
-            Source::Cloud(catalog) => catalog?.providers.iter().find(|p| p.id == harness),
+            Source::Cloud(catalog) => catalog,
             Source::Local { .. } => None,
         }
+    }
+
+    fn cloud_provider(&self, harness: HarnessId) -> Option<&'a CloudAgentModels> {
+        self.cloud()?.providers.iter().find(|p| p.id == harness)
     }
 
     /// The offered agent the catalog marks as running Claude Code's models
@@ -497,11 +510,15 @@ impl<'a> Selection<'a> {
 
     /// The explicit (non-default) option picks: a saved config's own, else
     /// the remembered picks for the model this resolves to, plus an account
-    /// picked on this canvas.
+    /// picked on this canvas. On Cloud, only what the cloud catalog offers:
+    /// this computer's accounts and connections stay behind.
     pub fn options(&self) -> Options {
         let s = &self.sources;
         match s.mode {
-            Mode::CloudTask(Some(choice)) => return choice.model_options.clone(),
+            Mode::CloudTask(Some(choice)) => {
+                return ResolvedRunConfig::from_cloud_choice(choice, self.catalog.cloud())
+                    .model_options;
+            }
             Mode::Titles(_) | Mode::DefaultModel => return Options::new(),
             Mode::Composer(_) | Mode::CloudTask(None) => {}
         }
@@ -530,8 +547,11 @@ impl<'a> Selection<'a> {
                     .unwrap_or_default(),
             },
         };
-        if !self.catalog.is_cloud()
-            && let Some((harness, id)) = s.account
+        if self.catalog.is_cloud() {
+            // A cloud send never carries a pick the catalog refuses.
+            return cloud_options(self.model, options);
+        }
+        if let Some((harness, id)) = s.account
             && Some(*harness) == self.harness
         {
             options.insert(accounts::OPTION.into(), id.clone().into());
@@ -543,7 +563,7 @@ impl<'a> Selection<'a> {
     pub fn resolved(&self) -> ResolvedRunConfig {
         let s = &self.sources;
         if let Mode::CloudTask(Some(choice)) = s.mode {
-            return ResolvedRunConfig::from_cloud_choice(choice);
+            return ResolvedRunConfig::from_cloud_choice(choice, self.catalog.cloud());
         }
         let (sandbox, plan) = match s.chat() {
             Chat::New => (
@@ -909,11 +929,15 @@ mod tests {
         stale_local.harnesses_stale = true;
         stale_local.stale_models.insert(HarnessId::ClaudeCode);
         let loading = World::cloud(None);
-        let other_default = World::cloud(Some(cloud_catalog(&[(
+        let mut catalog = cloud_catalog(&[(
             HarnessId::Codex,
             "different-default",
             &["different-default", "saved-model"],
-        )])));
+        )]);
+        for model in &mut catalog.providers[0].models {
+            *model = with_option(model.clone(), "serviceTier", &["fast"]);
+        }
+        let other_default = World::cloud(Some(catalog));
         for mut world in [stale_local, loading, other_default] {
             world.draft.harness = Some(HarnessId::ClaudeCode);
             world.draft.model = Some("opus".into());
@@ -975,6 +999,43 @@ mod tests {
         assert!(
             !resolved.model_options.contains_key(CONNECTION),
             "a cloud run never takes this computer's Claude connection"
+        );
+    }
+
+    /// #590: the server refuses a message naming an option outside the cloud
+    /// catalog, so this computer's account, its Claude connection and retired
+    /// picks stay behind, in a new cloud chat and in a bound one.
+    #[test]
+    fn a_cloud_run_sends_only_options_the_cloud_catalog_offers() {
+        let saved = json!({
+            "fastMode": "on", "effortMode": "retired",
+            accounts::OPTION: "personal", CONNECTION: "direct",
+        });
+        let mut catalog = cloud_catalog(&[(HarnessId::ClaudeCode, "opus", &["opus"])]);
+        let model = &mut catalog.providers[0].models[0];
+        *model = with_option(model.clone(), "fastMode", &["on"]);
+        let choice = chat_config(HarnessId::ClaudeCode, "opus", saved.clone());
+        let offered = options(json!({"fastMode": "on"}));
+
+        let mut world = World::cloud(Some(catalog));
+        *world
+            .sticky
+            .model_options_mut(HarnessId::ClaudeCode, "opus") = options(saved);
+        world.account = Some((HarnessId::ClaudeCode, "personal".into()));
+        for selection in [
+            world.new_chat(),
+            world.select(Mode::CloudTask(Some(&choice))),
+        ] {
+            assert_eq!(selection.options(), offered);
+            assert_eq!(selection.resolved().model_options, offered);
+        }
+
+        // Before the catalogue arrives, only the local-only picks are known
+        // to be refused.
+        let loading = World::cloud(None);
+        assert_eq!(
+            loading.select(Mode::CloudTask(Some(&choice))).options(),
+            options(json!({"fastMode": "on", "effortMode": "retired"}))
         );
     }
 

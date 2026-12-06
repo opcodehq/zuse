@@ -78,6 +78,7 @@ impl Composer {
         };
         let row = |id: &str| rows.iter().find(|row| row["messageId"] == id);
         let mut again = Vec::new();
+        let mut refused = Vec::new();
         self.cloud.reupload.kept.retain(|kept| {
             let Some(row) = message_id(&kept.held.request).and_then(row) else {
                 return true;
@@ -90,9 +91,18 @@ impl Composer {
                     again.push(kept.held.clone());
                     false
                 }
+                // Refused for good: its files stay with the refusal, so
+                // Edit can put them back in the draft.
+                Some("failed") => {
+                    refused.push(kept.held.clone());
+                    false
+                }
                 _ => false,
             }
         });
+        for held in refused {
+            self.keep_refused_files(held);
+        }
         for held in again {
             // Its admission comes later and finds it marked as resent.
             if let Some(id) = self.send_cloud_message_again(held, cx) {
@@ -178,6 +188,14 @@ mod tests {
             }
         }
         panic!("the message never went out");
+    }
+    /// The next request other than a file going up ahead of Send: a
+    /// message back in the draft uploads its files for the next Send.
+    fn next_send(requests: &mut tokio::sync::mpsc::Receiver<String>) -> Option<Value> {
+        std::iter::from_fn(|| next(requests)).find(|request| {
+            !(request["method"] == methods::CLOUD_TASK_ASSET
+                && request["params"]["params"]["directOnly"] == true)
+        })
     }
     fn row(request: &Value, state: &str, code: Option<&str>) -> Value {
         let request = &request["params"]["request"];
@@ -289,7 +307,7 @@ mod tests {
             assert!(!c.cloud_reupload_in_flight());
         });
         settle(cx, &runtime);
-        assert!(next(&mut requests).is_none(), "never a loop");
+        assert!(next_send(&mut requests).is_none(), "never a loop");
     }
 
     #[gpui::test]
@@ -330,6 +348,6 @@ mod tests {
             assert!(!c.cloud_reupload_in_flight());
         });
         settle(cx, &runtime);
-        assert!(next(&mut requests).is_none());
+        assert!(next_send(&mut requests).is_none());
     }
 }

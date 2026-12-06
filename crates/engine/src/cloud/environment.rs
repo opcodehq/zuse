@@ -15,6 +15,9 @@ use zuse_rpc::{RpcClient, RpcError, RpcReply, reconnect::Control};
 pub const PAUSED_MESSAGE: &str = "Cloud workspace is paused. Connect to resume.";
 pub const PAUSING_MESSAGE: &str =
     "Cloud workspace is pausing. Open saved history to check its state.";
+/// An archived or deleted computer: no connection can open until the thread
+/// is restored, so a reconnect loop must stop on it.
+pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,11 +251,7 @@ async fn grant(
         || matches!(row.state.as_str(), "deleted" | "deleting")
         || row.desired_state == "deleted"
     {
-        return Err(failed(
-            "blocked",
-            "Unarchive this thread before connecting.",
-            false,
-        ));
+        return Err(failed("blocked", ARCHIVED_MESSAGE, false));
     }
     if let Some(message) = match row.status_code.as_str() {
         "repository_network_unavailable" => Some(
@@ -556,6 +555,47 @@ pub(crate) async fn handle_with_api(
     )
     .boxed();
     Ok(RpcReply::Stream(stream))
+}
+
+/// Connect to `workspace` (waking a sleeping computer) and call `method` on
+/// it once it is ready, holding the connection for the call.
+pub(crate) async fn call_when_ready(
+    api: Arc<CloudApi>,
+    auth: &Auth,
+    workspace: &str,
+    method: &str,
+    params: Value,
+    within: Duration,
+) -> Result<Value> {
+    let account = auth
+        .user_id()
+        .ok_or_else(|| anyhow::anyhow!("Sign in to access cloud workspaces."))?;
+    let environment = api.environments.open(
+        api.clone(),
+        auth.clone(),
+        account,
+        workspace.to_owned(),
+        true,
+    );
+    let mut status = environment.status.clone();
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let (state, message) = {
+            let current = status.borrow_and_update();
+            (current.state, current.message.clone())
+        };
+        match state {
+            "ready" => break,
+            "paused" | "blocked" if message == ARCHIVED_MESSAGE => anyhow::bail!("{message}"),
+            _ => {}
+        }
+        match tokio::time::timeout_at(deadline, status.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => anyhow::bail!("The cloud computer's connection closed."),
+            Err(_) => anyhow::bail!("The cloud computer didn't connect in time. {message}"),
+        }
+    }
+    Ok(environment.client.call(method, params).await?)
 }
 
 /// Pause is admitted on the controller and outlives a disappearing UI waiter.

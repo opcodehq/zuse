@@ -366,7 +366,10 @@ impl Pickers {
     }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
         let choice = self.cloud.task_binding.as_ref()?.choice.as_ref()?;
-        Some(ResolvedRunConfig::from_cloud_choice(choice))
+        Some(ResolvedRunConfig::from_cloud_choice(
+            choice,
+            self.cloud.catalog.as_ref(),
+        ))
     }
     /// Change a bound cloud task's access mode; its next message carries it.
     pub(crate) fn set_cloud_task_sandbox(
@@ -514,8 +517,12 @@ impl Pickers {
             } else {
                 None
             };
+            // `current` is this computer's selection: its saved account and
+            // Claude connection, and any pick the cloud catalog lacks, stay
+            // behind.
             if same.is_some() {
-                *self.defaults.model_options_mut(provider.id, &model) = current.model_options;
+                *self.defaults.model_options_mut(provider.id, &model) =
+                    super::cloud_options(same, current.model_options);
             }
             self.config.harness = Some(provider.id);
             self.config.model = Some(model);
@@ -951,6 +958,13 @@ impl Pickers {
                     rows.iter()
                         .any(|p| p["id"] == provider && p["commandAdmissionVersion"] == 2)
                 })
+    }
+    /// Most files a new cloud chat's first message may carry, as the server
+    /// advertises (eight when it doesn't).
+    pub(crate) fn cloud_launch_attachment_limit(&self) -> usize {
+        zuse_protocol::cloud_assets::advertised_limit(
+            &self.cloud.context[zuse_protocol::cloud_assets::LAUNCH_LIMIT_FIELD],
+        )
     }
     /// The server starts a new chat's computer before its first-message
     /// files finish uploading, and holds the first turn until they land.

@@ -208,8 +208,26 @@ fn serve_remote(
     html: String,
     fetch: RemoteFetch,
 ) -> Result<(String, Arc<AtomicBool>), String> {
+    // External documents use their containing directory as the preview root,
+    // just like local previews. The URL never exposes an absolute host path.
+    // Keep the original path on WebPreview for snapshot identity, but translate
+    // asset requests back to the owning machine's directory here.
+    let (entry, fetch) = if super::path_is_outside(entry) {
+        let (directory, name) = entry
+            .rsplit_once('/')
+            .filter(|(_, name)| !name.is_empty())
+            .ok_or_else(|| "This file cannot be previewed.".to_string())?;
+        let directory = directory.to_owned();
+        let confined: RemoteFetch = Arc::new(move |path| {
+            let relative = remote_relative_path(path)?;
+            fetch(&format!("{directory}/{relative}"))
+        });
+        (name.to_owned(), confined)
+    } else {
+        (entry.to_owned(), fetch)
+    };
     let entry =
-        remote_relative_path(entry).ok_or_else(|| "This file cannot be previewed.".to_string())?;
+        remote_relative_path(&entry).ok_or_else(|| "This file cannot be previewed.".to_string())?;
     let segments = entry.split('/').map(str::to_owned).collect();
     serve_source(
         segments,
@@ -789,6 +807,39 @@ mod tests {
         assert_eq!(
             *requested.lock().unwrap(),
             ["sandbox-guide/style.css", "sandbox-guide/gone.js"]
+        );
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn remote_external_html_renders_with_assets_from_its_own_directory() {
+        let requested = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requested.clone();
+        let fetch: RemoteFetch = Arc::new(move |path| {
+            seen.lock().unwrap().push(path.to_owned());
+            (path == "/tmp/review/style.css").then(|| b"body{color:red}".to_vec())
+        });
+        let html = "<link rel=stylesheet href=style.css><h1>Architecture review</h1>";
+        let (address, stop) = serve_remote("/tmp/review/report.html", html.into(), fetch).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let token = url.path().split('/').nth(1).unwrap();
+        assert!(url.path().ends_with("/report.html"));
+        assert!(!url.path().contains("/tmp/"));
+        let page = get(&address, url.path(), "");
+        assert!(page.starts_with("HTTP/1.1 200"));
+        assert!(page.contains("Content-Type: text/html; charset=utf-8"));
+        assert!(page.ends_with(html));
+        let css = get(&address, url.join("style.css").unwrap().path(), "");
+        assert!(css.ends_with("body{color:red}"));
+        let cookie = format!("Cookie: zuse_preview_{token}=1\r\n");
+        assert!(get(&address, "/style.css", &cookie).ends_with("body{color:red}"));
+        for path in ["../secret", "%2e%2e/secret", "%2e%2e%2fsecret"] {
+            assert!(get(&address, &format!("/{token}/{path}"), "").starts_with("HTTP/1.1 404"));
+            assert!(get(&address, &format!("/{path}"), &cookie).starts_with("HTTP/1.1 404"));
+        }
+        assert_eq!(
+            *requested.lock().unwrap(),
+            ["/tmp/review/style.css", "/tmp/review/style.css"]
         );
         stop.store(true, Ordering::Relaxed);
     }

@@ -685,6 +685,8 @@ async fn run() -> Result<()> {
             core.rpc_service()
         };
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
+        // Moving a chat to a device: export only, through signed links.
+        let rpc = zuse_cloud_runtime::engine::HandoffRpc::new(rpc, core.rpc_service(), authority.clone(), updates.clone());
         let ipc_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
             zuse_rpc::serve_ws_listener(ipc, rpc.clone()),
         ));

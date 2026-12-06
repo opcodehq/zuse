@@ -47,6 +47,10 @@ impl Lifecycle {
     pub(crate) fn online(self) -> bool {
         self == Self::Running
     }
+    /// The server has it running, whatever its runtime reports.
+    pub(crate) fn up(self) -> bool {
+        matches!(self, Self::Running | Self::Offline)
+    }
     /// Asleep, archived or on the way there: a wake has to bring it back.
     pub(crate) fn sleeping(self) -> bool {
         matches!(self, Self::Pausing | Self::Asleep | Self::Archived)

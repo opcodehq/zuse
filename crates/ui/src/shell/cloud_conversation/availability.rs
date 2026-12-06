@@ -107,6 +107,8 @@ pub(super) enum Command {
     Watch { interactive: bool },
     /// Open the computer's tools.
     Connect,
+    /// Read the computer's row again.
+    ReadRow,
     /// Ask the attached connection to retry now; `LinkStopped` if it can't.
     RetryLink,
     /// Drop the attached tools.
@@ -174,6 +176,16 @@ impl Machine {
             Event::Row => {
                 if self.facts.row.sleeping() && (self.connecting || self.facts.link != Link::None) {
                     self.detach();
+                }
+                // The computer woke without this chat asking (a send's wake
+                // on the server): a watch that read it asleep waits for an
+                // explicit retry and one that ended reads nothing, so look
+                // again or the tools never open.
+                if self.facts.row.up()
+                    && (!self.watching || self.environment == Environment::Paused)
+                    && !self.retry_pending
+                {
+                    self.retry();
                 }
             }
             Event::Observed => {
@@ -413,6 +425,12 @@ impl Machine {
             _ => Environment::Waiting,
         };
         if ready && !self.facts.row.sleeping() {
+            // The status turns ready only once the server reads the computer
+            // as ready. A row that still says otherwise (a wake's
+            // "resuming") is older.
+            if !self.facts.row.up() {
+                self.commands.push(Command::ReadRow);
+            }
             self.connect();
         }
     }
@@ -894,5 +912,39 @@ mod tests {
         );
         row.link = Link::None;
         assert_eq!(machine.handle(Event::Row, row, Instant::now()), vec![]);
+    }
+
+    /// #607: a message woke the computer on the server. The watch that read
+    /// it asleep waits for an explicit retry, so the tools never opened.
+    #[test]
+    fn a_row_that_woke_asks_a_watch_that_read_it_asleep_to_look_again() {
+        let mut machine = owner();
+        environment(&mut machine, "paused", facts("paused"));
+        assert_eq!(
+            machine.handle(Event::Row, facts("provisioning"), Instant::now()),
+            vec![],
+            "still starting"
+        );
+        assert_eq!(
+            machine.handle(Event::Row, facts("ready"), Instant::now()),
+            vec![Command::Watch { interactive: false }]
+        );
+        environment(&mut machine, "starting", facts("ready"));
+        assert_eq!(
+            machine.handle(Event::Row, facts("ready"), Instant::now()),
+            vec![],
+            "a watch that is getting there is left alone"
+        );
+    }
+
+    /// #607: the status turns ready after the row was read mid-wake; the
+    /// chat kept showing "Resuming computer".
+    #[test]
+    fn a_ready_status_reads_a_row_from_before_the_wake_again() {
+        let mut machine = owner();
+        assert_eq!(
+            environment(&mut machine, "ready", facts("provisioning")),
+            vec![Command::ReadRow, Command::Connect]
+        );
     }
 }

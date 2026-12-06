@@ -451,6 +451,23 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].id, "second");
     }
+    /// A message its computer refused went back to the draft: no bubble.
+    #[test]
+    fn a_message_its_computer_refused_has_no_bubble() {
+        let admissions = vec![
+            json!({"commandId":"c1","messageId":"refused","text":"look at these",
+            "executionState":"failed","errorCode":"cloud_command_assets_too_large","createdAt":1}),
+            json!({"commandId":"c2","messageId":"waiting","text":"and this",
+            "executionState":"queued","createdAt":2}),
+        ];
+        let rows = crate::cloud_history::CloudHistory::admission_rows(
+            &head(&[], None),
+            &admissions,
+            Vec::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "waiting");
+    }
     #[test]
     fn older_page_requires_same_projection_cursor_and_contiguous_unique_range() {
         let current = head(&["tail"], Some(2));

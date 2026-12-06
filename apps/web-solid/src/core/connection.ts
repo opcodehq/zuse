@@ -74,10 +74,22 @@ export async function start() {
 
 async function loop() {
   for (let attempt = 0; ; attempt++) {
-    if (ownerSession && (await checkSession()) === "signedOut") {
-      setState(draft => { draft["connection"] = { kind: "authRequired", message: "Open the access link printed by zuse serve." }; });
-      await sleep(8000);
-      continue;
+    if (ownerSession) {
+      const session = await checkSession();
+      if (session === "hostedUnavailable") {
+        setState(draft => { draft.connection = { kind: "reconnecting", attempt, message: "The cloud workspace service is unavailable. Please try again shortly." }; });
+        await sleep(5000);
+        continue;
+      }
+      if (session === "signedOut" || session === "noOwnerSessions") {
+        setState(draft => {
+          draft.connection = session === "signedOut"
+            ? { kind: "authRequired", message: "Open the access link printed by zuse serve." }
+            : { kind: "pairingRequired", message: "This page does not host an engine. On your computer, run zuse serve and paste its private connection link below." };
+        });
+        await sleep(8000);
+        continue;
+      }
     }
     try {
       const transport = await factory();

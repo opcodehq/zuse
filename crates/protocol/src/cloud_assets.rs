@@ -1,7 +1,49 @@
 //! API-owned launch assets. Content is uploaded before workspace allocation.
 use serde::{Deserialize, Serialize};
+/// Largest single file.
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
-pub const MAX_ASSETS: usize = 8;
+/// Most files one cloud message carries. Every agent a cloud computer runs
+/// takes more images per request than this (Claude's API 100 or 600, OpenAI
+/// 1,500, Grok no fixed limit), and twenty is the most Claude takes before
+/// it tightens every image's dimensions (images shrunk for the cloud stay
+/// inside that tighter limit anyway).
+pub const MAX_ASSETS: usize = 20;
+/// What servers and guest runtimes released before [`MAX_ASSETS`] rose take
+/// per message. An app assumes it when its server doesn't advertise a limit;
+/// a server holds a message carrying more until the computer's runtime
+/// updates.
+pub const LEGACY_MAX_ASSETS: usize = 8;
+/// Most bytes one message's files hold together. Apps check it against the
+/// files as added, before images shrink for the cloud, so twenty full-size
+/// Retina screenshots (5 to 10 MB each) fit; what an agent reads is far
+/// smaller once shrunk (2576 px, 3.75 MP at most).
+pub const MAX_MESSAGE_BYTES: usize = 200 * 1024 * 1024;
+/// What older guest runtimes take, together, of a message's server-held files.
+pub const LEGACY_MAX_MESSAGE_BYTES: usize = MAX_BYTES;
+/// Where a server advertises its per-message file limit: its account context
+/// for a new chat's first message, a workspace's metadata for later ones.
+/// Older servers advertise neither.
+pub const LAUNCH_LIMIT_FIELD: &str = "launchAttachmentLimit";
+pub const MESSAGE_LIMIT_FIELD: &str = "messageAttachmentLimit";
+/// The per-message file limit an app uses: what its server advertises
+/// (`value`), never above this build's [`MAX_ASSETS`];
+/// [`LEGACY_MAX_ASSETS`] when the server says nothing.
+pub fn advertised_limit(value: &serde_json::Value) -> usize {
+    value
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(LEGACY_MAX_ASSETS, |n| n.clamp(1, MAX_ASSETS))
+}
+/// A server's refusal of a new chat whose first message carries more files
+/// (or held bytes) than the runtime its computer would boot takes.
+pub const LAUNCH_LIMITED: &str = "cloud_launch_attachments_limited";
+/// Why a message with more than `limit` files can't go.
+pub fn too_many_message(limit: usize) -> String {
+    format!("A cloud message takes up to {limit} files. Remove some and send again.")
+}
+/// Why a message whose files together pass [`MAX_MESSAGE_BYTES`] can't go.
+pub const TOO_LARGE_MESSAGE: &str =
+    "A cloud message's files can total 200 MB. Remove some and send again.";
 pub const CHUNK_BYTES: usize = 512 * 1024;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +172,18 @@ pub struct DirectStart {
     pub idempotency_key: String,
     pub upload_id: String,
     pub size_bytes: usize,
+}
+/// The `CloudTaskAsset` action that drops an upload no message took (its
+/// chip was removed before Send): the app forgets the bytes it held, and the
+/// server deletes the parts from object storage. The file never reaches a
+/// computer, so the server refuses to drop one a message already holds.
+pub const DISCARD: &str = "UploadDiscard";
+/// Body of `POST …/assets/uploads/discard`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectDiscard {
+    pub idempotency_key: String,
+    pub upload_id: String,
 }
 /// One part's signed link.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

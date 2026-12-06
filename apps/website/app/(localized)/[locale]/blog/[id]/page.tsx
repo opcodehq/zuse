@@ -38,7 +38,7 @@ export async function generateMetadata(props: {
 }): Promise<Metadata> {
 	const { locale, page, originalUrl } = await resolve(props.params);
 	const metadata = getSEO({
-		title: page.data.title,
+		title: page.data.seoTitle ?? page.data.title,
 		description: page.data.description,
 		path: page.url,
 		alternatesOf: originalUrl,
@@ -52,7 +52,7 @@ export async function generateMetadata(props: {
 			type: "article",
 			locale: openGraphLocale(locale),
 			publishedTime: page.data.date.toISOString(),
-			modifiedTime: page.data.updated?.toISOString(),
+			modifiedTime: (page.data.updated ?? page.data.date).toISOString(),
 			authors: [page.data.authorName],
 		},
 	};

@@ -6,6 +6,7 @@
 //! ```text
 //! start ─▶ row 'uploading' + sealed part key ─▶ signed PUT links
 //! commit ─▶ every part present at its sealed size ─▶ sealed manifest v3, 'ready'
+//! discard ─▶ no message holds it ─▶ 'releasing' ─▶ parts deleted, 'released'
 //! computer / app read ─▶ part key + signed GET links
 //! ```
 //!
@@ -31,6 +32,26 @@ fn key_context(owner: &str, workspace: &str, asset: &str) -> String {
 const UPLOAD_KEY_SCHEMA: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_launch_assets' AND column_name='upload_key')";
 
 impl RuntimeControl {
+    /// Whether any of `assets` was uploaded directly (its parts are in object
+    /// storage under its own key), so only a computer that reads links can
+    /// fetch it.
+    pub(in crate::runtime) async fn direct_uploads_among_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+        assets: &[Asset],
+    ) -> Result<bool, ApiError> {
+        if assets.is_empty() || !crate::db::schema::present_in(&mut **tx, UPLOAD_KEY_SCHEMA).await?
+        {
+            return Ok(false);
+        }
+        let ids: Vec<&str> = assets.iter().map(|asset| asset.asset_id.as_str()).collect();
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=ANY($2) AND upload_key IS NOT NULL)")
+            .bind(workspace)
+            .bind(&ids)
+            .fetch_one(&mut **tx)
+            .await?)
+    }
     /// Signed links for every part of `manifest`'s file, for a computer or an
     /// app to read it straight from object storage. `None` for files stored
     /// through this server by older apps.
@@ -101,7 +122,7 @@ impl RuntimeControl {
         }
         let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND state='uploading'").bind(id).fetch_one(&mut *tx).await?;
         let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2)").bind(id).bind(&asset).fetch_one(&mut *tx).await?;
-        if pending >= 16 && !exists {
+        if pending >= 2 * wire::MAX_ASSETS as i64 && !exists {
             return Err(ApiError::conflict("cloud_task_upload_limit"));
         }
         sqlx::query("INSERT INTO zuse_rust_launch_assets(workspace_id,asset_id,state,created_at,updated_at) VALUES($1,$2,'uploading',$3,$3) ON CONFLICT DO NOTHING").bind(id).bind(&asset).bind(now).execute(&mut *tx).await?;
@@ -278,5 +299,47 @@ impl RuntimeControl {
         // A first turn waiting for this file may go to the computer now.
         let _ = self.mailbox_changes.send(());
         Ok(json!({"workspaceId":id,"asset":expected}))
+    }
+
+    /// Drop a file no message holds: its chip left the draft before Send
+    /// (the app uploads files as soon as they are attached). Its parts are
+    /// deleted from object storage now instead of when it would expire. A
+    /// file any message or queued message holds is never dropped here; it is
+    /// released on delivery as usual. `discarded` is false when there was
+    /// nothing to drop.
+    pub async fn workspace_asset_direct_discard(
+        &self,
+        id: &str,
+        access: &Access,
+        request: wire::DirectDiscard,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if request.idempotency_key != format!("workspace:{id}") {
+            return Err(invalid());
+        }
+        self.workspace_asset_authorize(id, access, true).await?;
+        let asset = self.asset_id(&access.owner_id, id, &request.upload_id)?;
+        let mut tx = self.pool.begin().await?;
+        if !self.asset_release_ready(&mut *tx).await? {
+            return Ok(json!({"workspaceId":id,"discarded":false}));
+        }
+        // FOR UPDATE: an admission binding this file holds it FOR SHARE, so
+        // either it committed first (and holds it) or it sees 'releasing'.
+        let state: Option<String> = sqlx::query_scalar("SELECT state FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2 FOR UPDATE").bind(id).bind(&asset).fetch_optional(&mut *tx).await?;
+        if !matches!(state.as_deref(), Some("uploading" | "ready")) {
+            return Ok(json!({"workspaceId":id,"discarded":false}));
+        }
+        // 'expired': the file was never delivered, like one past its TTL.
+        let dropped = sqlx::query("UPDATE zuse_rust_launch_assets a SET state='releasing',release_reason='expired',updated_at=$3 WHERE a.workspace_id=$1 AND a.asset_id=$2 AND a.state IN ('uploading','ready') AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id)").bind(id).bind(&asset).bind(now).execute(&mut *tx).await?.rows_affected() == 1;
+        tx.commit().await?;
+        if dropped
+            && let Err(error) = self
+                .release_assets(id, std::slice::from_ref(&asset), now)
+                .await
+        {
+            // Left 'releasing': the sweep deletes it.
+            tracing::warn!(code = error.code, "Discarded attachment release deferred");
+        }
+        Ok(json!({"workspaceId":id,"discarded":dropped}))
     }
 }

@@ -230,6 +230,27 @@ pub fn offered_options(
     selections
 }
 
+/// Keep only the picks a cloud computer accepts: option ids and choices the
+/// cloud catalog offers for `model`. This computer's saved account and Claude
+/// connection never apply there (cloud agents run on the account's cloud
+/// connections), and the server refuses anything outside the catalog. With
+/// no catalog model to check against, only the local-only picks are dropped.
+fn cloud_options(
+    model: Option<&Model>,
+    mut selections: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    selections.retain(|id, choice| match model {
+        Some(model) => model.options.iter().any(|option| {
+            option.id == *id
+                && choice
+                    .as_str()
+                    .is_some_and(|choice| option.choices.iter().any(|c| c.id == choice))
+        }),
+        None => id != accounts::OPTION && id != zuse_providers::claude::CONNECTION_OPTION,
+    });
+    selections
+}
+
 // ---------------------------------------------------------------------------
 // Pure: folder-browser navigation (used by the shell's add-space flow)
 // ---------------------------------------------------------------------------

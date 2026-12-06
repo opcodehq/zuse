@@ -62,6 +62,8 @@ pub(crate) enum Line {
     /// A cloud chat's newest messages the server never took: the line is
     /// their Retry and Remove, never a turn starting for them.
     NotSent,
+    /// A cloud chat's message its computer refused is back in the draft.
+    Refused,
     /// A stage the cloud outbox, the server or the computer reports.
     Stage(SharedString),
 }

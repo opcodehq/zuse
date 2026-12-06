@@ -796,6 +796,9 @@ impl Wizard {
 // Multiline text input (adapted from gpui examples/input.rs)
 // ---------------------------------------------------------------------------
 
+// Use shared editing actions so the native Edit menu reaches every input.
+pub use gpui_base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+
 actions!(
     composer,
     [
@@ -810,7 +813,6 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
-        SelectAll,
         Home,
         End,
         SelectHome,
@@ -827,15 +829,10 @@ actions!(
         DeleteWordRight,
         DeleteToLineStart,
         DeleteToLineEnd,
-        Copy,
-        Cut,
-        Paste,
         Newline,
         MessageNewlineOrAccept,
         ModifiedSubmit,
         Submit,
-        Undo,
-        Redo,
         MentionTab,
         ToggleDictation,
         OutdentList,
@@ -1995,6 +1992,13 @@ pub fn init_with_keymap(
             "tab" | "shift-tab" | "shift-enter" | "up" | "down"
         )
     });
+    // Read-only text has no input context; keep the native copy equivalent available.
+    cx.bind_keys([gpui::KeyBinding::new("cmd-c", Copy, None)]);
+    cx.bind_keys([gpui::KeyBinding::new(
+        "ctrl-c",
+        Copy,
+        Some("TranscriptSelection"),
+    )]);
     cx.bind_keys(project_bindings);
     cx.bind_keys(palette_bindings);
     cx.bind_keys(generic_bindings);
@@ -2267,6 +2271,9 @@ pub struct ComposerInput {
     /// picture. `None` outside the composer, where every attachment link is
     /// shown as a chip.
     attachment_chips: Option<HashMap<u32, ChipAttachment>>,
+    /// Attachments uploading ahead of Send, by chip number: their chips
+    /// show a ring.
+    upload_rings: HashMap<u32, chip::UploadRing>,
     /// The draft the attachment chips belong to; copied chips carry it so a paste
     /// into another draft can tell it must not reuse their numbers.
     attachment_scope: String,
@@ -2361,6 +2368,7 @@ impl ComposerInput {
             chip_press: None,
             open_press: None,
             attachment_chips: None,
+            upload_rings: HashMap::new(),
             attachment_scope: String::new(),
             mention_tooltip: MentionTooltipPhase::Hidden,
             mention_tooltip_generation: 0,
@@ -2622,6 +2630,16 @@ impl ComposerInput {
     /// Tell the editor which staged attachments its chips may reference (`None`
     /// for one that is not an image), with the file name each image arrived
     /// with. Chips for any other number show as plain text.
+    /// The chips uploading ahead of Send; repainted as their rings move.
+    pub(crate) fn set_upload_rings(
+        &mut self,
+        rings: HashMap<u32, chip::UploadRing>,
+        cx: &mut Context<Self>,
+    ) {
+        self.upload_rings = rings;
+        cx.notify();
+    }
+
     pub(crate) fn set_attachment_chips(
         &mut self,
         scope: &str,
@@ -5363,10 +5381,12 @@ impl Render for MentionPathTooltip {
     }
 }
 
+type MentionChip = (Bounds<Pixels>, ChipKind, Option<ChipIcon>, Option<f32>);
 struct ComposerTextPrepaint {
     cursor: Option<PaintQuad>,
-    /// Each chip row's bounds; the first row of a chip also carries its icon.
-    mention_chips: Vec<(Bounds<Pixels>, ChipKind, Option<ChipIcon>)>,
+    /// Each chip row's bounds; the first row of a chip also carries its icon
+    /// and, while its file uploads ahead of Send, how much is up.
+    mention_chips: Vec<MentionChip>,
     mention_hits: Vec<MentionHit>,
     /// Image chips take the pointing hand: a click opens them.
     image_chip_hitboxes: Vec<gpui::Hitbox>,
@@ -5535,6 +5555,11 @@ impl gpui::Element for ComposerTextElement {
                         Some((image, _)) => ChipIcon::Thumbnail(image.clone()),
                         None => chip_icon(mention.kind, &mention.path, appearance),
                     }),
+                    first_row
+                        .then_some(mention.attachment)
+                        .flatten()
+                        .and_then(|index| input.upload_rings.get(&index))
+                        .map(chip::UploadRing::fraction),
                 ));
                 first_row = false;
                 let above_anchor = chip_bounds.top() - px(tooltip_height) - px(tooltip_gap);
@@ -5714,8 +5739,11 @@ impl gpui::Element for ComposerTextElement {
             }),
             |window| {
                 let theme = Theme::of(cx).clone();
-                for (chip, kind, icon) in prepaint.mention_chips.drain(..) {
+                for (chip, kind, icon, ring) in prepaint.mention_chips.drain(..) {
                     paint_chip(window, chip, kind, icon.as_ref(), &theme, cx);
+                    if let Some(fraction) = ring {
+                        chip::paint_upload_ring(window, chip, fraction, &theme);
+                    }
                 }
                 for quad in prepaint.selection_quads.drain(..) {
                     window.paint_quad(quad);
@@ -5954,6 +5982,11 @@ impl Render for ComposerInput {
 /// Events the shell listens for.
 #[derive(Debug, Clone)]
 pub enum ComposerEvent {
+    DraftCleared {
+        key: String,
+        text: String,
+        revision: u64,
+    },
     CloudLaunchChanged,
     /// The Background work row asked to open a running subagent's transcript.
     OpenSubagent {
@@ -6803,6 +6836,10 @@ pub struct Composer {
     /// under their own chat — a blanket clear-on-switch erased the one
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
+    /// Files a cloud draft left out at its limit: the draft, the quiet note
+    /// its tray shows, and how many files it held then (the note goes once
+    /// that changes).
+    attachment_limit_note: Option<(String, String, usize)>,
     wizard: Option<Wizard>,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
     wizard_focus: FocusHandle,
@@ -7688,6 +7725,7 @@ impl Composer {
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
             failure_key: None,
+            attachment_limit_note: None,
             action_task: None,
             answers_in_flight: HashMap::new(),
             advance_task: None,
@@ -8169,7 +8207,7 @@ impl Composer {
     fn adopt_staged_attachments(
         &mut self,
         key: String,
-        staged: Vec<StagedAttachment>,
+        mut staged: Vec<StagedAttachment>,
         cx: &mut Context<Self>,
     ) {
         if self.retired_cloud_canvas_keys.contains(&key) {
@@ -8177,6 +8215,21 @@ impl Composer {
         }
         if key != self.current_key {
             self.drafts.stage(&key, staged, None);
+            return;
+        }
+        // A cloud message takes so many files: the first that fit join the
+        // draft, and the tray says quietly that the rest stayed out.
+        if let Some(limit) = self.cloud_attachment_limit(cx) {
+            let (kept, refused) = limit.fit(self.staged(), staged);
+            staged = kept;
+            if refused > 0 {
+                let mut after = self.staged().to_vec();
+                after.extend(staged.iter().cloned());
+                self.attachment_limit_note = Some((key.clone(), limit.note(&after), after.len()));
+                cx.notify();
+            }
+        }
+        if staged.is_empty() {
             return;
         }
         let text = self.input.read(cx).text().to_string();
@@ -8200,6 +8253,8 @@ impl Composer {
         self.input.update(cx, |input, cx| {
             input.set_attachment_chips(&scope, attachments, cx)
         });
+        // A cloud chat's files upload as soon as they're attached.
+        self.reconcile_pre_uploads(cx);
     }
 
     /// Keep staged attachments and their chips in step: one whose last chip is
@@ -10613,6 +10668,7 @@ impl Composer {
             busy: queue,
             steer,
             files: self.staged().len(),
+            file_bytes: self.staged().iter().map(|file| file.bytes().len()).sum(),
             captures: self.staged_appshots().len(),
         };
         let kind = match send_plan::plan(&target, &outgoing) {
@@ -11548,12 +11604,37 @@ impl Composer {
         }
         self.cleared_drafts.push(editing::RecallEntry {
             at: chrono::Utc::now().timestamp_millis(),
-            text,
+            text: text.clone(),
         });
         self.recall.reset();
         self.input
             .update(cx, |input, cx| input.clear_undoable(window, cx));
         self.clear_flash(cx);
+        cx.emit(ComposerEvent::DraftCleared {
+            key: self.current_key.clone(),
+            text,
+            revision: self.input.read(cx).edit_revision,
+        });
+    }
+
+    pub(crate) fn restore_cleared_draft(
+        &mut self,
+        key: &str,
+        text: String,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_key == key
+            && self.input.read(cx).edit_revision == revision
+            && self.input.read(cx).text().is_empty()
+        {
+            self.input.update(cx, |input, cx| input.set_text(text, cx));
+            self.on_state_changed(cx);
+            cx.notify();
+        } else if self.current_key != key && self.drafts.text(key).is_empty() {
+            self.drafts.save_text(key, text);
+            cx.notify();
+        }
     }
 
     fn stashed_prompts(cx: &App) -> Vec<StashedPrompt> {

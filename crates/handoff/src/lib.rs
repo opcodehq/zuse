@@ -17,6 +17,7 @@ pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
 const FORMAT: u32 = 1;
 pub mod receive;
+pub mod v2;
 
 const UNSUPPORTED_LINK: &str = "Symbolic links and submodules are not supported by handoff yet";
 const TOO_LARGE: &str = "exceed the 20 MB handoff limit";

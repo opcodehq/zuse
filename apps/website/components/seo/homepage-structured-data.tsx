@@ -46,7 +46,7 @@ const offerFromPlan = (
  * homepage gets its own WebPage and FAQPage nodes, so translated copy never
  * overwrites the English description of the shared entities.
  */
-const createStructuredData = (
+export const createHomepageStructuredData = (
 	locale: WebsiteLocale,
 	messages: WebsiteCatalog,
 	english: WebsiteCatalog,
@@ -132,7 +132,7 @@ export async function HomepageStructuredData({
 		loadWebsiteCatalog(locale),
 		loadWebsiteCatalog("en"),
 	]);
-	const structuredData = createStructuredData(locale, messages, english);
+	const structuredData = createHomepageStructuredData(locale, messages, english);
 	return (
 		<script
 			type="application/ld+json"

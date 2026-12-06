@@ -635,6 +635,24 @@ impl SessionsEngine {
         let _ = self.inner.scratch_root.set(root);
     }
 
+    /// Leave a note the agent reads ahead of the next prompt in `chat_id`,
+    /// once: what moved when the chat came here from another computer. Kept
+    /// on disk, so a restart before the next message does not lose it.
+    pub fn set_handoff_note(&self, chat_id: &str, note: &str) -> Result<(), EngineError> {
+        let path = self
+            .inner
+            .handoff_note_path(chat_id)
+            .ok_or_else(|| EngineError::Other("Handoff notes are unavailable".into()))?;
+        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+        std::fs::write(&path, note)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_handoff_note(&self, chat_id: &str) -> Option<String> {
+        self.inner.take_handoff_note(chat_id)
+    }
+
     pub fn set_generated_images(
         &self,
         uploads: crate::uploads::Uploads,
@@ -3250,6 +3268,20 @@ fn note_fork_history_session(doc: &SessionDoc, carried: bool, session_id: &str) 
 }
 
 impl Inner {
+    fn handoff_note_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        use sha2::Digest as _;
+        let root = self.scratch_root.get()?.parent()?.join("handoff-notes");
+        Some(root.join(format!("{:x}.md", sha2::Sha256::digest(chat_id.as_bytes()))))
+    }
+
+    /// The note [`SessionsEngine::set_handoff_note`] left, removed as it is read.
+    fn take_handoff_note(&self, chat_id: &str) -> Option<String> {
+        let path = self.handoff_note_path(chat_id)?;
+        let note = std::fs::read_to_string(&path).ok()?;
+        let _ = std::fs::remove_file(&path);
+        Some(note).filter(|note| !note.trim().is_empty())
+    }
+
     /// `prompt` with the conversation a provider session lacks in
     /// front of it, or `None` when it lacks nothing. A fresh session gets the
     /// bounded transcript (`current` excluded); a continued one only the fork's
@@ -4125,6 +4157,11 @@ async fn drive_run(
     let continuing = lock(&inner.continuing_turns).remove(&chat_id);
     if continuing {
         request.prompt = continuation_prompt(&request.prompt);
+    }
+    // The first prompt after a chat moved here from another computer says
+    // what moved and what stayed behind.
+    if let Some(note) = inner.take_handoff_note(&chat_id) {
+        request.prompt = format!("{note}\n\n{}", request.prompt);
     }
     // Fresh provider sessions inherit prior transcript context. A side chat
     // uses its frozen conversation, retaining its parent's independent session.

@@ -121,6 +121,34 @@ struct Catalog {
     /// The computers that fed this catalog, first one first.
     readers: Vec<gpui::WeakEntity<AppState>>,
 }
+/// An archive sent from the sidebar. It names the catalog it started in, so
+/// the server's answer lands there, whichever account its computer has
+/// signed in to since and whether or not that computer is still connected.
+#[must_use]
+#[derive(Clone, Debug)]
+pub(crate) struct CloudArchive {
+    scope: CloudSidebarScope,
+    workspace: String,
+    write: Write,
+}
+impl CloudArchive {
+    /// The server answered. Accepted, the row stays hidden until a fresh
+    /// list no longer shows it active; refused, it is back.
+    pub(crate) fn settle(self, succeeded: bool, cx: &mut App) {
+        shared_catalogs(cx).update(cx, |catalogs, cx| {
+            catalogs.settle_archive(&self.scope, &self.workspace, self.write, succeeded);
+            cx.notify();
+        });
+    }
+    /// The chat was restored: go back to what the server lists. A row a list
+    /// already dropped returns with the next one.
+    pub(crate) fn take_back(self, cx: &mut App) {
+        shared_catalogs(cx).update(cx, |catalogs, cx| {
+            catalogs.take_back_archive(&self.scope, &self.workspace);
+            cx.notify();
+        });
+    }
+}
 /// What one computer's state needs to feed and read the shared catalogs.
 #[derive(Default)]
 pub(super) struct Feed {
@@ -418,6 +446,15 @@ impl CloudCatalogs {
             .settle(&mut catalog.workspaces, workspace, write, succeeded);
         catalog.bump();
     }
+    fn take_back_archive(&mut self, scope: &CloudSidebarScope, workspace: &str) {
+        let Some(catalog) = self.catalogs.get_mut(scope) else {
+            return;
+        };
+        catalog
+            .changes
+            .take_back_archive(&mut catalog.workspaces, workspace);
+        catalog.bump();
+    }
     /// One open conversation (`view`) of `workspace` reports its activity,
     /// or `None` once it closes. A turn that ends while that conversation is
     /// not in front leaves the chat unseen. Returns whether the chat's
@@ -702,41 +739,22 @@ impl AppState {
         cx.notify();
     }
     /// Archiving `workspace` starts: its row leaves at once and stays out
-    /// of every list until the server confirms. Returns the write to send;
+    /// of every list until the server confirms. Returns the archive to send;
     /// `None` when it is not listed or already archiving.
     pub(crate) fn begin_cloud_sidebar_archive(
         &mut self,
         workspace: &str,
         cx: &mut Context<Self>,
-    ) -> Option<Write> {
+    ) -> Option<CloudArchive> {
         self.update_cloud_catalog(cx, |catalogs, scope| {
-            catalogs.begin_archive(scope, workspace)
+            let write = catalogs.begin_archive(scope, workspace)?;
+            Some(CloudArchive {
+                scope: scope.clone(),
+                workspace: workspace.to_owned(),
+                write,
+            })
         })
         .flatten()
-    }
-    /// The server accepted the archive. The row stays hidden until a fresh
-    /// list no longer shows it active; a fresh list is asked for right away.
-    pub(crate) fn acknowledge_cloud_sidebar_archive(
-        &mut self,
-        workspace: &str,
-        write: Write,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_cloud_catalog(cx, |catalogs, scope| {
-            catalogs.settle_archive(scope, workspace, write, true)
-        });
-        self.retry_cloud_sidebar(cx);
-    }
-    /// The archive failed: the row is back.
-    pub(crate) fn fail_cloud_sidebar_archive(
-        &mut self,
-        workspace: &str,
-        write: Write,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_cloud_catalog(cx, |catalogs, scope| {
-            catalogs.settle_archive(scope, workspace, write, false)
-        });
     }
     #[cfg(test)]
     pub(crate) fn cloud_sidebar_archive_pending(&self, workspace: &str, cx: &App) -> bool {
@@ -1074,9 +1092,9 @@ mod tests {
             );
             assert!(state.cloud_sidebar_workspace("fresh", cx).is_some());
             // Archive, then it fails: the row is back as a created row...
-            let write = state.begin_cloud_sidebar_archive("fresh", cx).unwrap();
+            let archive = state.begin_cloud_sidebar_archive("fresh", cx).unwrap();
             assert!(state.cloud_sidebar_workspace("fresh", cx).is_none());
-            state.fail_cloud_sidebar_archive("fresh", write, cx);
+            archive.settle(false, cx);
             assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
             // ...so a list that doesn't have it yet still keeps it.
             assert!(state.apply_cloud_sidebar_catalog(&context, &empty, cx));
@@ -1085,8 +1103,8 @@ mod tests {
                 "a failed archive keeps the created row's retention"
             );
             // A successful archive does not bring it back.
-            let write = state.begin_cloud_sidebar_archive("fresh", cx).unwrap();
-            state.acknowledge_cloud_sidebar_archive("fresh", write, cx);
+            let archive = state.begin_cloud_sidebar_archive("fresh", cx).unwrap();
+            archive.settle(true, cx);
             assert!(state.apply_cloud_sidebar_catalog(&context, &empty, cx));
             assert!(state.cloud_sidebar_workspace("fresh", cx).is_none());
             // Access denied: a created row goes with the rest.
@@ -1105,6 +1123,44 @@ mod tests {
             );
             assert!(state.cloud_sidebar_workspace("other", cx).is_none());
             assert!(state.cloud_sidebar_workspaces(cx).is_empty());
+        });
+    }
+    /// The answer to an archive lands in the account it was sent for, after
+    /// the app moved on to another. Settled against whichever account is in
+    /// front, a refused archive left the row hidden for the session.
+    #[gpui::test]
+    fn an_archive_answered_after_an_account_switch_settles_its_own_account(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let context = |account: &str| json!({"accountId":account,"organizationId":null,"ownerId":account,"apiOrigin":"https://cloud.test","projects":[]});
+        let list = |account: &str| json!({"accountId":account,"organizationId":null,"apiOrigin":"https://cloud.test","workspaces":[{"workspaceId":"task","state":"ready"}]});
+        let state = cx.new(|_| AppState::new());
+        let sign_in = |account: &str, state: &mut AppState, cx: &mut Context<AppState>| {
+            state.apply_cloud_account(json!({"user":{"id":account},"orgId":null}));
+            assert!(state.apply_cloud_sidebar_catalog(&context(account), &list(account), cx));
+        };
+        state.update(cx, |state, cx| {
+            sign_in("owner", state, cx);
+            let refused = state.begin_cloud_sidebar_archive("task", cx).unwrap();
+            sign_in("other", state, cx);
+            let other = state.begin_cloud_sidebar_archive("task", cx).unwrap();
+            refused.settle(false, cx);
+            assert!(
+                state.cloud_sidebar_workspace("task", cx).is_none(),
+                "the other account's archive still waits for its own answer"
+            );
+            sign_in("owner", state, cx);
+            assert!(
+                state.cloud_sidebar_workspace("task", cx).is_some(),
+                "the refused archive is taken back"
+            );
+            // An accepted one taken back by Undo is listed again at once.
+            other.settle(true, cx);
+            let accepted = state.begin_cloud_sidebar_archive("task", cx).unwrap();
+            accepted.clone().settle(true, cx);
+            assert!(state.cloud_sidebar_workspace("task", cx).is_none());
+            accepted.take_back(cx);
+            assert!(state.cloud_sidebar_workspace("task", cx).is_some());
         });
     }
     /// Two computers signed in to one account read one catalog: what either

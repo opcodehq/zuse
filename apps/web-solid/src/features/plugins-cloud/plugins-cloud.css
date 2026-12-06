@@ -534,3 +534,5 @@
 .pc-msg-reasoning p { margin: 4px 0 0; white-space: pre-wrap; }
 .pc-history-foot { display: flex; align-items: center; gap: 12px; flex: none; padding: 8px 16px; border-top: 1px solid var(--border); color: var(--text-muted); }
 .pc-history-foot-copy { display: flex; flex-direction: column; font-size: var(--text-sm); }
+.pc-github-code { display: flex; flex-wrap: wrap; gap: 6px; }
+.pc-github-code .field { width: 140px; }

@@ -92,4 +92,21 @@ mod tests {
             .unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 3);
     }
+
+    #[tokio::test]
+    async fn a_cloud_computer_exports_handoffs_but_never_receives_one() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let rpc = CanonicalTaskRpc::new(Arc::new(Recorder(count.clone())));
+        for method in [
+            zuse_protocol::handoff::STAGE,
+            zuse_protocol::handoff::MOVE_CLOUD_CHAT,
+        ] {
+            assert!(rpc.handle(method, serde_json::json!({})).await.is_err());
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        rpc.handle(zuse_protocol::handoff::EXPORT_CLOUD, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
 }

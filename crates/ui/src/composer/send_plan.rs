@@ -8,6 +8,7 @@
 use gpui::{App, Context, SharedString};
 
 use super::Composer;
+use super::cloud::AttachmentLimit;
 use super::draft_store::DraftTake;
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
@@ -41,13 +42,15 @@ pub(crate) enum Target {
     },
     /// A cloud chat.
     CloudChat {
+        /// The files one message may carry.
+        limit: AttachmentLimit,
         /// The server saves the chosen agent with a queued message.
         queue_keeps_choice: bool,
         /// The agent reads messages between steps of its turn.
         steers_mid_turn: bool,
     },
     /// The first message of a new cloud chat.
-    CloudLaunch,
+    CloudLaunch { limit: AttachmentLimit },
 }
 
 /// The message being sent.
@@ -59,6 +62,8 @@ pub(crate) struct Outgoing<'a> {
     /// The gesture asked to steer into the running turn.
     pub steer: bool,
     pub files: usize,
+    /// The files' bytes together.
+    pub file_bytes: usize,
     pub captures: usize,
 }
 
@@ -72,7 +77,10 @@ pub(crate) enum Refusal {
     QueueNeedsUpdate,
     /// Captures can't go to a cloud chat, started or not.
     CaptureToCloud,
-    TooManyCloudFiles,
+    /// More files than one cloud message carries, with that limit.
+    TooManyCloudFiles(usize),
+    /// Files too large together for one cloud message.
+    CloudFilesTooLarge,
     CloudQueueDropsChoice,
     CloudChoiceLoading,
     CloudChoiceIncomplete,
@@ -105,10 +113,13 @@ impl Refusal {
             Self::EngineOffline => ENGINE_OFFLINE.into(),
             Self::QueueNeedsUpdate => format!("Update the chat's engine to queue messages during a response. {PRESERVED}"),
             Self::CaptureToCloud => format!("Attach the capture as a file for this cloud conversation. {PRESERVED}"),
-            Self::TooManyCloudFiles => format!(
-                "Attach at most {} files to one cloud message. {PRESERVED}",
-                zuse_protocol::cloud_assets::MAX_ASSETS
+            Self::TooManyCloudFiles(limit) => format!(
+                "{} {PRESERVED}",
+                zuse_protocol::cloud_assets::too_many_message(*limit)
             ),
+            Self::CloudFilesTooLarge => {
+                format!("{} {PRESERVED}", zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE)
+            }
             Self::CloudQueueDropsChoice => format!("This server cannot save the selected agent with queued messages yet. {PRESERVED} Wait for this turn to finish, then Send."),
             Self::CloudChoiceLoading => format!("This task's saved agent settings are not available yet. {PRESERVED}"),
             Self::CloudChoiceIncomplete => format!("Choose an available agent and model for this task. {PRESERVED}"),
@@ -184,15 +195,11 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             Ok(kind)
         }
         Target::CloudChat {
+            limit,
             queue_keeps_choice,
             steers_mid_turn,
         } => {
-            if message.captures > 0 {
-                return Err(Refusal::CaptureToCloud);
-            }
-            if message.files > zuse_protocol::cloud_assets::MAX_ASSETS {
-                return Err(Refusal::TooManyCloudFiles);
-            }
+            cloud_files(limit, message)?;
             let kind = match SendKind::of(message.busy, message.steer, has_files) {
                 // An agent that reads messages only at the turn's end
                 // gets it from the queue.
@@ -204,12 +211,24 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             }
             Ok(kind)
         }
-        Target::CloudLaunch => {
-            if message.captures > 0 {
-                return Err(Refusal::CaptureToCloud);
-            }
+        Target::CloudLaunch { limit } => {
+            cloud_files(limit, message)?;
             Ok(SendKind::Run)
         }
+    }
+}
+
+/// What a cloud message may carry. Adding files already stops at the limit;
+/// a draft written before its chat's limit was known can still hold more.
+fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal> {
+    if message.captures > 0 {
+        Err(Refusal::CaptureToCloud)
+    } else if message.files > limit.files {
+        Err(Refusal::TooManyCloudFiles(limit.files))
+    } else if message.file_bytes > limit.bytes {
+        Err(Refusal::CloudFilesTooLarge)
+    } else {
+        Ok(())
     }
 }
 
@@ -286,8 +305,15 @@ mod tests {
 
     fn cloud_chat() -> Target {
         Target::CloudChat {
+            limit: AttachmentLimit::new(20),
             queue_keeps_choice: true,
             steers_mid_turn: true,
+        }
+    }
+
+    fn cloud_launch() -> Target {
+        Target::CloudLaunch {
+            limit: AttachmentLimit::new(8),
         }
     }
 
@@ -297,6 +323,7 @@ mod tests {
             busy: false,
             steer: false,
             files: 0,
+            file_bytes: 0,
             captures: 0,
         }
     }
@@ -407,18 +434,37 @@ mod tests {
             ),
             (
                 "capture to a cloud launch",
-                Target::CloudLaunch,
+                cloud_launch(),
                 capture,
                 Refusal::CaptureToCloud,
             ),
             (
-                "nine files to a cloud chat",
+                "twenty-one files to a chat that takes twenty",
                 cloud_chat(),
                 Outgoing {
-                    files: zuse_protocol::cloud_assets::MAX_ASSETS + 1,
+                    files: 21,
                     ..message("files")
                 },
-                Refusal::TooManyCloudFiles,
+                Refusal::TooManyCloudFiles(20),
+            ),
+            (
+                "nine files to a new computer that takes eight",
+                cloud_launch(),
+                Outgoing {
+                    files: 9,
+                    ..message("files")
+                },
+                Refusal::TooManyCloudFiles(8),
+            ),
+            (
+                "files past 200 MB together",
+                cloud_chat(),
+                Outgoing {
+                    files: 2,
+                    file_bytes: zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES + 1,
+                    ..message("files")
+                },
+                Refusal::CloudFilesTooLarge,
             ),
             (
                 "queued on a server that drops the agent choice",
@@ -439,6 +485,7 @@ mod tests {
                     if let Target::CloudChat {
                         queue_keeps_choice,
                         steers_mid_turn,
+                        ..
                     } = t
                     {
                         *queue_keeps_choice = false;
@@ -545,7 +592,7 @@ mod tests {
             ),
             (
                 "a launch starts the chat",
-                Target::CloudLaunch,
+                cloud_launch(),
                 busy,
                 SendKind::Run,
             ),

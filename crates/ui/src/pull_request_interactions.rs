@@ -84,7 +84,7 @@ impl PullRequestDetailPage {
             self.comment_error = Some("Comment is too long (maximum 60,000 bytes).".into());
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             self.comment_error =
                 Some("Connect to the pull request’s device to send your comment.".into());
             return;
@@ -109,6 +109,8 @@ impl PullRequestDetailPage {
             .insert(key, submission.clone());
         self.observe_submission(submission.clone(), cx);
         let mut params = self.params(false);
+        route.apply(&mut params);
+        let engine = route.engine;
         params["body"] = body.clone().into();
         let (cache, target, url) = (self.cache.clone(), self.target.clone(), self.url.clone());
         // Detached: leaving the pull request neither stops the post nor loses

@@ -4,6 +4,8 @@ use crate::turn_activity::{self, TurnActivity};
 use serde_json::{Value, json};
 mod launch_upload;
 mod outbox;
+mod pre_upload;
+mod refused;
 mod reupload;
 mod runtime_update;
 mod send_upload;
@@ -49,6 +51,8 @@ pub(super) struct Launch {
     pub(super) outbox: outbox::State,
     /// Admitted messages' files, kept until their computer takes them.
     pub(super) reupload: reupload::State,
+    /// A message its computer refused, back in the draft.
+    pub(super) refused: refused::State,
     /// The cloud computer's stage, set by the conversation that owns this
     /// composer and shown in the tray's single status line.
     status: Option<(String, bool)>,
@@ -71,6 +75,9 @@ pub(super) struct Launch {
     /// The files of the message being sent, while they upload (see
     /// [`send_upload`]).
     send_upload: Option<send_upload::Upload>,
+    /// The draft's files uploading as soon as they were attached (see
+    /// [`pre_upload`]).
+    pre_upload: pre_upload::State,
     /// A conversation just added beside the computer's others is still being
     /// recorded by the server (a few tens of milliseconds, no computer work):
     /// a send waits for it, so it never reaches the server unregistered.
@@ -150,6 +157,53 @@ struct NativeTask {
     target: crate::state::CloudTarget,
     wake: bool,
     queue_selection_version: u32,
+    /// Most files one message may carry, as its server advertises.
+    attachment_limit: usize,
+}
+/// Files a cloud draft may hold: how many and how many bytes together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AttachmentLimit {
+    pub(crate) files: usize,
+    pub(crate) bytes: usize,
+}
+impl AttachmentLimit {
+    pub(crate) fn new(files: usize) -> Self {
+        Self {
+            files,
+            bytes: zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES,
+        }
+    }
+    /// `adding` cut to what fits beside `held`, in order: the first files
+    /// that fit stay, and the rest come back as refused.
+    pub(crate) fn fit(
+        &self,
+        held: &[StagedAttachment],
+        adding: Vec<StagedAttachment>,
+    ) -> (Vec<StagedAttachment>, usize) {
+        let mut count = held.len();
+        let mut bytes: usize = held.iter().map(|a| a.bytes().len()).sum();
+        let mut kept = Vec::with_capacity(adding.len());
+        let mut refused = 0;
+        for file in adding {
+            let size = file.bytes().len();
+            if count < self.files && bytes.saturating_add(size) <= self.bytes {
+                count += 1;
+                bytes += size;
+                kept.push(file);
+            } else {
+                refused += 1;
+            }
+        }
+        (kept, refused)
+    }
+    /// The quiet note for files left out of a full draft.
+    pub(crate) fn note(&self, held: &[StagedAttachment]) -> String {
+        if held.len() >= self.files {
+            format!("Kept the first {} files", self.files)
+        } else {
+            "Kept the files that fit in 200 MB".to_owned()
+        }
+    }
 }
 impl Composer {
     pub(crate) fn set_cloud_task(
@@ -202,8 +256,13 @@ impl Composer {
             wake,
             queue_selection_version: config["queueRunSelectionVersion"].as_u64().unwrap_or(0)
                 as u32,
+            attachment_limit: zuse_protocol::cloud_assets::advertised_limit(
+                &config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD],
+            ),
         });
         self.cloud.cached = None;
+        // The draft's files go up now (or again, for a different computer).
+        self.reconcile_pre_uploads(cx);
         cx.notify();
     }
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
@@ -211,6 +270,7 @@ impl Composer {
         self.cloud.unknown = Default::default();
         self.cloud.runtime = Default::default();
         self.cloud.reupload = Default::default();
+        self.cloud.refused = Default::default();
         self.cloud.outbox = Default::default();
         self.cloud.native = None;
         self.cloud.pending_native = None;
@@ -227,6 +287,27 @@ impl Composer {
     pub(crate) fn is_native_cloud(&self) -> bool {
         self.cloud.native.is_some()
     }
+    /// What files the draft on screen may hold when it goes to the cloud:
+    /// its chat's limit, or for a new cloud chat the limit of the computer it
+    /// would start (a picked issue goes along as one more file). `None` for
+    /// drafts that don't go to the cloud.
+    pub(crate) fn cloud_attachment_limit(&self, cx: &App) -> Option<AttachmentLimit> {
+        if let Some(task) = &self.cloud.native {
+            return Some(AttachmentLimit::new(task.attachment_limit));
+        }
+        let state = self.state.read(cx);
+        if state.selected_chat.is_some() || state.cloud_project.is_none() {
+            return None;
+        }
+        let pickers = self.pickers.read(cx);
+        let issue = usize::from(pickers.source_issue(cx).is_some());
+        Some(AttachmentLimit::new(
+            pickers
+                .cloud_launch_attachment_limit()
+                .saturating_sub(issue)
+                .max(1),
+        ))
+    }
     /// The cloud chat this composer is bound to, if any.
     pub(super) fn native_cloud_target(&self) -> Option<&crate::state::CloudTarget> {
         self.cloud.native.as_ref().map(|task| &task.target)
@@ -237,6 +318,8 @@ impl Composer {
         if !registering {
             // Its notices (held send, retried attempt) are resolved now.
             self.failure = None;
+            // Files attached meanwhile go up now.
+            self.reconcile_pre_uploads(cx);
         }
         cx.notify();
     }
@@ -299,7 +382,7 @@ impl Composer {
             cx.notify();
             return true;
         }
-        if self.cloud_unknown_blocks_send(cx) {
+        if self.cloud_unknown_blocks_send() {
             return true;
         }
         // A retry resends a message planned when it was first sent; the
@@ -307,11 +390,19 @@ impl Composer {
         let kind = if retry {
             None
         } else {
+            // A refused message back in the draft waits until it fits what its
+            // computer takes; the tray on the composer says what to remove.
+            if self.cloud_refused_blocks_send() {
+                cx.notify();
+                return true;
+            }
+            let Some(task) = &self.cloud.native else {
+                return false;
+            };
             let target = send_plan::Target::CloudChat {
-                queue_keeps_choice: self.cloud.native.as_ref().is_some_and(|task| {
-                    task.queue_selection_version
-                        == zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION
-                }),
+                limit: AttachmentLimit::new(task.attachment_limit),
+                queue_keeps_choice: task.queue_selection_version
+                    == zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION,
                 steers_mid_turn: self.pickers.read(cx).steers_mid_turn(cx),
             };
             let outgoing = Outgoing {
@@ -319,6 +410,7 @@ impl Composer {
                 busy: queue,
                 steer,
                 files: self.staged().len(),
+                file_bytes: self.staged().iter().map(|file| file.bytes().len()).sum(),
                 captures: self.staged_appshots().len(),
             };
             match send_plan::plan(&target, &outgoing) {
@@ -329,12 +421,12 @@ impl Composer {
                 }
             }
         };
-        let Some(task) = &self.cloud.native else {
+        let Some(target) = self.cloud.native.as_ref().map(|task| task.target.clone()) else {
             return false;
         };
         if let Some(kind) = kind.filter(|_| earlier) {
             if let Some(request) = self.new_cloud_request(&text, kind, cx) {
-                let take = self.take_draft(text, false, cx);
+                let take = self.take_cloud_draft(text, &target, cx);
                 self.show_new_cloud_request(&request, &take, cx);
                 self.cloud
                     .outbox
@@ -349,7 +441,7 @@ impl Composer {
             else {
                 return true;
             };
-            let take = self.take_draft(text, false, cx);
+            let take = self.take_cloud_draft(text, &target, cx);
             self.cloud.pending_native = Some(request.clone());
             self.show_new_cloud_request(&request, &take, cx);
             self.cloud.native_take = Some(take);
@@ -364,7 +456,7 @@ impl Composer {
             )
         {
             // Retry: the same message identity rejoins the conversation now.
-            let session = task.target.initial_session.clone();
+            let session = target.initial_session.clone();
             self.show_native_send(&session, message, &text, cx);
         } else if let Some(request) = self
             .cloud
@@ -374,7 +466,7 @@ impl Composer {
         {
             // Retry of a queued message: its row is sending again.
             if let Some(id) = request["commandId"].as_str() {
-                let session = task.target.initial_session.clone();
+                let session = target.initial_session.clone();
                 self.state.update(cx, |state, cx| {
                     state.set_optimistic_queued(
                         &session,
@@ -392,6 +484,11 @@ impl Composer {
             // The computer is updating: the message is in the chat and goes
             // out with the others once it's done.
             self.hold_cloud_send(cx);
+            return true;
+        }
+        // An earlier message was lost: it is reviewed first, then this one
+        // goes out. It never blocks a new message.
+        if self.supersede_cloud_unknown(cx) {
             return true;
         }
         self.dispatch_cloud_task(cx);
@@ -667,8 +764,23 @@ impl Composer {
             cx.notify();
         });
     }
+    /// Take the draft for a message to `target`: the files already going up
+    /// to it are the message's now, so letting go of the draft doesn't stop
+    /// them.
+    fn take_cloud_draft(
+        &mut self,
+        text: String,
+        target: &crate::state::CloudTarget,
+        cx: &mut Context<Self>,
+    ) -> DraftTake {
+        let staged = self.staged().to_vec();
+        self.claim_pre_uploads(target, &staged, cx);
+        self.take_draft(text, false, cx)
+    }
     /// The sent text leaves the editor; delivery continues behind it.
     fn clear_sent_text(&mut self, cx: &mut Context<Self>) {
+        // A refused message that came back has gone out again.
+        self.settle_cloud_refused();
         self.input.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
@@ -988,6 +1100,10 @@ impl Composer {
                         this.cloud.native_take = None;
                         this.release_ready_cloud_messages(cx);
                     }
+                    Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX) && this.supersede_cloud_unknown(cx) => {
+                        // An earlier message was lost and this app knows which:
+                        // reviewing it is under way, then this one is sent again.
+                    }
                     Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX) => {
                         // An earlier message's outcome is unknown, so nothing was
                         // admitted. Keep the draft and read history, which shows
@@ -1071,6 +1187,7 @@ impl Composer {
             outbox: self.cloud_activity(),
             waiting_for_connection: self.cloud_waiting_for_connection(),
             not_sent: self.cloud_messages_not_sent(),
+            refused: self.cloud_refused_note(cx),
             admissions: &self.cloud.admissions,
             transcript: &state.transcript,
         })
@@ -1303,6 +1420,7 @@ impl Composer {
         }
         self.observe_cloud_unknown(admissions, cx);
         self.observe_cloud_reupload(admissions, cx);
+        self.observe_cloud_refused(admissions, cx);
         let Some(pending) = self.cloud.admitted_native.as_ref() else {
             return;
         };
@@ -1565,17 +1683,6 @@ impl Composer {
             self.refuse(Refusal::CloudModelMissing, cx);
             return true;
         }
-        let outgoing = Outgoing {
-            text: &text,
-            busy: false,
-            steer: false,
-            files: 0,
-            captures: self.staged_appshots().len(),
-        };
-        if let Err(refusal) = send_plan::plan(&send_plan::Target::CloudLaunch, &outgoing) {
-            self.refuse(refusal, cx);
-            return true;
-        }
         let Some(engine) = state.engine().cloned() else {
             self.refuse(Refusal::EngineOffline, cx);
             return true;
@@ -1601,6 +1708,34 @@ impl Composer {
             .unwrap_or_else(|| subject.clone());
         if project["accountId"].as_str() != Some(expected_owner.as_str()) {
             self.refuse(Refusal::AccountChanged, cx);
+            return true;
+        }
+        // A launch already requested carries the draft it took; the one in
+        // the editor now is not part of it. A picked issue goes along as a file.
+        let (mut files, mut file_bytes) = (0, 0);
+        if self.cloud.request.is_none() {
+            let issue = self.pickers.read(cx).source_issue(cx);
+            files = self.staged().len() + usize::from(issue.is_some());
+            file_bytes = self
+                .staged()
+                .iter()
+                .map(|file| file.bytes().len())
+                .sum::<usize>()
+                + issue.map_or(0, |(_, markdown)| markdown.len());
+        }
+        let target = send_plan::Target::CloudLaunch {
+            limit: AttachmentLimit::new(self.pickers.read(cx).cloud_launch_attachment_limit()),
+        };
+        let outgoing = Outgoing {
+            text: &text,
+            busy: false,
+            steer: false,
+            files,
+            file_bytes,
+            captures: self.staged_appshots().len(),
+        };
+        if let Err(refusal) = send_plan::plan(&target, &outgoing) {
+            self.refuse(refusal, cx);
             return true;
         }
         let mut staged = self
@@ -2517,7 +2652,7 @@ mod cached_tests {
         let state = cx.new(|_| AppState::new());
         let composer = cx.new(|cx| Composer::new(state, cx));
         composer.update(cx,|composer,cx| {
-            composer.cloud.native=Some(NativeTask{target:crate::state::CloudTarget{controller,subject:"owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()},wake:false,queue_selection_version:1});
+            composer.cloud.native=Some(NativeTask{target:crate::state::CloudTarget{controller,subject:"owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()},wake:false,queue_selection_version:1,attachment_limit:zuse_protocol::cloud_assets::MAX_ASSETS});
             composer.cloud.pending_native=Some(json!({"commandId":"sent-once","sessionId":"session","action":{"type":"submit","messageId":"message","payload":{"kind":"run","request":{"prompt":"Do this"}}}}));
             composer.cloud.native_take=Some(DraftTake::detached("Do this".into(),Vec::new()));
             composer.dispatch_cloud_task(cx);

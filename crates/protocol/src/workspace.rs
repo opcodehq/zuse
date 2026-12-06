@@ -26,6 +26,8 @@ pub mod capabilities {
     /// The host answers Zuse slash commands (`SessionCommandPayload::ChatCommand`,
     /// `/mcp`) in the transcript. Older hosts skip the entry.
     pub const CHAT_COMMANDS_V1: &str = "chat-commands-v1";
+    /// The host can receive a cloud chat (`handoff::MOVE_CLOUD_CHAT`).
+    pub const CLOUD_HANDOFF_DESTINATION_V1: &str = "cloud-handoff-destination-v1";
 
     pub const CURRENT: &[&str] = &[
         crate::zappers::CAPABILITY,
@@ -43,6 +45,7 @@ pub mod capabilities {
         CUSTOM_ACP_AGENTS_V1,
         PROJECTLESS_SCRATCH_V1,
         CHAT_COMMANDS_V1,
+        CLOUD_HANDOFF_DESTINATION_V1,
         crate::voice::remote::CAPABILITY,
         crate::visual_session::CAPABILITY,
     ];
@@ -118,6 +121,7 @@ mod tests {
                     "custom-acp-agents-v1",
                     "projectless-scratch-v1",
                     "chat-commands-v1",
+                    "cloud-handoff-destination-v1",
                     "voice-client-media-v1",
                     "visual-sessions-v1"
                 ],

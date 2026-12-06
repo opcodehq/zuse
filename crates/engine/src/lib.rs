@@ -66,6 +66,7 @@ mod external_chats;
 mod fs_watch;
 mod git_fetch;
 mod git_workspace;
+pub mod handoff_sessions;
 pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;

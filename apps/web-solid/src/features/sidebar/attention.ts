@@ -15,6 +15,7 @@ import {
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { toast } from "@/ui/primitives";
 import { acceptPreferences, attentionPreferences, attentionReady, onPreferences, onScopeSwitch, preferencesToken } from "./pins";
+import { rememberSidebarUndo, clearSidebarUndo } from "./undo";
 import { now, refreshClock } from "./util";
 
 export { tomorrowMorning };
@@ -39,6 +40,7 @@ onPreferences(value => reconcile(value.attention));
 
 // An account/organization switch (in place or across a reconnect) voids everything undecided.
 onScopeSwitch(() => {
+  clearSidebarUndo();
   overlay.clear();
   epoch++;
   setSnoozeTarget(null);
@@ -91,7 +93,8 @@ export const chatTarget = (id: string) => targetFor(attentionView(), id);
 export const chatQuiet = (id: string, at = now()) => quietSource(attentionView(), id, at) !== null;
 /** Whether a chat may take a row in sidebar routes (explicitly quiet chats don't). */
 export const chatSidebarRow = (id: string, at = now()) => sidebarRow(attentionView(), id, at);
-export const cloudQuiet = (workspaceId: string, at = now()) => stateOf(policyFor({ kind: "cloudWorkspace", workspaceId }), at).mode !== "active";
+export const cloudAttention = (workspaceId: string, at = now()) => stateOf(policyFor({ kind: "cloudWorkspace", workspaceId }), at);
+export const cloudQuiet = (workspaceId: string, at = now()) => cloudAttention(workspaceId, at).mode !== "active";
 
 /** "Settled" / "Snoozed until …" for the open conversation and search rows. */
 export function quietLabel(id: string, at = now()): string | null {
@@ -136,25 +139,38 @@ const newId = () => crypto.randomUUID().replaceAll("-", "");
 type Outcome = "applied" | "conflict" | "rejected" | "lost";
 
 /** Apply now, confirm with the engine against the stored version. */
-export function changeAttention(target: AttentionTarget, request: AttentionRequest) {
+export function changeAttention(target: AttentionTarget, request: AttentionRequest, undoable = true, restore?: AttentionPolicy) {
   const reason = blocked();
   if (reason) { toast(reason, "danger"); return; }
   if (request.mode === "snoozed") {
     const error = snoozeError(Date.parse(request.until), Date.now());
     if (error) { toast(error, "danger"); return; }
   }
+  const current = policyFor(target);
+  // Preference updates mutate the stored object. Copy it so Undo can restore its old value.
+  const previous = current ? { ...current } : undefined;
+  const token = preferencesToken();
   const expected = policyIn(storedEntries(), target)?.changeId ?? null;
-  const policy = toPolicy(request, newId(), Date.now());
+  const policy = restore ? { ...restore, changeId: newId() } : toPolicy(request, newId(), Date.now());
   overlay.set(targetKey(target), { target, changeId: policy.changeId, expected, policy });
   bump();
-  send({ target, policy, expectedChangeId: expected }, request);
+  const pending = send({ target, policy, expectedChangeId: expected }, request);
+  if (undoable) rememberSidebarUndo(confirmation(request, Date.now()), () => {
+    void pending.then(async () => {
+      // Wait for the preference store to apply the reply before checking the current policy.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (token !== preferencesToken() || policyFor(target)?.changeId !== policy.changeId) return;
+      const prior = previous?.mode === "snoozed" && Date.parse(previous.until) <= Date.now() ? { mode: "active" as const } : previous ?? { mode: "active" as const };
+      changeAttention(target, prior, false, prior.mode === "snoozed" ? previous : undefined);
+    });
+  }, () => token === preferencesToken());
 }
 
 function send(change: AttentionChange, request: AttentionRequest) {
   const id = change.policy.changeId;
   // The attachment and scope this request belongs to.
   const token = preferencesToken();
-  rpc.call<{ sidebarPreferences: unknown }>(M.MUTATE, { op: "changeAttention", change }).then(
+  return rpc.call<{ sidebarPreferences: unknown }>(M.MUTATE, { op: "changeAttention", change }).then(
     reply => finish(id, change.target, token, "applied", reply.sidebarPreferences, request, null),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -165,7 +181,7 @@ function send(change: AttentionChange, request: AttentionRequest) {
   );
 }
 
-function finish(changeId: string, target: AttentionTarget, token: number, outcome: Outcome, reply: unknown, request: AttentionRequest, error: string | null) {
+function finish(changeId: string, target: AttentionTarget, token: number, outcome: Outcome, reply: unknown, _request: AttentionRequest, error: string | null) {
   // A reply from an older attachment or scope never touches current preferences; a later snapshot
   // on the new attachment confirms or reverts anything still overlaid.
   if (token !== preferencesToken()) return;
@@ -187,7 +203,6 @@ function finish(changeId: string, target: AttentionTarget, token: number, outcom
   if (reply !== undefined) acceptPreferences(reply, token);
   switch (outcome) {
     case "applied":
-      toast(confirmation(request, Date.now()));
       return;
     case "conflict":
       toast("This thread changed on another device. Showing its latest state.");

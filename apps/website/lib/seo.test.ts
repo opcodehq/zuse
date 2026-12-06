@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import robots from "../app/robots";
-import { getSEO, resolveSiteUrl, siteConfig } from "./seo";
+import { getSEO, metaDescription, resolveSiteUrl, siteConfig } from "./seo";
 
 // Runs before the static imports: `siteConfig.url` is read when `./seo` loads,
 // so a preview NEXT_PUBLIC_SITE_URL in the shell would otherwise leak in.
@@ -76,5 +76,25 @@ describe("site metadata", () => {
 		const manifest = robots();
 		expect(manifest.host).toBe("https://www.zuse.sh");
 		expect(manifest.sitemap).toBe("https://www.zuse.sh/sitemap.xml");
+	});
+});
+
+
+describe("search descriptions", () => {
+	it("preserves concise copy and normalizes whitespace", () => {
+		expect(metaDescription(" A clear\n description. ")).toBe("A clear description.");
+	});
+
+	it("bounds long descriptions consistently across search and social tags", () => {
+		const description = "A practical guide to running and reviewing cloud coding agents. ".repeat(5);
+		const seo = getSEO({ description });
+		expect(Array.from(seo.description ?? "").length).toBeLessThanOrEqual(160);
+		expect(seo.description).toMatch(/…$/);
+		expect(seo.openGraph?.description).toBe(seo.description);
+		expect(seo.twitter?.description).toBe(seo.description);
+	});
+
+	it("does not split Unicode characters when shortening unspaced text", () => {
+		expect(metaDescription("界".repeat(170))).toBe(`${"界".repeat(159)}…`);
 	});
 });

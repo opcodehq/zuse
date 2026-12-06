@@ -35,6 +35,9 @@ pub(crate) struct Facts<'a> {
     pub waiting_for_connection: bool,
     /// The server never took the newest messages.
     pub not_sent: bool,
+    /// A message its computer refused is back in the draft, whose tray says
+    /// why.
+    pub refused: bool,
     /// The server's command records for the chat.
     pub admissions: &'a Value,
     pub transcript: &'a [SessionMessageEntry],
@@ -66,6 +69,7 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
         Turn::Idle
     };
     let line = match local.line {
+        _ if facts.refused => Line::Refused,
         Line::NotDelivered => Line::NotDelivered,
         // The live session's own turn: its word and timer.
         line if facts.local.indicator == Indicator::Working => line,
@@ -83,16 +87,19 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
 /// first, then whichever record knows the turn runs (the server's command
 /// row can trail the live session, and the other way round), else the
 /// first that says anything. The composer's status line shows it when it
-/// is not busy.
+/// is not busy: a refused message's record never is one, its draft's tray
+/// says why.
 pub(crate) fn agent(facts: &Facts) -> Option<Report> {
-    if facts.not_sent {
-        return session(facts.local.indicator);
-    }
-    strongest([
-        outbox(facts),
-        command(facts.admissions, facts.transcript),
-        session(facts.local.indicator),
-    ])
+    let report = if facts.not_sent {
+        session(facts.local.indicator)
+    } else {
+        strongest([
+            outbox(facts),
+            command(facts.admissions, facts.transcript),
+            session(facts.local.indicator),
+        ])
+    };
+    report.filter(|report| !facts.refused || report.busy)
 }
 
 fn strongest(reports: [Option<Report>; 3]) -> Option<Report> {
@@ -314,6 +321,7 @@ mod tests {
             outbox: None,
             waiting_for_connection: false,
             not_sent: false,
+            refused: false,
             admissions,
             transcript,
         }
@@ -359,6 +367,36 @@ mod tests {
             },
             "held for review, whatever the computer is doing"
         );
+    }
+
+    /// #587: a message its computer refused is back in the draft. The line
+    /// under the chat points there and the status line keeps quiet; an agent
+    /// still working keeps its Stop, and a message the server never took
+    /// says so first.
+    #[test]
+    fn a_refused_message_points_at_the_draft_without_ending_a_turn() {
+        let refused = json!([{"commandId":"refused","messageId":"refused-message",
+            "text":"twenty files","executionState":"failed",
+            "errorCode":"cloud_task_upload_limit","createdAt":1}]);
+        let mut chat = facts(&refused, &[]);
+        assert!(agent(&chat).is_some_and(|report| !report.busy));
+        chat.refused = true;
+        assert_eq!(activity(&chat, false).line, Line::Refused);
+        assert_eq!(agent(&chat), None);
+        let running = json!([{"commandId":"launch:task","messageId":"admitted",
+            "text":"compare features","executionState":"running","createdAt":1}]);
+        let mut busy = facts(&running, &[]);
+        busy.refused = true;
+        assert_eq!(
+            activity(&busy, false),
+            TurnActivity {
+                line: Line::Refused,
+                turn: Turn::Running,
+            }
+        );
+        assert!(agent(&busy).is_some_and(|report| report.busy));
+        busy.not_sent = true;
+        assert_eq!(activity(&busy, false).line, Line::NotSent);
     }
 
     /// 90558712: a turn split across reply segments keeps running until its

@@ -202,6 +202,20 @@ impl DraftStore {
         }
     }
 
+    /// Every draft's files, the set-aside draft's included.
+    pub(crate) fn all_files(&self) -> impl Iterator<Item = &StagedAttachment> {
+        self.drafts
+            .values()
+            .chain(self.set_aside.iter().map(|(_, draft)| draft))
+            .flat_map(|draft| &draft.files)
+    }
+
+    /// Make `files` all that `key` stages, exactly as given.
+    pub(crate) fn replace_files(&mut self, key: &str, files: Vec<StagedAttachment>) {
+        self.draft(key).files = files;
+        self.prune(key);
+    }
+
     /// Put files on `key` exactly as given.
     #[cfg(any(test, feature = "browser-fixture"))]
     pub(crate) fn insert_files(&mut self, key: &str, files: Vec<StagedAttachment>) {

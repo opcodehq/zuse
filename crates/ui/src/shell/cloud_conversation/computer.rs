@@ -211,6 +211,8 @@ pub(super) struct State {
     sync_error: Option<String>,
     /// This chat's files in the user's own checkout here.
     pub(super) checkout: super::checkout_sync::Checkout,
+    /// Moving this chat to a device: the picker, the move, "Moved to".
+    pub(super) handoff: super::handoff::Handoff,
     /// Which page of the menu shows.
     page: Page,
     /// The app menu floating over this one (the folder's or SSH's), and
@@ -1565,10 +1567,12 @@ impl CloudConversation {
             );
         }
 
-        // This chat in the user's own checkout here.
+        // This chat in the user's own checkout here, and moving it to a
+        // device.
         menu = menu
             .child(popover::menu_separator())
-            .children(self.render_checkout_rows(&theme, cx));
+            .children(self.render_checkout_rows(&theme, cx))
+            .children(self.render_handoff_rows(&theme, cx));
 
         // Repair and removal.
         let mut repair = Vec::new();

@@ -4,6 +4,8 @@ mod allocation_retry;
 pub mod checkout_sync;
 pub mod environment;
 pub mod events;
+#[cfg(unix)]
+pub mod handoff;
 pub mod hosted;
 pub mod identity;
 pub mod launch;
@@ -228,6 +230,7 @@ fn task_rejection(code: &str) -> Option<&'static str> {
             "Too many attachments are still uploading. Wait for them to finish, then send again."
         }
         "invalid_launch_asset" => "This attachment couldn't be uploaded. Try attaching it again.",
+        "cloud_task_assets_too_large" => zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE,
         // The computer couldn't find a delivered message's file. The app
         // sends it again on its own while it still has the file; this is
         // what's left when it can't.
@@ -660,6 +663,13 @@ impl CloudApi {
                     pull_request_link_error(error["error"].as_str(), status.as_u16())
                 );
             }
+            #[cfg(unix)]
+            if path.iter().any(|p| matches!(*p, "handoffs" | "handoff")) {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(message) = error["error"].as_str().and_then(handoff::message) {
+                    anyhow::bail!("{message}");
+                }
+            }
             if path
                 .get(2)
                 .is_some_and(|p| matches!(*p, "launch-assets" | "workspaces"))
@@ -698,6 +708,17 @@ impl CloudApi {
                     Some("cloud_launch_attachments_runtime_update_required") => Some(
                         "Cloud attachments need a runtime update on this service. Your draft is preserved.",
                     ),
+                    // The runtime new computers start on still takes eight
+                    // files (20 MB held) per message; older servers refuse
+                    // a ninth launch file the same way.
+                    Some(
+                        zuse_protocol::cloud_assets::LAUNCH_LIMITED | "too_many_launch_assets",
+                    ) => Some(
+                        "New cloud computers take up to 8 files on the first message for now. Send the rest in your next message. Your draft is preserved.",
+                    ),
+                    Some("cloud_task_assets_too_large") => {
+                        Some(zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE)
+                    }
                     Some("cloud_launch_upload_expired") => Some(
                         "These cloud uploads expired. Start a new cloud draft and attach the files again.",
                     ),
@@ -1845,7 +1866,7 @@ impl CloudApi {
                         &[],
                     )
                     .await?;
-                json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"agentConnections":value["agentConnections"]})
+                json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]})
             }
             zuse_protocol::methods::CLOUD_CREATE => {
                 let mut params = params;
@@ -2008,7 +2029,7 @@ impl CloudApi {
                             &query,
                         )
                         .await?;
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"toolOutput":output});
+                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"toolOutput":output});
                 }
                 ensure!(
                     workspace.rpc_protocol.as_deref()
@@ -2085,7 +2106,7 @@ impl CloudApi {
                                 saved["queuePaused"].as_bool().unwrap_or(false),
                             )?
                         };
-                        break 'history json!({"head":head,"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"source":"admission","admission":saved["admission"],"session":saved["session"],"commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"acceptedAt":saved["acceptedAt"]});
+                        break 'history json!({"head":head,"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"source":"admission","admission":saved["admission"],"session":saved["session"],"commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"acceptedAt":saved["acceptedAt"]});
                     }
                     if saved["source"] == "runtime"
                         && (params["incremental"] == true
@@ -2097,7 +2118,7 @@ impl CloudApi {
                             before.is_none() || params["cursor"] == json!(head.cursor),
                             "Saved history changed. Reopen the conversation to refresh it."
                         );
-                        break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"source":"postgres","commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"historyPage":before.is_some(),"requestedBefore":before});
+                        break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"source":"postgres","commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"historyPage":before.is_some(),"requestedBefore":before});
                     }
                 }
                 let mut head: Head = history
@@ -2119,10 +2140,10 @@ impl CloudApi {
                         reset: page.entries.into(),
                     };
                     head.older_message_sequence = page.older_message_sequence;
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"historyPage":true,"requestedBefore":before});
+                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"historyPage":true,"requestedBefore":before});
                 }
                 if params["incremental"] == true {
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head});
+                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head});
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
                 let mut entries = match &head.transcript.frame {
@@ -2151,7 +2172,7 @@ impl CloudApi {
                     reset: entries.into(),
                 };
                 head.older_message_sequence = None;
-                json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head})
+                json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head})
             }
             CLEANUP_MIRROR => {
                 ensure!(

@@ -7,8 +7,8 @@
 //! engine, and waits for execution admission: the safe default.
 use super::*;
 use crate::{
-    automation, control, creation_source, custom_acp, external_chat, handoff, permission,
-    project_creation, usage, zappers,
+    automation, computer_tasks, control, creation_source, custom_acp, external_chat, handoff,
+    machine_setup, permission, project_creation, usage, zappers,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -522,7 +522,15 @@ pub const METHODS: &[Method] = &[
         .device()
         .feature("project creation retried"),
     m(handoff::EXPORT).device(),
-    m(handoff::STAGE).device(),
+    // Handoff on a cloud computer is export only (`EXPORT_CLOUD`). It never
+    // receives, stages or adopts a chat from elsewhere.
+    m(handoff::STAGE).device().guest_blocked(),
+    m(handoff::MOVE_CLOUD_CHAT)
+        .device()
+        .stream()
+        .guest_blocked(),
+    m(handoff::EXPORT_CLOUD),
+    m(handoff::CLOUD_HANDOFF_STATUS).beta(),
     // The workspace file surface. The checkout lives on the target device.
     m(WORKSPACE_SYNC_SNAPSHOT).device().stream().read(),
     m(LIST_WORKSPACE_DIRECTORY).device().read(),
@@ -905,6 +913,9 @@ pub const METHODS: &[Method] = &[
     m(control::BIND_ZAPPER_WORKER)
         .device()
         .legacy(zappers::legacy::BIND_WORKER),
+    // A chat's own tools.
+    m(computer_tasks::METHOD),
+    m(machine_setup::METHOD),
     // Automations are owned and run by the project's host engine.
     m(automation::LIST).device(),
     m(automation::GET).device(),
@@ -955,6 +966,59 @@ mod tests {
                 assert!(seen.insert(legacy), "{legacy} names two methods");
             }
         }
+    }
+
+    /// A method without a row silently gets the default one (unary, on the
+    /// connected engine, no read). Every method-like constant in the protocol
+    /// is described, so a new one states what it is.
+    #[test]
+    fn every_method_constant_has_a_row() {
+        // Values spelled like methods that are not.
+        const OTHER: [&str; 2] = [crate::cloud_assets::DISCARD, crate::workflow::WORKFLOW_TOOL];
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources(&root, &mut files);
+        let mut found = 0;
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            for (_, rest) in source
+                .split("pub const ")
+                .skip(1)
+                .filter_map(|item| item.split_once(": &str ="))
+                .filter(|(name, _)| !name.contains(char::is_whitespace))
+            {
+                let Some((value, _)) = rest
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split_once('"'))
+                else {
+                    continue;
+                };
+                let method = value.starts_with(|c: char| c.is_ascii_uppercase())
+                    && value.contains(|c: char| c.is_ascii_lowercase())
+                    && value.chars().all(|c| c.is_ascii_alphanumeric());
+                if !method || OTHER.contains(&value) {
+                    continue;
+                }
+                found += 1;
+                assert!(
+                    INDEX.contains_key(value) || LEGACY.contains_key(value),
+                    "{value} ({}) has no row in methods/spec.rs",
+                    file.display()
+                );
+            }
+        }
+        assert!(found > 300, "only {found} method constants were found");
     }
 
     #[test]

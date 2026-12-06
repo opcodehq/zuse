@@ -98,6 +98,10 @@ name = "zapper-turn-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
+name = "failed-message-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
 name = "workflow-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 

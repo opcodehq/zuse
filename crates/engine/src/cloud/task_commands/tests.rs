@@ -12,6 +12,42 @@ fn run(cwd: &str, files: Vec<String>) -> Value {
     json!({"chatId":"session-a","cloudCommandId":"action-a","command":{"kind":"run","messageId":"user-a","request":{"prompt":zuse_protocol::message_attachments::with_attachments("inspect",&files),"harness":"codex","model":"model-a","reasoning":null,"modelOptions":{},"cwd":cwd,"sandbox":"workspace-write","autoApprove":false,"resume":null,"attachments":files,"worktree":null,"mcp":null}}})
 }
 #[test]
+fn a_run_takes_twenty_files_and_an_older_server_says_its_own_limit() {
+    let uploads = |n: usize| -> Vec<String> {
+        (0..n)
+            .map(|i| format!("/home/zuse/.zuse-data/uploads/{i}-shot.png"))
+            .collect()
+    };
+    let twenty = normalize(methods::QUEUE_COMMAND, &run(".", uploads(20))).unwrap();
+    assert_eq!(action_files(&twenty.action), 20);
+    let refused = normalize(methods::QUEUE_COMMAND, &run(".", uploads(21)))
+        .err()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        refused,
+        "A cloud message takes up to 20 files. Remove some and send again."
+    );
+    // A server that advertises its limit gets it; one that predates the
+    // advertisement takes eight, and the app says so before sending.
+    let current = Mode::from_metadata(&json!({"commandDeliveryMode":wire::MODE,
+        "commandAdmissionVersion":wire::VERSION,"messageAttachmentLimit":20}));
+    assert!(current.v2);
+    assert_eq!(current.attachment_limit, 20);
+    let older = Mode::from_metadata(
+        &json!({"commandDeliveryMode":wire::MODE,"commandAdmissionVersion":wire::VERSION}),
+    );
+    assert_eq!(older.attachment_limit, 8);
+    assert!(action_files(&twenty.action) > older.attachment_limit);
+    assert_eq!(
+        zuse_protocol::cloud_assets::too_many_message(older.attachment_limit),
+        "A cloud message takes up to 8 files. Remove some and send again."
+    );
+    // A future server's larger limit never lifts this app past its own.
+    let future = Mode::from_metadata(&json!({"messageAttachmentLimit":100}));
+    assert_eq!(future.attachment_limit, 20);
+}
+#[test]
 fn ordinary_run_has_stable_ids_and_separate_verified_assets() {
     let reference = asset_ref(&asset()).unwrap();
     let result = normalize(methods::QUEUE_COMMAND, &run(".", vec![reference])).unwrap();
@@ -443,7 +479,7 @@ fn a_queued_message_keeps_files_on_the_computer_apart_from_server_assets() {
         json!({"chatId":"session-a","cloudCommandId":"bad","text":"x","attachments":["shot.png"]});
     assert!(normalize(methods::QUEUE_MESSAGE, &bad).is_err());
     let many = json!({"chatId":"session-a","cloudCommandId":"many","text":"x",
-        "attachments":(0..9).map(|n|format!("/u/{n}.png")).collect::<Vec<_>>()});
+        "attachments":(0..21).map(|n|format!("/u/{n}.png")).collect::<Vec<_>>()});
     assert!(normalize(methods::QUEUE_MESSAGE, &many).is_err());
 }
 
@@ -476,7 +512,7 @@ fn a_run_keeps_files_uploaded_to_the_computer_and_refuses_this_devices_paths() {
             "{local}"
         );
     }
-    let many = (0..9)
+    let many = (0..21)
         .map(|n| format!("/data/uploads/{n}-a.png"))
         .collect::<Vec<_>>();
     assert!(normalize(methods::QUEUE_COMMAND, &run(".", many)).is_err());
