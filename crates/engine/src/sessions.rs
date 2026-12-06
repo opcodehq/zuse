@@ -686,7 +686,6 @@ impl SessionsEngine {
         command: &str,
         message: &str,
         state: crate::execution_progress::State,
-        reason: Option<crate::execution_progress::FailureReason>,
     ) -> Result<(), EngineError> {
         let Some(observer) = self.inner.execution_observer.get() else {
             return Ok(());
@@ -697,7 +696,6 @@ impl SessionsEngine {
             message_id: message.into(),
             assistant_message_id: None,
             state,
-            reason,
             at: now_ms(),
         })
     }
@@ -2605,16 +2603,6 @@ impl Inner {
         assistant: Option<String>,
         state: crate::execution_progress::State,
     ) -> bool {
-        self.observe_execution_failure(chat, message, assistant, state, None)
-    }
-    fn observe_execution_failure(
-        &self,
-        chat: &str,
-        message: &str,
-        assistant: Option<String>,
-        state: crate::execution_progress::State,
-        reason: Option<crate::execution_progress::FailureReason>,
-    ) -> bool {
         let Some(observer) = self.execution_observer.get() else {
             return true;
         };
@@ -2624,7 +2612,6 @@ impl Inner {
             command_id: None,
             assistant_message_id: assistant,
             state,
-            reason,
             at: now_ms(),
         };
         if observer(&fact).is_err() {
@@ -4310,12 +4297,13 @@ async fn drive_run(
             if !resume_state.idle {
                 // A driver may have crossed turn/start before returning an
                 // error (for example a lost response). Never infer no effects.
-                inner.observe_execution_failure(
+                inner.observe_execution(
                     &chat_id,
                     &resume_state.user_message_id,
                     None,
-                    crate::execution_progress::State::OutcomeUnknown,
-                    Some(crate::execution_progress::FailureReason::classify(&message)),
+                    crate::execution_progress::State::OutcomeUnknown(
+                        crate::execution_progress::FailureClass::classify(&message),
+                    ),
                 );
             }
             // A Slack thread waits for this message's receipt; without one it
@@ -5645,34 +5633,22 @@ async fn drive_run(
                             .iter()
                             .any(|steer| steer.message_id == message)
                     });
-                let state = match status {
-                    DoneStatus::Interrupted => crate::execution_progress::State::Cancelled,
-                    _ if delivery_pending => crate::execution_progress::State::OutcomeUnknown,
-                    DoneStatus::Completed => crate::execution_progress::State::Completed,
-                    DoneStatus::Errored => crate::execution_progress::State::Failed,
-                };
-                let reason = matches!(
-                    state,
-                    crate::execution_progress::State::Failed
-                        | crate::execution_progress::State::OutcomeUnknown
-                )
-                .then(|| {
+                use crate::execution_progress::{FailureClass, State};
+                let class = || {
                     if stalled {
-                        crate::execution_progress::FailureReason::Stalled
+                        FailureClass::Stalled
                     } else {
-                        crate::execution_progress::FailureReason::classify(
-                            error.as_deref().unwrap_or_default(),
-                        )
+                        FailureClass::classify(error.as_deref().unwrap_or_default())
                     }
-                });
+                };
+                let state = match status {
+                    DoneStatus::Interrupted => State::Cancelled,
+                    _ if delivery_pending => State::OutcomeUnknown(class()),
+                    DoneStatus::Completed => State::Completed,
+                    DoneStatus::Errored => State::Failed(class()),
+                };
                 stalled = false;
-                if !inner.observe_execution_failure(
-                    &chat_id,
-                    &message,
-                    Some(entry_id.clone()),
-                    state,
-                    reason,
-                ) {
+                if !inner.observe_execution(&chat_id, &message, Some(entry_id.clone()), state) {
                     break SessionStatus::Errored;
                 }
             }
@@ -5850,17 +5826,17 @@ async fn drive_run(
         // never evidence that an admitted model action did not execute. An
         // interrupt is the user's (or the engine's) own stop; anything else
         // means the agent's stream ended under the turn.
-        inner.observe_execution_failure(
+        use crate::execution_progress::{FailureClass, State};
+        inner.observe_execution(
             &chat_id,
             &message,
             Some(entry_id.clone()),
-            crate::execution_progress::State::OutcomeUnknown,
-            Some(if stalled {
-                crate::execution_progress::FailureReason::Stalled
+            State::OutcomeUnknown(if stalled {
+                FailureClass::Stalled
             } else if interrupted {
-                crate::execution_progress::FailureReason::Unknown
+                FailureClass::Unknown
             } else {
-                crate::execution_progress::FailureReason::HarnessCrash
+                FailureClass::HarnessCrash
             }),
         );
     }

@@ -1393,7 +1393,7 @@ async fn provisional_turn_completion_keeps_execution_uncertain_until_redelivery(
     use zuse_engine::execution_progress::State;
     let uncertain = states
         .iter()
-        .position(|state| *state == State::OutcomeUnknown)
+        .position(|state| matches!(state, State::OutcomeUnknown(_)))
         .unwrap();
     assert!(
         !states[..uncertain].contains(&State::Completed),

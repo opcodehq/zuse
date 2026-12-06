@@ -428,20 +428,13 @@ fn heartbeat_due(state: &str, run_alive: bool, preparing: bool) -> bool {
 /// The state and error code a turn fact reports. A failed or unknown turn
 /// carries its fixed failure class, never the provider's text.
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
-    let class = fact.reason.map(|reason| reason.as_str());
     match fact.state {
         State::Running => (ExecutionState::Running, None),
         State::WaitingInput => (ExecutionState::WaitingInput, None),
         State::Completed => (ExecutionState::Completed, None),
         State::Cancelled => (ExecutionState::Cancelled, Some("turn-interrupted")),
-        State::Failed => (
-            ExecutionState::Failed,
-            Some(class.unwrap_or("agent-turn-failed")),
-        ),
-        State::OutcomeUnknown => (
-            ExecutionState::OutcomeUnknown,
-            Some(class.unwrap_or("execution-outcome-unknown")),
-        ),
+        State::Failed(class) => (ExecutionState::Failed, Some(class.as_str())),
+        State::OutcomeUnknown(class) => (ExecutionState::OutcomeUnknown, Some(class.as_str())),
     }
 }
 /// The authority refused the credential a report carried. Right after the
@@ -501,46 +494,34 @@ mod tests {
             assert!(!heartbeat_due(terminal, true, true));
         }
     }
+    /// The server reads a failed or unknown turn's error code as its class
+    /// (and an interrupted one as none), so what the runtime reports must
+    /// read back as the class the engine classified.
     #[test]
-    fn a_failed_turn_reports_its_class_and_never_its_text() {
-        use zuse_engine::execution_progress::FailureReason;
-        let fact = |state, reason| Fact {
-            chat_id: "session".into(),
-            message_id: "message".into(),
-            command_id: None,
-            assistant_message_id: None,
-            state,
-            reason,
-            at: 0,
+    fn a_failed_turn_reports_a_code_the_server_reads_as_its_class() {
+        use zuse_engine::execution_progress::FailureClass;
+        let report = |state| {
+            execution_report(&Fact {
+                chat_id: "session".into(),
+                message_id: "message".into(),
+                command_id: None,
+                assistant_message_id: None,
+                state,
+                at: 0,
+            })
         };
-        let code = |state, reason| execution_report(&fact(state, reason)).1;
-        assert_eq!(
-            code(State::Failed, Some(FailureReason::ModelCapacity)),
-            Some("model_capacity")
-        );
-        assert_eq!(
-            code(State::OutcomeUnknown, Some(FailureReason::HarnessCrash)),
-            Some("harness_crash")
-        );
-        assert_eq!(
-            code(State::Failed, Some(FailureReason::Stalled)),
-            Some("stalled")
-        );
-        // Facts from an engine path without a class keep the older codes.
-        assert_eq!(code(State::Failed, None), Some("agent-turn-failed"));
-        assert_eq!(
-            code(State::OutcomeUnknown, None),
-            Some("execution-outcome-unknown")
-        );
-        assert_eq!(code(State::Cancelled, None), Some("turn-interrupted"));
-        assert_eq!(code(State::Completed, None), None);
-        // Every class is one the server accepts and maps to itself.
-        for class in zuse_protocol::cloud_task_commands::FAILURE_CLASSES {
-            assert_eq!(
-                zuse_protocol::cloud_task_commands::failure_class(Some(class)),
-                Some(*class)
-            );
+        for class in FailureClass::ALL {
+            let (state, code) = report(State::Failed(class));
+            assert!(state == ExecutionState::Failed);
+            assert_eq!(FailureClass::from_error_code(code), Some(class));
+            let (state, code) = report(State::OutcomeUnknown(class));
+            assert!(state == ExecutionState::OutcomeUnknown);
+            assert_eq!(FailureClass::from_error_code(code), Some(class));
         }
+        let (state, code) = report(State::Cancelled);
+        assert!(state == ExecutionState::Cancelled);
+        assert_eq!(FailureClass::from_error_code(code), None);
+        assert_eq!(report(State::Completed).1, None);
     }
     use zuse_engine::{EngineProfile, HarnessRegistry};
     use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, methods};
@@ -698,7 +679,6 @@ mod tests {
                 command_id: None,
                 assistant_message_id: None,
                 state: State::Running,
-                reason: None,
                 at: crate::now_ms(),
             })
             .unwrap();

@@ -15,6 +15,7 @@
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX;
+use zuse_protocol::failure_class::{FailureClass, Wording};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::composer) struct Unknown {
@@ -23,7 +24,7 @@ pub(in crate::composer) struct Unknown {
     pub(in crate::composer) text: Option<String>,
     attachments: Value,
     /// Why it failed or ended unknown, from the server's fixed vocabulary.
-    pub(in crate::composer) class: Option<String>,
+    pub(in crate::composer) class: Option<FailureClass>,
 }
 impl Unknown {
     fn from_row(row: &Value) -> Self {
@@ -35,12 +36,12 @@ impl Unknown {
                 .map(str::to_owned),
             text: row["text"].as_str().map(str::to_owned),
             attachments: row.get("attachments").cloned().unwrap_or(json!([])),
-            class: row["failureClass"].as_str().map(str::to_owned),
+            class: serde_json::from_value(row["failureClass"].clone()).ok(),
         }
     }
-    /// The class's title and next step, when it has specific copy.
-    fn copy(&self) -> Option<(&'static str, &'static str)> {
-        zuse_engine::cloud::task_commands::failure_message(self.class.as_deref())
+    /// The class's title and next step, when it has specific wording.
+    fn wording(&self) -> Option<Wording> {
+        self.class.and_then(FailureClass::wording)
     }
 }
 
@@ -103,7 +104,7 @@ impl Composer {
                         .is_some_and(|command| !command.is_empty() && !settled.contains(command))
             })
             .map(Unknown::from_row)
-            .filter(|failed| failed.copy().is_some() && failed.text.is_some());
+            .filter(|failed| failed.wording().is_some() && failed.text.is_some());
         if self.cloud.unknown.current != found || self.cloud.unknown.failed != failed {
             self.cloud.unknown.current = found;
             self.cloud.unknown.failed = failed;
@@ -155,8 +156,8 @@ impl Composer {
         let retry = self.cloud_unknown_can_retry(unknown, cx);
         let pill = if retry {
             let text = unknown.text.as_deref().unwrap_or_default().trim();
-            let (title, subtitle) = match unknown.copy() {
-                Some((title, next)) => (title, next.to_owned()),
+            let (title, subtitle) = match unknown.wording() {
+                Some(Wording { title, next }) => (title, next.to_owned()),
                 None => ("Didn't go through", format!("“{text}”")),
             };
             TrayPill::new("cloud-unknown-outcome", title)
@@ -169,8 +170,8 @@ impl Composer {
             TrayPill::new(
                 "cloud-unknown-outcome",
                 unknown
-                    .copy()
-                    .map_or("Couldn't confirm this message", |(title, _)| title),
+                    .wording()
+                    .map_or("Couldn't confirm this message", |wording| wording.title),
             )
             .subtitle("It may have run. Check its reply.")
         } else {
@@ -194,7 +195,7 @@ impl Composer {
     /// conversation explains: say why, with Retry and Dismiss.
     fn cloud_failed_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         let failed = self.cloud.unknown.failed.as_ref()?;
-        let (title, next) = failed.copy()?;
+        let Wording { title, next } = failed.wording()?;
         {
             let state = self.state.read(cx);
             // The agent's own error is in the transcript: its row says it.
@@ -630,11 +631,8 @@ mod tests {
         composer.update(cx, |c, cx| {
             c.observe_cloud_unknown(&rows, cx);
             let unknown = c.cloud.unknown.current.clone().expect("held for review");
-            assert_eq!(unknown.class.as_deref(), Some("model_capacity"));
-            assert_eq!(
-                unknown.copy().map(|(title, _)| title),
-                Some("Model at capacity")
-            );
+            assert_eq!(unknown.class, Some(FailureClass::ModelCapacity));
+            assert_eq!(unknown.wording(), FailureClass::ModelCapacity.wording());
             assert!(c.cloud.unknown.failed.is_none(), "unknown is not failed");
             c.cloud.task = None;
         });
@@ -664,10 +662,7 @@ mod tests {
                 .clone()
                 .expect("the stalled turn shows");
             assert_eq!(failed.command, "stuck");
-            assert_eq!(
-                failed.copy().map(|(title, _)| title),
-                Some("Agent stopped responding")
-            );
+            assert_eq!(failed.class, Some(FailureClass::Stalled));
             assert!(c.cloud.unknown.current.is_none(), "nothing to review");
             assert!(
                 !c.cloud_unknown_blocks_send(cx),

@@ -18,7 +18,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use zuse_engine::execution_progress::{Fact, FailureReason, State};
+use zuse_engine::execution_progress::{Fact, FailureClass, State};
 use zuse_engine::{EngineCore, HarnessRegistry};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
@@ -164,19 +164,14 @@ impl Rig {
     fn status(&self) -> Option<SessionStatus> {
         self.core.sessions.session_status(CHAT).map(|s| s.status)
     }
-    fn terminal(&self) -> Option<(State, Option<FailureReason>)> {
+    fn terminal(&self) -> Option<State> {
         self.facts
             .lock()
             .unwrap()
             .iter()
             .filter(|fact| fact.message_id == MESSAGE)
-            .find(|fact| {
-                matches!(
-                    fact.state,
-                    State::Completed | State::Failed | State::Cancelled | State::OutcomeUnknown
-                )
-            })
-            .map(|fact| (fact.state, fact.reason))
+            .map(|fact| fact.state)
+            .find(|state| !matches!(state, State::Running | State::WaitingInput))
     }
 }
 
@@ -208,10 +203,7 @@ async fn a_silent_turn_ends_as_stalled_under_the_cloud_fallback_window() {
     )
     .await;
     wait_for(|| rig.terminal().is_some(), "the stalled turn to end").await;
-    assert_eq!(
-        rig.terminal(),
-        Some((State::Failed, Some(FailureReason::Stalled)))
-    );
+    assert_eq!(rig.terminal(), Some(State::Failed(FailureClass::Stalled)));
     wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
     assert_eq!(rig.core.chat_runtime.run_alive_at(CHAT), None);
     rig.core.chat_runtime.stop_runs().await;
@@ -274,7 +266,7 @@ async fn a_long_tool_call_is_never_stalled_and_keeps_heartbeating() {
         })
         .unwrap();
     wait_for(|| rig.terminal().is_some(), "the turn to complete").await;
-    assert_eq!(rig.terminal(), Some((State::Completed, None)));
+    assert_eq!(rig.terminal(), Some(State::Completed));
     rig.core.chat_runtime.stop_runs().await;
 }
 
@@ -293,8 +285,7 @@ async fn a_failed_turn_reports_its_class_not_its_text() {
     wait_for(|| rig.terminal().is_some(), "the failed turn").await;
     assert_eq!(
         rig.terminal(),
-        Some((State::Failed, Some(FailureReason::ModelCapacity)))
+        Some(State::Failed(FailureClass::ModelCapacity))
     );
-    assert_eq!(FailureReason::ModelCapacity.as_str(), "model_capacity");
     rig.core.chat_runtime.stop_runs().await;
 }

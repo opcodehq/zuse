@@ -24,6 +24,7 @@ use zuse_doc::{
     SessionMessageEntry,
 };
 use zuse_engine::chat_runtime::{Delivered, Delivery, Wake};
+use zuse_engine::execution_progress::State;
 use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry};
 use zuse_protocol::pull_request_links::PullRequestEventKind;
 use zuse_protocol::session_commands::CommandBasedOn;
@@ -438,6 +439,14 @@ async fn a_stop_admitted_while_preparing_cancels_the_first_message() {
     let runtime = &rig.core.chat_runtime;
     runtime.require_canonical_commands();
     assert!(!runtime.preparation_ready());
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let observed = facts.clone();
+    runtime
+        .set_execution_observer(Arc::new(move |fact| {
+            observed.lock().unwrap().push(fact.clone());
+            Ok(())
+        }))
+        .unwrap();
 
     runtime
         .admit(
@@ -483,11 +492,19 @@ async fn a_stop_admitted_while_preparing_cancels_the_first_message() {
         "the stopped run's outcome",
     )
     .await;
-    let stopped = rig.command("run-1").unwrap();
+    // A cancelled turn, never a completed or failed one.
     assert_eq!(
-        stopped.resolution.as_deref(),
-        Some("cancelled by the authority-bound Stop")
+        rig.command("run-1").unwrap().status,
+        SessionCommandStatus::Applied
     );
+    let run_facts: Vec<_> = facts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|fact| fact.command_id.as_deref() == Some("run-1"))
+        .map(|fact| fact.state)
+        .collect();
+    assert_eq!(run_facts, [State::Cancelled]);
     assert!(
         rig.prompts().is_empty(),
         "the stopped message reached the agent"

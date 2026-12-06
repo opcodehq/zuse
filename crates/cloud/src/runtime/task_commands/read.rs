@@ -1,6 +1,7 @@
 //! Compute-independent queue and admission projections. These are distinct from
 //! guest checkpoints: no runtime generation, stream epoch or cursor is invented.
 use super::*;
+use zuse_protocol::failure_class::FailureClass;
 impl RuntimeControl {
     pub(super) async fn task_read_workspace_tx(
         &self,
@@ -132,10 +133,11 @@ impl RuntimeControl {
             value["unknownReviewed"] = item["unknown_reviewed"].clone();
             value["errorCode"] = item["error_code"].clone();
             // Why a failed or unknown turn ended, from the fixed vocabulary
-            // only (see `failure_class`): apps explain it without the
-            // provider's text, which never leaves the computer.
+            // only: apps explain it without the provider's text, which never
+            // leaves the computer.
             if matches!(item["state"].as_str(), Some("failed" | "outcome-unknown")) {
-                value["failureClass"] = json!(wire::failure_class(item["error_code"].as_str()));
+                value["failureClass"] =
+                    json!(FailureClass::from_error_code(item["error_code"].as_str()));
             }
             result.push(value);
         }

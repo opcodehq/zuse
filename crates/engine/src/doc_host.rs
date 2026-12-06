@@ -37,6 +37,7 @@ use zuse_protocol::chat_queue::{self, QueueDeliveryGate, QueueError};
 use zuse_protocol::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zuse_sync::DocsStore;
 
+use crate::execution_progress::{FailureClass, Outcome};
 use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
@@ -4990,8 +4991,7 @@ impl DocHost {
                 self.resolve_command(
                     &handle,
                     &old.id,
-                    SessionCommandStatus::Rejected,
-                    Some("interrupted before completion — superseded by retry"),
+                    &Outcome::rejected("interrupted before completion — superseded by retry"),
                 );
             }
             let now = now_ms();
@@ -5040,7 +5040,7 @@ impl DocHost {
         let entry = commands.iter().find(|entry| {
             entry.id == command_id
                 && entry.issued_by == issuer
-                && entry.resolution.as_deref() != Some("mailbox admission could not be persisted")
+                && entry.resolution.as_deref() != Outcome::AdmissionNotPersisted.resolution()
         });
         match entry {
             Some(entry) => self.cloud_entry_authorized(chat_id, entry),
@@ -5107,7 +5107,11 @@ impl DocHost {
         let result = (|| {
             self.inner.store.mark_processed(command_id)?;
             if commands.iter().any(|entry| entry.id == command_id) {
-                handle.doc.set_command_status(command_id,SessionCommandStatus::Rejected,Some("Outcome unknown after computer interruption. This command will not run again automatically."))?;
+                handle.doc.set_command_status(
+                    command_id,
+                    Outcome::Unknown.status(),
+                    Outcome::Unknown.resolution(),
+                )?;
                 self.persist_fork(&handle)?;
             }
             Ok::<(), EngineError>(())
@@ -5258,8 +5262,8 @@ impl DocHost {
                     return Err(EngineError::Other("mailbox_command_receipt_missing".into()));
                 }
                 let mut unknown = entry;
-                unknown.status = SessionCommandStatus::Rejected;
-                unknown.resolution=Some("Outcome unknown after computer interruption. This command will not run again automatically.".into());
+                unknown.status = Outcome::Unknown.status();
+                unknown.resolution = Outcome::Unknown.resolution().map(str::to_owned);
                 handle.doc.queue_command(&unknown)?;
                 self.persist_fork(&handle)?;
                 return Ok(());
@@ -5309,8 +5313,8 @@ impl DocHost {
             if let Err(error) = self.persist_fork(&handle) {
                 let _ = handle.doc.set_command_status(
                     &entry.id,
-                    SessionCommandStatus::Cancelled,
-                    Some("mailbox admission could not be persisted"),
+                    Outcome::AdmissionNotPersisted.status(),
+                    Outcome::AdmissionNotPersisted.resolution(),
                 );
                 return Err(error);
             }
@@ -5763,15 +5767,12 @@ impl DocHost {
         message_id: &str,
         text: &str,
         issued_at: i64,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         use crate::chat_commands::{AgentServers, NAMES, config_source, mcp_spec};
         if !NAMES.contains(&name) {
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some(format!(
-                    "/{name} isn't a command Zuse answers on this computer"
-                )),
-            ));
+            return Ok(Outcome::rejected(format!(
+                "/{name} isn't a command Zuse answers on this computer"
+            )));
         }
         let chat_id = &handle.chat_id;
         // Written mid-turn, the card would become the chat's latest entry and
@@ -5782,10 +5783,9 @@ impl DocHost {
                 zuse_protocol::SessionStatus::Working | zuse_protocol::SessionStatus::AwaitingInput
             )
         }) {
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some(format!("Run /{name} once the agent finishes this turn")),
-            ));
+            return Ok(Outcome::rejected(format!(
+                "Run /{name} once the agent finishes this turn"
+            )));
         }
         let harness = self.harness_for(chat_id);
         let servers = match sessions.harness_mcp_servers(chat_id) {
@@ -5809,15 +5809,12 @@ impl DocHost {
         // Never store a card readers can't render.
         if let Err(error) = zuse_ui_block::parse(&spec) {
             tracing::warn!(chat = %chat_id, %error, "the /mcp card failed validation");
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some("Couldn't build the /mcp card".into()),
-            ));
+            return Ok(Outcome::rejected("Couldn't build the /mcp card"));
         }
         let at = issued_at.min(now_ms());
         handle.write_user_message(message_id, text, at)?;
         handle.write_card_reply(&format!("{message_id}:card"), &spec, at.saturating_add(1))?;
-        Ok((SessionCommandStatus::Applied, None))
+        Ok(Outcome::Applied)
     }
 
     /// The harness a request dispatches on: the request's own pick when it
@@ -5940,8 +5937,7 @@ impl DocHost {
                 self.resolve_command(
                     handle,
                     &entry.id,
-                    SessionCommandStatus::Rejected,
-                    Some("cloud_server_command_admission_required"),
+                    &Outcome::rejected("cloud_server_command_admission_required"),
                 );
                 skipped.insert(entry.id.clone());
                 continue;
@@ -5982,8 +5978,7 @@ impl DocHost {
                     self.resolve_command(
                         handle,
                         &entry.id,
-                        SessionCommandStatus::Rejected,
-                        Some("attachments never arrived"),
+                        &Outcome::rejected("attachments never arrived"),
                     );
                     continue;
                 }
@@ -6011,10 +6006,10 @@ impl DocHost {
                     skipped.insert(entry.id.clone());
                 }
                 CommandDisposition::Expired => {
-                    self.resolve_command(handle, &entry.id, SessionCommandStatus::Expired, None);
+                    self.resolve_command(handle, &entry.id, &Outcome::Expired);
                 }
                 CommandDisposition::Superseded => {
-                    self.resolve_command(handle, &entry.id, SessionCommandStatus::Superseded, None);
+                    self.resolve_command(handle, &entry.id, &Outcome::Superseded);
                 }
                 CommandDisposition::Execute => {
                     if matches!(
@@ -6023,11 +6018,12 @@ impl DocHost {
                     ) {
                         self.await_earlier_controls(handle, &entry.id).await;
                     }
-                    let (status, resolution) = match self.execute(&sessions, handle, &entry).await {
+                    // `execute` already reported the turn fact.
+                    let outcome = match self.execute(&sessions, handle, &entry).await {
                         Ok(outcome) => outcome,
-                        Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
+                        Err(err) => Outcome::rejected(err.to_string()),
                     };
-                    self.resolve_command(handle, &entry.id, status, resolution.as_deref());
+                    self.write_outcome(handle, &entry.id, &outcome);
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);
@@ -6209,77 +6205,60 @@ impl DocHost {
         }
         tracing::warn!(chat = %handle.chat_id, command,
             "command consumed but never resolved (crash mid-execute?); rejecting");
-        self.resolve_command(
-            handle,
-            command,
-            SessionCommandStatus::Rejected,
-            Some(if self.inner.managed_recovery.load(Ordering::Acquire) {
-                "Outcome unknown after computer interruption. This command will not run again automatically."
-            } else {
-                "interrupted before completion — retry to send again"
-            }),
-        );
+        let outcome = if self.inner.managed_recovery.load(Ordering::Acquire) {
+            Outcome::Unknown
+        } else {
+            Outcome::rejected("interrupted before completion — retry to send again")
+        };
+        self.resolve_command(handle, command, &outcome);
         drop(executing);
         Ok(true)
     }
 
-    /// Host-only outcome write (ledger rule 2).
-    fn resolve_command(
-        &self,
-        handle: &ChatDocHandle,
-        command_id: &str,
-        status: SessionCommandStatus,
-        resolution: Option<&str>,
-    ) {
-        if let Err(err) = handle
-            .doc
-            .set_command_status(command_id, status, resolution)
-        {
-            tracing::warn!(
-                chat = %handle.chat_id,
-                command = %command_id,
-                error = %err,
-                "command outcome write failed"
-            );
+    /// Host-only outcome write (ledger rule 2), and its turn fact.
+    fn resolve_command(&self, handle: &ChatDocHandle, command_id: &str, outcome: &Outcome) {
+        if !self.write_outcome(handle, command_id, outcome) {
             return;
         }
-        let state = match status {
-            SessionCommandStatus::Expired
-            | SessionCommandStatus::Cancelled
-            | SessionCommandStatus::Superseded => Some(crate::execution_progress::State::Cancelled),
-            SessionCommandStatus::Rejected => Some(
-                if resolution.is_some_and(|value| value.starts_with("Outcome unknown")) {
-                    crate::execution_progress::State::OutcomeUnknown
-                } else {
-                    crate::execution_progress::State::Failed
-                },
-            ),
-            _ => None,
+        let Some(sessions) = self.sessions().filter(|s| s.observes_execution()) else {
+            return;
         };
-        if let Some(state) = state
-            && let Some(sessions) = self.sessions()
-            && sessions.observes_execution()
-        {
-            let message = handle
-                .doc
-                .read_commands()
-                .ok()
-                .and_then(|rows| rows.into_iter().find(|row| row.id == command_id))
-                .and_then(|entry| match entry.payload {
-                    SessionCommandPayload::Run { message_id, .. } => Some(message_id),
-                    SessionCommandPayload::Steer { message_id, .. } => message_id,
-                    _ => None,
-                });
-            let reason = (state != crate::execution_progress::State::Cancelled).then(|| {
-                crate::execution_progress::FailureReason::classify(resolution.unwrap_or_default())
-            });
+        let entry = handle
+            .doc
+            .read_commands()
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|row| row.id == command_id));
+        let (model, message) = match entry.map(|entry| entry.payload) {
+            Some(SessionCommandPayload::Run { message_id, .. }) => (true, Some(message_id)),
+            Some(SessionCommandPayload::Steer { message_id, .. }) => (true, message_id),
+            _ => (false, None),
+        };
+        if let Some(state) = outcome.fact(model) {
             let _ = sessions.observe_command_execution(
                 &handle.chat_id,
                 command_id,
                 message.as_deref().unwrap_or(""),
                 state,
-                reason,
             );
+        }
+    }
+
+    /// Record the outcome in the document only. False when the write failed.
+    fn write_outcome(&self, handle: &ChatDocHandle, command_id: &str, outcome: &Outcome) -> bool {
+        match handle
+            .doc
+            .set_command_status(command_id, outcome.status(), outcome.resolution())
+        {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    chat = %handle.chat_id,
+                    command = %command_id,
+                    error = %err,
+                    "command outcome write failed"
+                );
+                false
+            }
         }
     }
 
@@ -6309,7 +6288,7 @@ impl DocHost {
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         entry: &SessionCommandEntry,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         let result = self.execute_inner(sessions, handle, entry).await;
         let message = match &entry.payload {
             SessionCommandPayload::Run { message_id, .. } => message_id.as_str(),
@@ -6322,43 +6301,16 @@ impl DocHost {
             entry.payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
-        let mut reason = None;
         let state = match &result {
-            Err(error) => {
-                reason = Some(crate::execution_progress::FailureReason::classify(
-                    &error.to_string(),
-                ));
-                Some(crate::execution_progress::State::OutcomeUnknown)
-            }
-            Ok((SessionCommandStatus::Rejected, why)) => {
-                reason = Some(crate::execution_progress::FailureReason::classify(
-                    why.as_deref().unwrap_or_default(),
-                ));
-                Some(crate::execution_progress::State::Failed)
-            }
-            Ok((SessionCommandStatus::Applied, Some(reason)))
-                if model
-                    && matches!(
-                        reason.as_str(),
-                        "cancelled by the Stop sent after it"
-                            | "cancelled by the authority-bound Stop"
-                    ) =>
-            {
-                Some(crate::execution_progress::State::Cancelled)
-            }
-            Ok((SessionCommandStatus::Applied, _)) if !model => {
-                Some(crate::execution_progress::State::Completed)
-            }
-            _ => None,
+            // A failed execution may have crossed into the agent: never infer
+            // that nothing happened.
+            Err(error) => Some(crate::execution_progress::State::OutcomeUnknown(
+                FailureClass::classify(&error.to_string()),
+            )),
+            Ok(outcome) => outcome.fact(model),
         };
         if let Some(state) = state {
-            sessions.observe_command_execution(
-                &handle.chat_id,
-                &entry.id,
-                message,
-                state,
-                reason,
-            )?;
+            sessions.observe_command_execution(&handle.chat_id, &entry.id, message, state)?;
         }
         result
     }
@@ -6368,7 +6320,7 @@ impl DocHost {
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         entry: &SessionCommandEntry,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
         if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
             // Still the user's message: it stays in the transcript, unrun.
@@ -6383,10 +6335,7 @@ impl DocHost {
                 tracing::warn!(chat = %chat_id, error = %err, "cancelled message write failed");
             }
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
-            return Ok((
-                SessionCommandStatus::Applied,
-                Some("cancelled by the Stop sent after it".into()),
-            ));
+            return Ok(Outcome::CancelledByStop);
         }
         match &entry.payload {
             SessionCommandPayload::Run {
@@ -6399,10 +6348,7 @@ impl DocHost {
                         .store
                         .cloud_run_stopped(chat_id, &entry.id, message_id)?
                 {
-                    return Ok((
-                        SessionCommandStatus::Applied,
-                        Some("cancelled by the authority-bound Stop".into()),
-                    ));
+                    return Ok(Outcome::CancelledByBoundStop);
                 }
 
                 if self
@@ -6459,10 +6405,7 @@ impl DocHost {
                                             },
                                         );
                                     }
-                                    return Ok((
-                                        SessionCommandStatus::Rejected,
-                                        Some(error.to_string()),
-                                    ));
+                                    return Ok(Outcome::rejected(error.to_string()));
                                 }
                             };
                         request.cwd = cwd;
@@ -6564,10 +6507,7 @@ impl DocHost {
                         false,
                         Some(&request),
                     )?;
-                    return Ok((
-                        SessionCommandStatus::Applied,
-                        Some("held until the turn ends".into()),
-                    ));
+                    return Ok(Outcome::HeldUntilTurnEnd);
                 }
                 // Timestamp canonicalization: the user message lands in
                 // history at the moment the user SENT it (the entry's
@@ -6594,7 +6534,7 @@ impl DocHost {
                 // thaws a queue frozen by Cancel. Clear only after dispatch
                 // succeeds so a failed send cannot silently unfreeze it.
                 handle.set_queue_paused(false);
-                Ok((SessionCommandStatus::Applied, None))
+                Ok(Outcome::Applied)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
                 self.deliver_prompt(
@@ -6620,7 +6560,7 @@ impl DocHost {
                     if let Some((_command, message)) = target {
                         sessions.stop_admitted_message(chat_id, &message).await?;
                     }
-                    return Ok((SessionCommandStatus::Applied, None));
+                    return Ok(Outcome::Applied);
                 }
 
                 self.await_earlier_prompts(sessions, handle, &entry.id)
@@ -6647,7 +6587,7 @@ impl DocHost {
                     sessions.cancel_sent_messages(&handle.chat_id, earlier);
                 }
                 self.interrupt_and_pause_queue(sessions, handle).await?;
-                Ok((SessionCommandStatus::Applied, None))
+                Ok(Outcome::Applied)
             }
             SessionCommandPayload::ChatCommand {
                 name,
@@ -6668,12 +6608,9 @@ impl DocHost {
             }
             SessionCommandPayload::StopBackgroundTask { task_id } => {
                 if sessions.stop_background_task(chat_id, task_id) {
-                    Ok((SessionCommandStatus::Applied, None))
+                    Ok(Outcome::Applied)
                 } else {
-                    Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no running background task to stop".into()),
-                    ))
+                    Ok(Outcome::rejected("no running background task to stop"))
                 }
             }
             SessionCommandPayload::RespondInput {
@@ -6681,15 +6618,11 @@ impl DocHost {
                 answers,
             } => {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
-                    return Ok((SessionCommandStatus::Applied, None));
+                    return Ok(Outcome::Applied);
                 }
                 if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some(
-                            "This input request is no longer active; send a new task message."
-                                .into(),
-                        ),
+                    return Ok(Outcome::rejected(
+                        "This input request is no longer active; send a new task message.",
                     ));
                 }
                 // No live resolver. Only a request id the doc shows as an
@@ -6716,10 +6649,7 @@ impl DocHost {
                         })
                 });
                 let Some(questions) = questions else {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no pending input request".into()),
-                    ));
+                    return Ok(Outcome::rejected("no pending input request"));
                 };
                 // The run died under the question (engine restart, crash).
                 // The question is still open in the doc and the command is
@@ -6732,9 +6662,8 @@ impl DocHost {
                     .last_request(chat_id)
                     .or_else(|| self.continuation_request_from_chat_row(chat_id, ""));
                 let Some(mut request) = request else {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no pending input request and no prior run config".into()),
+                    return Ok(Outcome::rejected(
+                        "no pending input request and no prior run config",
                     ));
                 };
                 request.prompt = respond_input_prompt(&questions, answers);
@@ -6747,10 +6676,7 @@ impl DocHost {
                 let harness = self.harness_for_request(chat_id, &request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
                     .await?;
-                Ok((
-                    SessionCommandStatus::Applied,
-                    Some("answered as new turn".into()),
-                ))
+                Ok(Outcome::AnsweredAsNewTurn)
             }
         }
     }
@@ -6812,7 +6738,7 @@ impl DocHost {
         prompt: &str,
         message_id: Option<String>,
         issued_at: i64,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
         // Explicit steering uses the run mailbox when the agent reads it
         // mid-turn. A turn-boundary agent would read it only after the turn,
@@ -6829,10 +6755,7 @@ impl DocHost {
         {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
-            return Ok((
-                SessionCommandStatus::Applied,
-                Some("held until the turn ends".into()),
-            ));
+            return Ok(Outcome::HeldUntilTurnEnd);
         }
         // The transcript shows the send while mailbox backpressure holds it.
         // A pending agent update instead holds it in the queue below, where a
@@ -6850,7 +6773,7 @@ impl DocHost {
         {
             SteerOutcome::Accepted => {
                 handle.set_queue_paused(false);
-                Ok((SessionCommandStatus::Applied, None))
+                Ok(Outcome::Applied)
             }
             SteerOutcome::NotSteerable => {
                 if let Some(message_id) = message_id.as_deref() {
@@ -6860,10 +6783,7 @@ impl DocHost {
                     .last_request(chat_id)
                     .or_else(|| self.continuation_request_from_chat_row(chat_id, &prompt));
                 let Some(mut request) = request else {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no live run and no prior run config".into()),
-                    ));
+                    return Ok(Outcome::rejected("no live run and no prior run config"));
                 };
                 request.prompt = prompt;
                 request.resume = None; // dispatch re-derives the harness session
@@ -6874,10 +6794,7 @@ impl DocHost {
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
                 handle.set_queue_paused(false);
-                Ok((
-                    SessionCommandStatus::Applied,
-                    Some("queued as new turn".into()),
-                ))
+                Ok(Outcome::QueuedAsNewTurn)
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = message_id.unwrap_or_else(new_id);
@@ -6885,10 +6802,7 @@ impl DocHost {
                 // The completed turn's status publication normally re-drains
                 // this queue. Also cover completion racing the enqueue itself.
                 self.drain_queue(handle).await;
-                Ok((
-                    SessionCommandStatus::Applied,
-                    Some("held until the agent update finishes".into()),
-                ))
+                Ok(Outcome::HeldForAgentUpdate)
             }
         }
     }

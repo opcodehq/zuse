@@ -25,6 +25,7 @@ pub mod custom_acp;
 pub mod device_paths;
 pub mod entities;
 pub mod external_chat;
+pub mod failure_class;
 pub mod file_mentions;
 pub mod git_workspace;
 pub mod handoff;
