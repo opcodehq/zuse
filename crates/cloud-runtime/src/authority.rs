@@ -377,6 +377,17 @@ impl Authority {
                 "github_fork_pull_request_missing",
                 "github_fork_edits_not_allowed",
                 "github_fork_reconnect_required",
+                // Why the task's own Git grant was refused; git and gh show
+                // the user what to do.
+                "github_reconnect_required",
+                "github_account_changed",
+                "github_refresh_uncertain",
+                "github_repository_access_denied",
+                "github_installation_changed",
+                "github_scoped_token_failed",
+                "github_native_disabled",
+                "github_grant_unavailable",
+                "cloud_github_unavailable",
                 // Why a computer command can't be taken; the agent relays it.
                 "no_primary_computer",
                 "computer_offline",

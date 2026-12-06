@@ -62,3 +62,49 @@ fn secret_filter_preserves_retry_and_catalog_error_classification() {
     );
     assert!(!error.to_string().contains("credential"));
 }
+
+/// A cloud computer stays up for days and gets a fresh GitHub token about
+/// once a minute while a pull request is open. Each expires on its own, so the
+/// filter must never fill up and refuse the next one (which broke `git push`
+/// and `gh` on a long-lived computer until its runtime restarted).
+#[test]
+fn expiring_secrets_make_room_and_never_fill_a_long_lived_filter() {
+    let secrets = Secrets::default();
+    secrets.record_for_test("agent-key", None, 0).unwrap();
+    let hour = 3_600_000;
+    for minute in 0..3_000i64 {
+        let now = minute * 60_000;
+        secrets
+            .record_for_test(&format!("ghu_token{minute:06}"), Some(now + 8 * hour), now)
+            .unwrap_or_else(|error| panic!("minute {minute}: {error}"));
+    }
+    // Only the last eight hours of tokens, plus the lifetime value, remain.
+    assert_eq!(secrets.len(), 8 * 60 + 1);
+    let secrets = Arc::new(secrets);
+    assert!(secrets.mask("key agent-key").contains("[redacted]"));
+    assert!(!secrets.mask("ghu_token002999").contains("ghu_token"));
+
+    // Values without a deadline still fill it, and it says so.
+    let lifetime = Secrets::default();
+    for index in 0..MAX_SECRETS {
+        lifetime
+            .record_for_test(&format!("forever-{index}"), None, 0)
+            .unwrap();
+    }
+    assert!(lifetime.record_for_test("one-more", None, 0).is_err());
+    // Recording a value already held never needs room.
+    lifetime.record_for_test("forever-7", Some(1), 0).unwrap();
+    assert!(lifetime.record_for_test("one-more", None, 10).is_err());
+
+    // An expiring value seen again stays hidden for the longer deadline, and
+    // one recorded for good is never dropped.
+    let renewed = Secrets::default();
+    renewed.record_for_test("same", Some(100), 0).unwrap();
+    renewed.record_for_test("same", Some(500), 0).unwrap();
+    renewed.record_for_test("other", None, 200).unwrap();
+    assert_eq!(renewed.len(), 2);
+    renewed.record_for_test("kept", Some(100), 0).unwrap();
+    renewed.record_for_test("same", None, 0).unwrap();
+    renewed.record_for_test("later", None, 10_000).unwrap();
+    assert_eq!(renewed.len(), 3);
+}

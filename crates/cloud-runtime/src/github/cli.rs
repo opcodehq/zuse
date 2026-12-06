@@ -327,7 +327,13 @@ pub fn run_cli(socket: &Path, repository: &str, args: &[OsString]) -> Result<i32
         .enable_all()
         .build()?
         .block_on(helper(socket, "get", input.as_bytes()))?;
-    let secret = token(&response)?;
+    // A refusal carries no token but says why; show it like git does.
+    let (response, message) = super::fork::split_message(&response);
+    let secret = token(&response).inspect_err(|_| {
+        if let Some(message) = &message {
+            eprintln!("{message}");
+        }
+    })?;
     exec_child(
         Path::new(gh_layout().gh),
         args,
