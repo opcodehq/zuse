@@ -9,7 +9,7 @@ import { compactDeadline } from "@/core/attention-model";
 import type { Chat } from "@/core/protocol";
 import { chatAttentionState, quietLabel } from "./attention";
 import { state } from "@/core/store";
-import { navigate, view } from "@/core/view";
+import { narrowLayout, navigate, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { ContextMenu } from "@kobalte/core/context-menu";
@@ -231,8 +231,11 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
     </Show>
   );
 
+  // Touch layouts get a modal menu: a tap outside closes it, which also makes the actions button a toggle, and the list
+  // cannot scroll out from under the point the menu is anchored to. Desktop keeps the page live around it.
+  // A tall menu (zoomed in, short window) keeps a strip of page around it, so the tap-outside close stays reachable.
   return (
-    <ContextMenu modal={false}>
+    <ContextMenu modal={narrowLayout()} overflowPadding={narrowLayout() ? 48 : undefined}>
       <ContextMenu.Trigger
         as="div"
         ref={row}
@@ -323,6 +326,18 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                   )}
                 </Match>
               </Switch>
+              <button
+                type="button"
+                class="sb-row-more"
+                aria-label={`Actions for ${name()}`}
+                title="Session actions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openMenu();
+                }}
+              >
+                <Icon name="more-horizontal" size={14} />
+              </button>
               <button
                 type="button"
                 class="sb-row-archive"
