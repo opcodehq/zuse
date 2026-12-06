@@ -75,6 +75,9 @@ pub(crate) struct DraftTake {
     /// composer moves them in and out with the rest.
     pub(crate) comments: Vec<ReviewComment>,
     pub(crate) contexts: Vec<ContextItem>,
+    /// The `issue-N.md` file [`Self::with_issue`] added, which the source
+    /// picker adds again on the next send.
+    issue: Option<String>,
     _hold: Option<Rc<()>>,
 }
 
@@ -101,13 +104,14 @@ impl DraftTake {
         &self.captures
     }
 
-    /// Add the issue a new chat starts from as `issue-N.md`.
+    /// Add the issue a new chat starts from as `issue-N.md`. It never
+    /// returns to the draft: the issue stays picked as the chat's source.
     pub(crate) fn with_issue(mut self, issue: Option<(u64, String)>) -> Self {
         if let Some((number, markdown)) = issue {
-            self.files.push(StagedAttachment::from_file(
-                &format!("issue-{number}.md"),
-                markdown.into_bytes(),
-            ));
+            let file =
+                StagedAttachment::from_file(&format!("issue-{number}.md"), markdown.into_bytes());
+            self.issue = Some(file.id.clone());
+            self.files.push(file);
         }
         self
     }
@@ -363,8 +367,10 @@ impl DraftStore {
             text,
             mut files,
             mut captures,
+            issue,
             ..
         } = take;
+        files.retain(|file| issue.as_ref() != Some(&file.id));
         let taken = files.len();
         for key in drain.iter().copied().chain([to]) {
             let Some(draft) = self.drafts.get_mut(key) else {
@@ -624,6 +630,22 @@ mod tests {
         let ids: Vec<_> = store.captures("").iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, [original.id.as_str(), "fresh"]);
         assert!(store.captures("minted").is_empty());
+    }
+
+    #[test]
+    fn a_failed_new_chat_hands_back_its_files_but_not_its_issue() {
+        let mut store = DraftStore::default();
+        store.stage("", vec![file("a.txt")], Some(""));
+        let take = store
+            .take("", "Fix it".into())
+            .with_issue(Some((7, "# Crash on start".into())));
+        assert_eq!(take.files().len(), 2, "the issue goes out with the send");
+
+        store.hand_back(take, "", &[]);
+
+        // The issue is still the picked source; the next send attaches it
+        // again, so a returned copy would send it twice.
+        assert_eq!(numbered(store.files("")), vec![("a.txt".into(), Some(1))]);
     }
 
     #[test]
