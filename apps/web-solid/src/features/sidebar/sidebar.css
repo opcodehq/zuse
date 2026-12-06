@@ -98,6 +98,8 @@
 .sb-head[data-project="true"] .sb-head-label { font-weight: 400; color: var(--text); }
 .sb-head[data-project="true"] .sb-head-actions { opacity: 0; }
 .sb-head[data-project="true"]:hover .sb-head-actions, .sb-head[data-project="true"]:focus-within .sb-head-actions { opacity: 1; }
+/* Touch screens have no hover, so keep the actions visible. */
+@media (hover: none), (pointer: coarse) { .sb-head[data-project="true"] .sb-head-actions { opacity: 1; } }
 .sb-lead { position: relative; width: 20px; height: 20px; flex: none; }
 .sb-lead > * { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; transition: opacity 120ms; }
 .sb-lead[data-icon="true"] > .sb-lead-chev { opacity: 0; }
@@ -162,6 +164,12 @@
 .sb-row-archive:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .sb-row:hover .sb-row-archive, .sb-row:focus-within .sb-row-archive { opacity: 1; }
 .sb-row:hover .sb-row-trail > :not(.sb-row-archive), .sb-row:focus-within .sb-row-trail > :not(.sb-row-archive) { visibility: hidden; }
+/* Touch: the selected row swaps its time for the archive button. Other rows ignore taps on the hidden button. */
+@media (hover: none), (pointer: coarse) {
+  .sb-row:not([data-selected="true"]) .sb-row-archive { pointer-events: none; }
+  .sb-row[data-selected="true"] .sb-row-archive { opacity: 1; }
+  .sb-row[data-selected="true"] .sb-row-trail > :not(.sb-row-archive) { visibility: hidden; }
+}
 .sb-diff { display: inline-flex; gap: 4px; white-space: nowrap; flex: none; }
 .sb-diff > .add { color: var(--success); }
 .sb-diff > .del { color: var(--danger); }
