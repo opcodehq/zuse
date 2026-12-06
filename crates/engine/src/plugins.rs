@@ -41,6 +41,15 @@ impl PluginCredentials for Account {
 /// Runtime credentials are supplied by the enrolled guest, independently of WorkOS.
 #[async_trait]
 pub trait RuntimePlugins: Send + Sync {
+    /// Cloud conversation tools use runtime-scoped durable admission.
+    async fn orchestration(
+        &self,
+        _chat: &str,
+        _request: &zuse_protocol::cloud_orchestration::Request,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("Cloud orchestration is unavailable on this host.")
+    }
+
     async fn computer_tasks(
         &self,
         _chat: &str,
@@ -230,6 +239,33 @@ impl Plugins {
     }
     pub fn computer_bridge_status(&self) -> crate::computer_bridge::BridgeStatus {
         self.computer_bridge.status()
+    }
+    pub async fn orchestration(
+        &self,
+        chat_id: &str,
+        request: &zuse_protocol::cloud_orchestration::Request,
+    ) -> anyhow::Result<serde_json::Value> {
+        let chat = self
+            .workspace
+            .chat(chat_id)?
+            .ok_or_else(|| anyhow::anyhow!("Unknown chat"))?;
+        anyhow::ensure!(
+            self.workspace.is_host(chat_id) && !chat.archived,
+            "Chat is unavailable"
+        );
+        if request.is_mutation() {
+            anyhow::ensure!(
+                chat.config.as_ref().is_some_and(|c| !c.plan),
+                "Leave plan mode to change cloud conversations"
+            );
+        }
+        let runtime = self
+            .runtime
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Cloud orchestration requires a cloud chat"))?;
+        runtime.orchestration(chat_id, request).await
     }
     pub async fn computer_tasks(
         &self,
@@ -725,6 +761,7 @@ impl PluginCredentials for BoundAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zuse_rpc::RpcService;
     struct RuntimeFixture(std::sync::atomic::AtomicUsize);
     #[async_trait]
     impl RuntimePlugins for RuntimeFixture {
@@ -778,6 +815,126 @@ mod tests {
             .unwrap();
         core.plugins.tools("runtime-chat", &call).await.unwrap();
         assert_eq!(runtime.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+        core.shutdown().await;
+    }
+    struct OrchestrationFixture(std::sync::atomic::AtomicUsize);
+    #[async_trait]
+    impl RuntimePlugins for OrchestrationFixture {
+        async fn orchestration(
+            &self,
+            _: &str,
+            _: &zuse_protocol::cloud_orchestration::Request,
+        ) -> anyhow::Result<serde_json::Value> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(serde_json::json!({"accepted": true}))
+        }
+        async fn tools(&self, _: &PluginToolRequest) -> anyhow::Result<serde_json::Value> {
+            anyhow::bail!("Not a plugin tool")
+        }
+    }
+
+    #[tokio::test]
+    async fn orchestration_preserves_plan_and_chat_availability_checks() {
+        use zuse_protocol::cloud_orchestration::{Action, Request};
+        let root = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(root.path()).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let mut config: zuse_protocol::ChatConfig = serde_json::from_value(
+            serde_json::json!({"harness":"mock","model":"fixture","sandbox":"workspace-write","plan":true}),
+        ).unwrap();
+        core.workspace
+            .create_chat(
+                "origin",
+                None,
+                Some(&core.device_id),
+                Some(config.clone()),
+                Some(root.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let fixture = Arc::new(OrchestrationFixture(std::sync::atomic::AtomicUsize::new(0)));
+        core.plugins.set_runtime(fixture.clone());
+        let read = Request {
+            workspace_id: "target".into(),
+            action: Action::Context,
+        };
+        core.plugins.orchestration("origin", &read).await.unwrap();
+        let create: Request = serde_json::from_value(serde_json::json!({
+            "workspaceId":"target", "action":{"type":"submit","request":{
+                "commandId":"create-once", "sessionId":"new-session",
+                "action":{"type":"create-session","title":"Delegated work"}
+            }}
+        }))
+        .unwrap();
+        assert!(core.plugins.orchestration("origin", &create).await.is_err());
+        assert!(core.plugins.orchestration("missing", &read).await.is_err());
+        assert_eq!(fixture.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        config.plan = false;
+        core.workspace.set_chat_config("origin", &config).unwrap();
+        core.plugins.orchestration("origin", &create).await.unwrap();
+        core.workspace.set_chat_archived("origin", true).unwrap();
+        assert!(core.plugins.orchestration("origin", &read).await.is_err());
+        core.workspace.set_chat_archived("origin", false).unwrap();
+        core.workspace
+            .set_chat_host("origin", "other-device")
+            .unwrap();
+        assert!(core.plugins.orchestration("origin", &create).await.is_err());
+        assert_eq!(fixture.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+        core.shutdown().await;
+    }
+    #[tokio::test]
+    async fn orchestration_rpc_rejects_forged_origin_and_installation_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = crate::EngineProfile::local(root.path()).unwrap();
+        let store = profile.store_root().to_path_buf();
+        let core = crate::EngineCore::assemble_with_profile(
+            profile,
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "harness":"mock","model":"fixture","sandbox":"workspace-write","plan":false
+        }))
+        .unwrap();
+        core.workspace
+            .create_chat("origin", None, Some(&core.device_id), Some(config), None)
+            .unwrap();
+        let fixture = Arc::new(OrchestrationFixture(std::sync::atomic::AtomicUsize::new(0)));
+        core.plugins.set_runtime(fixture.clone());
+        let service = core.rpc_service();
+        let request = serde_json::json!({"workspaceId":"target","action":{"type":"context"}});
+        let token = core.zappers.grant("origin");
+        let owner = std::fs::read_to_string(store.join("zappers/control-token")).unwrap();
+        for (chat, credential) in [
+            ("origin", "forged"),
+            ("other", token.as_str()),
+            ("origin", owner.as_str()),
+        ] {
+            let error = service
+                .handle(
+                    zuse_protocol::cloud_orchestration::METHOD,
+                    serde_json::json!({"chatId":chat,"token":credential,"request":request}),
+                )
+                .await;
+            assert!(
+                matches!(error,Err(zuse_rpc::RpcError::Capability(ref code)) if code=="cloud_orchestration.unauthorized")
+            );
+        }
+        assert_eq!(fixture.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        service
+            .handle(
+                zuse_protocol::cloud_orchestration::METHOD,
+                serde_json::json!({"chatId":"origin","token":token,"request":request}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         core.shutdown().await;
     }
     #[test]

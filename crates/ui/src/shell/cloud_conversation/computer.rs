@@ -786,13 +786,14 @@ impl CloudConversation {
     pub(in crate::shell) fn computer_summary(&self) -> ComputerSummary {
         let row = &self.computer.metadata;
         let state = if self.domain_sleeping() || self.status["state"] == "paused" {
-            "paused"
+            if self.waking { "waking" } else { "paused" }
         } else {
             row["state"].as_str().unwrap_or("starting")
         };
         let (label, tone) = match state {
             "ready" => ("Running", Tone::Running),
             "paused" => ("Sleeping", Tone::Idle),
+            "waking" => ("Waking…", Tone::Busy),
             "pausing" => ("Going to sleep…", Tone::Idle),
             "failed" | "error" | "blocked" => ("Needs attention", Tone::Failed),
             "deleting" | "deleted" => ("Deleted", Tone::Idle),
@@ -816,7 +817,9 @@ impl CloudConversation {
         ComputerSummary {
             label,
             tone,
-            sleeping: state == "paused",
+            // Still asleep until its record says otherwise; menus keep
+            // offering Wake, which asks again.
+            sleeping: matches!(state, "paused" | "waking"),
             repository,
             branch: self.branch_label(),
             size: row["computerSizeId"]
@@ -906,11 +909,26 @@ impl CloudConversation {
     }
     /// Pause a running computer, or wake a sleeping one.
     pub(in crate::shell) fn toggle_sleep(&mut self, cx: &mut Context<Self>) {
-        if self.operation.is_some() || !self.computer.execution_controls_enabled() {
+        if !self.authorized || !self.computer.execution_controls_enabled() {
             return;
         }
-        if self.domain_sleeping() || self.status["state"] == "paused" {
+        let sleeping = self.domain_sleeping() || self.status["state"] == "paused";
+        if self.operation.is_some() {
+            // A wake asked for while the computer goes to sleep starts once
+            // it is asleep, rather than being dropped.
+            if sleeping {
+                self.wake_after_sleep = true;
+                self.waking = true;
+                cx.notify();
+            }
+            return;
+        }
+        if sleeping {
+            self.waking = true;
+            self.state
+                .update(cx, |state, _| state.cloud_wake_failure = None);
             self.watch_environment(true, cx);
+            cx.notify();
         } else if self.ready(cx) {
             cx.emit(CloudConversationEvent::Sleep);
         } else {
@@ -1345,8 +1363,8 @@ impl CloudConversation {
         // The machine: where it runs, its state, and what it is using.
         let mut status = value();
         if let Some(action) = card.action {
-            let enabled = action == StatusAction::Wake
-                || (!busy && self.computer.execution_controls_enabled());
+            let enabled = self.computer.execution_controls_enabled()
+                && (action == StatusAction::Wake || !busy);
             status = status.child(
                 div()
                     .id("computer-status-action")

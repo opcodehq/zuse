@@ -4343,6 +4343,30 @@ impl EngineRpc {
                     }
                 }
             }
+            zuse_protocol::cloud_orchestration::METHOD => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    chat_id: String,
+                    token: String,
+                    request: zuse_protocol::cloud_orchestration::Request,
+                }
+                let p: P = parse_params(params)?;
+                let denied = || RpcError::Capability("cloud_orchestration.unauthorized".into());
+                let grants = self.zappers.as_ref().ok_or_else(denied)?;
+                if grants.grant_owner(&p.token).as_deref() != Some(p.chat_id.as_str()) {
+                    return Err(denied());
+                }
+                let gateway = self
+                    .plugins
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("Cloud orchestration unavailable".into()))?;
+                let value = gateway
+                    .orchestration(&p.chat_id, &p.request)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&value)
+            }
             zuse_protocol::computer_tasks::METHOD => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]

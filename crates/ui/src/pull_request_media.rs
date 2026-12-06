@@ -1,6 +1,8 @@
 //! GitHub description media is opt-in; transcript Markdown keeps its existing policy.
 use std::{cell::RefCell, rc::Rc};
 
+use crate::tooltip::TooltipExt as _;
+
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
 use pulldown_cmark::{Event, Options, Parser};
@@ -14,6 +16,26 @@ use crate::{
 struct DescriptionHtml {
     text: RefCell<String>,
     hidden: RefCell<Option<String>>,
+    /// A `<details>` opened and its `<summary>` hasn't come yet.
+    awaiting_summary: std::cell::Cell<bool>,
+    /// Inside `<picture>`: the source its dark appearance uses.
+    dark_source: RefCell<Option<String>>,
+    /// Where the last image's Markdown ended, to tell whether the output
+    /// ends with one (with or without hints).
+    image_end: std::cell::Cell<Option<usize>>,
+}
+
+/// Starts an image title carrying HTML hints: `width;height;dark source`.
+/// [`apply_image_hints`] moves them onto the image after parsing.
+const IMAGE_HINT: char = '\u{F8F2}';
+
+impl DescriptionHtml {
+    /// A `<details>` without a `<summary>` reads "Details", as on GitHub.
+    fn settle_summary(&self, out: &mut String) {
+        if self.awaiting_summary.replace(false) {
+            out.push_str("Details\n\n");
+        }
+    }
 }
 
 impl TokenSink for DescriptionHtml {
@@ -34,28 +56,88 @@ impl TokenSink for DescriptionHtml {
                         (tag.kind == TagKind::StartTag).then(|| name.to_owned());
                     return TokenSinkResult::Continue;
                 }
-                if name == "img" && tag.kind == TagKind::StartTag {
-                    let attr = |key: &str| {
-                        tag.attrs
-                            .iter()
-                            .find(|a| a.name.local.as_ref() == key)
-                            .map(|a| a.value.as_ref())
-                            .unwrap_or("")
-                    };
+                if name == "details" {
+                    // Markers the Markdown parse folds into a collapsible
+                    // section (`fold_details`).
+                    self.settle_summary(&mut out);
+                    if tag.kind == TagKind::StartTag {
+                        out.push_str(&format!("\n\n{} ", markdown::parser::DETAILS_OPEN));
+                        self.awaiting_summary.set(true);
+                    } else {
+                        out.push_str(&format!("\n\n{}\n\n", markdown::parser::DETAILS_CLOSE));
+                    }
+                    return TokenSinkResult::Continue;
+                }
+                if name == "summary" {
+                    // Marked, so the summary stays with its section even
+                    // when blank lines split it off.
+                    if tag.kind == TagKind::StartTag {
+                        self.awaiting_summary.set(false);
+                        out.push(markdown::parser::DETAILS_SUMMARY_START);
+                    } else {
+                        out.push(markdown::parser::DETAILS_SUMMARY_END);
+                        out.push_str("\n\n");
+                    }
+                    return TokenSinkResult::Continue;
+                }
+                self.settle_summary(&mut out);
+                let attr = |key: &str| {
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local.as_ref() == key)
+                        .map(|a| a.value.as_ref())
+                        .unwrap_or("")
+                };
+                if name == "picture" && tag.kind == TagKind::EndTag {
+                    *self.dark_source.borrow_mut() = None;
+                } else if name == "source" && tag.kind == TagKind::StartTag {
+                    // `<source media="(prefers-color-scheme: dark)" srcset="…">`
+                    if attr("media").contains("dark") {
+                        let first = attr("srcset").split([' ', ',']).next().unwrap_or("");
+                        if !first.is_empty() {
+                            *self.dark_source.borrow_mut() = Some(first.to_owned());
+                        }
+                    }
+                } else if name == "img" && tag.kind == TagKind::StartTag {
                     let src = attr("src").replace('<', "%3C").replace('>', "%3E");
                     let alt = attr("alt")
                         .replace('\\', "\\\\")
                         .replace('[', "\\[")
                         .replace(']', "\\]")
                         .replace(['\r', '\n'], " ");
+                    let size = |key: &str| {
+                        attr(key)
+                            .trim_end_matches("px")
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| (1..=4096).contains(n))
+                    };
+                    let (width, height) = (size("width"), size("height"));
+                    let dark = self.dark_source.borrow().clone().unwrap_or_default();
+                    let hint = if width.is_some() || height.is_some() || !dark.is_empty() {
+                        format!(
+                            " \"{IMAGE_HINT}{};{};{}\"",
+                            width.map(|n| n.to_string()).unwrap_or_default(),
+                            height.map(|n| n.to_string()).unwrap_or_default(),
+                            dark.replace(['"', '\\'], "")
+                        )
+                    } else {
+                        String::new()
+                    };
                     if !src.is_empty() {
-                        out.push_str(&format!("![{alt}](<{src}>)"));
+                        out.push_str(&format!("![{alt}](<{src}>{hint})"));
+                        self.image_end.set(Some(out.len()));
                     }
-                } else if matches!(name, "details" | "summary" | "p" | "div" | "br") {
+                } else if matches!(name, "p" | "div" | "br") {
                     out.push_str("\n\n");
                 }
             }
-            Token::CharacterTokens(text) if self.hidden.borrow().is_none() => out.push_str(&text),
+            Token::CharacterTokens(text) if self.hidden.borrow().is_none() => {
+                if !text.trim().is_empty() {
+                    self.settle_summary(&mut out);
+                }
+                out.push_str(&text)
+            }
             _ => {}
         }
         TokenSinkResult::Continue
@@ -88,7 +170,8 @@ fn description_markdown(source: &str) -> String {
         result.push_str(&converted);
         // An image renders as its own block, so the line break after it
         // would otherwise open the next line with a space.
-        if converted.ends_with(">)") && source[range.end..].starts_with(['\r', '\n']) {
+        let ends_with_image = tokenizer.sink.image_end.get() == Some(converted.len());
+        if ends_with_image && source[range.end..].starts_with(['\r', '\n']) {
             result.push_str("\n\n");
         }
         end = range.end;
@@ -98,7 +181,53 @@ fn description_markdown(source: &str) -> String {
 }
 
 pub(super) fn parse_description(source: &str) -> BlockTree {
-    markdown::parse_full(&description_markdown(source))
+    let mut tree =
+        markdown::parser::fold_details(markdown::parse_full(&description_markdown(source)));
+    apply_image_hints(&mut tree);
+    tree
+}
+
+/// Move the HTML hints [`DescriptionHtml`] wrote into image titles onto the
+/// images: display size and the dark appearance's source.
+fn apply_image_hints(tree: &mut BlockTree) {
+    use markdown::parser::{Block, InlineRun};
+    fn runs(runs: &mut [InlineRun]) {
+        for run in runs {
+            let Some(image) = run.style.image.as_mut() else {
+                continue;
+            };
+            let Some(hint) = image.title.strip_prefix(IMAGE_HINT) else {
+                continue;
+            };
+            let mut parts = hint.splitn(3, ';');
+            image.width = parts.next().and_then(|n| n.parse().ok());
+            image.height = parts.next().and_then(|n| n.parse().ok());
+            image.dark_source = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            image.title.clear();
+        }
+    }
+    fn visit(block: &mut Block) {
+        match block {
+            Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r),
+            Block::Table { header, rows, .. } => {
+                header.iter_mut().for_each(|cell| runs(cell));
+                rows.iter_mut().flatten().for_each(|cell| runs(cell));
+            }
+            Block::BlockQuote { children } | Block::Callout { children, .. } => {
+                children.iter_mut().for_each(visit)
+            }
+            Block::Details { summary, children } => {
+                runs(summary);
+                children.iter_mut().for_each(visit)
+            }
+            Block::List { items, .. } => items.iter_mut().flatten().for_each(visit),
+            Block::CodeBlock { .. } | Block::Rule => {}
+        }
+    }
+    // A fresh parse owns its blocks, so this never copies.
+    for top in &mut tree.blocks {
+        visit(&mut std::sync::Arc::make_mut(top).block);
+    }
 }
 
 fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
@@ -177,9 +306,53 @@ fn pr_image_mime(content_type: Option<&str>, bytes: &[u8]) -> &'static str {
     }
 }
 
+/// A loaded PR image: the bounded still, and its frames when it's an
+/// animation that fits the budget.
+#[derive(Clone)]
+struct PrImage {
+    media: crate::image_media::MediaImage,
+    animation: Option<std::sync::Arc<gpui::RenderImage>>,
+}
+
+/// Most frames and pixels (all frames together) an animation may decode to:
+/// about 48 MiB as BGRA. Anything larger shows its first frame.
+const ANIMATION_MAX_FRAMES: usize = 240;
+const ANIMATION_MAX_PIXELS: u64 = 12 * 1024 * 1024;
+
+/// A GIF's frames for GPUI, within the budget above; `None` for a still,
+/// or one too large to animate.
+fn gif_animation(bytes: &[u8]) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    use image::AnimationDecoder as _;
+    if image::guess_format(bytes).ok()? != image::ImageFormat::Gif {
+        return None;
+    }
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    image::ImageDecoder::set_limits(&mut decoder, limits).ok()?;
+    let mut frames = Vec::new();
+    let mut pixels = 0u64;
+    for frame in decoder.into_frames().take(ANIMATION_MAX_FRAMES + 1) {
+        let mut frame = frame.ok()?;
+        let buffer = frame.buffer();
+        pixels += u64::from(buffer.width()) * u64::from(buffer.height());
+        if frames.len() == ANIMATION_MAX_FRAMES || pixels > ANIMATION_MAX_PIXELS {
+            return None;
+        }
+        // GPUI paints BGRA.
+        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        frames.push(frame);
+    }
+    (frames.len() > 1).then(|| std::sync::Arc::new(gpui::RenderImage::new(frames)))
+}
+
 impl gpui::Asset for PrImageLoader {
     type Source = SharedString;
-    type Output = Result<crate::image_media::MediaImage, SharedString>;
+    type Output = Result<PrImage, SharedString>;
 
     fn load(
         source: Self::Source,
@@ -215,7 +388,10 @@ impl gpui::Asset for PrImageLoader {
                 return Err("image is too large to preview".into());
             }
             let mime = pr_image_mime(content_type.as_deref(), &bytes);
-            crate::image_media::decode_image(mime, bytes).map_err(SharedString::from)
+            let animation = gif_animation(&bytes);
+            let media =
+                crate::image_media::decode_image(mime, bytes).map_err(SharedString::from)?;
+            Ok(PrImage { media, animation })
         }
     }
 }
@@ -227,6 +403,8 @@ struct PreviewImage {
     id: SharedString,
     alt: String,
     theme: Theme,
+    /// The size the HTML asked for, kept within the column.
+    declared: Option<gpui::Size<gpui::Pixels>>,
 }
 
 impl IntoElement for PreviewImage {
@@ -237,7 +415,7 @@ impl IntoElement for PreviewImage {
 }
 
 impl gpui::Element for PreviewImage {
-    type RequestLayoutState = Option<Result<crate::image_media::MediaImage, SharedString>>;
+    type RequestLayoutState = Option<Result<PrImage, SharedString>>;
     type PrepaintState = AnyElement;
 
     fn id(&self) -> Option<gpui::ElementId> {
@@ -255,10 +433,30 @@ impl gpui::Element for PreviewImage {
         cx: &mut gpui::App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
         let data = window.use_asset::<PrImageLoader>(&self.source, cx);
-        let natural = data
+        let loaded = data
             .as_ref()
             .and_then(|result| result.as_ref().ok())
-            .map(|image| gpui::size(px(image.width), px(image.height)));
+            .map(|image| gpui::size(px(image.media.width), px(image.media.height)));
+        // A declared size wins; one side declared keeps the image's shape.
+        let natural = match (self.declared, loaded) {
+            (Some(declared), Some(loaded)) if declared.width == px(0.0) => Some(gpui::size(
+                loaded.width * (declared.height / loaded.height.max(px(1.0))),
+                declared.height,
+            )),
+            (Some(declared), Some(loaded)) if declared.height == px(0.0) => Some(gpui::size(
+                declared.width,
+                loaded.height * (declared.width / loaded.width.max(px(1.0))),
+            )),
+            (Some(declared), _) if declared.width > px(0.0) && declared.height > px(0.0) => {
+                Some(declared)
+            }
+            // Until it loads, a one-sided size holds a square.
+            (Some(declared), None) => {
+                let side = declared.width.max(declared.height);
+                Some(gpui::size(side, side))
+            }
+            (_, loaded) => loaded,
+        };
         let mut style = gpui::Style::default();
         style.size.width = gpui::relative(1.0).into();
         style.min_size.width = px(0.0).into();
@@ -292,17 +490,24 @@ impl gpui::Element for PreviewImage {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> AnyElement {
+        // Icons and badges sit bare; pictures get a frame.
+        let framed = self.declared.is_none_or(|size| size.height > px(48.0));
         let mut child = match data {
-            Some(Ok(image)) => gpui::img(image.image.clone())
-                .id(self.id.clone())
-                .debug_selector(|| "pr-description-image".into())
-                .w(bounds.size.width)
-                .h(bounds.size.height)
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(crate::theme::hairline(0.1))
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
+            Some(Ok(image)) => match &image.animation {
+                Some(frames) => gpui::img(frames.clone()),
+                None => gpui::img(image.media.image.clone()),
+            }
+            .id(self.id.clone())
+            .debug_selector(|| "pr-description-image".into())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .when(framed, |el| {
+                el.rounded(px(8.0))
+                    .border_1()
+                    .border_color(crate::theme::hairline(0.1))
+            })
+            .object_fit(gpui::ObjectFit::Contain)
+            .into_any_element(),
             Some(Err(_)) => div()
                 .debug_selector(|| "pr-description-image-error".into())
                 .w(bounds.size.width)
@@ -311,6 +516,7 @@ impl gpui::Element for PreviewImage {
                     &self.theme,
                 ))
                 .into_any_element(),
+            None if !framed => div().into_any_element(),
             None => placeholder("Loading image…".into(), &self.theme),
         };
         child.prepaint_as_root(
@@ -336,6 +542,20 @@ impl gpui::Element for PreviewImage {
     }
 }
 
+thread_local! {
+    /// Hosts the reader chose to load images from, for this run of the app.
+    static ALLOWED_IMAGE_HOSTS: RefCell<std::collections::HashSet<String>> =
+        RefCell::new(std::collections::HashSet::new());
+}
+
+fn image_host_allowed(host: &str) -> bool {
+    ALLOWED_IMAGE_HOSTS.with(|hosts| hosts.borrow().contains(host))
+}
+
+fn allow_image_host(host: &str) {
+    ALLOWED_IMAGE_HOSTS.with(|hosts| hosts.borrow_mut().insert(host.to_owned()));
+}
+
 pub(super) fn media(
     pr_url: &str,
     open: Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)>,
@@ -344,7 +564,12 @@ pub(super) fn media(
     MediaUi {
         diagram: None,
         image: image_renderer(move |image, id, theme| {
-            let Some(source) = image_url(&image.source, &pr_url) else {
+            // A `<picture>` names the variant drawn for dark appearances.
+            let wanted = match &image.dark_source {
+                Some(dark) if theme.appearance.is_dark() => dark,
+                _ => &image.source,
+            };
+            let Some(source) = image_url(wanted, &pr_url) else {
                 return placeholder(
                     "Image unavailable here. Open the pull request in your browser to see it."
                         .into(),
@@ -356,17 +581,97 @@ pub(super) fn media(
             } else {
                 image.alt.clone()
             };
-            let inline = github_hosted(&source);
+            let declared = (image.width.is_some() || image.height.is_some()).then(|| {
+                gpui::size(
+                    px(image.width.unwrap_or(0) as f32),
+                    px(image.height.unwrap_or(0) as f32),
+                )
+            });
+            // Icons and badges: drawn at their size, inline with text.
+            let small = declared.is_some_and(|size| {
+                size.height.max(size.width) <= px(48.0) && size.height <= px(48.0)
+            });
             let host = source.host_str().unwrap_or_default().to_owned();
+            let inline = github_hosted(&source) || image_host_allowed(&host);
             let source = String::from(source);
             let tile_selector = format!("pr-image-tile-{id}");
-            let tile = div()
+            if !inline {
+                // Another party's server learns who looked: load only when
+                // asked, then every image from it for the rest of the run.
+                let load_host = host.clone();
+                let tile = div()
+                    .id(id.clone())
+                    .debug_selector(move || tile_selector.clone())
+                    .role(gpui::Role::Button)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .aria_label(format!("Load images from {host}: {alt}"))
+                    .tip(format!("Load images from {host}"))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        allow_image_host(&load_host);
+                        window.refresh();
+                    });
+                return if small {
+                    // The alt text stands in; a bare icon gets a small
+                    // image glyph, so there's always something to click.
+                    tile.flex_none()
+                        .rounded(px(4.0))
+                        .bg(theme.glass_hover())
+                        .when(!image.alt.is_empty(), |el| {
+                            el.px(px(6.0))
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(image.alt.clone())
+                        })
+                        .when(image.alt.is_empty(), |el| {
+                            el.size(px(18.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    crate::icons::icon(crate::icons::GALLERY)
+                                        .size(px(12.0))
+                                        .text_color(theme.text_muted),
+                                )
+                        })
+                        .into_any_element()
+                } else {
+                    tile.w_full()
+                        .min_w_0()
+                        .my(px(4.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(theme.glass_hover())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(
+                            crate::icons::icon(crate::icons::GALLERY)
+                                .size(px(13.0))
+                                .flex_none()
+                                .text_color(theme.text_muted),
+                        )
+                        .child(div().min_w_0().flex_1().truncate().child(alt))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme.text)
+                                .child(format!("Load from {host}")),
+                        )
+                        .into_any_element()
+                };
+            }
+            div()
                 .id(id.clone())
                 .debug_selector(move || tile_selector.clone())
-                .w_full()
-                .min_w_0()
-                .my(px(8.0))
-                .rounded(px(8.0))
+                .when(small, |el| el.flex_none())
+                .when(!small, |el| {
+                    el.w_full().min_w_0().my(px(8.0)).rounded(px(8.0))
+                })
                 .flex()
                 .justify_start()
                 .overflow_hidden()
@@ -374,6 +679,7 @@ pub(super) fn media(
                 .tab_index(0)
                 .focus_visible(|style| style.border_2().border_color(theme.accent))
                 .cursor_pointer()
+                .aria_label(format!("Open image: {alt}"))
                 .on_click({
                     let source = source.clone();
                     let open = open.clone();
@@ -392,25 +698,15 @@ pub(super) fn media(
                             open(&source, window, cx);
                         }
                     }
-                });
-            if inline {
-                tile.aria_label(format!("Open image: {alt}"))
-                    .child(PreviewImage {
-                        source: source.into(),
-                        id: format!("{id}-image").into(),
-                        alt,
-                        theme: theme.clone(),
-                    })
-                    .into_any_element()
-            } else {
-                // Loaded only when asked for.
-                tile.aria_label(format!("Load image from {host}: {alt}"))
-                    .child(placeholder(
-                        format!("{alt} · hosted on {host} · Click to load"),
-                        theme,
-                    ))
-                    .into_any_element()
-            }
+                })
+                .child(PreviewImage {
+                    source: source.into(),
+                    id: format!("{id}-image").into(),
+                    alt,
+                    theme: theme.clone(),
+                    declared,
+                })
+                .into_any_element()
         }),
     }
 }
@@ -764,11 +1060,21 @@ mod tests {
         let text = "Before\n\n<img width=900\nalt='A &amp; B' src='https://example.com/a.png?x=1&amp;y=2'/>\n\nAfter";
         let converted = description_markdown(text);
         assert!(
-            converted.contains("![A & B](<https://example.com/a.png?x=1&y=2>)"),
+            converted.contains("![A & B](<https://example.com/a.png?x=1&y=2> \""),
             "{converted}"
         );
         let tree = parse_description(text);
-        assert!(tree.blocks.iter().any(|b| matches!(&b.block, markdown::parser::Block::Paragraph { runs } if runs.iter().any(|r| r.style.image.is_some()))));
+        // The declared width rides along; the title stays clear.
+        assert!(tree.blocks.iter().any(|b| matches!(&b.block, markdown::parser::Block::Paragraph { runs } if runs.iter().any(|r| r.style.image.as_ref().is_some_and(|image| image.width == Some(900) && image.height.is_none() && image.title.is_empty())))));
+        let picture = parse_description(
+            "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://example.com/dark.svg\"><img src=\"https://example.com/light.svg\" height=\"32\" alt=\"Explain\"></picture>",
+        );
+        assert!(
+            format!("{:?}", picture.blocks)
+                .contains("dark_source: Some(\"https://example.com/dark.svg\")"),
+            "{:?}",
+            picture.blocks
+        );
     }
 
     #[test]
@@ -783,14 +1089,97 @@ mod tests {
         assert!(!converted.contains("<details>"));
         assert!(!description_markdown("<script><img src=x></script>").contains("!["));
         // Text on the line after an image starts a paragraph, not " text".
-        let tree =
-            parse_description("Look\r\n<img src=\"https://example.com/a.png\" />\r\nthen this");
-        let last = tree.blocks.last().map(|block| &block.block);
+        // With or without size hints, the next line starts its own paragraph.
+        for img in [
+            "<img src=\"https://example.com/a.png\" />",
+            "<img src=\"https://example.com/a.png\" width=\"300\" />",
+        ] {
+            let tree = parse_description(&format!("Look\r\n{img}\r\nthen this"));
+            let last = tree.blocks.last().map(|block| &block.block);
+            assert!(
+                matches!(last, Some(markdown::parser::Block::Paragraph { runs }) if runs[0].text == "then this"),
+                "{img}: {:?}",
+                tree.blocks
+            );
+        }
+    }
+
+    fn gif(frames: usize, side: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+            for ix in 0..frames {
+                let buffer = image::RgbaImage::from_pixel(
+                    side,
+                    side,
+                    image::Rgba([ix as u8 * 40, 0, 200, 255]),
+                );
+                encoder.encode_frame(image::Frame::new(buffer)).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn gifs_animate_within_the_frame_and_pixel_budget() {
+        let animation = gif_animation(&gif(3, 8)).expect("three frames animate");
+        assert_eq!(animation.frame_count(), 3);
+        assert!(gif_animation(&gif(1, 8)).is_none(), "a still stays a still");
+        // Four 2048x2048 frames run past the pixel budget: the first shows.
+        assert!(gif_animation(&gif(4, 2048)).is_none());
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(gif_animation(&png).is_none());
+    }
+
+    #[test]
+    fn summaries_split_off_by_blank_lines_stay_with_their_section() {
+        use markdown::parser::Block;
+        let tree = parse_description(
+            "<details>\n<summary>\n\nBuild logs\n\n</summary>\n\nBody\n\n</details>",
+        );
         assert!(
-            matches!(last, Some(markdown::parser::Block::Paragraph { runs }) if runs[0].text == "then this"),
+            matches!(&tree.blocks[0].block, Block::Details { summary, children }
+                if summary.iter().map(|r| r.text.as_str()).collect::<String>() == "Build logs"
+                    && children.len() == 1),
             "{:?}",
             tree.blocks
         );
+    }
+
+    #[test]
+    fn bot_comments_fold_details_and_show_alerts() {
+        use markdown::parser::{Block, CalloutKind};
+        let body = "> [!NOTE]\n> Reviews paused\n\n<details>\n<summary>📝 Walkthrough</summary>\n\n## Walkthrough\n\nThe sidebar changed.\n\n<details>\n<summary>Changes</summary>\n\n| File | Summary |\n| --- | --- |\n| a.rs | b |\n\n</details>\n\n</details>\n\n<details>\n\nNo summary here.\n\n</details>\n\nThanks!";
+        let tree = parse_description(body);
+        let blocks: Vec<&Block> = tree.blocks.iter().map(|top| &top.block).collect();
+        assert!(
+            matches!(
+                blocks[0],
+                Block::Callout {
+                    kind: CalloutKind::Note,
+                    ..
+                }
+            ),
+            "{blocks:#?}"
+        );
+        let Block::Details { summary, children } = blocks[1] else {
+            panic!("{blocks:#?}")
+        };
+        assert_eq!(
+            summary.iter().map(|r| r.text.as_str()).collect::<String>(),
+            "📝 Walkthrough"
+        );
+        assert!(matches!(children[0], Block::Heading { .. }));
+        assert!(
+            matches!(children.last(), Some(Block::Details { children, .. }) if matches!(children[0], Block::Table { .. }))
+        );
+        assert!(
+            matches!(blocks[2], Block::Details { summary, .. } if summary[0].text == "Details")
+        );
+        assert!(matches!(blocks[3], Block::Paragraph { runs } if runs[0].text == "Thanks!"));
     }
 
     #[test]

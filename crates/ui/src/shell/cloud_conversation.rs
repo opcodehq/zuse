@@ -165,6 +165,9 @@ pub(super) struct CloudConversation {
     sleep_command: Option<String>,
     /// A message's files asked for a wake while a sleep was still running.
     wake_after_sleep: bool,
+    /// The user asked a sleeping computer to wake: it shows as waking until
+    /// its record says it is no longer asleep, or the wake fails.
+    waking: bool,
     /// The state's wake requests (see `AppState::request_cloud_wake`) this
     /// view has answered.
     answered_wake_requests: u64,
@@ -444,6 +447,7 @@ impl CloudConversation {
             operation: None,
             sleep_command: None,
             wake_after_sleep: false,
+            waking: false,
             answered_wake_requests: 0,
             wake_after_authorize: false,
             computer: computer::State::default(),
@@ -1211,6 +1215,7 @@ impl CloudConversation {
         self.reconnect_wait = None;
         self.reconnect_notice = None;
         self.operation = None;
+        self.waking = false;
         self.computer = computer::State::default();
         self.state
             .update(cx, |state, cx| state.prepare_runtime_replacement(cx));
@@ -1474,6 +1479,9 @@ impl CloudConversation {
         self.publish_computer_online(cx);
         cx.notify();
         let sleeping = self.domain_sleeping();
+        if !sleeping {
+            self.waking = false;
+        }
         self.composer
             .update(cx, |composer, _| composer.set_cloud_task_sleeping(sleeping));
         if sleeping && (self.execution.is_some() || self.state.read(cx).engine().is_some()) {
@@ -1581,6 +1589,7 @@ impl CloudConversation {
         }
     }
     fn report_wake_failure(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.waking = false;
         let message = gpui::SharedString::from(message.to_owned());
         self.state.update(cx, |state, cx| {
             state.cloud_wake_failure = Some(message);
@@ -1648,7 +1657,25 @@ impl CloudConversation {
                     if ready && this.status["state"] != "ready" {
                         this.reconnect_wait = None;
                     }
+                    // The computer is resuming or up while the record this
+                    // chat last read still says asleep. Account events may be
+                    // off, so nothing else reads it again: without this read
+                    // the chat shows "Sleeping" and never connects.
+                    let woke = matches!(status["state"].as_str(), Some("starting" | "ready"))
+                        && status["state"] != this.status["state"]
+                        && this.domain_sleeping();
+                    // A connection that settles asleep or stopped is not
+                    // waking anymore, whichever watch asked.
+                    if matches!(
+                        status["state"].as_str(),
+                        Some("paused" | "blocked" | "failed" | "error")
+                    ) {
+                        this.waking = false;
+                    }
                     this.status = status;
+                    if woke {
+                        this.refresh_history(cx);
+                    }
                     this.publish_computer_online(cx);
                     if ready && !this.domain_sleeping() {
                         // The controller connects only once the server reads
@@ -1796,6 +1823,7 @@ impl CloudConversation {
             return;
         }
         self.environment = None;
+        self.waking = false;
         self.detach_execution(cx);
         // A sleeping computer is not reconnected; waking it starts afresh.
         self.reconnect = reconnect::Backoff::default();
@@ -5667,6 +5695,89 @@ mod tests {
                 view.saved_follow_poll.is_none(),
                 "live transcript takes over"
             );
+        });
+        fixture.close(cx);
+    }
+    /// Wake pressed on a sleeping computer whose connection comes up while
+    /// the record this chat read still says asleep. Account events are off,
+    /// so only this chat's reads can learn the computer woke: it used to
+    /// keep showing "Sleeping" and Wake, and never connect.
+    #[gpui::test]
+    fn wake_reads_the_computer_again_once_its_connection_is_up(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let service = std::sync::Arc::new(WakeController {
+            workspace: std::sync::Mutex::new(
+                json!({"workspaceId":"task","state":"paused","desiredState":"paused","runtimeState":"offline"}),
+            ),
+            admissions: std::sync::Mutex::new(json!([])),
+            history_reads: 0.into(),
+            environment_calls: 0.into(),
+            environment: tokio::sync::watch::Sender::new(
+                json!({"state":"paused","epoch":0,"message":zuse_engine::cloud::environment::PAUSED_MESSAGE}),
+            ),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let view = {
+            let _entered = runtime.enter();
+            cx.update(|cx| {
+                initialize(cx);
+                gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            });
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                service.clone(),
+            ));
+            cx.new(|cx| {
+                CloudConversation::new(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","state":"paused","desiredState":"paused"}),
+                    Value::Null,
+                    boot(directory.path()),
+                    cx,
+                )
+            })
+        };
+        let fixture = WakeFixture {
+            runtime,
+            _directory: directory,
+            view,
+        };
+        fixture.pump(cx);
+        fixture.view.read_with(cx, |view, _| {
+            assert_eq!(view.computer_summary().label, "Sleeping");
+        });
+        // The wake resumes the computer and its connection comes up.
+        *service.workspace.lock().unwrap() = json!({"workspaceId":"task","state":"ready",
+            "desiredState":"ready","statusCode":"ready","runtimeState":"online"});
+        service
+            .environment
+            .send_replace(json!({"state":"ready","epoch":1}));
+        let reads = service.history_reads.load(Ordering::SeqCst);
+        {
+            let _entered = fixture.runtime.enter();
+            fixture.view.update(cx, |view, cx| {
+                view.toggle_sleep(cx);
+                assert_eq!(view.computer_summary().label, "Waking…");
+            });
+        }
+        fixture.pump(cx);
+        assert!(
+            service.history_reads.load(Ordering::SeqCst) > reads,
+            "the record is read again"
+        );
+        fixture.view.read_with(cx, |view, cx| {
+            assert_eq!(view.computer_summary().label, "Running");
+            assert!(view.computer_online());
+            assert!(view.live_connected(cx), "the live connection opens");
         });
         fixture.close(cx);
     }

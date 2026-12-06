@@ -43,7 +43,7 @@ const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner,isDraft,reviewDecision";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl(size: 64) } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
-const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } } defaultBranchRef { name } pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { number title url headRefName baseRefName isDraft isCrossRepository } } pullRequest(number: $number) { author { login avatarUrl(size: 64) } comments(first: 100) { nodes { author { login avatarUrl(size: 64) } } } reviews(first: 100) { nodes { author { login avatarUrl(size: 64) } } } headRefOid baseRefOid commits(first: 100) { nodes { commit { oid additions deletions } } } viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
 fn remove_nulls(value: &mut serde_json::Value) {
     match value {
@@ -995,11 +995,40 @@ impl GitHubCli {
                 );
             }
             if zuse_protocol::change_request_assessment::valid_head_oid(&detail.head_ref_oid)
-                && let Ok(metadata) = self.fetch_pr_metadata(&detail.url, &url).await
+                && let Ok(mut metadata) = self.fetch_pr_metadata(&detail.url, &url).await
             {
                 // Who "you" are, so every comment of yours reads as yours,
                 // reviews included, before you've commented here.
                 detail.viewer_login = metadata.viewer_login.clone();
+                detail.mentionable = std::mem::take(&mut metadata.mentionable);
+                let mut open = std::mem::take(&mut metadata.open);
+                // An open pull request older than the page read still finds
+                // its stack, unless it comes from a fork.
+                let same_repository = detail.head_repository.as_ref().is_none_or(|head| {
+                    url.to_ascii_lowercase().contains(&format!(
+                        "github.com/{}/",
+                        head.name_with_owner.to_ascii_lowercase()
+                    ))
+                });
+                if detail.state.eq_ignore_ascii_case("open")
+                    && same_repository
+                    && !open.iter().any(|pr| pr.number == detail.number)
+                {
+                    open.push(zuse_protocol::ChangeRequestStackEntry {
+                        number: detail.number,
+                        title: detail.title.clone(),
+                        url: detail.url.clone(),
+                        head_ref_name: detail.head_ref_name.clone(),
+                        base_ref_name: detail.base_ref_name.clone(),
+                        is_draft: detail.is_draft,
+                    });
+                }
+                detail.stack = pull_request_stack(detail.number, &open);
+                detail.stack_partial = stack_partial(
+                    &detail.stack,
+                    metadata.more_open,
+                    metadata.default_branch.as_deref(),
+                );
                 let avatars = metadata.avatars();
                 for actor in std::iter::once(&mut detail.author)
                     .chain(
@@ -1111,6 +1140,14 @@ impl GitHubCli {
         metadata.viewer_login = value["data"]["viewer"]["login"]
             .as_str()
             .filter(|login| !login.is_empty())
+            .map(str::to_owned);
+        metadata.mentionable = mentionable_people(&value["data"]["repository"]["assignableUsers"]);
+        metadata.open = open_pull_requests(&value["data"]["repository"]["pullRequests"]);
+        metadata.more_open = value["data"]["repository"]["pullRequests"]["pageInfo"]["hasNextPage"]
+            .as_bool()
+            .unwrap_or(false);
+        metadata.default_branch = value["data"]["repository"]["defaultBranchRef"]["name"]
+            .as_str()
             .map(str::to_owned);
         Ok(metadata)
     }
@@ -2012,6 +2049,120 @@ struct GhPrMetadata {
     /// The signed-in account, read beside the pull request (`viewer`).
     #[serde(skip)]
     viewer_login: Option<String>,
+    /// The repository's assignable users, read beside the pull request.
+    #[serde(skip)]
+    mentionable: Vec<zuse_protocol::ChangeRequestPerson>,
+    /// The repository's open same-repository pull requests (newest 100), for
+    /// finding this one's stack.
+    #[serde(skip)]
+    open: Vec<zuse_protocol::ChangeRequestStackEntry>,
+    /// More open pull requests exist than `open` holds.
+    #[serde(skip)]
+    more_open: bool,
+    #[serde(skip)]
+    default_branch: Option<String>,
+}
+
+/// `pullRequests` nodes from this repository (forks' branch names can
+/// collide with ours, so cross-repository ones are left out).
+fn open_pull_requests(
+    connection: &serde_json::Value,
+) -> Vec<zuse_protocol::ChangeRequestStackEntry> {
+    connection["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|node| node["isCrossRepository"].as_bool() != Some(true))
+        .filter_map(|node| {
+            Some(zuse_protocol::ChangeRequestStackEntry {
+                number: node["number"].as_u64()?,
+                title: node["title"].as_str()?.to_owned(),
+                url: node["url"].as_str()?.to_owned(),
+                head_ref_name: node["headRefName"].as_str()?.to_owned(),
+                base_ref_name: node["baseRefName"].as_str()?.to_owned(),
+                is_draft: node["isDraft"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// Whether a stack read from a partial list may go on below its last
+/// entry: only when more open pull requests exist and that entry isn't
+/// based on the default branch (or the default branch is unknown).
+fn stack_partial(
+    stack: &[zuse_protocol::ChangeRequestStackEntry],
+    more_open: bool,
+    default_branch: Option<&str>,
+) -> bool {
+    more_open
+        && stack
+            .last()
+            .is_some_and(|bottom| default_branch != Some(bottom.base_ref_name.as_str()))
+}
+
+/// The chain of open pull requests through `number`, top first: down
+/// through the one whose head is each base, up while exactly one is based
+/// on each head (a fork in the stack ends it). Fewer than two is no stack.
+fn pull_request_stack(
+    number: u64,
+    open: &[zuse_protocol::ChangeRequestStackEntry],
+) -> Vec<zuse_protocol::ChangeRequestStackEntry> {
+    let Some(current) = open.iter().find(|pr| pr.number == number) else {
+        return Vec::new();
+    };
+    let mut chain = vec![current.clone()];
+    // Down to the trunk; the seen check stops a cycle.
+    let mut below = current;
+    while let Some(parent) = open.iter().find(|pr| {
+        pr.head_ref_name == below.base_ref_name
+            && !chain.iter().any(|seen| seen.number == pr.number)
+    }) {
+        chain.push(parent.clone());
+        below = parent;
+    }
+    chain.reverse();
+    // Up while the stack doesn't branch.
+    let mut above = current;
+    loop {
+        let mut children = open.iter().filter(|pr| {
+            pr.base_ref_name == above.head_ref_name
+                && !chain.iter().any(|seen| seen.number == pr.number)
+        });
+        let (Some(child), None) = (children.next(), children.next()) else {
+            break;
+        };
+        chain.push(child.clone());
+        above = child;
+    }
+    if chain.len() < 2 {
+        return Vec::new();
+    }
+    chain.reverse();
+    chain
+}
+
+/// `assignableUsers` nodes as people to mention; nameless and blank
+/// entries keep only what GitHub gave.
+fn mentionable_people(connection: &serde_json::Value) -> Vec<zuse_protocol::ChangeRequestPerson> {
+    let text = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    connection["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            Some(zuse_protocol::ChangeRequestPerson {
+                login: text(&node["login"])?,
+                name: text(&node["name"]),
+                avatar_url: text(&node["avatarUrl"]),
+            })
+        })
+        .collect()
 }
 
 impl GhPrMetadata {
@@ -3595,6 +3746,142 @@ mod tests {
         let view = &runner.requests()[0];
         let fields = view.args.iter().skip_while(|arg| *arg != "--json").nth(1);
         assert!(fields.is_some_and(|fields| !fields.contains("baseRefOid")));
+    }
+
+    #[test]
+    fn stacks_follow_bases_down_and_single_children_up() {
+        let pr = |number: u64, head: &str, base: &str| zuse_protocol::ChangeRequestStackEntry {
+            number,
+            title: format!("PR {number}"),
+            url: format!("https://github.com/a/b/pull/{number}"),
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+            is_draft: false,
+        };
+        let open = vec![
+            pr(1, "checkpoint", "main"),
+            pr(2, "server", "checkpoint"),
+            pr(3, "export", "server"),
+            pr(4, "ui", "export"),
+            pr(9, "unrelated", "main"),
+        ];
+        let numbers = |number| -> Vec<u64> {
+            pull_request_stack(number, &open)
+                .iter()
+                .map(|pr| pr.number)
+                .collect()
+        };
+        assert_eq!(numbers(3), [4, 3, 2, 1], "top first, whichever one is open");
+        assert_eq!(numbers(1), [4, 3, 2, 1]);
+        assert!(numbers(9).is_empty(), "a lone pull request is no stack");
+        assert!(numbers(42).is_empty());
+        // Two pull requests on the same head: the stack stops below the fork.
+        let mut forked = open.clone();
+        forked.push(pr(5, "ui-alt", "export"));
+        let numbers: Vec<u64> = pull_request_stack(2, &forked)
+            .iter()
+            .map(|pr| pr.number)
+            .collect();
+        assert_eq!(numbers, [3, 2, 1]);
+        // From a partial list, a stack that doesn't reach the default
+        // branch may go on below.
+        let stack = pull_request_stack(3, &open);
+        assert!(
+            !stack_partial(&stack, true, Some("main")),
+            "it reaches main"
+        );
+        assert!(
+            !stack_partial(&stack, false, Some("develop")),
+            "the list was complete"
+        );
+        assert!(stack_partial(&stack, true, Some("develop")));
+        assert!(stack_partial(&stack, true, None));
+        // A cycle ends instead of looping.
+        let cycle = vec![pr(7, "x", "y"), pr(8, "y", "x")];
+        assert_eq!(pull_request_stack(7, &cycle).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pr_detail_finds_its_stack_even_outside_the_page_read() {
+        use serde_json::json;
+        let url = "https://github.com/a/b/pull/12";
+        let head = "b".repeat(40);
+        let runner = FakeProcessRunner::with_responses([
+            command_success(
+                serde_json::to_vec(&json!({
+                    "url": url, "number": 12, "title": "Top", "state": "OPEN",
+                    "headRefOid": head, "headRefName": "top", "baseRefName": "middle"
+                }))
+                .unwrap(),
+            ),
+            command_success(
+                serde_json::to_vec(&json!({"data":{"viewer":{"login":"me"},"repository":{
+                    "defaultBranchRef": {"name": "main"},
+                    "pullRequests": {"pageInfo": {"hasNextPage": true}, "nodes": [
+                        {"number": 11, "title": "Middle", "url": "https://github.com/a/b/pull/11",
+                         "headRefName": "middle", "baseRefName": "bottom", "isDraft": false,
+                         "isCrossRepository": false}
+                    ]},
+                    "pullRequest": {"headRefOid": head}
+                }}}))
+                .unwrap(),
+            ),
+            command_failure("review threads unavailable"),
+        ]);
+        let detail = GitHubCli::with_runner(runner.clone())
+            .detail(url, false)
+            .await
+            .unwrap();
+        let numbers: Vec<u64> = detail.stack.iter().map(|pr| pr.number).collect();
+        assert_eq!(
+            numbers,
+            [12, 11],
+            "the current PR joins from its own detail"
+        );
+        // `bottom` isn't main and the list was partial: maybe more below.
+        assert!(detail.stack_partial);
+    }
+
+    #[tokio::test]
+    async fn pr_detail_offers_the_repository_assignable_users_for_mentions() {
+        use serde_json::json;
+        let url = "https://github.com/a/b/pull/12";
+        let head = "b".repeat(40);
+        let runner = FakeProcessRunner::with_responses([
+            command_success(
+                serde_json::to_vec(&json!({"url":url,"number":12,"headRefOid":head})).unwrap(),
+            ),
+            command_success(
+                serde_json::to_vec(&json!({"data":{"viewer":{"login":"me"},"repository":{
+                    "assignableUsers":{"nodes":[
+                        {"login":"octocat","name":"The Octocat","avatarUrl":"https://avatars.example/o"},
+                        {"login":"quiet","name":null,"avatarUrl":null},
+                        {"login":"  ","name":"Blank"}
+                    ]},
+                    "pullRequest":{"headRefOid":head}
+                }}}))
+                .unwrap(),
+            ),
+            command_failure("review threads unavailable"),
+        ]);
+        let detail = GitHubCli::with_runner(runner.clone())
+            .detail(url, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.mentionable,
+            [
+                zuse_protocol::ChangeRequestPerson {
+                    login: "octocat".into(),
+                    name: Some("The Octocat".into()),
+                    avatar_url: Some("https://avatars.example/o".into()),
+                },
+                zuse_protocol::ChangeRequestPerson {
+                    login: "quiet".into(),
+                    ..Default::default()
+                },
+            ]
+        );
     }
 
     #[tokio::test]

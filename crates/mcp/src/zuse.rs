@@ -171,6 +171,27 @@ impl Zuse {
         self.coordinator
     }
 
+    /// Bind cloud tool requests to the engine-issued credential of this chat.
+    pub async fn orchestration(
+        &self,
+        request: zuse_protocol::cloud_orchestration::Request,
+    ) -> anyhow::Result<Value> {
+        let chat = self
+            .origin
+            .chat_id
+            .as_deref()
+            .context("Cloud orchestration requires an originating chat")?;
+        let token = self
+            .control_token
+            .as_deref()
+            .context("Cloud orchestration requires an engine-issued session credential")?;
+        self.call_once(
+            zuse_protocol::cloud_orchestration::METHOD,
+            json!({"chatId":chat,"token":token,"request":request}),
+        )
+        .await
+    }
+
     pub async fn control(&self, method: &str, params: Value) -> anyhow::Result<Value> {
         let token = self
             .control_token

@@ -194,7 +194,8 @@ impl RuntimeControl {
         body: CreateWorkspace,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false).await
+        self.create_workspace_impl(access, body, now, false, None)
+            .await
     }
     /// A Slack task creates a personal workspace for the linked member; Slack
     /// never creates organization runtimes.
@@ -207,7 +208,18 @@ impl RuntimeControl {
         if access.membership.is_some() || access.owner_id.starts_with("organization:") {
             return Err(ApiError::conflict("slack_organization_runtime_unavailable"));
         }
-        self.create_workspace_impl(access, body, now, true).await
+        self.create_workspace_impl(access, body, now, true, None)
+            .await
+    }
+    pub(super) async fn create_workspace_for_orchestration(
+        &self,
+        access: &Access,
+        body: CreateWorkspace,
+        now: i64,
+        fence: super::orchestration_creation::SourceFence<'_>,
+    ) -> Result<(Value, bool), ApiError> {
+        self.create_workspace_impl(access, body, now, false, Some(fence))
+            .await
     }
     async fn create_workspace_impl(
         &self,
@@ -215,6 +227,7 @@ impl RuntimeControl {
         body: CreateWorkspace,
         now: i64,
         slack: bool,
+        source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
     ) -> Result<(Value, bool), ApiError> {
         if !creation_actor_allowed(access) || !self.creation_accounts.contains(&access.owner_id) {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
@@ -318,6 +331,16 @@ impl RuntimeControl {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
             .await?;
+        if let Some(fence) = source_fence {
+            // Deletion takes the account admission lock before the source
+            // ownership fence. Keep that order for delegated creation too.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("cloud-create:{owner}"))
+                .execute(&mut *tx)
+                .await?;
+            self.orchestration_creation_fence_tx(&mut tx, access, fence)
+                .await?;
+        }
         if body.idempotency_key.starts_with("automation:") {
             // Cancellation and creation must inspect the tombstone under the
             // same lock, including the newer batched admission path.

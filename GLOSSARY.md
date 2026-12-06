@@ -1,7 +1,17 @@
 # Glossary
 
-Names for the modules and ideas that recur across Zuse, so code, docs and reviews use one word for each.
+**Cloud computer**: A hosted working environment with files and compute shared by its conversations.
 
-- **Live list**: one of a computer's lists (chats, projects, running work) held in memory on a phone and kept current by a single watch that carries only changes. `apps/ios/Sources/ZuseCore/LiveList.swift`.
-- **Chat window**: the newest stretch of a chat that a viewer has loaded. It opens at 32 messages or 64 KB and grows backwards as the reader scrolls up; the computer always keeps the whole chat.
-- **Resume hint**: a fingerprint of the chat window a viewer already has. When the computer's copy matches, it sends only what is missing; when it doesn't, it sends the window again.
+**Conversation**: A message history and agent session on a computer. Multiple conversations on the same computer share its files.
+
+**Cloud thread**: Work on a separate cloud computer, with its own checkout and conversations.
+
+**Agent orchestration**: Discovering agents, assigning work, exchanging messages, and collecting results across conversations and cloud threads.
+
+**Durable command**: An accepted request whose identity and outcome can be recovered after a connection loss or restart.
+
+**Live list**: One of a computer's lists (chats, projects, running work) held in memory on a phone and kept current by a single watch that carries only changes.
+
+**Chat window**: The newest stretch of a conversation that a viewer has loaded. It grows backwards as the reader scrolls up; the computer keeps the whole conversation.
+
+**Resume hint**: A fingerprint of the chat window a viewer already has, so the computer sends only what is missing.

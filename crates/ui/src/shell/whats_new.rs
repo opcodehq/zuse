@@ -1863,8 +1863,8 @@ const FAST_HEIGHT: f32 = FAST_NOTE_HEIGHT
 const FAST_PROGRESS: [f32; 6] = [1.0, 1.0, 1.0, 0.82, 0.64, 0.4];
 
 /// A cloud message with six screenshots, each shrunk and uploading at once,
-/// laid out like the composer's staged strip (`render_image_strip`, with
-/// its "20 max" inset) under the send's "Uploading N files" row.
+/// laid out like the composer's staged strip (`render_image_strip`) under
+/// the send's "Uploading N files" row.
 fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
     // A screenshot thumbnail: a little window with a title bar and lines.
     let thumb = |ix: usize, progress: f32| {
@@ -2033,22 +2033,11 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child("All at once"),
         );
     let strip = div()
-        .relative()
         .flex_none()
         .pt(k.px(FAST_STRIP_TOP))
         .px(k.px(12.0))
         .flex()
         .gap(k.px(8.0))
-        .child(
-            div()
-                .absolute()
-                .top(k.px(0.0))
-                .right(k.px(12.0))
-                .text_size(k.px(10.0))
-                .line_height(k.px(FAST_STRIP_TOP))
-                .text_color(theme.text_muted)
-                .child("20 max"),
-        )
         .children(
             FAST_PROGRESS
                 .iter()
