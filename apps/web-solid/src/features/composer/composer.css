@@ -18,7 +18,7 @@
 .cmp-root { flex-shrink: 0; display: flex; flex-direction: column; align-items: center; min-width: 0; }
 /* The landing centres the heading and card in the whole pane; the empty transcript yields its space. */
 .app-chat:has(> .cmp-root[data-landing="true"]) > :not(.cmp-root) { flex: 0 1 auto; }
-.cmp-root[data-landing="true"] { flex: 1; min-height: 0; overflow: auto; }
+.cmp-root[data-landing="true"] { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
 /* Auto margins centre the content while it fits. When it does not, they collapse, so the top stays at the scroll
    origin; justify-content: center would put the overflow above the origin, out of reach of scrolling. */
 .cmp-root[data-landing="true"] > :first-child { margin-top: auto; }
