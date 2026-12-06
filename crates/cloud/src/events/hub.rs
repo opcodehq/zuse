@@ -69,7 +69,7 @@ impl Hub {
         let mut notifications = wakeups.subscribe();
         tokio::spawn(async move {
             // Keep the waker (and its LISTEN connection) alive with the dispatcher.
-            let _wakeups = wakeups;
+            let wakeups = wakeups;
             let mut last_prune = std::time::Instant::now();
             let mut failures = 0u32;
             // Drain once at startup: rows may have committed while no one listened.
@@ -82,7 +82,7 @@ impl Hub {
                 let reason = tokio::select! {
                     _ = hub.dispatch.notified() => Reason::Hint,
                     reason = crate::db::wake::sleep_or_notify(
-                        &mut notifications, &[Work::AccountEvents], wait, Reason::Idle,
+                        &mut notifications, &[Work::AccountEvents], wakeups.bounded(wait), Reason::Idle,
                     ) => reason,
                     _ = async {
                         #[cfg(unix)]

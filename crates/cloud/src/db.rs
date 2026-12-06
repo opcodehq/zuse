@@ -20,6 +20,8 @@ use std::{str::FromStr, time::Duration};
 
 pub mod schema;
 pub mod wake;
+#[cfg(test)]
+mod wake_tests;
 
 /// Connections kept open while idle are closed after this long.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -266,7 +268,8 @@ impl ProcessDb {
         if !self.budget.listen {
             return wake::Wakeups::disabled();
         }
-        match wake::Wakeups::listen(&self.url, &self.budget).await {
+        // Stale-listener alerts go through the shared pool: no extra connection.
+        match wake::Wakeups::listen(&self.url, &self.budget, Some(self.pool.clone())).await {
             Ok(wakeups) => wakeups,
             Err(error) => {
                 tracing::warn!(
