@@ -1,16 +1,44 @@
 //! Runtime-owned secret filtering before provider events reach journals, docs or
 //! tool sidecars. Known values are retained for this runtime's lifetime so a
-//! delayed/background result cannot reveal a rotated credential.
+//! delayed/background result cannot reveal a rotated credential. A value that
+//! carries its own deadline (a short-lived GitHub token) is dropped once it has
+//! expired everywhere: it can no longer be used, so hiding it protects nothing,
+//! and a computer that stays up for days must not run out of room.
 use crate::*;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 use zeroize::{Zeroize, Zeroizing};
+/// Most values the filter holds at once. A computer with an open pull request
+/// gets a fresh GitHub token about once a minute, each valid for up to eight
+/// hours; expired ones are dropped, so this bounds the live ones.
+pub const MAX_SECRETS: usize = 1024;
+const MAX_SECRET_BYTES: usize = 2 * 1024 * 1024;
+struct Secret {
+    value: Zeroizing<String>,
+    /// Unix milliseconds after which the value is useless everywhere; `None`
+    /// keeps it for the runtime's lifetime.
+    until: Option<i64>,
+}
 #[derive(Default)]
-pub struct Secrets(Mutex<Vec<Zeroizing<String>>>);
+pub struct Secrets(Mutex<Vec<Secret>>);
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
 impl Secrets {
+    /// Hide `value` for the rest of this runtime's life.
     pub fn record(&self, value: &str) -> Result<(), HarnessError> {
+        self.record_at(value, None, now_ms())
+    }
+    /// Hide `value` until `until` (Unix milliseconds), when it stops working
+    /// everywhere. Use the provider's own expiry, never a shorter local lease.
+    pub fn record_until(&self, value: &str, until: i64) -> Result<(), HarnessError> {
+        self.record_at(value, Some(until), now_ms())
+    }
+    fn record_at(&self, value: &str, until: Option<i64>, now: i64) -> Result<(), HarnessError> {
         if value.is_empty() {
             return Ok(());
         }
@@ -35,30 +63,62 @@ impl Secrets {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        values.retain(|secret| secret.until.is_none_or(|until| until > now));
         candidates.retain(|candidate| {
-            !values
-                .iter()
-                .any(|existing| existing.as_str() == candidate.as_str())
+            match values
+                .iter_mut()
+                .find(|existing| existing.value.as_str() == candidate.as_str())
+            {
+                Some(existing) => {
+                    // Keep hiding a value seen again for as long as either
+                    // record asks.
+                    existing.until = match (existing.until, until) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        _ => None,
+                    };
+                    false
+                }
+                None => true,
+            }
         });
         if value.len() > 65536
-            || values.len() + candidates.len() > 256
-            || values.iter().map(|value| value.len()).sum::<usize>()
+            || values.len() + candidates.len() > MAX_SECRETS
+            || values
+                .iter()
+                .map(|secret| secret.value.len())
+                .sum::<usize>()
                 + candidates.iter().map(|value| value.len()).sum::<usize>()
-                > 2 * 1024 * 1024
+                > MAX_SECRET_BYTES
         {
             return Err(HarnessError::Protocol(
                 "secret-filter-capacity-requires-runtime-restart".into(),
             ));
         }
-        values.extend(candidates);
+        values.extend(candidates.into_iter().map(|value| Secret { value, until }));
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn record_for_test(
+        &self,
+        value: &str,
+        until: Option<i64>,
+        now: i64,
+    ) -> Result<(), HarnessError> {
+        self.record_at(value, until, now)
+    }
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
     pub fn contains(&self, text: &str) -> bool {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .any(|secret| text.contains(secret.as_str()))
+            .any(|secret| text.contains(secret.value.as_str()))
     }
     /// Answer options/prefills are operational values. Reject unsafe choices
     /// rather than silently changing the answer the driver will receive.
@@ -120,18 +180,30 @@ impl Text {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A byte no secret starts with is passed through without scanning
+        // every secret, so a long-lived filter stays cheap on large output.
+        let mut starts = [false; 256];
+        for secret in values.iter() {
+            if let Some(first) = secret.value.as_bytes().first() {
+                starts[*first as usize] = true;
+            }
+        }
         while at < self.pending.len() {
             let rest = &self.pending[at..];
-            if let Some(secret) = values
+            if !starts[rest[0] as usize] {
+                out.push(rest[0]);
+                at += 1;
+            } else if let Some(secret) = values
                 .iter()
-                .filter(|secret| rest.starts_with(secret.as_bytes()))
+                .map(|secret| secret.value.as_bytes())
+                .filter(|secret| rest.starts_with(secret))
                 .max_by_key(|secret| secret.len())
             {
                 out.extend_from_slice(b"[redacted]");
                 at += secret.len();
             } else if values
                 .iter()
-                .any(|secret| secret.as_bytes().starts_with(rest))
+                .any(|secret| secret.value.as_bytes().starts_with(rest))
             {
                 break;
             } else {

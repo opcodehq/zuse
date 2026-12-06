@@ -109,6 +109,13 @@ impl GitRecipient {
             response["expiresAtMs"] == expiry,
             "github_grant_binding_invalid"
         );
+        // GitHub keeps honouring the token until the provider's own expiry,
+        // which can be hours after this computer stops using it. The secret
+        // filter hides it until then and no longer. A server that does not
+        // say keeps it hidden for the runtime's lifetime.
+        let hide_until = value["providerExpiresAtMs"]
+            .as_i64()
+            .filter(|provider| *provider >= expiry);
         let login = value["login"]
             .as_str()
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
@@ -126,6 +133,7 @@ impl GitRecipient {
         Ok(Credential {
             token,
             expiry,
+            hide_until,
             admitted_at: now_ms(),
             login,
             email,
@@ -181,6 +189,9 @@ pub(crate) fn open_secret(key: &RsaPrivateKey, sealed: &str) -> Result<Zeroizing
 struct Credential {
     token: Zeroizing<String>,
     expiry: i64,
+    /// When GitHub stops accepting the token; `None` when the server didn't say.
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
+    hide_until: Option<i64>,
     admitted_at: i64,
     login: String,
     email: String,
@@ -200,6 +211,70 @@ struct Broker {
 /// for a fork, its pull request) on the next push.
 fn fresh(credential: &Credential) -> bool {
     credential.expiry > now_ms() + 60_000 && credential.admitted_at > now_ms() - 10_000
+}
+#[cfg(feature = "engine")]
+fn hide(
+    filter: &zuse_providers::credentials::redaction::Secrets,
+    credential: &Credential,
+) -> Result<()> {
+    match credential.hide_until {
+        Some(until) => filter.record_until(&credential.token, until)?,
+        None => filter.record(&credential.token)?,
+    }
+    Ok(())
+}
+/// A stable code for why a grant failed, for the log and the message. Only
+/// fixed strings: never an error's text, which could carry a URL or a body.
+fn grant_failure_code(error: &anyhow::Error) -> &'static str {
+    if let Some(failure) = error.downcast_ref::<crate::authority::Failure>() {
+        return failure.code;
+    }
+    let text = format!("{error:#}");
+    [
+        "secret-filter-capacity-requires-runtime-restart",
+        "github_runtime_fenced",
+        "github_grant_expired",
+        "github_grant_binding_invalid",
+        "github_grant_invalid",
+        "runtime_sealed_secret_invalid",
+        "runtime_authority_response_invalid",
+    ]
+    .into_iter()
+    .find(|code| text.contains(code))
+    .unwrap_or("github_grant_failed")
+}
+/// What git (and the managed gh) gets when the task's repository has no token:
+/// `quit=1` stops git, and the message says what happened and what to do. It
+/// names this computer's Git sign-in so the agent doesn't reach for the GitHub
+/// plugin, which is a separate connection.
+fn grant_refusal(repository: &str, code: &str) -> Zeroizing<Vec<u8>> {
+    let why = match code {
+        "github_reconnect_required" | "github_account_changed" | "github_refresh_uncertain" => {
+            "the user's GitHub connection needs to be renewed. Ask the user to reconnect GitHub in Zuse settings, then try again".to_owned()
+        }
+        "github_repository_access_denied"
+        | "github_installation_changed"
+        | "github_scoped_token_failed"
+        | "github_native_disabled" => format!(
+            "GitHub doesn't let this user's Zuse GitHub App sign-in reach {repository}. Ask the user to check the Zuse GitHub App's repository access in GitHub, then try again"
+        ),
+        "secret-filter-capacity-requires-runtime-restart" => {
+            "this computer has handed out too many GitHub tokens since it started. Ask the user to restart the computer, then try again".to_owned()
+        }
+        "workspace_runtime_fenced" | "runtime_authority_fenced" | "github_runtime_fenced" => {
+            "this computer's session with Zuse was just renewed or replaced. Try again in a moment".to_owned()
+        }
+        _ => format!(
+            "the request failed ({code}). Try again in a minute; if it keeps failing, tell the user"
+        ),
+    };
+    Zeroizing::new(
+        format!(
+            "quit=1\n{}Zuse couldn't sign this computer's git and gh in to GitHub for {repository}: {why}. (This is the computer's own Git sign-in, not the GitHub plugin.)\n\n",
+            fork::MESSAGE_KEY
+        )
+        .into_bytes(),
+    )
 }
 impl Broker {
     async fn credential(&self) -> Result<Arc<Credential>> {
@@ -263,7 +338,7 @@ impl Broker {
             );
         #[cfg(feature = "engine")]
         if let Some(filter) = self.secret_filter.get() {
-            filter.record(&credential.token)?;
+            hide(filter, &credential)?;
         }
         Ok(credential)
     }
@@ -284,10 +359,29 @@ impl Broker {
         match operation {
             "get" => {
                 let credential = match fork {
-                    None => self.credential().await?,
+                    // Never just drop the connection: git would only print
+                    // "github_credential_unavailable" and the agent would guess
+                    // (it once offered to connect the GitHub plugin instead).
+                    None => match self.credential().await {
+                        Ok(credential) => credential,
+                        Err(error) => {
+                            let code = grant_failure_code(&error);
+                            tracing::warn!(
+                                repository = %self.repository,
+                                code,
+                                "GitHub credential refused; git and gh get no token"
+                            );
+                            return Ok(grant_refusal(&self.repository, code));
+                        }
+                    },
                     Some(fork) => match self.fork_credential(fork).await {
                         Ok(credential) => credential,
                         Err(error) => {
+                            tracing::warn!(
+                                repository = %self.repository,
+                                code = grant_failure_code(&error),
+                                "GitHub fork credential refused"
+                            );
                             return Ok(fork::refusal(
                                 &self.repository,
                                 fork,
@@ -346,12 +440,12 @@ impl GithubAuth {
     ) -> Result<()> {
         if let Ok(cache) = self.broker.cached.try_lock() {
             if let Some(credential) = cache.as_ref() {
-                filter.record(&credential.token)?;
+                hide(&filter, credential)?;
             }
         }
         if let Ok(forks) = self.broker.forks.try_lock() {
             for credential in forks.values() {
-                filter.record(&credential.token)?;
+                hide(&filter, credential)?;
             }
         }
         let _ = self.broker.secret_filter.set(filter);
@@ -697,6 +791,7 @@ mod tests {
             Arc::new(Credential {
                 token: Zeroizing::new("scoped-token".into()),
                 expiry: now_ms() + 600000,
+                hide_until: None,
                 admitted_at: now_ms(),
                 login: "actor".into(),
                 email: "42+actor@users.noreply.github.com".into(),
@@ -786,6 +881,119 @@ mod tests {
         assert!(broker.cached.lock().await.is_none());
     }
 
+    /// A server that answers the task's own grants with `answer`: "grant"
+    /// seals a token valid at GitHub for eight hours, anything else is the
+    /// error code the real server would send.
+    async fn task_authority(
+        key: RsaPrivateKey,
+        thumb: String,
+        answer: Arc<std::sync::Mutex<&'static str>>,
+    ) -> Authority {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let app = Router::new().route(
+            "/v1/cloud/workspaces/task/runtime/github/grant",
+            post(move |Json(body): Json<Value>| {
+                let key = key.clone();
+                let thumb = thumb.clone();
+                let answer = *answer.lock().unwrap();
+                async move {
+                    let status = match answer {
+                        "grant" => StatusCode::OK,
+                        "github_repository_access_denied" => StatusCode::FORBIDDEN,
+                        "cloud_github_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                        _ => StatusCode::CONFLICT,
+                    };
+                    if status != StatusCode::OK {
+                        return (status, Json(json!({ "error": answer })));
+                    }
+                    let expiry = now_ms() + 600_000;
+                    let provider = now_ms() + 8 * 3_600_000;
+                    let token = format!("ghu_{}", uuid::Uuid::new_v4().simple());
+                    let grant = json!({"protocolVersion":1,"requestId":body["requestId"],"workspaceId":"task","ownerId":"organization:team","actorId":"actor","repository":"team/project","runtimeGeneration":4,"credentialKeyThumbprint":thumb,"expiresAtMs":expiry,"authorityExpiresAtMs":expiry,"providerExpiresAtMs":provider,"token":token,"login":"actor","email":"42+actor@users.noreply.github.com"});
+                    (StatusCode::OK, Json(json!({"protocolVersion":1,"requestId":body["requestId"],"runtimeGeneration":4,"expiresAtMs":expiry,"authorityExpiresAtMs":expiry,"providerExpiresAtMs":provider,"sealedGrant":seal(&key, &grant)})))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Authority::new(&format!("http://{address}/")).unwrap()
+    }
+
+    /// A long-lived computer once stopped pushing: every grant succeeded at
+    /// the server, then the broker discarded it and dropped the helper's
+    /// connection, so git and gh said only "github_credential_unavailable".
+    /// Each refusal now stops git with the reason and what to do, and a
+    /// granted token is hidden only until GitHub stops accepting it.
+    #[tokio::test]
+    async fn a_refused_task_grant_tells_git_why_instead_of_dropping_the_helper() {
+        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let public = json!({"kty":"RSA","n":B64.encode(key.n().to_bytes_be()),"e":B64.encode(key.e().to_bytes_be())});
+        let recipient = GitRecipient::new(&bootstrap(), key.clone(), public.to_string()).unwrap();
+        let answer = Arc::new(std::sync::Mutex::new("grant"));
+        let authority = task_authority(key, recipient.thumb.clone(), answer.clone()).await;
+        let (_, updates) = watch::channel(bootstrap());
+        let broker = Broker {
+            recipient,
+            authority,
+            bootstrap: updates,
+            repository: "team/project".into(),
+            cached: Mutex::new(None),
+            forks: Mutex::new(HashMap::new()),
+            #[cfg(feature = "engine")]
+            secret_filter: std::sync::OnceLock::new(),
+        };
+        let ask = b"protocol=https\nhost=github.com\npath=team/project.git\n\n";
+        for (code, says) in [
+            (
+                "github_reconnect_required",
+                "reconnect GitHub in Zuse settings",
+            ),
+            (
+                "github_account_changed",
+                "reconnect GitHub in Zuse settings",
+            ),
+            ("github_repository_access_denied", "repository access"),
+            ("workspace_runtime_fenced", "Try again in a moment"),
+            ("cloud_github_unavailable", "(cloud_github_unavailable)"),
+        ] {
+            *answer.lock().unwrap() = code;
+            let refused = broker.respond(ask, "get").await.unwrap();
+            let (git, message) = fork::split_message(&refused);
+            assert_eq!(git.as_slice(), b"quit=1\n\n", "{code}");
+            let message = message.unwrap();
+            assert!(message.contains(says), "{code}: {message}");
+            assert!(message.contains("not the GitHub plugin"), "{code}");
+            assert!(!message.contains("ghu_"));
+        }
+        assert!(broker.cached.lock().await.is_none());
+
+        *answer.lock().unwrap() = "grant";
+        let credential = broker.grant(None).await.unwrap();
+        // Hidden until GitHub's own expiry, not the shorter local lease.
+        let hide_until = credential.hide_until.unwrap();
+        assert!(hide_until > credential.expiry + 3_600_000);
+        #[cfg(feature = "engine")]
+        {
+            use zuse_providers::credentials::redaction::{MAX_SECRETS, Secrets};
+            let filter = Arc::new(Secrets::default());
+            let _ = broker.secret_filter.set(filter.clone());
+            let granted = broker.grant(None).await.unwrap();
+            assert!(!filter.mask(&granted.token).contains("ghu_"));
+            // A filter with no room left (values kept for the runtime's
+            // lifetime) refuses the token; git is told to restart, not left
+            // guessing.
+            for index in 0..MAX_SECRETS {
+                let _ = filter.record(&format!("lifetime-secret-{index}"));
+            }
+            *broker.cached.lock().await = None;
+            let refused = broker.respond(ask, "get").await.unwrap();
+            let (git, message) = fork::split_message(&refused);
+            assert_eq!(git.as_slice(), b"quit=1\n\n");
+            assert!(message.unwrap().contains("restart the computer"));
+        }
+    }
+
     /// A server that answers fork grants the way the real one does.
     async fn fork_authority(
         key: RsaPrivateKey,
@@ -845,6 +1053,7 @@ mod tests {
             cached: Mutex::new(Some(Arc::new(Credential {
                 token: Zeroizing::new("scoped-token".into()),
                 expiry: now_ms() + 600000,
+                hide_until: None,
                 admitted_at: now_ms(),
                 login: "actor".into(),
                 email: "42+actor@users.noreply.github.com".into(),
