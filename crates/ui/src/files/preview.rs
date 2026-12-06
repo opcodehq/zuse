@@ -2375,7 +2375,6 @@ impl FilesSurface {
     /// still loading or could not be read — the tab then shows that state.
     fn remote_html(&self, path: &str, cx: &App) -> Option<(String, Option<String>)> {
         if !super::web_preview::is_html(path)
-            || super::path_is_outside(path)
             || self.request_context.is_none()
             || self.system_open_path(path, cx).is_some()
         {
@@ -2396,9 +2395,7 @@ impl FilesSurface {
     /// or an HTML page read from the chat's machine.
     fn web_preview_available(&self, path: &str, cx: &App) -> bool {
         self.system_open_path(path, cx).is_some()
-            || (super::web_preview::is_html(path)
-                && !super::path_is_outside(path)
-                && self.request_context.is_some())
+            || (super::web_preview::is_html(path) && self.request_context.is_some())
     }
 
     /// Serve a remote HTML page from its text, reading its relative assets
@@ -5335,6 +5332,53 @@ mod markdown_buffer_tests {
                 assert_eq!(
                     surface.preview.documents.get(path).unwrap().phase,
                     DocumentPhase::Error("File not found.".into())
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn external_remote_html_defaults_to_rendered_preview(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+        });
+        for cloud in [true, false] {
+            let surface = cx.new(|cx| {
+                let state = cx.new(|_| {
+                    let mut state = crate::state::AppState::new();
+                    state.hosted_on_cloud_computer = cloud;
+                    state
+                });
+                FilesSurface::new(state, "chat".into(), false, 1000, 13.0, false, false, cx)
+            });
+            surface.update(cx, |surface, cx| {
+                let path = "/tmp/architecture-review.html";
+                surface.request_context = Some(FilesRequestContext {
+                    target: zuse_protocol::WorkspaceTarget {
+                        chat_id: Some("chat".into()),
+                        space_id: None,
+                        checkout_path: None,
+                    },
+                    target_device_id: (!cloud).then(|| "remote-device".into()),
+                    cwd: "/home/zuse/project".into(),
+                    checkout_id: Some("checkout".into()),
+                });
+                let key = document_key(surface.request_context.as_ref().unwrap(), path.into());
+                let document = FileDocument::loading(key);
+                assert!(document.show_web);
+                surface.preview.documents.insert(path.into(), document);
+                assert!(surface.web_preview_available(path, cx));
+                assert_eq!(surface.system_open_path(path, cx), None);
+                assert_eq!(surface.remote_html(path, cx), None);
+                let mut file = html_file(path, "<h1>Architecture review</h1>");
+                file.read_only_reason = Some(WorkspaceReadOnlyReason::OutsideWorkspace);
+                let document = surface.preview.documents.get_mut(path).unwrap();
+                document.set_loaded(file);
+                assert!(!document.is_editable());
+                assert_eq!(
+                    surface.remote_html(path, cx),
+                    Some(("<h1>Architecture review</h1>".into(), Some("hash-1".into())))
                 );
             });
         }
