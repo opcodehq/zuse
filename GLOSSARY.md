@@ -19,3 +19,7 @@
 **Connection owner**: The one module that decides when a phone opens, checks and replaces its connection to a computer. Everything else only reports what happened.
 
 **Standby socket**: A second connection a paired link opens when the current one goes quiet, so the session can move over without waiting for a timeout.
+
+**Computer connection**: Everything a phone holds for one computer: its connection, its live lists and how it is doing. Each saved computer has one, side by side.
+
+**Focus**: The computer connection the open conversation uses. Opening a conversation on another computer moves it there.

@@ -31,8 +31,11 @@ struct PullRequestRepository: Hashable, Identifiable {
 
   // MARK: Connection
 
+  /// Reads through this client from now on. What is known stays until it answers, so a
+  /// reconnect doesn't empty the screen.
   func attach(_ client: RPCClient) {
-    detach()
+    for task in tasks { task.cancel() }
+    tasks = []
     rpc = client
     tasks.append(
       Task { [weak self] in

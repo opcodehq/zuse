@@ -469,6 +469,7 @@ struct NewChatSetupView: View {
       }
     }
     .connectionFlow($method, workspace: workspace)
+    .onAppear { if !cloud { workspace.preferReachableComputer() } }
   }
 }
 

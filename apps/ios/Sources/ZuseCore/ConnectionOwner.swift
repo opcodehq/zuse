@@ -38,7 +38,9 @@ public struct ConnectionOwner: Sendable {
   private var lastChance = false
   private var foreground = true
   private var networkUp = true
-  private var backoff: RetryBackoff
+  private var backoff = RetryBackoff()
+  /// The user is looking at it, so retries come at most 8 seconds apart instead of 30.
+  public var eager = true
 
   /// How long an attempt may take. Reaching a cloud computer can include waking it.
   public static func limit(cloud: Bool) -> Duration { .seconds(cloud ? 40 : 15) }
@@ -46,8 +48,7 @@ public struct ConnectionOwner: Sendable {
   static let checkLimit = Duration.seconds(5)
   static let returnLimit = Duration.seconds(2)
 
-  /// Retries wait at most `maximum` seconds, so a computer that comes back is found quickly.
-  public init(maximum: Double = 8) { backoff = RetryBackoff(maximum: maximum) }
+  public init() {}
 
   // MARK: What happened
 
@@ -86,12 +87,14 @@ public struct ConnectionOwner: Sendable {
     }
     phase = .waiting
     let delay = backoff.nextDelay(healthyForSeconds: healthy, jitter: jitter)
-    wakeAt = foreground && networkUp ? now + .seconds(delay) : nil
+    wakeAt = foreground && networkUp ? now + .seconds(eager ? min(delay, 8) : delay) : nil
   }
   /// The connection was closed on purpose.
   public mutating func closed() {
-    self = ConnectionOwner(
-      backoff: RetryBackoff(maximum: backoff.maximum), foreground: foreground, networkUp: networkUp)
+    phase = .idle
+    wakeAt = nil
+    openedAt = nil
+    backoff = RetryBackoff()
   }
   public mutating func answered(now: Instant = .now) {
     guard phase == .open else { return }
@@ -148,11 +151,6 @@ public struct ConnectionOwner: Sendable {
     }
   }
 
-  private init(backoff: RetryBackoff, foreground: Bool, networkUp: Bool) {
-    self.backoff = backoff
-    self.foreground = foreground
-    self.networkUp = networkUp
-  }
   private mutating func strictCheck() -> Step {
     lastChance = true
     wakeAt = nil
