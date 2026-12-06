@@ -252,17 +252,18 @@ struct ComputerDetailView: View {
     if let environment { return workspace.state(forEnvironment: environment.id) }
     return .idle
   }
-  private var isActive: Bool {
-    if let connection { return workspace.activeConnectionID == connection.id }
-    if let environment { return workspace.activeEnvironmentID == environment.id }
-    return false
+  private var computer: ComputerConnection? {
+    if let connection { return workspace.computer(for: connection) }
+    if let environment { return workspace.computer(forEnvironment: environment.id) }
+    return nil
   }
+  /// Connected, or trying to be.
+  private var isActive: Bool { state != .idle }
   private var routeText: String {
     if environment != nil { return "Zuse account" }
     guard let connection else { return "—" }
-    if state == .connected, let label = workspace.activeRouteLabel {
-      let rtt = connection.ssh?.tunnel == true ? nil : workspace.linkRoute?.rttMs
-      return rtt.map { "\(label) · \($0) ms" } ?? label
+    if state == .connected, let label = computer?.routeLabel {
+      return computer?.roundTrip.map { "\(label) · \($0) ms" } ?? label
     }
     return connection.ssh?.tunnel == true ? "SSH tunnel" : connection.lastRoute?.label ?? "—"
   }
@@ -270,7 +271,7 @@ struct ComputerDetailView: View {
     guard state == .unreachable, let connection else { return nil }
     let tip = connection.unreachableTip(tailscale: workspace.tailscaleOn)
     // The header already says it for the computer being connected to.
-    return isActive && tip == workspace.connectionProblem ? nil : tip
+    return isActive && tip == computer?.problem ? nil : tip
   }
   private var routes: [ComputerRouteRow] {
     connection.map { workspace.routeRows(for: $0) } ?? []
@@ -297,7 +298,7 @@ struct ComputerDetailView: View {
           if !isActive, let saved = connection?.lastConnectedAt {
             Text("Last connected " + ComputerStatusText.ago(saved)).font(.footnote)
               .foregroundStyle(.secondary)
-          } else if isActive, state == .unreachable, let problem = workspace.connectionProblem {
+          } else if isActive, state == .unreachable, let problem = computer?.problem {
             Text(problem).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
           }
         }.padding(.vertical, 6)
@@ -307,7 +308,7 @@ struct ComputerDetailView: View {
         Section {
           ForEach(routes) { row in
             ComputerRouteRowView(
-              row: row, rttMs: row.state == .inUse ? workspace.linkRoute?.rttMs : nil)
+              row: row, rttMs: row.state == .inUse ? computer?.roundTrip : nil)
           }
         } header: {
           Text("Ways to connect")
@@ -353,7 +354,7 @@ struct ComputerDetailView: View {
           }
         }
       }
-      if isActive, state == .connected, let rpc = workspace.rpc {
+      if state == .connected, let rpc = computer?.rpc {
         Section {
           NavigationLink {
             ComputerAccessView(rpc: rpc)
@@ -364,10 +365,9 @@ struct ComputerDetailView: View {
       }
       if connection != nil || isActive {
         Section {
-          if isActive {
+          if isActive, let computer {
             Button {
-              workspace.persistDraft(immediate: true)
-              workspace.disconnect(clearSaved: true)
+              workspace.disconnect(computer)
             } label: {
               Label("Disconnect", systemImage: "xmark")
             }
@@ -405,14 +405,10 @@ struct ComputerDetailView: View {
   }
   private func reconnect() {
     if let connection {
-      if workspace.activeConnectionID == connection.id {
-        workspace.retry()
-      } else {
-        workspace.openRemote(connection)
-      }
+      if isActive, let computer { computer.reopen() } else { workspace.openRemote(connection) }
     } else if let environment {
-      if workspace.activeEnvironmentID == environment.id {
-        workspace.retry()
+      if isActive, let computer {
+        computer.reopen()
       } else {
         workspace.openEnvironment(environment)
       }
@@ -634,7 +630,7 @@ struct ConnectionCheckView: View {
       let milliseconds = try await workspace.measureRoundTrip(to: connection)
       update("reach") {
         $0.state = .passed
-        $0.detail = workspace.activeRouteLabel
+        $0.detail = workspace.computer(for: connection)?.routeLabel
       }
       update("rtt") {
         $0.state = .passed

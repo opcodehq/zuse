@@ -27,7 +27,7 @@ import Testing
   }
 
   @Test func repeatedFailuresWaitLongerUpToTheLimitAndAHealthySpellStartsOver() {
-    var owner = ConnectionOwner(maximum: 8)
+    var owner = ConnectionOwner()
     var waits: [Double] = []
     for _ in 0..<6 {
       owner.opening(within: .seconds(15), now: at(0))
@@ -36,6 +36,10 @@ import Testing
       waits.append(Double(delay))
     }
     #expect(waits == [0, 1, 2, 4, 8, 8])
+    owner.eager = false
+    owner.opening(within: .seconds(15), now: at(0))
+    owner.failed(now: at(0), jitter: 1)
+    #expect(owner.wakeAt == at(30))
     owner.opening(within: .seconds(15), now: at(0))
     owner.opened(repairsItself: true, now: at(0))
     owner.failed(now: at(60), jitter: 1)
