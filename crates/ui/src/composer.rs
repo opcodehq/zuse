@@ -64,6 +64,7 @@ mod editing;
 mod message_recall;
 pub use editing::StashedPrompt;
 mod project_creation;
+mod send_plan;
 pub(crate) mod tray;
 pub use chip::ChipKind;
 use chip::*;
@@ -72,6 +73,7 @@ pub(crate) use chip::{
     text_chip_label_offset,
 };
 use draft_store::{DraftStore, DraftTake};
+use send_plan::{Outgoing, Refusal, SendKind, Target};
 
 // ---------------------------------------------------------------------------
 // Constants + pure decision logic
@@ -524,12 +526,6 @@ pub fn send_button_mode(run_live: bool, has_text: bool) -> SendButtonMode {
         (true, true) => SendButtonMode::Queue,
         (true, false) => SendButtonMode::Stop,
     }
-}
-
-/// Queue rows are represented by the queue panel until the host promotes them
-/// into the transcript. They must never publish (or refresh) a local echo.
-fn should_publish_optimistic_echo(queue: bool) -> bool {
-    !queue
 }
 
 fn begin_interrupt(pending: &mut HashSet<String>, chat_id: &str) -> bool {
@@ -10187,6 +10183,27 @@ impl Composer {
         self.turn_activity(false, cx).running()
     }
 
+    /// The selected engine chat (or the new-chat canvas) as a send target.
+    fn engine_target(&self, engine: Option<&crate::state::EngineHandle>, cx: &App) -> Target {
+        let state = self.state.read(cx);
+        let chat = state.selected_chat.as_deref();
+        let queues = |capability: &str| {
+            chat.zip(engine).is_some_and(|(chat, engine)| {
+                engine.engine_info().supports(capability)
+                    && state.chat_host_supports(chat, capability)
+            })
+        };
+        Target::Engine {
+            new: chat.is_none(),
+            archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
+            access_unconfirmed: self.permission_blocked(cx),
+            references: self.reference_delivery_supported(cx),
+            connected: engine.is_some(),
+            queues: queues(capabilities::MESSAGE_QUEUE_V1),
+            queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
+        }
+    }
+
     fn reference_delivery_supported(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
         let target = state
@@ -10201,9 +10218,7 @@ impl Composer {
     /// Check before consuming drafts, attachments, or an edited queue row.
     pub(crate) fn check_reference_delivery(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         if references_require_update(text, self.reference_delivery_supported(cx)) {
-            self.failure = Some("Update the selected device’s Zuse to send file, command, or skill references. Your draft is preserved.".into());
-            self.failure_key = Some(self.current_key.clone());
-            cx.notify();
+            self.refuse(Refusal::ReferencesNeedUpdate, cx);
             return false;
         }
         true
@@ -10217,9 +10232,9 @@ impl Composer {
 
     /// Why a send is refused: `None` when it may go ahead, `Some(None)` for a
     /// momentary state that settles by itself (and is shown elsewhere), and
-    /// `Some(Some(reason))` for one the user must see. A submit refused for a
+    /// `Some(Some(refusal))` for one the user must see. A submit refused for a
     /// stated reason shows it inline instead of doing nothing.
-    pub(crate) fn send_block(&self, cx: &App) -> Option<Option<String>> {
+    pub(crate) fn send_block(&self, cx: &App) -> Option<Option<Refusal>> {
         if self.pickers.read(cx).importing_chat(cx) {
             return Some(None);
         }
@@ -10227,9 +10242,7 @@ impl Composer {
             return Some(None);
         }
         if self.cloud_launch_pending(cx) {
-            return Some(Some(
-                "This tab is still starting a cloud thread. Check or retry that request before sending another. Your draft is preserved.".into(),
-            ));
+            return Some(Some(Refusal::LaunchStarting));
         }
         if self.cached_cloud() {
             return None;
@@ -10268,33 +10281,24 @@ impl Composer {
                 return None;
             }
             // The tray stays quiet while models load; a refused send must not.
-            let reason = pickers
-                .cloud_model_notice(cx)
-                .map(|(notice, _)| notice)
-                .unwrap_or_else(|| "Cloud models are still loading for this repository. Try again in a moment; your draft is preserved.".into());
-            return Some(Some(reason));
+            let notice = pickers.cloud_model_notice(cx).map(|(notice, _)| notice);
+            return Some(Some(Refusal::CloudModelsUnavailable(notice)));
         }
         // New-chat canvas: needs a runnable agent. The
         // no-agents check only fires once the catalog is loaded — offline
         // and still-loading states must not block (the harness resolves from
         // the remembered default and the engine reports real failures).
-        self.pickers.read(cx).no_agents_available(cx).then(|| {
-            Some(
-                "No coding agent is available. Install or enable one in Settings → Coding agents."
-                    .into(),
-            )
-        })
+        self.pickers
+            .read(cx)
+            .no_agents_available(cx)
+            .then_some(Some(Refusal::NoAgents))
     }
 
     /// Show (and log) why a submit with content did not send.
     fn report_send_block(&mut self, cx: &mut Context<Self>) {
-        let Some(Some(reason)) = self.send_block(cx) else {
-            return;
-        };
-        tracing::warn!(%reason, "composer send refused");
-        self.failure = Some(reason.into());
-        self.failure_key = None;
-        cx.notify();
+        if let Some(Some(refusal)) = self.send_block(cx) {
+            self.refuse(refusal, cx);
+        }
     }
 
     fn button_mode(&self, cx: &App) -> SendButtonMode {
@@ -10602,30 +10606,24 @@ impl Composer {
         {
             return true;
         }
-        if self
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .is_some_and(|chat| chat.archived)
-        {
-            self.failure = Some("Unarchive this thread before sending another message.".into());
-            self.failure_key = self.state.read(cx).selected_chat.clone();
-            cx.notify();
-            return false;
-        }
-        if self.permission_blocked(cx) {
-            self.failure = Some("Confirm this chat’s saved choices before sending. Open the access menu to refresh them.".into());
-            self.failure_key = self.state.read(cx).selected_chat.clone();
-            cx.notify();
-            return false;
-        }
-        if !self.check_reference_delivery(&text, cx) {
-            return false;
-        }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.failure = Some("Engine not connected".into());
-            self.failure_key = None; // global — meaningful on every chat
-            cx.notify();
+        let engine = self.state.read(cx).engine().cloned();
+        let target = self.engine_target(engine.as_ref(), cx);
+        let outgoing = Outgoing {
+            text: &text,
+            busy: queue,
+            steer,
+            files: self.staged().len(),
+            captures: self.staged_appshots().len(),
+        };
+        let kind = match send_plan::plan(&target, &outgoing) {
+            Ok(kind) => kind,
+            Err(refusal) => {
+                self.refuse(refusal, cx);
+                return false;
+            }
+        };
+        // The plan refuses a send without an engine.
+        let Some(engine) = engine else {
             return false;
         };
         // Chat id: existing selection, or client-minted for the new-chat canvas
@@ -10705,21 +10703,6 @@ impl Composer {
             }
             state.unsaved_side_chat_create(&chat_id)
         });
-        if queue && !is_new {
-            let capability = if self.staged().is_empty() && self.staged_appshots().is_empty() {
-                capabilities::MESSAGE_QUEUE_V1
-            } else {
-                capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1
-            };
-            if !engine.engine_info().supports(capability)
-                || !self.state.read(cx).chat_host_supports(&chat_id, capability)
-            {
-                self.failure =
-                    Some("Update the chat's engine to queue messages during a response.".into());
-                cx.notify();
-                return false;
-            }
-        }
         // Take the draft NOW (use-attachments.ts takeAttachments): the strip
         // empties the instant you hit send; a failure hands it back. The take
         // keeps the user's own words: restoring the folded prompt would paste
@@ -10749,12 +10732,9 @@ impl Composer {
         self.preview = None;
         let message_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
-        // Existing busy chats always queue; compatibility was checked before
-        // taking the draft, attachments, or review comments.
-        let queue = queue && !is_new;
-        // Attachment rows can only be delivered by interrupting the turn, so
-        // a direct steer never applies to them; they stay queued.
-        let steer = steer && queue && staged.is_empty();
+        // A steer is queued and then taken into the running turn.
+        let queue = kind != SendKind::Run;
+        let steer = kind == SendKind::Steer;
         let clean_queue_attachment_text = staged.is_empty()
             || (engine
                 .engine_info()
@@ -10879,7 +10859,7 @@ impl Composer {
             if is_new {
                 s.select_chat(Some(chat_id.clone()), cx);
             }
-            if should_publish_optimistic_echo(queue) {
+            if !queue {
                 s.push_echo(&chat_id, echo);
                 // Working overlay until the host executes the queued command —
                 // without it a remote send flashed Completed (and could ring
@@ -10899,7 +10879,7 @@ impl Composer {
         // A queued row is represented by the queue panel, not the transcript.
         // Claiming an own-turn anchor for it here would replace the live
         // turn's runway with an id that has no transcript row yet.
-        if should_publish_optimistic_echo(queue) {
+        if !queue {
             cx.emit(ComposerEvent::Sent {
                 chat_id: chat_id.clone(),
                 message_id: message_id.clone(),
@@ -11024,7 +11004,7 @@ impl Composer {
                     // in place with the uploaded refs so its thumbnails never
                     // flicker. A queued message has no transcript echo at all;
                     // its queue row is the only representation until dispatch.
-                    if should_publish_optimistic_echo(queue) {
+                    if !queue {
                         let echo_chat_id = chat_id.clone();
                         let text = content.clone();
                         this.update(cx, |composer, cx| {
@@ -11405,14 +11385,12 @@ impl Composer {
                     } else {
                         err_chat_id.clone()
                     };
-                    composer.failure = Some(message.into());
-                    composer.failure_key = Some(restore_key.clone());
                     composer.state.update(cx, |s, cx| {
                         s.remove_echo(&err_chat_id, &err_message_id);
                         s.end_pending_send(&err_chat_id, &err_message_id);
                         if is_new && s.selected_chat.as_deref() == Some(err_chat_id.as_str()) {
                             // Back to the canvas; the navigation draft-swap
-                            // loads the restored draft below.
+                            // loads the restored draft.
                             s.select_chat(None, cx);
                         }
                         cx.notify();
@@ -11420,31 +11398,19 @@ impl Composer {
                     if keep_draft {
                         // The draft was never taken; the failure banner says
                         // the reply did not go out.
+                        composer.failure = Some(message.into());
+                        composer.failure_key = Some(restore_key);
                     } else {
                         // Files staged while the send was in flight survive
                         // the hand-back, the minted chat's too when the
                         // restore target is the canvas.
-                        let restore_text = composer.hand_back_draft(
+                        composer.return_draft(
                             take,
                             &restore_key,
                             &[err_chat_id.as_str()],
+                            Some(message.into()),
                             cx,
                         );
-                        if is_new && composer.current_key != restore_key {
-                            // A re-key swap to the canvas is pending (the
-                            // select_chat(None) above); it loads this draft
-                            // into the input on flush — setting the input
-                            // directly here would be clobbered by that swap.
-                            composer.drafts.save_text(&restore_key, restore_text);
-                        } else {
-                            // Already keyed to the restore target (either an
-                            // existing chat, or the deleted row's watch event
-                            // re-keyed to the canvas before this handler ran
-                            // — no further swap will fire). Set the input.
-                            composer
-                                .input
-                                .update(cx, |input, cx| input.set_text(restore_text, cx));
-                        }
                     }
                 }
                 cx.notify();
