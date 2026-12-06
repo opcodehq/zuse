@@ -11,6 +11,7 @@ use std::{
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 use zuse_protocol::{AgentEvent, HarnessId, ToolCall, external_chat::Row};
 mod opencode;
+mod pi;
 
 pub(crate) struct Conversation {
     pub row: Row,
@@ -109,6 +110,7 @@ pub(crate) fn roots() -> Vec<(HarnessId, PathBuf)> {
         (HarnessId::Codex, codex.join("sessions")),
         (HarnessId::Codex, codex.join("archived_sessions")),
     ]
+    // Pi sessions are discovered separately via pi::discover().
 }
 pub(crate) fn discover() -> Vec<Conversation> {
     let mut found: HashMap<String, Conversation> = HashMap::new();
@@ -132,6 +134,11 @@ pub(crate) fn discover() -> Vec<Conversation> {
             .entry(conversation.row.id.clone())
             .or_insert(conversation);
     }
+    for conversation in pi::discover(&pi::root()) {
+        found
+            .entry(conversation.row.id.clone())
+            .or_insert(conversation);
+    }
     let mut found: Vec<_> = found.into_values().collect();
     found.sort_by(|a, b| {
         b.row
@@ -145,6 +152,7 @@ pub(crate) fn discover() -> Vec<Conversation> {
 pub(crate) fn history(found: &Conversation) -> Result<Conversation, String> {
     match found.row.provider {
         HarnessId::Opencode => opencode::read(&found.source, &found.cursor, true),
+        HarnessId::Pi => pi::read(&found.source, true),
         provider => read(&found.source, provider, true),
     }
 }
@@ -330,7 +338,7 @@ impl Base {
     }
 }
 /// Assistant events fold into the open assistant entry, or start one.
-fn append(
+pub(super) fn append(
     messages: &mut Vec<SessionMessageEntry>,
     sidecars: &mut Vec<(String, zuse_doc::SidecarPayload)>,
     events: Vec<AgentEvent>,
