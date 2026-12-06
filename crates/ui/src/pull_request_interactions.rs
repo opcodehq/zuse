@@ -583,15 +583,15 @@ impl PullRequestDetailPage {
                 ),
         );
         stack = stack.child(crate::frost::frosted(6.0, 16.0, surface));
-        // Docked in the flow below the thread: the thread ends above it
-        // instead of scrolling behind a floating layer. Same column as the
-        // thread, so their edges align.
+        // Docked in the flow between the content and the section navigation:
+        // the content ends above it instead of scrolling behind two stacked
+        // floating layers. Same column as the content, so their edges align.
         div()
             .id("pr-comment-dock")
             .debug_selector(|| "pr-comment-dock".into())
             .flex_none()
             .w_full()
-            .pb(px(END_CLEARANCE))
+            .pb(px(NAV_CLEARANCE))
             // The content column's gutter, so the dock lines up with the thread.
             .child(
                 widgets::page_column()

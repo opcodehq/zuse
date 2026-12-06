@@ -470,7 +470,7 @@ impl PullRequestDetailPage {
         };
         if index + 1 == self.review.stream.len() {
             div()
-                .pb(px(END_CLEARANCE))
+                .pb(px(NAV_CLEARANCE))
                 .child(rendered)
                 .into_any_element()
         } else {

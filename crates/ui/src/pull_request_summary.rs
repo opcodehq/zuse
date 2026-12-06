@@ -421,7 +421,7 @@ fn review_decision(raw: &str, theme: &Theme) -> Option<(String, gpui::Hsla)> {
 }
 
 impl PullRequestDetailPage {
-    /// Merge, beside the tabs. Choosing a method is the confirmation, with
+    /// Merge, in the pane's header. Choosing a method is the confirmation, with
     /// an optional comment posted once GitHub accepts it. A pull request
     /// GitHub hasn't assessed yet merges like a ready one; a known blocker
     /// dims the methods under its reason, and Enable auto-merge or Force

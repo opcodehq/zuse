@@ -412,18 +412,17 @@ fn tab_slot(tab: Tab) -> f32 {
         .unwrap_or(0) as f32
 }
 
+const NAV_PADDING: f32 = 2.0;
 /// Each segment's fill sits this far inside its slot, so a hovered segment
 /// and the thumb beside it keep a gap instead of touching.
 const NAV_SEGMENT_INSET: f32 = 2.0;
 const NAV_SEGMENT_HEIGHT: f32 = 26.0;
-const NAV_RADIUS: f32 = 6.0;
-/// Air between the section tabs and the page they switch.
-const NAV_ROW_PAD_BOTTOM: f32 = 10.0;
-/// The row's outer height: a segment and its inset on both sides.
-#[cfg(test)]
-const NAV_HEIGHT: f32 = NAV_SEGMENT_HEIGHT + 2.0 * NAV_SEGMENT_INSET;
-/// Room below the last of a page's content, the diff and the comment dock.
-const END_CLEARANCE: f32 = 24.0;
+/// Room above the window edge for the floating section navigation: its 16px
+/// inset, its height, and 16px of air. The diff and the comment dock end here.
+const NAV_CLEARANCE: f32 = 16.0 + NAV_HEIGHT + 16.0;
+/// The pill's outer height: segment, its inset and the tray's padding on
+/// both sides, and the composer-style 1px edge.
+const NAV_HEIGHT: f32 = NAV_SEGMENT_HEIGHT + 2.0 * (NAV_SEGMENT_INSET + NAV_PADDING) + 2.0;
 /// Below this page width (a side pane at its narrowest) the content column
 /// tightens its gutters.
 const NARROW_PAGE: f32 = 480.0;
@@ -1167,6 +1166,10 @@ impl PullRequestDetailPage {
             .filter(|url| !url.is_empty())
             .unwrap_or_else(|| self.url.clone());
         let narrow = self.page_width.is_some_and(|width| width < NARROW_PAGE);
+        let merge = self
+            .detail
+            .clone()
+            .and_then(|detail| self.merge_control(&detail, &theme, cx));
         // Lines up with the title below; no rule separates the two.
         let inset = if narrow { NARROW_PAD_X } else { DETAIL_PAD_X } + 8.0;
         div()
@@ -1205,6 +1208,7 @@ impl PullRequestDetailPage {
                     ),
             )
             .children(self.link_control.clone())
+            .children(merge)
             .child(
                 action("pr-open-github", "Open on GitHub", &theme)
                     .on_click(move |_, _, cx| cx.open_url(&external_url)),
@@ -2149,10 +2153,9 @@ impl PullRequestDetailPage {
             .child(
                 div()
                     .size_full()
-                    .rounded(px(NAV_RADIUS))
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .bg(theme.glass_hover()),
+                    .rounded(px(5.0))
+                    .bg(theme.glass_hover())
+                    .shadow(crate::theme::card_selected_shadows()),
             );
         let counts = self.detail.as_ref().map(|detail| {
             [
@@ -2196,34 +2199,30 @@ impl PullRequestDetailPage {
                     .child(
                         div()
                             .h(px(NAV_SEGMENT_HEIGHT))
-                            .px(px(10.0))
-                            .rounded(px(NAV_RADIUS))
-                            .border_1()
-                            .border_color(theme.border.opacity(1.0 - covered))
+                            .px(px(8.0))
+                            .rounded(px(5.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .gap(px(6.0))
-                            .text_size(crate::typography::text_sm())
+                            .text_size(crate::typography::text_xs())
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(crate::motion::mix(theme.text_muted, theme.text, emphasis))
                             .bg(crate::motion::mix(
                                 theme.glass_hover().opacity(0.0),
                                 theme.glass_hover(),
                                 hover * (1.0 - covered) * 0.6,
                             ))
-                            // Labels alone, unless the pane is too narrow for them.
-                            .when(compact, |el| {
-                                el.child(
-                                    crate::icons::icon(glyph)
-                                        .size(px(13.0))
-                                        .flex_none()
-                                        .text_color(crate::motion::mix(
-                                            theme.text_muted,
-                                            theme.text,
-                                            emphasis,
-                                        )),
-                                )
-                            })
+                            .child(
+                                crate::icons::icon(glyph)
+                                    .size(px(14.0))
+                                    .flex_none()
+                                    .text_color(crate::motion::mix(
+                                        theme.text_muted,
+                                        theme.text,
+                                        emphasis,
+                                    )),
+                            )
                             .child(
                                 div()
                                     .min_w_0()
@@ -2244,7 +2243,7 @@ impl PullRequestDetailPage {
                                     })),
                             ),
                     )
-                    .rounded(px(NAV_RADIUS))
+                    .rounded(px(5.0))
                     .when(compact, |el| el.tip(label))
                     .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
                     .on_key_down(cx.listener(
@@ -2267,36 +2266,46 @@ impl PullRequestDetailPage {
             .debug_selector(|| "pr-detail-nav".into())
             .role(gpui::Role::TabList)
             .aria_label(tr(cx, msg::native::pull_request_sections))
-            // Shrinks before Merge does; the labels truncate.
-            .flex_shrink(1.0)
-            .min_w_0()
-            .relative()
-            .grid()
-            .grid_cols(TABS.len() as u16)
-            .when(self.tab != Tab::Timeline, |el| el.child(thumb))
-            .children(segments);
-        let merge = self
-            .detail
-            .clone()
-            .and_then(|detail| self.merge_control(&detail, theme, cx));
-        let narrow = self.page_width.is_some_and(|width| width < NARROW_PAGE);
-        // The segments' inset keeps the first chip's edge on the title's.
-        let inset = if narrow { NARROW_PAD_X } else { DETAIL_PAD_X } + 8.0 - NAV_SEGMENT_INSET;
-        div()
-            .id("pr-detail-tab-row")
-            .debug_selector(|| "pr-detail-tab-row".into())
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .p(px(NAV_PADDING))
+            .rounded(px(7.0))
+            // The composer's material, so the two floating controls read as
+            // one family.
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme
+                .panel_bg()
+                .blend(crate::theme::wash(0.07))
+                .opacity(0.96))
+            .when(!theme.is_frost(), |el| el.shadow_lg())
             .flex_none()
-            .w_full()
-            .min_w_0()
-            .pl(px(inset))
-            .pr(px(inset + NAV_SEGMENT_INSET))
-            .pb(px(NAV_ROW_PAD_BOTTOM))
+            .child(
+                div()
+                    .relative()
+                    .grid()
+                    .grid_cols(TABS.len() as u16)
+                    .when(self.tab != Tab::Timeline, |el| el.child(thumb))
+                    .children(segments),
+            );
+        // Concentric: the pill radius is the segment radius plus the padding.
+        let radius = 7.0;
+        div()
+            .absolute()
+            .bottom(px(16.0))
+            .left_0()
+            .right_0()
+            .px(px(16.0))
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(tabs)
-            .child(div().flex_1())
-            .children(merge)
+            .justify_center()
+            .child(
+                div()
+                    .max_w_full()
+                    .child(crate::frost::layered(crate::frost::backdrop(
+                        radius, 8.0, tabs,
+                    ))),
+            )
             .into_any_element()
     }
 
@@ -3311,7 +3320,7 @@ impl Render for PullRequestDetailPage {
                 .pb(px(match self.tab {
                     // The comment dock sits below the scroll, not over it.
                     Tab::Activity | Tab::Summary => 32.0,
-                    Tab::Timeline => END_CLEARANCE,
+                    Tab::Timeline => NAV_CLEARANCE,
                     // The diff's last row reserves its own room.
                     Tab::Code => 0.0,
                 }))
@@ -3733,9 +3742,22 @@ impl Render for PullRequestDetailPage {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(navigation)
                     .child(content)
-                    .children(composer),
+                    .children(composer)
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(88.0))
+                            .bg(gpui::linear_gradient(
+                                180.0,
+                                gpui::linear_color_stop(theme.panel_bg().opacity(0.0), 0.0),
+                                gpui::linear_color_stop(theme.panel_bg(), 1.0),
+                            )),
+                    )
+                    .child(navigation),
             );
         self.ensure_diagram_worker(cx);
         if let Some(preview) = &self.image_preview {
@@ -4902,7 +4924,7 @@ mod tests {
             let toolbar = cx.debug_bounds("pr-file-navigation").unwrap();
             let nav = cx.debug_bounds("pr-detail-nav").unwrap();
             assert!(viewport.size.height >= px(60.0), "{viewport:?}");
-            assert!(nav.bottom() <= toolbar.top(), "the tabs sit above the diff");
+            assert!(viewport.bottom() >= nav.bottom());
             assert!(toolbar.bottom() <= viewport.top());
             assert_eq!(
                 toolbar.left(),
@@ -5026,16 +5048,113 @@ mod tests {
         );
     }
 
-    struct NavigationHost {
+    struct NavigationHitHost {
         page: Entity<PullRequestDetailPage>,
+        presses: usize,
+        clicks: usize,
+        raw_presses: Rc<std::cell::Cell<usize>>,
     }
 
-    impl Render for NavigationHost {
+    impl Render for NavigationHitHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = Theme::of(cx).clone();
             let navigation = self.page.update(cx, |page, cx| page.navigation(&theme, cx));
-            div().size_full().child(navigation)
+            let raw = self.raw_presses.clone();
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    div()
+                        .id("under-tabs")
+                        .size_full()
+                        .relative()
+                        .child(
+                            gpui::canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    window.on_mouse_event(
+                                        move |event: &gpui::MouseDownEvent, phase, _, _| {
+                                            if phase == gpui::DispatchPhase::Bubble
+                                                && bounds.contains(&event.position)
+                                            {
+                                                raw.set(raw.get() + 1);
+                                            }
+                                        },
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|host, _, _, _| host.presses += 1),
+                        )
+                        .on_click(cx.listener(|host, _, _, _| host.clicks += 1)),
+                )
+                .child(div().absolute().inset_0().child(navigation))
         }
+    }
+
+    #[gpui::test]
+    fn pull_request_navigation_occludes_underlying_press_and_click(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        fixture::init(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let state = fixture::state(cx, None);
+            let page = cx.new(|cx| {
+                PullRequestDetailPage::new(
+                    state,
+                    "https://github.com/a/b/pull/1".into(),
+                    None,
+                    Default::default(),
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            NavigationHitHost {
+                page,
+                presses: 0,
+                clicks: 0,
+                raw_presses: Default::default(),
+            }
+        });
+        cx.simulate_resize(gpui::size(px(600.0), px(400.0)));
+        cx.run_until_parked();
+        let tab = cx.debug_bounds("pr-code").unwrap();
+        let nav = cx.debug_bounds("pr-detail-nav").unwrap();
+        for point in [
+            tab.center(),
+            gpui::point(nav.left() + px(2.0), nav.center().y),
+        ] {
+            cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+        }
+        host.read_with(cx, |host, cx| {
+            assert_eq!(
+                host.presses, 0,
+                "tabs and glass padding must block selection starts beneath them"
+            );
+            assert_eq!(host.clicks, 0, "tabs must block underlying links/images");
+            assert_eq!(
+                host.raw_presses.get(),
+                0,
+                "raw text-selection listeners must not receive tab presses"
+            );
+            assert!(host.page.read(cx).tab == Tab::Code);
+        });
+        let outside = gpui::point(nav.center().x, nav.bottom() + px(10.0));
+        cx.simulate_mouse_down(outside, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, gpui::Modifiers::default());
+        host.read_with(cx, |host, _| {
+            assert_eq!(
+                host.presses, 1,
+                "only the glass footprint should intercept input"
+            );
+            assert_eq!(host.clicks, 1);
+            assert_eq!(host.raw_presses.get(), 1);
+        });
     }
 
     #[gpui::test]
@@ -5055,7 +5174,12 @@ mod tests {
                     cx,
                 )
             });
-            NavigationHost { page }
+            NavigationHitHost {
+                page,
+                presses: 0,
+                clicks: 0,
+                raw_presses: Default::default(),
+            }
         });
         let page = host.read_with(cx, |host, _| host.page.clone());
         cx.update(|_, cx| crate::motion::set_reduced_motion(cx, true));
@@ -5063,7 +5187,10 @@ mod tests {
             cx.simulate_resize(gpui::size(px(width), px(400.0)));
             cx.run_until_parked();
             let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(nav.left() >= px(0.0) && nav.right() <= px(width), "{nav:?}");
+            assert!(
+                nav.left() >= px(16.0) && nav.right() <= px(width - 16.0),
+                "{nav:?}"
+            );
             let segments: Vec<_> = TABS
                 .iter()
                 .map(|(_, _, id, _)| cx.debug_bounds(id).unwrap())
@@ -5255,7 +5382,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pull_request_merge_sits_beside_the_tabs_above_the_title(cx: &mut gpui::TestAppContext) {
+    fn pull_request_merge_sits_in_the_header_above_the_title(cx: &mut gpui::TestAppContext) {
         fixture::init(cx);
         let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
         let page = host.read_with(cx, |host, _| host.page.clone());
@@ -5270,13 +5397,15 @@ mod tests {
                 cx.update(|window, cx| window.draw(cx).clear());
             }
             let title = cx.debug_bounds("pr-detail-title").unwrap();
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
             let merge = cx.debug_bounds("pr-primary-merge").unwrap();
+            assert!(
+                merge.bottom() <= px(Theme::TITLEBAR_HEIGHT),
+                "{width}: {merge:?}"
+            );
             assert!(
                 merge.bottom() <= title.top(),
                 "{width}: {title:?} {merge:?}"
             );
-            assert!(nav.right() <= merge.left(), "{width}: {nav:?} {merge:?}");
             assert!(merge.right() <= px(width), "{width}: {merge:?}");
         }
     }
@@ -5350,9 +5479,7 @@ mod tests {
                 previous_right = bounds.right();
             }
             let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            let title = cx.debug_bounds("pr-detail-title").unwrap();
-            assert!(nav.top() >= px(Theme::TITLEBAR_HEIGHT), "{nav:?}");
-            assert!(nav.bottom() <= title.top(), "tabs lead the page: {nav:?}");
+            assert_eq!(nav.bottom(), px(784.0));
             assert_eq!(nav.size.height, px(NAV_HEIGHT));
             for selector in ["pr-summary", "pr-code", "pr-activity"] {
                 let bounds = cx.debug_bounds(selector).unwrap();
@@ -5452,8 +5579,8 @@ mod tests {
             let nav = cx.debug_bounds("pr-detail-nav").unwrap();
             assert!(viewport.size.height > px(60.0), "{viewport:?}");
             assert!(
-                nav.bottom() <= viewport.top(),
-                "the tabs sit above the diff"
+                viewport.bottom() >= nav.bottom(),
+                "diff extends behind navigation"
             );
             assert_eq!(
                 viewport.size.width,
@@ -5548,11 +5675,11 @@ mod tests {
             });
             assert_eq!(composer.left(), column.left() + gutter + px(8.0));
             assert_eq!(composer.right(), column.right() - gutter - px(8.0));
-            assert!(nav.bottom() <= column.top(), "the tabs sit above the page");
+            assert_eq!(nav.center().x, composer.center().x);
             assert_eq!(
-                px(800.0) - composer.bottom(),
-                px(END_CLEARANCE),
-                "docked at the pane's foot"
+                nav.top() - composer.bottom(),
+                px(16.0),
+                "docked above the navigation"
             );
             let scroll = cx.debug_bounds("pr-detail-scroll").unwrap();
             assert!(
