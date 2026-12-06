@@ -18,7 +18,7 @@ const sync = () => {
   const viewport = window.visualViewport;
   // A zoom is not a keyboard: the height is the zoomed-in part of the page, not the space the keyboard leaves. iOS
   // zooms on focus when a field has text under 16px. The app waits until the user zooms out.
-  if (!viewport || viewport.scale > 1.01) return;
+  if (!viewport || zoomed()) return;
   setVar("--app-height", `${viewport.height}px`);
   const layoutHeight = root.clientHeight;
   // Only iOS leaves the layout taller than the visible area. The margin keeps a browser toolbar from counting.
@@ -29,17 +29,22 @@ const sync = () => {
 
 // iOS can scroll the document by the height of the keyboard even with overflow: hidden. That drags the app out of
 // place and shows the empty page behind it. While the keyboard is open, a touch drag that would scroll the document
-// is cancelled. A drag inside an element that can scroll still works, except at its edge, where iOS would pass the
-// rest of the drag on to the document.
+// is cancelled. A drag still works when an element under the finger can scroll the way the finger moves; at its edge,
+// iOS would pass the rest of the drag on to the document, so the drag is cancelled when no element can take it.
 let touchStartX = 0;
 let touchStartY = 0;
+let touchLastY = 0;
 
-const scrollableAncestor = (start: EventTarget | null): Element | null => {
+const zoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
+
+/** True when an element under the finger can scroll the way the finger moves. dy > 0 is a drag down. */
+const canScroll = (start: EventTarget | null, dy: number): boolean => {
   for (let el = start instanceof Element ? start : null; el && el !== document.body; el = el.parentElement) {
     const { overflowY } = getComputedStyle(el);
-    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return el;
+    if (overflowY !== "auto" && overflowY !== "scroll") continue;
+    if (dy > 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
   }
-  return null;
+  return false;
 };
 
 document.addEventListener(
@@ -47,6 +52,7 @@ document.addEventListener(
   (event) => {
     touchStartX = event.touches[0]?.clientX ?? 0;
     touchStartY = event.touches[0]?.clientY ?? 0;
+    touchLastY = touchStartY;
   },
   { passive: true },
 );
@@ -55,16 +61,12 @@ document.addEventListener(
   "touchmove",
   (event) => {
     const touch = event.touches[0];
-    if (!keyboardOpen || !touch || event.touches.length !== 1) return; // a pinch is not a scroll
-    const dx = touch.clientX - touchStartX;
-    const dy = touch.clientY - touchStartY;
-    if (Math.abs(dx) > Math.abs(dy)) return; // sideways: the page never scrolls that way
-    const scroller = scrollableAncestor(event.target);
-    if (scroller) {
-      const atTop = scroller.scrollTop <= 0;
-      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-      if (!(dy > 0 && atTop) && !(dy < 0 && atBottom)) return;
-    }
+    if (!touch) return;
+    const step = touch.clientY - touchLastY; // the latest move, so a drag that turns around counts as it turns
+    touchLastY = touch.clientY;
+    if (!keyboardOpen || zoomed() || event.touches.length !== 1) return; // a zoomed page pans; a pinch is not a scroll
+    if (Math.abs(touch.clientX - touchStartX) > Math.abs(touch.clientY - touchStartY)) return; // sideways
+    if (step === 0 || canScroll(event.target, step)) return;
     event.preventDefault();
   },
   { passive: false },
