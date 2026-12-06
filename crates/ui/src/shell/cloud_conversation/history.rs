@@ -340,6 +340,7 @@ impl CloudConversation {
         if self.live_connected(cx) {
             return;
         }
+        let admissions = self.composer.read(cx).cloud_admissions().clone();
         self.state.update(cx, |state, cx| {
             state.chats = head.conversations.clone();
             if !state.chats.iter().any(|chat| chat.id == head.chat.id) {
@@ -358,7 +359,7 @@ impl CloudConversation {
             // New durable admissions still get a scoped echo.
             let rows = crate::cloud_history::CloudHistory::admission_rows(
                 head,
-                self.admissions.as_array().map(Vec::as_slice).unwrap_or(&[]),
+                admissions.as_array().map(Vec::as_slice).unwrap_or(&[]),
                 state.transcript.clone(),
             );
             state.apply_transcript(rows);

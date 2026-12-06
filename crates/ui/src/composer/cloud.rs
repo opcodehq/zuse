@@ -1,6 +1,7 @@
 //! Native cloud launch uses the existing attached tray and retains the accepted request on failure.
 use super::*;
 use crate::localization::message as tr;
+use crate::turn_activity::{self, TurnActivity};
 use serde_json::{Value, json};
 use zuse_i18n::messages as msg;
 mod launch_upload;
@@ -56,10 +57,10 @@ pub(super) struct Launch {
     /// The conversation's computer needs attention: its status line offers
     /// Retry and Delete.
     status_actions: bool,
-    /// The conversation that owns this composer has its agent mid-turn (see
-    /// `CloudConversation::turn_running`): the composer offers Stop and
-    /// queues a message instead of starting a new turn.
-    turn_running: bool,
+    /// The server's command records for the bound chat, as its history
+    /// last delivered them: what the outbox reconciles its sends against and
+    /// what the chat's turn activity reads.
+    admissions: Value,
     /// Why a parked launch failed, shown when its tab is in front again.
     pub(super) failure: Option<SharedString>,
     /// When the new chat's first message was sent.
@@ -217,7 +218,7 @@ impl Composer {
         self.cloud.pending_native = None;
         self.cloud.native_take = None;
         self.cloud.admitted_native = None;
-        self.cloud.turn_running = false;
+        self.cloud.admissions = Value::Null;
         self.pickers
             .update(cx, |pickers, cx| pickers.clear_cloud_task_binding(cx));
         self.input.update(cx, |input, cx| input.set_text("", cx));
@@ -1054,16 +1055,47 @@ impl Composer {
             cx.notify();
         }
     }
-    /// The owning cloud conversation's agent started or finished a turn.
-    pub(crate) fn set_cloud_turn_running(&mut self, running: bool, cx: &mut Context<Self>) {
-        if self.cloud.turn_running != running {
-            self.cloud.turn_running = running;
-            cx.notify();
+    /// The selected chat's turn activity. A cloud chat's reads this outbox,
+    /// the server's command records and the computer's live session;
+    /// `computer_starting` (its computer starts under an unanswered message,
+    /// which only its conversation knows) shapes the line, never the turn.
+    /// Any other chat's reads its session row and the send in flight.
+    pub(crate) fn turn_activity(&self, computer_starting: bool, cx: &App) -> TurnActivity {
+        if let Some(facts) = self.cloud_turn_facts(cx) {
+            return turn_activity::cloud::activity(&facts, computer_starting);
         }
+        let state = self.state.read(cx);
+        state
+            .selected_chat
+            .as_deref()
+            .map(|chat| TurnActivity::local(state, chat, chrono::Utc::now()))
+            .unwrap_or_default()
     }
-    /// Whether the owning cloud conversation's agent is mid-turn.
-    pub(crate) fn cloud_turn_running(&self) -> bool {
-        self.cloud.turn_running
+    /// What a cloud chat's sources say about its turn, when this composer
+    /// belongs to one.
+    pub(crate) fn cloud_turn_facts<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> Option<turn_activity::cloud::Facts<'a>> {
+        self.cloud.native.as_ref()?;
+        let state = self.state.read(cx);
+        let local = state
+            .selected_chat
+            .as_deref()
+            .map(|chat| turn_activity::Local::read(state, chat, chrono::Utc::now()))
+            .unwrap_or_default();
+        Some(turn_activity::cloud::Facts {
+            local,
+            outbox: self.cloud_activity(),
+            waiting_for_connection: self.cloud_waiting_for_connection(),
+            not_sent: self.cloud_messages_not_sent(),
+            admissions: &self.cloud.admissions,
+            transcript: &state.transcript,
+        })
+    }
+    /// The server's command records for the bound chat.
+    pub(crate) fn cloud_admissions(&self) -> &Value {
+        &self.cloud.admissions
     }
     /// The one status line above the composer while a cloud computer starts:
     /// a new chat's launch, then the conversation's computer stage. A spinner
@@ -1225,17 +1257,18 @@ impl Composer {
             false,
         ))
     }
-    pub(crate) fn cloud_activity(&self) -> Option<(&str, bool)> {
+    /// The outbox's stage for a message still on its way to the agent.
+    pub(crate) fn cloud_activity(&self) -> Option<&str> {
         if self.cloud_waiting_for_connection() {
             // Not with the server yet, whether or not an attempt is running.
-            return Some((outbox::WAITING, true));
+            return Some(outbox::WAITING);
         }
         if self.cloud_reupload_in_flight() {
             // Its files are going to the computer again: still just waiting.
-            return Some(("Waiting for agent…", true));
+            return Some("Waiting for agent…");
         }
         if self.cloud.task.is_some() {
-            return Some((
+            return Some(
                 match self
                     .cloud
                     .pending_native
@@ -1253,16 +1286,15 @@ impl Composer {
                     }
                     _ => "Sending message…",
                 },
-                true,
-            ));
+            );
         }
         if self.cloud_unknown_retrying() {
-            return Some(("Sending message…", true));
+            return Some("Sending message…");
         }
         self.cloud
             .admitted_native
             .as_ref()
-            .map(|_| ("Waiting for agent…", true))
+            .map(|_| "Waiting for agent…")
     }
     pub(crate) fn apply_cloud_response_activity(
         &mut self,
@@ -1281,11 +1313,12 @@ impl Composer {
             cx.notify();
         }
     }
-    pub(crate) fn apply_cloud_admission_activity(
-        &mut self,
-        admissions: &Value,
-        cx: &mut Context<Self>,
-    ) {
+    /// The server's command records arrived with the chat's history.
+    pub(crate) fn apply_cloud_admissions(&mut self, admissions: &Value, cx: &mut Context<Self>) {
+        if self.cloud.admissions != *admissions {
+            self.cloud.admissions = admissions.clone();
+            cx.notify();
+        }
         self.observe_cloud_unknown(admissions, cx);
         self.observe_cloud_reupload(admissions, cx);
         let Some(pending) = self.cloud.admitted_native.as_ref() else {
@@ -2568,7 +2601,7 @@ mod cached_tests {
             composer.cloud.pending_native=Some(json!({"commandId":"sent-once","sessionId":"session","action":{"type":"submit","messageId":"message","payload":{"kind":"run","request":{"prompt":"Do this"}}}}));
             composer.cloud.native_take=Some(DraftTake::detached("Do this".into(),Vec::new()));
             composer.dispatch_cloud_task(cx);
-            assert_eq!(composer.cloud_activity(),Some(("Sending message…",true)));
+            assert_eq!(composer.cloud_activity(),Some("Sending message…"));
         });
         for _ in 0..8 {
             cx.run_until_parked();
@@ -2585,7 +2618,7 @@ mod cached_tests {
             assert!(composer.cloud.pending_native.is_none());
             assert_eq!(
                 composer.cloud_activity(),
-                Some(("Waiting for agent…", true)),
+                Some("Waiting for agent…"),
                 "receipt must not clear pre-response loader"
             );
             let receipt = composer.cloud.admitted_native.clone();
@@ -2622,7 +2655,7 @@ mod cached_tests {
                 "actual exact-message response clears only waiting bridge"
             );
             composer.cloud.admitted_native = receipt;
-            composer.apply_cloud_admission_activity(
+            composer.apply_cloud_admissions(
                 &json!([{"commandId":"other","executionState":"completed"}]),
                 cx,
             );
@@ -2630,7 +2663,7 @@ mod cached_tests {
                 composer.cloud_activity().is_some(),
                 "unrelated receipt cannot clear pending send"
             );
-            composer.apply_cloud_admission_activity(
+            composer.apply_cloud_admissions(
                 &json!([{"commandId":"sent-once","executionState":"completed"}]),
                 cx,
             );

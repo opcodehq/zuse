@@ -3456,12 +3456,15 @@ impl AppState {
         self.selected_space_row().is_some_and(|s| s.git_detected)
     }
 
-    /// Full display status for a chat (tab dots, Active list). A send in
-    /// flight ([`Self::begin_pending_send`]) reads as Working — the queued
-    /// command is as good as running.
+    /// Full display status for a chat (tab dots, sidebar rows): its turn
+    /// activity while a turn runs or waits on the user (a send in flight
+    /// counts, see [`Self::begin_pending_send`]), else whether it settled
+    /// unseen or errored.
     pub fn display_status_for(&self, chat: &Chat, now: DateTime<Utc>) -> ChatIndicator {
-        if self.send_pending(&chat.id, now) {
-            return ChatIndicator::Working;
+        if let Some(live) =
+            crate::turn_activity::TurnActivity::local(self, &chat.id, now).indicator()
+        {
+            return live;
         }
         match display_status(chat, self.session_for(&chat.id), now) {
             ChatIndicator::Idle if self.background_settled.contains(&chat.id) => {

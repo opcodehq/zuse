@@ -10181,20 +10181,10 @@ impl Composer {
         cx.notify();
     }
 
+    /// The selected chat's turn runs (or waits on the user): Stop shows and
+    /// new messages queue. The computer's stage never changes the turn.
     pub(crate) fn run_live(&self, cx: &App) -> bool {
-        // A cloud chat's turn: its conversation's one answer, which also
-        // knows the server's command record, not just a live session.
-        if self.cloud_turn_running() {
-            return true;
-        }
-        let s = self.state.read(cx);
-        let Some(chat_id) = s.selected_chat.as_deref() else {
-            return false;
-        };
-        matches!(
-            s.indicator_for(chat_id, chrono::Utc::now()),
-            Indicator::Working | Indicator::AwaitingInput
-        )
+        self.turn_activity(false, cx).running()
     }
 
     fn reference_delivery_supported(&self, cx: &App) -> bool {

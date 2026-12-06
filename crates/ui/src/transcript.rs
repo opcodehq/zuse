@@ -55,6 +55,7 @@ use crate::motion::{self, AnimationExt as _};
 use crate::state::AppState;
 use crate::syntax_cache::{DocumentHighlightKey, SyntaxHighlightCache};
 use crate::theme::Theme;
+use crate::turn_activity::{Line, TurnActivity};
 use zuse_syntax::LanguageId as Lang;
 
 mod find;
@@ -2918,21 +2919,6 @@ fn format_kb(bytes: u64) -> String {
 // Working indicator flavour (pure; rendered by the shell strip)
 // ---------------------------------------------------------------------------
 
-/// The working trailer's "Sending…" bridge: true while an in-flight send is
-/// fresher than the session row's turn start — the row still carries the
-/// PREVIOUS turn (or none), so a timer would count the send round-trip and
-/// restart when the turn actually begins.
-pub fn sending_bridge(
-    send_started: Option<chrono::DateTime<chrono::Utc>>,
-    turn_started: Option<chrono::DateTime<chrono::Utc>>,
-) -> bool {
-    match (send_started, turn_started) {
-        (Some(send), Some(turn)) => turn <= send,
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
-}
-
 /// Compact elapsed formatting, using at most two units up to days.
 pub fn format_elapsed(secs: i64) -> String {
     let secs = secs.max(0);
@@ -3773,14 +3759,14 @@ pub struct Transcript {
     /// only then may the working trailer render — a frozen snapshot must
     /// never spin, whatever its entries claim.
     doc_live: bool,
-    /// Work the chat's own session rows can't report yet, such as a cloud
-    /// computer starting or a first message on its way to the agent. While
-    /// set, the working line under the last message shows it.
-    external_activity: Option<SharedString>,
-    /// The newest messages never reached their executor (a cloud chat's
-    /// server stayed unreachable): the line under them says "Not sent" with
-    /// Retry instead of any working line.
-    external_not_sent: bool,
+    /// Where the chat's turn activity comes from when the app state alone
+    /// can't say: a cloud conversation's outbox, command records and
+    /// computer. Read during render only, never while that conversation is
+    /// being updated.
+    turn_source: Option<Rc<dyn Fn(&gpui::App) -> Option<TurnActivity>>>,
+    /// The working line the last row last carried; the list caches that
+    /// row's height, so a change remeasures it.
+    last_line: Line,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -4108,8 +4094,8 @@ pub enum TranscriptEvent {
     SendUiBlockReply { row_id: SharedString, text: String },
     /// A plugin card's button (connect, manage, browse, sign in).
     UiBlockPlugin(zuse_viewport::ui_block::PluginAction),
-    /// The not-sent line's Retry (see [`Transcript::set_external_not_sent`]):
-    /// send the messages the server never took again.
+    /// The not-sent line's Retry ([`Line::NotSent`]): send the messages the
+    /// server never took again.
     RetryNotSent,
     /// The not-sent line's Remove: the first message the server never took
     /// leaves the chat and goes back to the draft with its files.
@@ -4475,8 +4461,8 @@ impl Transcript {
             retain_on_deselect: false,
             land_end_pending: doc_override.is_some() && !follow,
             doc_live: doc_override.is_some() && follow,
-            external_activity: None,
-            external_not_sent: false,
+            turn_source: None,
+            last_line: Line::None,
             last_notice: None,
             doc_override,
             saved_viewports: SavedViewportCache::default(),
@@ -4619,38 +4605,50 @@ impl Transcript {
         cx.notify();
     }
 
-    /// Show `label` in the working line until cleared. The chat's own live
-    /// turn, when there is one, still takes precedence.
-    #[cfg(test)]
-    pub(crate) fn external_activity_for_test(&self) -> Option<SharedString> {
-        self.external_activity.clone()
-    }
-
-    pub(crate) fn set_external_activity(
+    /// Read the chat's turn activity from `source` instead of the app state
+    /// alone (a cloud conversation's); `None` from it falls back.
+    pub(crate) fn set_turn_source(
         &mut self,
-        label: Option<SharedString>,
-        cx: &mut Context<Self>,
+        source: impl Fn(&gpui::App) -> Option<TurnActivity> + 'static,
     ) {
-        if self.external_activity != label {
-            self.external_activity = label;
-            // The working line grows the last row; the list caches its height.
-            self.remeasure_last_row();
-            cx.notify();
-        }
+        self.turn_source = Some(Rc::new(source));
     }
 
-    /// Show (or clear) the not-sent line under the last message.
-    pub(crate) fn set_external_not_sent(&mut self, not_sent: bool, cx: &mut Context<Self>) {
-        if self.external_not_sent != not_sent {
-            self.external_not_sent = not_sent;
-            self.remeasure_last_row();
-            cx.notify();
+    /// The working line under the last message, for this transcript's chat
+    /// or the subagent doc it follows.
+    fn working_line(&self, cx: &gpui::App) -> Line {
+        if let Some(doc_id) = &self.doc_override {
+            // A subagent doc has no Session row: the chat's activity would
+            // read the PARENT chat's live state into this tab. Liveness rides
+            // the doc itself instead: the sink's assistant entry streams
+            // until the subagent settles (run teardown finalizes abandoned
+            // sinks), and a trailing USER entry is a steer still awaiting its
+            // reply segment. Frozen snapshots never spin, whatever they claim.
+            if !self.doc_live {
+                return Line::None;
+            }
+            let state = self.state.read(cx);
+            return state
+                .sub_transcript(doc_id)
+                .last()
+                .filter(|last| {
+                    last.status == Some(MessageStatus::Streaming) || last.role == MessageRole::User
+                })
+                .map_or(Line::None, |last| Line::Working {
+                    since: chrono::DateTime::from_timestamp_millis(last.created_at),
+                    notice: None,
+                });
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn external_not_sent_for_test(&self) -> bool {
-        self.external_not_sent
+        let Some(chat_id) = self.chat_id.as_deref() else {
+            return Line::None;
+        };
+        self.turn_source
+            .as_ref()
+            .and_then(|source| source(cx))
+            .unwrap_or_else(|| {
+                TurnActivity::local(self.state.read(cx), chat_id, chrono::Utc::now())
+            })
+            .line
     }
 
     pub fn set_rail_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -9465,8 +9463,8 @@ impl Transcript {
         }
     }
 
-    /// The not-sent line (see [`Self::set_external_not_sent`]): its click
-    /// asks the owner to send those messages again.
+    /// The not-sent line ([`Line::NotSent`]): its click asks the owner to
+    /// send those messages again.
     fn render_not_sent_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let action = |id: &'static str, label: &'static str, aria: &'static str| {
@@ -9508,98 +9506,49 @@ impl Transcript {
 
     fn render_working_trailer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = chrono::Utc::now();
+        let elapsed = |since: Option<chrono::DateTime<chrono::Utc>>| {
+            since.map_or(0, |t| now.signed_duration_since(t).num_seconds().max(0))
+        };
+        let key = |since: Option<chrono::DateTime<chrono::Utc>>| {
+            since.map_or(0, |t| t.timestamp_millis())
+        };
         // `turn` (the turn's start, ms) keys the rolling word and timer, so a
         // new turn's labels appear fresh instead of rolling from the last
-        // turn's final values.
-        let (sending, queued, waiting, elapsed_secs, turn) =
-            if let Some(doc_id) = &self.doc_override {
-                // A subagent doc has no Session row — `indicator_for` would read
-                // the PARENT chat's live state into this tab. Liveness rides the
-                // doc itself instead: the sink's assistant entry streams until
-                // the subagent settles (run teardown finalizes abandoned sinks),
-                // and a trailing USER entry is a steer still awaiting its reply
-                // segment. Frozen snapshots never spin, whatever they claim.
-                if !self.doc_live {
-                    return None;
-                }
-                let state = self.state.read(cx);
-                let last = state.sub_transcript(doc_id).last()?;
-                let live =
-                    last.status == Some(MessageStatus::Streaming) || last.role == MessageRole::User;
-                if !live {
-                    return None;
-                }
-                let elapsed = ((now.timestamp_millis() - last.created_at).max(0) / 1000) as i64;
-                (false, false, 0, elapsed, last.created_at)
-            } else {
-                let chat_id = self.chat_id.clone()?;
-                // A cloud chat's messages the server never took: the line is
-                // their Retry, never a turn starting for them.
-                if self.external_not_sent {
-                    return Some(self.render_not_sent_line(cx));
-                }
-                // Failed-send state first: past the grace window the trailer IS
-                // the retry affordance, whatever the indicator fell back to.
-                if self.state.read(cx).send_undelivered(&chat_id, now) {
-                    let theme = Theme::of(cx).clone();
-                    return Some(
-                        div()
-                            .id("undelivered-retry")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(Theme::SPACE_SM))
-                            .pt(px(Theme::SPACE_LG))
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.danger)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
-                            .child(SharedString::from("Not delivered — click to retry"))
-                            .into_any_element(),
-                    );
-                }
-                let state = self.state.read(cx);
-                let turn_started = state.session_for(&chat_id).and_then(|s| s.started_at);
-                if state.indicator_for(&chat_id, now) != crate::state::Indicator::Working
-                    && let Some(label) = self.external_activity.clone()
-                {
-                    return Some(self.render_activity_line(label, None, None, false, cx));
-                }
-                if state.indicator_for(&chat_id, now) != crate::state::Indicator::Working {
-                    // The turn settled but subagents it spawned still stream:
-                    // the agent resumes when they report, so the trailer holds
-                    // as "Waiting for …" instead of reading the chat as done.
-                    let waiting = crate::state::running_subagents(state.session_for(&chat_id), now);
-                    if waiting == 0 {
-                        return None;
-                    }
-                    let turn = turn_started.map_or(0, |t| t.timestamp_millis());
-                    (false, false, waiting, 0, turn)
-                } else {
-                    // During the send→turn window the session row's `started_at`
-                    // still belongs to the PREVIOUS turn — a timer based on the
-                    // send counted the round-trip and then restarted when the
-                    // turn actually began (user report). Bridge it as "Sending…"
-                    // with no timer instead; the word + timer start with the
-                    // turn.
-                    let send_started = state.pending_send_started(&chat_id, now);
-                    let sending = sending_bridge(send_started, turn_started);
-                    // Degraded delivery path: the send is a durable local write
-                    // waiting on connectivity — say so instead of faking
-                    // progress. (The overlay holds while degraded, so this line
-                    // owns the surface until the ack or the failed state.)
-                    let queued = sending && state.chat_delivery_degraded(&chat_id);
-                    let elapsed = turn_started
-                        .map(|t| now.signed_duration_since(t).num_seconds().max(0))
-                        .unwrap_or(0);
-                    // While sending, the session row still carries the PREVIOUS
-                    // turn: the bridge keys on its own send instead, so it never
-                    // rolls out of that turn's word or an earlier send's.
-                    let turn = if sending { send_started } else { turn_started }
-                        .map_or(0, |t| t.timestamp_millis());
-                    (sending, queued, 0, elapsed, turn)
-                }
-            };
+        // turn's final values. While sending, the session row still carries
+        // the PREVIOUS turn: the bridge keys on its own send instead, so it
+        // never rolls out of that turn's word or an earlier send's.
+        let (sending, queued, waiting, elapsed_secs, turn, notice) = match self.working_line(cx) {
+            Line::None => return None,
+            Line::NotSent => return Some(self.render_not_sent_line(cx)),
+            // Past the grace window the trailer IS the retry affordance.
+            Line::NotDelivered => {
+                let theme = Theme::of(cx).clone();
+                return Some(
+                    div()
+                        .id("undelivered-retry")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(Theme::SPACE_SM))
+                        .pt(px(Theme::SPACE_LG))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.danger)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
+                        .child(SharedString::from("Not delivered — click to retry"))
+                        .into_any_element(),
+                );
+            }
+            Line::Stage(label) => {
+                return Some(self.render_activity_line(label, None, None, false, cx));
+            }
+            Line::Sending { since } => (true, false, 0, 0, since.timestamp_millis(), None),
+            Line::Queued { since } => (true, true, 0, 0, since.timestamp_millis(), None),
+            Line::Subagents { count, since } => (false, false, count, 0, key(since), None),
+            Line::Working { since, notice } => {
+                (false, false, 0, elapsed(since), key(since), notice)
+            }
+        };
         if self.compact_mode && !sending && !queued && waiting == 0 && elapsed_secs > 0 {
             let entry_id = if let Some(doc_id) = &self.doc_override {
                 self.state
@@ -9623,12 +9572,6 @@ impl Transcript {
         // A transient status the agent reported (its model connection dropped
         // and it is reconnecting) replaces the word until it streams again;
         // the engine clears it on the next event or when the turn settles.
-        let notice = self
-            .chat_id
-            .as_deref()
-            .filter(|_| self.doc_override.is_none())
-            .and_then(|id| self.state.read(cx).session_for(id))
-            .and_then(|session| session.notice.clone());
         let word = working_word(queued, sending, waiting, notice, elapsed_secs);
         Some(self.render_activity_line(
             SharedString::from(word),
@@ -13469,6 +13412,13 @@ impl Render for Transcript {
         self.user_markdown
             .retain(|id, _| self.rendered_rows.contains(id));
         self.rendered_rows.clear();
+        // The working line rides in the last row, whose height the list
+        // caches: a different line remeasures it.
+        let line = self.working_line(cx);
+        if line != self.last_line {
+            self.last_line = line;
+            self.remeasure_last_row();
+        }
         let compact_mode = crate::settings::transcript_compact_mode(cx);
         if self.compact_mode != compact_mode {
             self.compact_mode = compact_mode;
@@ -21111,23 +21061,6 @@ mod tests {
             working_word(false, false, 2, notice(), 12),
             "Waiting for 2 subagents"
         );
-    }
-
-    #[test]
-    fn sending_bridge_holds_until_the_turn_outdates_the_send() {
-        let send = chrono::DateTime::parse_from_rfc3339("2026-08-13T10:00:00Z")
-            .unwrap()
-            .to_utc();
-        let before = send - chrono::Duration::seconds(90);
-        let after = send + chrono::Duration::seconds(2);
-        // In flight, row still on the previous turn (or no row yet).
-        assert!(sending_bridge(Some(send), Some(before)));
-        assert!(sending_bridge(Some(send), None));
-        // The turn started after the send fired — timer takes over.
-        assert!(!sending_bridge(Some(send), Some(after)));
-        // No send in flight: never a bridge, whatever the row says.
-        assert!(!sending_bridge(None, Some(before)));
-        assert!(!sending_bridge(None, None));
     }
 
     #[test]

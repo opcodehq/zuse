@@ -236,13 +236,13 @@ mod tests {
 
         // The computer's files were replaced: it refuses the message.
         composer.update(cx, |c, cx| {
-            c.apply_cloud_admission_activity(
+            c.apply_cloud_admissions(
                 &row(&first, "failed", Some("cloud_command_upload_missing")),
                 cx,
             );
             assert_eq!(
                 c.cloud_activity(),
-                Some(("Waiting for agent…", true)),
+                Some("Waiting for agent…"),
                 "never shown as refused while it recovers"
             );
             assert!(c.failure.is_none());
@@ -275,9 +275,9 @@ mod tests {
         admit(&runtime, &replies, &again);
         settle(cx, &runtime);
         composer.update(cx, |c, cx| {
-            assert_eq!(c.cloud_activity(), Some(("Waiting for agent…", true)));
+            assert_eq!(c.cloud_activity(), Some("Waiting for agent…"));
             // Refused again: once is enough; the chat explains instead.
-            c.apply_cloud_admission_activity(
+            c.apply_cloud_admissions(
                 &row(
                     &again,
                     "failed",
@@ -301,9 +301,9 @@ mod tests {
         admit(&runtime, &replies, &first);
         settle(cx, &runtime);
         composer.update(cx, |c, cx| {
-            c.apply_cloud_admission_activity(&row(&first, "queued", None), cx);
+            c.apply_cloud_admissions(&row(&first, "queued", None), cx);
             assert_eq!(c.cloud.reupload.kept.len(), 1, "queued: the file stays");
-            c.apply_cloud_admission_activity(&row(&first, "running", None), cx);
+            c.apply_cloud_admissions(&row(&first, "running", None), cx);
             assert!(
                 c.cloud.reupload.kept.is_empty(),
                 "running: the computer has it"
@@ -322,7 +322,7 @@ mod tests {
         admit(&runtime, &replies, &first);
         settle(cx, &runtime);
         composer.update(cx, |c, cx| {
-            c.apply_cloud_admission_activity(
+            c.apply_cloud_admissions(
                 &row(&first, "failed", Some("cloud_command_model_changed")),
                 cx,
             );

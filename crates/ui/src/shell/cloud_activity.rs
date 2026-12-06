@@ -276,8 +276,11 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         view.update(cx, |view, cx| {
-            view.set_admissions_for_test(json!([{"commandId":"c","messageId":"ask",
-                "text":"go","executionState":execution,"createdAt":1}]));
+            view.set_admissions_for_test(
+                json!([{"commandId":"c","messageId":"ask",
+                "text":"go","executionState":execution,"createdAt":1}]),
+                cx,
+            );
             view.state.update(cx, |state, cx| {
                 let mut entries = vec![entry("ask", zuse_model::MessageRole::User, None)];
                 if let Some(status) = reply {

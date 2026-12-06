@@ -99,6 +99,7 @@ mod todo_panel;
 pub(crate) mod tool_images;
 pub mod tooltip;
 pub mod transcript;
+mod turn_activity;
 pub mod typography;
 pub mod visuals;
 pub mod voice;

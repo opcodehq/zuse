@@ -110,7 +110,6 @@ pub(super) struct CloudConversation {
     /// The agent this device last saw the workspace run, read at open.
     remembered_harness: Option<zuse_protocol::HarnessId>,
     status: Value,
-    admissions: Value,
     pub(super) first_message: Option<String>,
     pub(super) title: String,
     title_is_placeholder: bool,
@@ -226,6 +225,14 @@ impl CloudConversation {
             state
         });
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let conversation = cx.weak_entity();
+        transcript.update(cx, |transcript, _| {
+            transcript.set_turn_source(move |cx| {
+                conversation
+                    .upgrade()
+                    .map(|conversation| conversation.read(cx).turn_activity(cx))
+            })
+        });
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         let mut config = row;
         if let (Some(config), Some(launch)) = (config.as_object_mut(), launch.as_object()) {
@@ -340,7 +347,7 @@ impl CloudConversation {
                 }
                 this.history.observe_live(state.read(cx));
                 // New transcript or admissions reconcile the first message's
-                // stand-in and the working lines right away.
+                // stand-in and the status line right away.
                 this.sync_progress(cx);
                 let transcript = state.read(cx).transcript.clone();
                 this.composer.update(cx, |composer, cx| {
@@ -379,7 +386,6 @@ impl CloudConversation {
             learned_harness,
             remembered_harness,
             status: json!({"state":"connecting","message":"Opening cloud conversation…"}),
-            admissions: Value::Null,
             first_message,
             title,
             title_is_placeholder,
@@ -435,8 +441,10 @@ impl CloudConversation {
         self.computer.metadata = metadata;
     }
     #[cfg(test)]
-    pub(super) fn set_admissions_for_test(&mut self, rows: Value) {
-        self.admissions = rows;
+    pub(super) fn set_admissions_for_test(&mut self, rows: Value, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            composer.apply_cloud_admissions(&rows, cx)
+        });
     }
     #[cfg(any(test, feature = "image-links-fixture"))]
     pub(super) fn transcript_for_test(&self) -> &Entity<Transcript> {
@@ -444,8 +452,13 @@ impl CloudConversation {
     }
     #[cfg(test)]
     fn activity(&self, cx: &App) -> Option<activity::Activity> {
-        self.computer_activity(cx)
-            .or_else(|| self.agent_activity(cx))
+        self.computer_activity(cx).or_else(|| {
+            self.agent_report(cx).map(|report| activity::Activity {
+                label: report.label,
+                next: None,
+                busy: report.busy,
+            })
+        })
     }
     /// The cloud computer's own stage (starting, cloning, environment).
     fn computer_activity(&self, cx: &App) -> Option<activity::Activity> {
@@ -453,10 +466,15 @@ impl CloudConversation {
             return None;
         }
         let state = self.state.read(cx);
-        let launch = self.admissions.as_array().and_then(|rows| {
-            rows.iter()
-                .find(|row| row["commandId"] == format!("launch:{}", self.target.workspace))
-        });
+        let launch = self
+            .composer
+            .read(cx)
+            .cloud_admissions()
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["commandId"] == format!("launch:{}", self.target.workspace))
+            });
         // Before the first history receipt, this newly admitted session's first
         // canonical user is its launch message. Never credit an older assistant.
         let initial_id = launch
@@ -489,16 +507,17 @@ impl CloudConversation {
                 }));
         activity::preparation(&self.computer.metadata, initial)
     }
-    /// What this conversation reports for its chat's sidebar row and tab.
-    /// `working`: a message it is working on whose turn the transcript
-    /// doesn't show finished; tabs and rows spin on it, like a local chat's.
+    /// What this conversation reports for its chat's sidebar row and tab:
+    /// its turn activity, so tabs and rows spin and ask for input like a
+    /// local chat's.
     pub(super) fn live_activity(&self, cx: &App) -> crate::state::CloudLiveActivity {
-        let activity = self.agent_activity(cx);
+        let turn = self.turn_activity(cx).turn;
         crate::state::CloudLiveActivity {
-            working: activity.as_ref().is_some_and(|activity| activity.busy),
-            awaiting_input: activity
-                .as_ref()
-                .is_some_and(|activity| activity.label == activity::NEEDS_INPUT),
+            working: matches!(
+                turn,
+                crate::turn_activity::Turn::Sending | crate::turn_activity::Turn::Running
+            ),
+            awaiting_input: turn == crate::turn_activity::Turn::AwaitingInput,
             online: self.computer_online(),
             background: self.background_work(cx),
         }
@@ -514,87 +533,39 @@ impl CloudConversation {
             state.background_work_for(chat, chrono::Utc::now())
         })
     }
-    /// What the computer's live session says about the current turn, when
-    /// it is attached: the same state the transcript's "Working for" line
-    /// and a local chat's controls follow.
-    fn session_turn(&self, cx: &App) -> Option<activity::Activity> {
-        let state = self.state.read(cx);
-        state.engine()?;
-        let chat = state.selected_chat.as_deref()?;
-        match state.indicator_for(chat, chrono::Utc::now()) {
-            crate::state::Indicator::Working => Some(activity::Activity {
-                label: activity::WORKING.into(),
-                next: None,
-                busy: true,
-            }),
-            crate::state::Indicator::AwaitingInput => Some(activity::Activity {
-                label: activity::NEEDS_INPUT.into(),
-                next: None,
-                busy: false,
-            }),
-            _ => None,
-        }
-    }
-    /// The message's progress once it is with the agent. The one answer the
-    /// transcript's working line, the composer's Stop and the sidebar row
-    /// all follow: a send in flight, the server's command record, or the
-    /// attached computer's live session, whichever knows the turn runs.
-    fn agent_activity(&self, cx: &App) -> Option<activity::Activity> {
-        if self.access_revoked {
-            return None;
-        }
-        if self.composer.read(cx).cloud_messages_not_sent() {
-            // The server never took the newest messages: no turn starts for
-            // them, whatever an older read of its records still says. Only
-            // the computer's live session can still say its agent works.
-            return self.session_turn(cx);
-        }
-        let composer = self
-            .composer
+    /// The chat's turn activity: the one answer its transcript's working
+    /// line, its composer's Stop and its sidebar row all read.
+    pub(super) fn turn_activity(&self, cx: &App) -> crate::turn_activity::TurnActivity {
+        self.composer
             .read(cx)
-            .cloud_activity()
-            .map(|(label, busy)| activity::Activity {
-                label: label.into(),
-                next: None,
-                busy,
-            });
-        let command = activity::command(&self.admissions, &self.state.read(cx).transcript);
-        let session = self.session_turn(cx);
-        // A send in flight first, then whichever record knows the turn
-        // runs: the server's command row can trail the live session (a
-        // progress event not read yet) and the other way round.
-        let reports = [composer, command, session];
-        let busy = reports
-            .iter()
-            .flatten()
-            .find(|activity| activity.busy)
-            .cloned();
-        busy.or_else(|| reports.into_iter().flatten().next())
+            .turn_activity(self.computer_starting(cx), cx)
     }
-    /// The agent's turn is running: its working line shows and the composer
-    /// offers Stop (or queues a message) instead of sending a new turn.
-    fn turn_running(&self, cx: &App) -> bool {
-        // Messages the server never took start no turn: as for the working
-        // line, an older read of its command rows doesn't count then.
-        let records = !self.composer.read(cx).cloud_messages_not_sent();
-        !self.access_revoked
-            && (records
-                && activity::command(&self.admissions, &self.state.read(cx).transcript)
-                    .is_some_and(|activity| activity.busy)
-                || self.session_turn(cx).is_some_and(|activity| activity.busy))
+    /// The computer is starting and has not answered the latest message:
+    /// the working line waits for it.
+    fn computer_starting(&self, cx: &App) -> bool {
+        self.computer_activity(cx).is_some_and(|stage| stage.busy)
+            && !latest_message_answered(&self.state.read(cx).transcript)
+    }
+    /// What the agent's side reports for the newest message (see
+    /// [`crate::turn_activity::cloud::agent`]).
+    fn agent_report(&self, cx: &App) -> Option<crate::turn_activity::cloud::Report> {
+        let composer = self.composer.read(cx);
+        composer
+            .cloud_turn_facts(cx)
+            .and_then(|facts| crate::turn_activity::cloud::agent(&facts))
     }
     /// Id of the stand-in for the launch prompt until history delivers it.
     fn launch_echo_id(&self) -> String {
         format!("launch-echo:{}", self.target.workspace)
     }
     /// Put progress where an ordinary chat shows it: the prompt as the first
-    /// message right away, the computer's stage in the composer's status
-    /// line, and the agent's progress in the working line under the messages.
+    /// message right away and an issue with the computer or the agent in the
+    /// composer's status line. (The working line reads the turn activity.)
     /// Every setter ignores unchanged values, so this is safe on each frame.
     fn sync_progress(&mut self, cx: &mut Context<Self>) {
         let pending = activity::pending_initial_prompt(
             self.first_message.as_deref(),
-            &self.admissions,
+            self.composer.read(cx).cloud_admissions(),
             &self.state.read(cx).transcript,
         );
         let echo = self.launch_echo_id();
@@ -667,42 +638,16 @@ impl CloudConversation {
             }
         }
         let computer = self.computer_activity(cx);
-        let agent = self.agent_activity(cx);
+        let agent = self.agent_report(cx);
         // Only issues (a failed stage, a message that needs checking) reach
         // the status line; startup phases are the environment card's.
         let status = activity::status_line(computer.as_ref(), agent.as_ref());
         // A computer stage that failed (the server's failed or
         // needs-attention status) offers Retry and Delete on that line.
         let failed = computer.as_ref().is_some_and(|stage| !stage.busy);
-        // Once the agent answered the latest message, the computer is clearly
-        // up: no waiting line.
-        let answered = latest_message_answered(&self.state.read(cx).transcript);
-        // A message still on its way to the server says so first: what the
-        // computer was last read doing is not news about it.
-        // Nothing runs before a held message is reviewed, however the
-        // computer is doing.
-        let waiting = self.composer.read(cx).cloud_waiting_for_connection()
-            || agent
-                .as_ref()
-                .is_some_and(|activity| activity.label == activity::REVIEW_FIRST);
-        let line = if !waiting && !answered && computer.as_ref().is_some_and(|stage| stage.busy) {
-            Some(SharedString::from("Waiting for computer…"))
-        } else {
-            agent
-                .filter(|activity| activity.busy || activity.label == activity::REVIEW_FIRST)
-                .map(|activity| SharedString::from(activity.label))
-        };
-        let not_sent = self.composer.read(cx).cloud_messages_not_sent();
-        let line = line.filter(|_| !not_sent);
-        let turn_running = self.turn_running(cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_cloud_status(status, cx);
             composer.set_cloud_status_actions(failed, cx);
-            composer.set_cloud_turn_running(turn_running, cx);
-        });
-        self.transcript.update(cx, |transcript, cx| {
-            transcript.set_external_activity(line, cx);
-            transcript.set_external_not_sent(not_sent, cx);
         });
     }
 
@@ -1153,7 +1098,6 @@ impl CloudConversation {
     fn revoke(&mut self, cx: &mut Context<Self>) {
         self.authorized = false;
         self.access_revoked = true;
-        self.admissions = Value::Null;
         self.environment = None;
         self.events = None;
         self.history_read = None;
@@ -1301,9 +1245,8 @@ impl CloudConversation {
         if decoded.as_ref().is_ok_and(|head| self.history.stale(head)) {
             return;
         }
-        self.admissions = value["commandAdmissions"].clone();
         self.composer.update(cx, |composer, cx| {
-            composer.apply_cloud_admission_activity(&self.admissions, cx);
+            composer.apply_cloud_admissions(&value["commandAdmissions"], cx);
             // The server answered: a message waiting for the connection goes now.
             composer.cloud_connection_restored(cx);
         });
@@ -3104,26 +3047,26 @@ mod tests {
             view.state.update(cx,|state,_|state.transcript[1]=entry("answer",zuse_model::MessageRole::Assistant,"I am working"));
             assert!(view.first_message.is_some(),"test covers pre-history launch fallback");
             assert!(view.activity(cx).is_none(),"visible exact launch response clears initial waiting fallback");
-            view.admissions=json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":"running"}]);
+            view.set_admissions_for_test(json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":"running"}]), cx);
             assert_eq!(view.activity(cx).unwrap().label,"Agent working…","actual running tools remain visible after response");
             view.state.update(cx,|state,_|state.transcript.clear());
             view.first_message=None;
             for execution in ["queued","starting","running"] {
-                view.admissions=json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":execution}]);
+                view.set_admissions_for_test(json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":execution}]), cx);
                 assert!(view.activity(cx).unwrap().busy,"admitted-before-response must not look idle");
             }
-            view.admissions=json!([{"commandId":"queued-control","executionState":"running","messageId":null}]);
+            view.set_admissions_for_test(json!([{"commandId":"queued-control","executionState":"running","messageId":null}]), cx);
             assert!(view.activity(cx).is_none(),"queue/control delivery is not inference");
             for terminal in ["completed","failed","cancelled"] {
-                view.admissions=json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":terminal}]);
+                view.set_admissions_for_test(json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":terminal}]), cx);
                 assert!(view.activity(cx).is_none(),"terminal receipt clears loader");
             }
             assert_eq!(view.composer.entity_id(),composer);assert_eq!(view.state.entity_id(),state,"activity never replaces desktop/controller state");
             view.authorized=true;
-            view.admissions=json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":"running"}]);
+            view.set_admissions_for_test(json!([{"commandId":"launch:task","messageId":"first","text":"Build this","executionState":"running"}]), cx);
             assert!(view.activity(cx).unwrap().busy);
             view.revoke(cx);
-            assert!(view.admissions.is_null(),"revocation clears admission presentation from old account");
+            assert!(view.composer.read(cx).cloud_admissions().is_null(),"revocation clears admission presentation from old account");
             assert!(view.activity(cx).is_none(),"revocation is terminal, not a new computer starting");
             assert!(view.error.as_deref().unwrap().contains("Cloud access changed"));
 
@@ -3196,22 +3139,23 @@ mod tests {
                 ];
             });
             let running = |view: &mut CloudConversation, cx: &mut Context<CloudConversation>| {
-                view.sync_progress(cx);
-                let working_line = view.transcript.read(cx).external_activity_for_test();
                 (
-                    working_line.is_some(),
+                    view.turn_activity(cx).line != crate::turn_activity::Line::None,
                     view.live_activity(cx).working,
                     view.composer.read(cx).run_live(cx),
                 )
             };
             // The server's command row says running; an earlier finished
             // segment of the same turn does not end it.
-            view.admissions = json!([{"commandId":"launch:task","messageId":"admitted",
-                "text":"compare features","executionState":"running","createdAt":1}]);
+            view.set_admissions_for_test(
+                json!([{"commandId":"launch:task","messageId":"admitted",
+                "text":"compare features","executionState":"running","createdAt":1}]),
+                cx,
+            );
             assert_eq!(running(view, cx), (true, true, true), "command row running");
             // No command row read yet and no computer attached: nothing
             // knows the turn runs.
-            view.admissions = json!([]);
+            view.set_admissions_for_test(json!([]), cx);
             assert_eq!(
                 running(view, cx),
                 (false, false, false),
@@ -3239,8 +3183,11 @@ mod tests {
                 state.apply_sessions(vec![session("idle")]);
                 state.transcript[2].status = Some(MessageStatus::Complete);
             });
-            view.admissions = json!([{"commandId":"launch:task","messageId":"admitted",
-                "text":"compare features","executionState":"completed","createdAt":1}]);
+            view.set_admissions_for_test(
+                json!([{"commandId":"launch:task","messageId":"admitted",
+                "text":"compare features","executionState":"completed","createdAt":1}]),
+                cx,
+            );
             assert_eq!(running(view, cx), (false, false, false), "turn over");
         });
     }
@@ -3278,21 +3225,18 @@ mod tests {
                 state.selected_chat = Some("session".into());
             });
             // The last read before the connection dropped: a turn starting.
-            view.admissions = json!([{"commandId":"earlier","messageId":"earlier-message",
-                "text":"what was the issue?","executionState":"starting","createdAt":1}]);
+            view.set_admissions_for_test(
+                json!([{"commandId":"earlier","messageId":"earlier-message",
+                "text":"what was the issue?","executionState":"starting","createdAt":1}]),
+                cx,
+            );
+            use crate::turn_activity::Line;
             let shown = |view: &mut CloudConversation, cx: &mut Context<CloudConversation>| {
-                view.sync_progress(cx);
-                let transcript = view.transcript.read(cx);
-                (
-                    transcript
-                        .external_activity_for_test()
-                        .map(|line| line.to_string()),
-                    transcript.external_not_sent_for_test(),
-                )
+                view.turn_activity(cx).line
             };
             assert_eq!(
                 shown(view, cx),
-                (Some("Starting agent turn…".into()), false),
+                Line::Stage("Starting agent turn…".into()),
                 "the server's record alone still reads as starting"
             );
             // A message on its way while the server can't be reached.
@@ -3301,14 +3245,14 @@ mod tests {
             });
             assert_eq!(
                 shown(view, cx),
-                (Some("Waiting for connection".into()), false)
+                Line::Stage("Waiting for connection".into())
             );
             // Retried until the limit: not sent, with Retry; no working line,
             // nothing running, and the composer offers Send.
             view.composer.update(cx, |composer, _| {
                 composer.hold_cloud_send_offline_for_test(true)
             });
-            assert_eq!(shown(view, cx), (None, true));
+            assert_eq!(shown(view, cx), Line::NotSent);
             assert!(!view.live_activity(cx).working);
             assert!(!view.composer.read(cx).run_live(cx), "Send, not Stop");
         });
@@ -3362,8 +3306,11 @@ mod tests {
             assert!(view.computer_activity(cx).is_some_and(|stage| stage.busy));
             // Ready; history and the live transcript arrive together.
             view.computer.metadata = json!({"workspaceId":"task","state":"ready"});
-            view.admissions = json!([{"commandId":"launch:task","messageId":"admitted-first",
-                "text":"yoo","executionState":"completed"}]);
+            view.set_admissions_for_test(
+                json!([{"commandId":"launch:task","messageId":"admitted-first",
+                "text":"yoo","executionState":"completed"}]),
+                cx,
+            );
             let entry = |id: &str, role, text: &str| zuse_model::SessionMessageEntry {
                 id: id.into(),
                 role,
@@ -3460,8 +3407,11 @@ mod tests {
         assert_eq!(target(&view, cx).as_deref(), Some("launch-echo:task"));
         // Admitted: the saved history lists the message under its admitted id.
         view.update(cx, |view, cx| {
-            view.admissions = json!([{"commandId":"launch:task","messageId":"admitted-first",
-                "text":"yoo","executionState":"admitted"}]);
+            view.set_admissions_for_test(
+                json!([{"commandId":"launch:task","messageId":"admitted-first",
+                "text":"yoo","executionState":"admitted"}]),
+                cx,
+            );
             view.state.update(cx, |state, cx| {
                 state.apply_transcript(vec![entry(
                     "admitted-first",
@@ -6260,7 +6210,7 @@ mod tests {
                     "cached head should paint while fresh API is held"
                 );
                 assert!(view.state.read(cx).transcript_baseline("session").is_none());
-                assert!(view.admissions.is_null());
+                assert!(view.composer.read(cx).cloud_admissions().is_null());
                 assert_eq!(view.config["model"], "gpt-6.1-sol");
                 assert_eq!(view.computer.metadata["state"], "paused");
                 assert!(view.state.read(cx).engine().is_none());

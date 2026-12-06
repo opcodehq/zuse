@@ -2659,8 +2659,11 @@ mod tests {
                 );
                 let view = shell.cloud_conversation.clone().unwrap();
                 view.update(cx, |view, cx| {
-                    view.set_admissions_for_test(json!([{"commandId":"c","messageId":"ask",
-                        "text":"go","executionState":"running","createdAt":1}]));
+                    view.set_admissions_for_test(
+                        json!([{"commandId":"c","messageId":"ask",
+                        "text":"go","executionState":"running","createdAt":1}]),
+                        cx,
+                    );
                     view.state.update(cx, |state, cx| {
                         state.apply_transcript(vec![
                             entry("ask", zuse_model::MessageRole::User, None),

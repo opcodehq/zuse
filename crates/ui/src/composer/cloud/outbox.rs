@@ -376,11 +376,9 @@ mod tests {
                     .collect()
             })
         }
-        fn activity(&self, cx: &mut gpui::TestAppContext) -> Option<(String, bool)> {
-            self.composer.read_with(cx, |c, _| {
-                c.cloud_activity()
-                    .map(|(label, busy)| (label.to_owned(), busy))
-            })
+        fn activity(&self, cx: &mut gpui::TestAppContext) -> Option<String> {
+            self.composer
+                .read_with(cx, |c, _| c.cloud_activity().map(str::to_owned))
         }
         fn admitted(&self) -> Vec<String> {
             self.server.admitted.lock().unwrap().clone()
@@ -399,7 +397,7 @@ mod tests {
         });
         f.settle(cx);
         // Not with the server: a quiet waiting line, no error, no turn.
-        assert_eq!(f.activity(cx), Some((WAITING.to_owned(), true)));
+        assert_eq!(f.activity(cx).as_deref(), Some(WAITING));
         f.composer.read_with(cx, |c, _| {
             assert!(c.failure.is_none(), "no error while it retries");
             assert!(!c.cloud_messages_not_sent());
@@ -464,10 +462,7 @@ mod tests {
             assert!(!c.cloud_waiting_for_connection());
         });
         // Accepted: the normal path takes over until the agent answers.
-        assert_eq!(
-            f.activity(cx),
-            Some(("Waiting for agent…".to_owned(), true))
-        );
+        assert_eq!(f.activity(cx).as_deref(), Some("Waiting for agent…"));
         assert_eq!(
             f.shown(cx),
             ["what was the issue?", "what?", "you are stuck?"]

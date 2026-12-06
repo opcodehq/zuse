@@ -578,7 +578,7 @@ mod tests {
             c.retry_cloud_unknown(cx);
             assert_eq!(
                 c.cloud_activity(),
-                Some(("Sending message…", true)),
+                Some("Sending message…"),
                 "Retry shows progress at once"
             );
             let echoed = state.read(cx).pending_echoes().iter().any(|entry| {
@@ -825,20 +825,24 @@ mod tests {
         composer.update(cx, |c, _| c.cloud.unknown.review = None);
     }
 
-    /// A cloud turn that is running (as its conversation reports it) puts
-    /// Stop on the empty composer, and Stop sends the interrupt to the
+    /// A cloud turn that is running (as the server's command record says)
+    /// puts Stop on the empty composer, and Stop sends the interrupt to the
     /// chat's computer.
     #[gpui::test]
     fn stop_on_a_running_cloud_turn_sends_the_interrupt(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
         let (composer, _state, mut requests, _replies) = composer_with_requests(cx);
+        let turn = |state: &str| {
+            json!([{"commandId":"turn","messageId":"turn-message","text":"Fix the build",
+                "executionState":state,"createdAt":1}])
+        };
         composer.update(cx, |c, cx| {
             assert_eq!(c.button_mode(cx), crate::composer::SendButtonMode::Send);
-            c.set_cloud_turn_running(true, cx);
+            c.apply_cloud_admissions(&turn("running"), cx);
             assert_eq!(c.button_mode(cx), crate::composer::SendButtonMode::Stop);
             c.interrupt_selected(cx);
-            assert_eq!(c.cloud_activity(), Some(("Stopping agent…", true)));
+            assert_eq!(c.cloud_activity(), Some("Stopping agent…"));
         });
         settle(cx, &runtime);
         let stop = next(&mut requests).expect("interrupt sent");
@@ -850,7 +854,7 @@ mod tests {
             json!({"kind":"interrupt"})
         );
         composer.update(cx, |c, cx| {
-            c.set_cloud_turn_running(false, cx);
+            c.apply_cloud_admissions(&turn("cancelled"), cx);
             assert!(!c.run_live(cx), "the turn ended: no Stop");
         });
     }
