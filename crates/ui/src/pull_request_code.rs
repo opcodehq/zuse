@@ -1128,11 +1128,21 @@ impl PullRequestDetailPage {
                         Some(commits.len()),
                         self.commits_open,
                     )
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.files_expanded = false;
-                        page.commits_open = !page.commits_open;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(
+                        |page, event: &gpui::ClickEvent, _, cx| {
+                            page.files_expanded = false;
+                            // The menu's outside press runs first and closes it;
+                            // that same press on the button means "close".
+                            let closed_by_this_press = page
+                                .commits_closed_at
+                                .take()
+                                .is_some_and(|at| at == event.position());
+                            if !closed_by_this_press {
+                                page.commits_open = !page.commits_open;
+                            }
+                            cx.notify();
+                        },
+                    )),
                 )
             })
             .child(
@@ -1179,9 +1189,21 @@ impl PullRequestDetailPage {
                     let short = oid
                         .as_deref()
                         .map(|oid| oid.chars().take(7).collect::<String>());
+                    let picked = oid.clone();
                     crate::popover::menu_row(theme, active, id.clone())
-                        .id(id)
+                        .id(id.clone())
+                        .debug_selector(move || id.to_string())
                         .role(gpui::Role::MenuItem)
+                        // Reachable by Tab, chosen with Enter or Space.
+                        .tab_index(0)
+                        .focus_visible(|style| style.bg(theme.glass_hover()))
+                        .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                page.commits_open = false;
+                                page.select_commit(picked.clone(), cx);
+                            }
+                        }))
                         .child(div().flex_1().min_w_0().truncate().child(title))
                         .children(short.map(|short| {
                             div()
@@ -1211,10 +1233,13 @@ impl PullRequestDetailPage {
                         .flex_col()
                         .bg(crate::popover::surface_bg(theme))
                         .occlude()
-                        .on_mouse_down_out(cx.listener(|page, _, _, cx| {
-                            page.commits_open = false;
-                            cx.notify();
-                        }))
+                        .on_mouse_down_out(cx.listener(
+                            |page, event: &gpui::MouseDownEvent, _, cx| {
+                                page.commits_open = false;
+                                page.commits_closed_at = Some(event.position);
+                                cx.notify();
+                            },
+                        ))
                         .child(row(
                             "pr-commit-all".into(),
                             "All changes".into(),

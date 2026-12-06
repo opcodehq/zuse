@@ -20,6 +20,9 @@ struct DescriptionHtml {
     awaiting_summary: std::cell::Cell<bool>,
     /// Inside `<picture>`: the source its dark appearance uses.
     dark_source: RefCell<Option<String>>,
+    /// Where the last image's Markdown ended, to tell whether the output
+    /// ends with one (with or without hints).
+    image_end: std::cell::Cell<Option<usize>>,
 }
 
 /// Starts an image title carrying HTML hints: `width;height;dark source`.
@@ -66,9 +69,13 @@ impl TokenSink for DescriptionHtml {
                     return TokenSinkResult::Continue;
                 }
                 if name == "summary" {
+                    // Marked, so the summary stays with its section even
+                    // when blank lines split it off.
                     if tag.kind == TagKind::StartTag {
                         self.awaiting_summary.set(false);
+                        out.push(markdown::parser::DETAILS_SUMMARY_START);
                     } else {
+                        out.push(markdown::parser::DETAILS_SUMMARY_END);
                         out.push_str("\n\n");
                     }
                     return TokenSinkResult::Continue;
@@ -119,6 +126,7 @@ impl TokenSink for DescriptionHtml {
                     };
                     if !src.is_empty() {
                         out.push_str(&format!("![{alt}](<{src}>{hint})"));
+                        self.image_end.set(Some(out.len()));
                     }
                 } else if matches!(name, "p" | "div" | "br") {
                     out.push_str("\n\n");
@@ -162,7 +170,8 @@ fn description_markdown(source: &str) -> String {
         result.push_str(&converted);
         // An image renders as its own block, so the line break after it
         // would otherwise open the next line with a space.
-        if converted.ends_with(">)") && source[range.end..].starts_with(['\r', '\n']) {
+        let ends_with_image = tokenizer.sink.image_end.get() == Some(converted.len());
+        if ends_with_image && source[range.end..].starts_with(['\r', '\n']) {
             result.push_str("\n\n");
         }
         end = range.end;
@@ -604,15 +613,27 @@ pub(super) fn media(
                         window.refresh();
                     });
                 return if small {
-                    // The alt text stands in, or nothing for a bare icon.
+                    // The alt text stands in; a bare icon gets a small
+                    // image glyph, so there's always something to click.
                     tile.flex_none()
+                        .rounded(px(4.0))
+                        .bg(theme.glass_hover())
                         .when(!image.alt.is_empty(), |el| {
                             el.px(px(6.0))
-                                .rounded(px(4.0))
-                                .bg(theme.glass_hover())
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
                                 .child(image.alt.clone())
+                        })
+                        .when(image.alt.is_empty(), |el| {
+                            el.size(px(18.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    crate::icons::icon(crate::icons::GALLERY)
+                                        .size(px(12.0))
+                                        .text_color(theme.text_muted),
+                                )
                         })
                         .into_any_element()
                 } else {
@@ -1068,14 +1089,19 @@ mod tests {
         assert!(!converted.contains("<details>"));
         assert!(!description_markdown("<script><img src=x></script>").contains("!["));
         // Text on the line after an image starts a paragraph, not " text".
-        let tree =
-            parse_description("Look\r\n<img src=\"https://example.com/a.png\" />\r\nthen this");
-        let last = tree.blocks.last().map(|block| &block.block);
-        assert!(
-            matches!(last, Some(markdown::parser::Block::Paragraph { runs }) if runs[0].text == "then this"),
-            "{:?}",
-            tree.blocks
-        );
+        // With or without size hints, the next line starts its own paragraph.
+        for img in [
+            "<img src=\"https://example.com/a.png\" />",
+            "<img src=\"https://example.com/a.png\" width=\"300\" />",
+        ] {
+            let tree = parse_description(&format!("Look\r\n{img}\r\nthen this"));
+            let last = tree.blocks.last().map(|block| &block.block);
+            assert!(
+                matches!(last, Some(markdown::parser::Block::Paragraph { runs }) if runs[0].text == "then this"),
+                "{img}: {:?}",
+                tree.blocks
+            );
+        }
     }
 
     fn gif(frames: usize, side: u32) -> Vec<u8> {
@@ -1106,6 +1132,21 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         assert!(gif_animation(&png).is_none());
+    }
+
+    #[test]
+    fn summaries_split_off_by_blank_lines_stay_with_their_section() {
+        use markdown::parser::Block;
+        let tree = parse_description(
+            "<details>\n<summary>\n\nBuild logs\n\n</summary>\n\nBody\n\n</details>",
+        );
+        assert!(
+            matches!(&tree.blocks[0].block, Block::Details { summary, children }
+                if summary.iter().map(|r| r.text.as_str()).collect::<String>() == "Build logs"
+                    && children.len() == 1),
+            "{:?}",
+            tree.blocks
+        );
     }
 
     #[test]

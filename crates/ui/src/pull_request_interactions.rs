@@ -142,55 +142,16 @@ impl PullRequestDetailPage {
 
     fn send_comment(&mut self, cx: &mut Context<Self>) {
         let body = self.comment_input.read(cx).text().to_owned();
-        self.submit_comment(body, true, cx);
-    }
-
-    /// Post a comment written elsewhere, like the merge menu's. If it can't
-    /// go now or fails, it moves to the comment box rather than being lost.
-    pub(super) fn post_comment(&mut self, body: String, cx: &mut Context<Self>) {
-        if self.submission.is_some() {
-            self.keep_in_comment_box(&body, cx);
+        if self.submission.is_some() || self.detail.is_none() || body.trim().is_empty() {
             return;
         }
-        self.refresh_after_comment = true;
-        self.submit_comment(body, false, cx);
-    }
-
-    fn keep_in_comment_box(&mut self, body: &str, cx: &mut Context<Self>) {
-        if self.comment_input.read(cx).is_empty() {
-            self.comment_input
-                .update(cx, |input, cx| input.set_text(body, cx));
-            self.save_draft(cx);
-        }
-    }
-
-    /// `from_box`: the body is the comment box's text, kept as its draft.
-    fn submit_comment(&mut self, body: String, from_box: bool, cx: &mut Context<Self>) {
-        if body.trim().is_empty() {
-            return;
-        }
-        let refusal = if self.submission.is_some() || self.detail.is_none() {
-            Some(None)
-        } else if body.len() > 60_000 {
-            Some(Some("Comment is too long (maximum 60,000 bytes)."))
-        } else if self.route(cx).is_none() {
-            Some(Some(
-                "Connect to the pull request’s device to send your comment.",
-            ))
-        } else {
-            None
-        };
-        if let Some(error) = refusal {
-            if !from_box {
-                self.refresh_after_comment = false;
-                self.keep_in_comment_box(&body, cx);
-            }
-            if let Some(error) = error {
-                self.comment_error = Some(error.into());
-            }
+        if body.len() > 60_000 {
+            self.comment_error = Some("Comment is too long (maximum 60,000 bytes).".into());
             return;
         }
         let Some(route) = self.route(cx) else {
+            self.comment_error =
+                Some("Connect to the pull request’s device to send your comment.".into());
             return;
         };
         self.task = None;
@@ -199,15 +160,10 @@ impl PullRequestDetailPage {
         let key = (self.target.clone(), self.url.clone());
         let pending = self.cache.borrow().submissions.get(&key).cloned();
         if let Some(pending) = pending {
-            if !from_box {
-                self.keep_in_comment_box(&body, cx);
-            }
             self.observe_submission(pending, cx);
             return;
         }
-        if from_box {
-            self.save_draft(cx);
-        }
+        self.save_draft(cx);
         let submission = cx.new(|_| CommentSubmission {
             body: body.clone(),
             result: None,
@@ -333,15 +289,9 @@ impl PullRequestDetailPage {
                         );
                     }
                 }
-                Err(error) => {
-                    page.keep_in_comment_box(&body, cx);
-                    page.comment_error = Some(error);
-                }
+                Err(error) => page.comment_error = Some(error),
             }
             page.save_draft(cx);
-            if std::mem::take(&mut page.refresh_after_comment) {
-                page.refresh(cx);
-            }
             page.refresh_from_board(cx);
             cx.notify();
         }));
@@ -793,20 +743,25 @@ mod tests {
         let _guard = runtime.enter();
         fixture::init(cx);
         let merges = Arc::new(AtomicUsize::new(0));
+        let posts = Arc::new(AtomicUsize::new(0));
         let posted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let rpc = {
-            let (merges, posted) = (merges.clone(), posted.clone());
+            let (merges, posts, posted) = (merges.clone(), posts.clone(), posted.clone());
             ScriptedRpc::new(move |method, params| {
-                let (merges, posted) = (merges.clone(), posted.clone());
+                let (merges, posts, posted) = (merges.clone(), posts.clone(), posted.clone());
                 async move {
                     match method.as_str() {
                         methods::UPDATE_CHANGE_REQUEST_AT_HEAD => {
-                            // The first attempt is refused, the second accepted.
+                            // The first attempt is refused; later ones go through.
                             let refusal = (merges.fetch_add(1, Ordering::SeqCst) == 0)
                                 .then_some("Required checks have not passed");
                             zuse_rpc::RpcReply::value(&serde_json::json!({ "refusal": refusal }))
                         }
                         methods::POST_CHANGE_REQUEST_COMMENT => {
+                            // The first post fails; the next one lands.
+                            if posts.fetch_add(1, Ordering::SeqCst) == 0 {
+                                return Err(zuse_rpc::RpcError::Failed("offline".into()));
+                            }
                             let body = params["body"].as_str().unwrap().to_owned();
                             posted.lock().unwrap().push(body.clone());
                             zuse_rpc::RpcReply::value(&zuse_protocol::ChangeRequestComment {
@@ -819,13 +774,18 @@ mod tests {
                 }
             })
         };
+        let cache: Rc<RefCell<PullRequestCache>> = Default::default();
+        let key = (
+            Some("device".to_owned()),
+            "https://github.com/a/b/pull/1".to_owned(),
+        );
         let (page, cx) = cx.add_window_view(|window, cx| {
             let state = fixture::state(cx, None);
             let mut page = PullRequestDetailPage::new(
                 state.clone(),
                 "https://github.com/a/b/pull/1".into(),
                 Some("device".into()),
-                Default::default(),
+                cache.clone(),
                 None,
                 window,
                 cx,
@@ -858,39 +818,161 @@ mod tests {
                 );
             });
         };
+        let settle = |page: &Entity<PullRequestDetailPage>, cx: &mut gpui::VisualTestContext| {
+            rpc.settle(cx, &runtime, |cx| {
+                page.read_with(cx, |page, _| !page.updating_pr)
+            });
+        };
+        // A draft in the comment box is the reader's own; merging never
+        // touches it.
         page.update(cx, |page, cx| {
+            page.comment_input
+                .update(cx, |input, cx| input.set_text("Review later", cx));
             page.merge_comment
                 .update(cx, |input, cx| input.set_text("Shipping it", cx))
         });
         merge(&page, cx);
-        rpc.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| !page.updating_pr)
-        });
+        settle(&page, cx);
         page.read_with(cx, |page, cx| {
             assert!(
                 posted.lock().unwrap().is_empty(),
                 "a refused merge posts nothing"
             );
+            assert_eq!(posts.load(Ordering::SeqCst), 0);
             assert_eq!(page.merge_comment.read(cx).text(), "Shipping it");
             assert!(page.update_notice.is_some());
         });
+        // Accepted, but the post fails: the comment stays in the menu and
+        // in the kept copy, and the notice says so.
         merge(&page, cx);
-        rpc.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| !page.updating_pr && page.submission.is_none())
-                && !posted.lock().unwrap().is_empty()
+        settle(&page, cx);
+        page.read_with(cx, |page, cx| {
+            assert_eq!(posts.load(Ordering::SeqCst), 1);
+            assert_eq!(page.merge_comment.read(cx).text(), "Shipping it");
+            assert!(
+                page.update_notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("comment wasn't posted"))
+            );
+            assert_eq!(page.comment_input.read(cx).text(), "Review later");
         });
-        rpc.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.submission.is_none())
-        });
+        assert_eq!(
+            cache.borrow().merge_comments.get(&key).map(String::as_str),
+            Some("Shipping it")
+        );
+        // Accepted and posted: the menu and the kept copy clear.
+        merge(&page, cx);
+        settle(&page, cx);
         page.read_with(cx, |page, cx| {
             assert_eq!(*posted.lock().unwrap(), ["Shipping it"]);
             assert!(page.merge_comment.read(cx).is_empty());
-            assert!(
-                page.comment_input.read(cx).is_empty(),
+            assert_eq!(
+                page.comment_input.read(cx).text(),
+                "Review later",
                 "the comment box is untouched"
             );
         });
-        assert_eq!(merges.load(Ordering::SeqCst), 2);
+        assert!(cache.borrow().merge_comments.get(&key).is_none());
+        assert_eq!(merges.load(Ordering::SeqCst), 3);
+    }
+
+    /// A merge whose page closes before GitHub answers still posts its
+    /// comment, and a reopened page finds a comment that didn't post.
+    #[gpui::test]
+    fn merge_comment_outlives_its_page(cx: &mut gpui::TestAppContext) {
+        let runtime = fixture::runtime();
+        let _guard = runtime.enter();
+        fixture::init(cx);
+        let posted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let rpc = {
+            let posted = posted.clone();
+            ScriptedRpc::new(move |method, params| {
+                let posted = posted.clone();
+                async move {
+                    match method.as_str() {
+                        methods::UPDATE_CHANGE_REQUEST_AT_HEAD => {
+                            zuse_rpc::RpcReply::value(&serde_json::json!({ "refusal": null }))
+                        }
+                        methods::POST_CHANGE_REQUEST_COMMENT => {
+                            posted
+                                .lock()
+                                .unwrap()
+                                .push(params["body"].as_str().unwrap().to_owned());
+                            zuse_rpc::RpcReply::value(
+                                &zuse_protocol::ChangeRequestComment::default(),
+                            )
+                        }
+                        _ => Err(zuse_rpc::RpcError::Failed("offline".into())),
+                    }
+                }
+            })
+        };
+        let cache: Rc<RefCell<PullRequestCache>> = Default::default();
+        let url = "https://github.com/a/b/pull/1";
+        let window = cx.add_window(|window, cx| {
+            let state = fixture::state(cx, None);
+            state.update(cx, |state, _| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(rpc.client()))
+            });
+            let mut page = PullRequestDetailPage::new(
+                state,
+                url.into(),
+                Some("device".into()),
+                cache.clone(),
+                None,
+                window,
+                cx,
+            );
+            page.detail = Some(ChangeRequestDetail {
+                url: url.into(),
+                state: "OPEN".into(),
+                mergeable: "MERGEABLE".into(),
+                head_ref_oid: "a".repeat(40),
+                ..Default::default()
+            });
+            page.error = None;
+            page
+        });
+        window
+            .update(cx, |page, _, cx| {
+                page.merge_comment
+                    .update(cx, |input, cx| input.set_text("Thanks!", cx));
+                page.submit_merge(
+                    zuse_protocol::ChangeRequestUpdate::Merge {
+                        method: zuse_protocol::ChangeRequestMergeMethod::Squash,
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        // The page goes away while the merge is in flight.
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        rpc.settle(cx, &runtime, |_| !posted.lock().unwrap().is_empty());
+        cx.run_until_parked();
+        assert_eq!(*posted.lock().unwrap(), ["Thanks!"]);
+        assert!(cache.borrow().merge_comments.is_empty());
+        // A comment kept from a failed post comes back with the page.
+        cache.borrow_mut().merge_comments.insert(
+            (Some("device".to_owned()), url.to_owned()),
+            "Kept".to_owned(),
+        );
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let state = fixture::state(cx, None);
+            PullRequestDetailPage::new(
+                state,
+                url.into(),
+                Some("device".into()),
+                cache.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.merge_comment.read(cx).text(), "Kept")
+        });
     }
 
     fn comment_rpc(calls: Arc<AtomicUsize>) -> Arc<ScriptedRpc> {

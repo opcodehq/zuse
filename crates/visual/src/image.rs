@@ -31,18 +31,44 @@ fn reader(bytes: &[u8]) -> Result<image::ImageReader<std::io::Cursor<&[u8]>>, St
         .map_err(|e| format!("unreadable image: {e}"))
 }
 
-/// The size of an image `ui.image` can show as it is (PNG, JPEG or WebP;
-/// an HDR environment map has no display form), without decoding it.
+/// The size `ui.image` shows an image at (PNG, JPEG or WebP; an HDR
+/// environment map has no display form), without decoding its pixels. An
+/// EXIF rotation by a quarter turn swaps the sides, as gpui draws it.
 pub fn displayable_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => {
-            dimensions(bytes)
-        }
+        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => {}
         Ok(image::ImageFormat::Hdr) => {
-            Err("an HDR image lights scenes; show a PNG, JPEG, or WebP instead".into())
+            return Err("an HDR image lights scenes; show a PNG, JPEG, or WebP instead".into());
         }
-        _ => Err("not a PNG, JPEG, or WebP image".into()),
+        _ => return Err("not a PNG, JPEG, or WebP image".into()),
     }
+    let (width, height) = dimensions(bytes)?;
+    // The orientation gpui applies when it decodes the image.
+    let quarter_turn = reader(bytes)
+        .ok()
+        .and_then(|reader| reader.into_decoder().ok())
+        .and_then(|mut decoder| image::ImageDecoder::orientation(&mut decoder).ok())
+        .is_some_and(|orientation| {
+            use image::metadata::Orientation::*;
+            matches!(
+                orientation,
+                Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH
+            )
+        });
+    Ok(if quarter_turn {
+        (height, width)
+    } else {
+        (width, height)
+    })
+}
+
+/// [`displayable_dimensions`], then a full decode within the size budget:
+/// a valid header over corrupt pixels fails here, before anyone sees an
+/// empty frame.
+pub fn check_displayable(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let size = displayable_dimensions(bytes)?;
+    decode(bytes)?;
+    Ok(size)
 }
 
 /// The image's size, without decoding it: a cheap validity check.

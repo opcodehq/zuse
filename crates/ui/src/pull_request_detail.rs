@@ -602,6 +602,10 @@ pub(crate) struct PullRequestCache {
     viewed: std::collections::HashMap<(Option<String>, String), std::collections::HashSet<String>>,
     /// A post belongs to the window/profile, not to a particular detail view.
     submissions: std::collections::HashMap<(Option<String>, String), Entity<CommentSubmission>>,
+    /// The merge menu's comment, apart from the comment box's draft: kept
+    /// from the moment a merge goes out until the comment is posted, so a
+    /// failed post or a page closed mid-merge never loses it.
+    merge_comments: std::collections::HashMap<(Option<String>, String), String>,
 }
 
 struct CommentSubmission {
@@ -762,6 +766,9 @@ pub struct PullRequestDetailPage {
     files_expanded: bool,
     /// The Code toolbar's commit menu is open.
     commits_open: bool,
+    /// Where the press that last closed the commit menu from outside landed:
+    /// a click on the Commits button from that same press leaves it closed.
+    commits_closed_at: Option<gpui::Point<gpui::Pixels>>,
     /// The page's own width, measured after layout (a frame late).
     page_width: Option<f32>,
     scroll: widgets::PageScroll,
@@ -770,9 +777,7 @@ pub struct PullRequestDetailPage {
     merge_comment: Entity<crate::composer::ComposerInput>,
     /// That comment, held while its merge is in flight.
     merge_comment_outbox: Option<String>,
-    /// A comment sent beside a merge: reload once it settles, since its
-    /// completion retires reads started before it.
-    refresh_after_comment: bool,
+    merge_comment_subscription: Option<Subscription>,
     comment_subscription: Option<Subscription>,
     /// A comment is being posted.
     submission: Option<Entity<CommentSubmission>>,
@@ -901,6 +906,7 @@ impl PullRequestDetailPage {
             file_query: String::new(),
             files_expanded: false,
             commits_open: false,
+            commits_closed_at: None,
             page_width: None,
             scroll: widgets::PageScroll::default(),
             comment_input: cx.new(|cx| {
@@ -920,7 +926,7 @@ impl PullRequestDetailPage {
                     .with_tab_stop()
             }),
             merge_comment_outbox: None,
-            refresh_after_comment: false,
+            merge_comment_subscription: None,
             comment_subscription: None,
             submission: None,
             submission_subscription: None,
@@ -994,6 +1000,27 @@ impl PullRequestDetailPage {
         page.comment_subscription =
             Some(cx.subscribe(&page.comment_input, |page, _, event, cx| {
                 page.comment_event(event, cx)
+            }));
+        // The merge menu's comment comes back after a failed post or a
+        // reopen, and editing it keeps the kept copy current.
+        let key = (page.target.clone(), page.url.clone());
+        let kept = page.cache.borrow().merge_comments.get(&key).cloned();
+        if let Some(kept) = kept {
+            page.merge_comment
+                .update(cx, |input, cx| input.set_text(&kept, cx));
+        }
+        page.merge_comment_subscription =
+            Some(cx.subscribe(&page.merge_comment, |page, input, event, cx| {
+                if matches!(event, crate::composer::ComposerInputEvent::Edited) {
+                    let text = input.read(cx).text().trim().to_owned();
+                    let key = (page.target.clone(), page.url.clone());
+                    let mut cache = page.cache.borrow_mut();
+                    if text.is_empty() {
+                        cache.merge_comments.remove(&key);
+                    } else if cache.merge_comments.contains_key(&key) {
+                        cache.merge_comments.insert(key, text);
+                    }
+                }
             }));
         let cached = page.cache.borrow_mut().get(&page.target, &page.url);
         let stale = cached.as_ref().is_some_and(|snapshot| {
@@ -5728,6 +5755,45 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
         }
+    }
+
+    #[gpui::test]
+    fn commits_menu_opens_and_closes_from_its_button(cx: &mut gpui::TestAppContext) {
+        fixture::init(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        cx.simulate_resize(gpui::size(px(900.0), px(800.0)));
+        page.update(cx, |page, cx| {
+            page.detail.as_mut().unwrap().commits =
+                Some(vec![zuse_protocol::ChangeRequestCommit {
+                    oid: "a".repeat(40),
+                    message_headline: "First".into(),
+                    ..Default::default()
+                }]);
+            page.install_diff(
+                ParsedDiff::new(
+                    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n"
+                        .into(),
+                ),
+                cx,
+            );
+            page.select_tab(Tab::Code, cx);
+        });
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::VisualTestContext| {
+            let trigger = cx.debug_bounds("pr-commits").unwrap();
+            cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        press(cx);
+        page.read_with(cx, |page, _| assert!(page.commits_open));
+        assert!(cx.debug_bounds("pr-commit-0").is_some());
+        press(cx);
+        page.read_with(cx, |page, _| {
+            assert!(!page.commits_open, "a second click closes it")
+        });
+        press(cx);
+        page.read_with(cx, |page, _| assert!(page.commits_open));
     }
 
     #[gpui::test]

@@ -47,6 +47,9 @@ fn main() -> anyhow::Result<()> {
     zuse_visual::check_with_assets(&script, 1, assets.clone())
         .map_err(|e| anyhow::anyhow!("visual check failed: {}", e.message))?;
     let temp = tempfile::tempdir()?;
+    // The capture's outcome, read once the app has quit.
+    let failure: std::rc::Rc<std::cell::RefCell<Option<anyhow::Error>>> = Default::default();
+    let failed = failure.clone();
     let data = temp.path().to_path_buf();
     gpui_platform::application()
         .with_assets(icons::Assets)
@@ -132,10 +135,14 @@ fn main() -> anyhow::Result<()> {
                 });
                 if let Err(error) = result.and_then(|r| r) {
                     eprintln!("visual image fixture failed: {error:#}");
+                    *failed.borrow_mut() = Some(error);
                 }
                 cx.update(|cx| cx.quit());
             })
             .detach();
         });
-    Ok(())
+    match failure.borrow_mut().take() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }

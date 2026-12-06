@@ -4,7 +4,7 @@ Agent `show_visual` publications are persisted as sandboxed Luau programs and as
 
 ## Images
 
-`ui.image { asset, alt, height }` shows a PNG, JPEG or WebP asset as it is: upright, at its own proportions, as wide as the column allows (never wider than its pixels) and at most `height` tall (capped at 720). The check fails for a missing asset, an undecodable file, an HDR map or a path-like name, so the agent hears about it before the reader does. The desktop decodes each asset once per script. `visual-image-fixture` renders a script with assets through the production renderer for screenshots.
+`ui.image { asset, alt, height }` shows a PNG, JPEG or WebP asset as it is: upright, at its own proportions, as wide as the column allows (never wider than its pixels) and at most `height` tall (capped at 720). The check fails for a missing asset, a file whose header or pixels don't decode (it decodes each image fully), an HDR map or a path-like name, so the agent hears about it before the reader does. A JPEG's EXIF quarter-turn swaps its displayed sides, as gpui draws it. In a row an image takes the spare width like a chart. The desktop decodes each asset once per script and evicts it from gpui's cache and atlases when the frame goes away or its script is replaced. `visual-image-fixture` renders a script with assets through the production renderer for screenshots.
 
 ## Asleep computers
 

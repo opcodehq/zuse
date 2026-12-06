@@ -136,159 +136,216 @@ pub const DETAILS_OPEN: char = '\u{F8F0}';
 /// Closes the innermost open section: a paragraph of just this character.
 pub const DETAILS_CLOSE: char = '\u{F8F1}';
 
+/// Starts a section's summary; text up to [`DETAILS_SUMMARY_END`] is the
+/// summary, even across blank lines (HTML `<summary>`).
+pub const DETAILS_SUMMARY_START: char = '\u{F8F3}';
+/// Ends a section's summary.
+pub const DETAILS_SUMMARY_END: char = '\u{F8F4}';
+
+const DETAILS_MARKERS: [char; 4] = [
+    DETAILS_OPEN,
+    DETAILS_CLOSE,
+    DETAILS_SUMMARY_START,
+    DETAILS_SUMMARY_END,
+];
+
 /// Fold [`DETAILS_OPEN`]/[`DETAILS_CLOSE`] marker paragraphs into nested
 /// [`Block::Details`], at the top level and inside containers. A section
 /// left open runs to the end of its container; a stray close is dropped.
+/// Top-level sections span their markers' source, or through the last
+/// block they hold when never closed.
 pub fn fold_details(tree: BlockTree) -> BlockTree {
-    enum Marker {
-        Open(Vec<InlineRun>),
-        Close,
-    }
-    fn marker(block: &Block) -> Option<Marker> {
-        let Block::Paragraph { runs } = block else {
-            return None;
-        };
-        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-        let trimmed = text.trim();
-        if trimmed == DETAILS_CLOSE.to_string() {
-            return Some(Marker::Close);
-        }
-        if !trimmed.starts_with(DETAILS_OPEN) {
-            return None;
-        }
-        let mut summary = runs.clone();
-        let mut stripped = false;
-        summary.retain_mut(|run| {
-            if !stripped {
-                if let Some(at) = run.text.find(DETAILS_OPEN) {
-                    run.text.replace_range(at..at + DETAILS_OPEN.len_utf8(), "");
-                    run.text = run.text.trim_start().to_owned();
-                    stripped = true;
-                }
-            }
-            !run.text.is_empty()
-        });
-        // GitHub labels a section without a summary "Details".
-        if summary.is_empty() {
-            summary.push(InlineRun {
-                text: "Details".into(),
-                style: InlineStyle::default(),
-            });
-        }
-        Some(Marker::Open(summary))
-    }
-    fn fold_children(blocks: Vec<Block>) -> Vec<Block> {
-        // Frames of (summary, children) for sections still open.
-        let mut stack: Vec<(Vec<InlineRun>, Vec<Block>)> = Vec::new();
-        let mut out: Vec<Block> = Vec::new();
-        for block in blocks {
-            match marker(&block) {
-                Some(Marker::Open(summary)) => stack.push((summary, Vec::new())),
-                Some(Marker::Close) => {
-                    if let Some((summary, children)) = stack.pop() {
-                        let folded = Block::Details { summary, children };
-                        match stack.last_mut() {
-                            Some((_, parent)) => parent.push(folded),
-                            None => out.push(folded),
-                        }
-                    }
-                }
-                None => {
-                    let block = fold_within(block);
-                    match stack.last_mut() {
-                        Some((_, parent)) => parent.push(block),
-                        None => out.push(block),
-                    }
-                }
-            }
-        }
-        while let Some((summary, children)) = stack.pop() {
-            let folded = Block::Details { summary, children };
-            match stack.last_mut() {
-                Some((_, parent)) => parent.push(folded),
-                None => out.push(folded),
-            }
-        }
-        out
-    }
-    fn fold_within(block: Block) -> Block {
-        match block {
-            Block::BlockQuote { children } => Block::BlockQuote {
-                children: fold_children(children),
-            },
-            Block::Callout { kind, children } => Block::Callout {
-                kind,
-                children: fold_children(children),
-            },
-            Block::List {
-                ordered_start,
-                items,
-            } => Block::List {
-                ordered_start,
-                items: items.into_iter().map(fold_children).collect(),
-            },
-            other => other,
-        }
-    }
     if !tree.blocks.iter().any(|top| contains_marker(&top.block)) {
         return tree;
     }
-    fn contains_marker(block: &Block) -> bool {
-        match block {
-            Block::Paragraph { runs } => runs
-                .iter()
-                .any(|run| run.text.contains([DETAILS_OPEN, DETAILS_CLOSE])),
-            Block::BlockQuote { children } | Block::Callout { children, .. } => {
-                children.iter().any(contains_marker)
-            }
-            Block::List { items, .. } => items.iter().flatten().any(contains_marker),
-            _ => false,
+    let items = tree
+        .blocks
+        .into_iter()
+        .map(|top| {
+            let top = Arc::unwrap_or_clone(top);
+            (top.range, top.block)
+        })
+        .collect();
+    BlockTree {
+        blocks: fold_sequence(items)
+            .into_iter()
+            .map(|(range, block)| Arc::new(TopBlock { range, block }))
+            .collect(),
+    }
+}
+
+fn contains_marker(block: &Block) -> bool {
+    match block {
+        Block::Paragraph { runs } => runs.iter().any(|run| run.text.contains(DETAILS_MARKERS)),
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            children.iter().any(contains_marker)
+        }
+        Block::List { items, .. } => items.iter().flatten().any(contains_marker),
+        _ => false,
+    }
+}
+
+/// GitHub labels a section without a summary "Details".
+fn details_label() -> Vec<InlineRun> {
+    vec![InlineRun {
+        text: "Details".into(),
+        style: InlineStyle::default(),
+    }]
+}
+
+/// `runs` without marker characters, trimmed at both ends.
+fn strip_markers(runs: &[InlineRun]) -> Vec<InlineRun> {
+    let mut runs: Vec<InlineRun> = runs
+        .iter()
+        .map(|run| InlineRun {
+            text: run.text.replace(DETAILS_MARKERS, ""),
+            style: run.style.clone(),
+        })
+        .collect();
+    if let Some(first) = runs.first_mut() {
+        first.text = first.text.trim_start().to_owned();
+    }
+    if let Some(last) = runs.last_mut() {
+        last.text = last.text.trim_end().to_owned();
+    }
+    runs.retain(|run| !run.text.is_empty() || run.style.image.is_some());
+    runs
+}
+
+fn paragraph_text(block: &Block) -> Option<String> {
+    match block {
+        Block::Paragraph { runs } => Some(runs.iter().map(|run| run.text.as_str()).collect()),
+        _ => None,
+    }
+}
+
+/// A section still open: its summary (being gathered while `collecting`),
+/// its blocks, and its source span so far.
+struct DetailsFrame {
+    summary: Vec<InlineRun>,
+    collecting: bool,
+    children: Vec<Block>,
+    range: Range<usize>,
+}
+
+impl DetailsFrame {
+    fn into_block(self) -> Block {
+        Block::Details {
+            summary: if self.summary.is_empty() {
+                details_label()
+            } else {
+                self.summary
+            },
+            children: self.children,
         }
     }
-    // The top level keeps byte ranges: a section spans its markers.
-    let mut stack: Vec<(Range<usize>, Vec<InlineRun>, Vec<Block>)> = Vec::new();
-    let mut out: Vec<Arc<TopBlock>> = Vec::new();
-    for top in tree.blocks {
-        let range = top.range.clone();
-        match marker(&top.block) {
-            Some(Marker::Open(summary)) => stack.push((range, summary, Vec::new())),
-            Some(Marker::Close) => {
-                if let Some((start, summary, children)) = stack.pop() {
-                    let folded = Block::Details { summary, children };
-                    match stack.last_mut() {
-                        Some((_, _, parent)) => parent.push(folded),
-                        None => out.push(Arc::new(TopBlock {
-                            range: start.start..range.end,
-                            block: folded,
-                        })),
-                    }
-                }
-            }
-            None => {
-                let block = fold_within(Arc::unwrap_or_clone(top).block);
-                match stack.last_mut() {
-                    Some((_, _, parent)) => parent.push(block),
-                    None => out.push(Arc::new(TopBlock { range, block })),
-                }
-            }
-        }
-    }
-    while let Some((start, summary, children)) = stack.pop() {
-        let folded = Block::Details { summary, children };
+}
+
+/// Fold one container's blocks (with source ranges; empty inside
+/// containers).
+fn fold_sequence(items: Vec<(Range<usize>, Block)>) -> Vec<(Range<usize>, Block)> {
+    fn push(
+        stack: &mut [DetailsFrame],
+        out: &mut Vec<(Range<usize>, Block)>,
+        range: Range<usize>,
+        block: Block,
+    ) {
         match stack.last_mut() {
-            Some((_, _, parent)) => parent.push(folded),
-            None => {
-                let end = out
-                    .last()
-                    .map_or(start.end, |top| top.range.end.max(start.end));
-                out.push(Arc::new(TopBlock {
-                    range: start.start..end,
-                    block: folded,
-                }))
+            Some(parent) => {
+                parent.range.end = parent.range.end.max(range.end);
+                parent.children.push(block);
             }
+            None => out.push((range, block)),
         }
     }
-    BlockTree { blocks: out }
+    let mut stack: Vec<DetailsFrame> = Vec::new();
+    let mut out = Vec::new();
+    for (range, block) in items {
+        let text = paragraph_text(&block);
+        // A summary still being gathered takes the paragraphs after its
+        // marker, through the one that ends it.
+        if let Some(frame) = stack.last_mut().filter(|frame| frame.collecting) {
+            if let (Some(text), Block::Paragraph { runs }) = (&text, &block) {
+                let part = strip_markers(runs);
+                if !part.is_empty() && !frame.summary.is_empty() {
+                    frame.summary.push(InlineRun {
+                        text: " ".into(),
+                        style: InlineStyle::default(),
+                    });
+                }
+                frame.summary.extend(part);
+                frame.collecting = !text.contains(DETAILS_SUMMARY_END);
+                frame.range.end = frame.range.end.max(range.end);
+                continue;
+            }
+            frame.collecting = false;
+        }
+        let trimmed = text.as_deref().map(str::trim).unwrap_or_default();
+        if trimmed == DETAILS_CLOSE.to_string() {
+            if let Some(mut frame) = stack.pop() {
+                frame.range.end = frame.range.end.max(range.end);
+                let range = frame.range.clone();
+                push(&mut stack, &mut out, range, frame.into_block());
+            }
+            continue;
+        }
+        if trimmed.starts_with(DETAILS_OPEN) {
+            let Block::Paragraph { runs } = &block else {
+                unreachable!("paragraph text comes from a paragraph")
+            };
+            stack.push(DetailsFrame {
+                summary: strip_markers(runs),
+                collecting: trimmed.contains(DETAILS_SUMMARY_START)
+                    && !trimmed.contains(DETAILS_SUMMARY_END),
+                children: Vec::new(),
+                range: range.clone(),
+            });
+            continue;
+        }
+        // A leftover summary marker with nothing else is no content.
+        if text.is_some()
+            && !trimmed.is_empty()
+            && trimmed.chars().all(|c| DETAILS_MARKERS.contains(&c))
+        {
+            continue;
+        }
+        push(&mut stack, &mut out, range, fold_within(block));
+    }
+    while let Some(frame) = stack.pop() {
+        let range = frame.range.clone();
+        push(&mut stack, &mut out, range, frame.into_block());
+    }
+    out
+}
+
+fn fold_children(blocks: Vec<Block>) -> Vec<Block> {
+    if !blocks.iter().any(contains_marker) {
+        return blocks;
+    }
+    fold_sequence(blocks.into_iter().map(|block| (0..0, block)).collect())
+        .into_iter()
+        .map(|(_, block)| block)
+        .collect()
+}
+
+fn fold_within(block: Block) -> Block {
+    match block {
+        Block::BlockQuote { children } => Block::BlockQuote {
+            children: fold_children(children),
+        },
+        Block::Callout { kind, children } => Block::Callout {
+            kind,
+            children: fold_children(children),
+        },
+        Block::List {
+            ordered_start,
+            items,
+        } => Block::List {
+            ordered_start,
+            items: items.into_iter().map(fold_children).collect(),
+        },
+        other => other,
+    }
 }
 
 /// GFM column alignment for a table (mdast `align`; `None` renders as Left).
@@ -1662,9 +1719,41 @@ mod tests {
             matches!(blocks[3], Block::Details { children, .. } if flat(&children[0]) == "Tail")
         );
         assert!(tree.blocks[1].range.start < tree.blocks[1].range.end);
+        // A section never closed spans through its last block.
+        assert_eq!(
+            tree.blocks[3].range.end,
+            source.len(),
+            "{:?}",
+            tree.blocks[3].range
+        );
         // Without markers the tree is returned as it is.
         let plain = parse_full("Just text\n");
         assert_eq!(fold_details(plain.clone()), plain);
+    }
+
+    #[test]
+    fn summaries_span_blank_lines_up_to_their_end_marker() {
+        let source = format!(
+            "{o} {s}\n\nBuild logs\n\n{e}\n\nBody\n\n{c}\n\n{o} {s}Inline{e}\n\nMore\n\n{c}\n",
+            o = DETAILS_OPEN,
+            c = DETAILS_CLOSE,
+            s = DETAILS_SUMMARY_START,
+            e = DETAILS_SUMMARY_END
+        );
+        let tree = fold_details(parse_full(&source));
+        let summaries: Vec<String> = tree
+            .blocks
+            .iter()
+            .map(|top| match &top.block {
+                Block::Details { summary, children } => format!(
+                    "{} [{}]",
+                    summary.iter().map(|r| r.text.as_str()).collect::<String>(),
+                    children.iter().map(flat).collect::<Vec<_>>().join(",")
+                ),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(summaries, ["Build logs [Body]", "Inline [More]"]);
     }
 
     /// Concatenated visible text of a block (what the user reads).

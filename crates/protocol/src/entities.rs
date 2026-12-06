@@ -1297,6 +1297,11 @@ pub struct ChangeRequestDetail {
     /// part of a stack, and from older engines.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stack: Vec<ChangeRequestStackEntry>,
+    /// The stack may continue below its last entry: the repository has more
+    /// open pull requests than were read, and that entry's base isn't the
+    /// default branch. Its base is then not shown as the trunk.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stack_partial: bool,
 }
 
 /// A pull request in a stack: each one's base is the head of the next.

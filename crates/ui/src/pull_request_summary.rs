@@ -815,6 +815,13 @@ impl PullRequestDetailPage {
         cx: &mut Context<Self>,
     ) {
         let comment = self.merge_comment.read(cx).text().trim().to_owned();
+        if !comment.is_empty() {
+            // Kept before the merge goes out: it survives the page closing.
+            self.cache
+                .borrow_mut()
+                .merge_comments
+                .insert((self.target.clone(), self.url.clone()), comment.clone());
+        }
         self.merge_comment_outbox = (!comment.is_empty()).then_some(comment);
         self.update_pr(update, cx);
     }
@@ -841,6 +848,8 @@ impl PullRequestDetailPage {
         let mut params = serde_json::json!({"url": self.url, "update": update,
             "headRefOid": self.detail.as_ref().map(|detail| &detail.head_ref_oid).filter(|head| zuse_protocol::change_request_assessment::valid_head_oid(head))});
         route.apply(&mut params);
+        let mut comment_params = self.params(false);
+        route.apply(&mut comment_params);
         let engine = route.engine;
         self.merge_menu = MergeMenu::Closed;
         self.more_open = false;
@@ -865,7 +874,8 @@ impl PullRequestDetailPage {
         let (cache, target, url) = (self.cache.clone(), self.target.clone(), self.url.clone());
         cache.borrow_mut().evict(&target, &url);
         self.updating_pr = true;
-        // An admitted write and its cache retirement outlive the open page.
+        // An admitted write, its comment and its cache retirement outlive
+        // the open page.
         cx.spawn(async move |this, cx| {
             let call = engine.client().call(method, params);
             let deadline = cx.background_executor().timer(Duration::from_secs(60));
@@ -881,30 +891,59 @@ impl PullRequestDetailPage {
                     Err("The update timed out. Check GitHub before trying again.".into())
                 }
             };
+            let accepted = result
+                .as_ref()
+                .is_ok_and(|value| value["refusal"].is_null());
+            // The comment goes out only once GitHub took the merge, before
+            // the page reloads, whether or not the page is still open.
+            let mut posted: Option<(String, Result<(), String>)> = None;
+            if let (true, Some(body)) = (accepted, comment) {
+                comment_params["body"] = body.clone().into();
+                let outcome = engine
+                    .client()
+                    .call(methods::POST_CHANGE_REQUEST_COMMENT, comment_params)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| failure_reason(&error).to_owned());
+                let key = (target.clone(), url.clone());
+                let mut kept = cache.borrow_mut();
+                if outcome.is_ok() && kept.merge_comments.get(&key) == Some(&body) {
+                    kept.merge_comments.remove(&key);
+                }
+                drop(kept);
+                posted = Some((body, outcome));
+            }
             cache.borrow_mut().evict(&target, &url);
             let _ = this.update(cx, |page, cx| {
                 page.updating_pr = false;
-                if is_edit
-                    && result
-                        .as_ref()
-                        .is_ok_and(|value| value["refusal"].is_null())
-                {
+                if is_edit && accepted {
                     page.edit_mode = None;
                 }
-                if let Some(body) = comment.filter(|_| {
-                    result
-                        .as_ref()
-                        .is_ok_and(|value| value["refusal"].is_null())
-                }) {
-                    page.merge_comment
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    page.post_comment(body, cx);
-                }
-                page.refresh(cx);
-                page.update_notice = match result {
+                let mut notice = match result {
                     Ok(value) => value["refusal"].as_str().map(str::to_owned),
                     Err(error) => Some(error),
                 };
+                match posted {
+                    Some((body, Ok(()))) => {
+                        if page.merge_comment.read(cx).text().trim() == body {
+                            page.merge_comment
+                                .update(cx, |input, cx| input.set_text("", cx));
+                        }
+                    }
+                    Some((body, Err(reason))) => {
+                        // Still in the merge menu (and the kept copy) to retry.
+                        if page.merge_comment.read(cx).text().trim().is_empty() {
+                            page.merge_comment
+                                .update(cx, |input, cx| input.set_text(&body, cx));
+                        }
+                        notice = Some(format!(
+                            "Merged, but the comment wasn't posted. {reason} It's kept in the merge menu."
+                        ));
+                    }
+                    None => {}
+                }
+                page.refresh(cx);
+                page.update_notice = notice;
                 cx.notify();
             });
         })
@@ -1537,7 +1576,7 @@ impl PullRequestDetailPage {
                 )
             })
             .children(description)
-            .children(self.stack_section(detail, theme))
+            .children(self.stack_section(detail, theme, cx))
             .child(div().h(px(16.0)).flex_none())
             .child(checks_toggle)
             .children(checks_list)
@@ -1554,6 +1593,7 @@ impl PullRequestDetailPage {
         &self,
         detail: &ChangeRequestDetail,
         theme: &Theme,
+        cx: &gpui::App,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let stack = &detail.stack;
         let position = stack
@@ -1561,6 +1601,12 @@ impl PullRequestDetailPage {
             .position(|entry| entry.number == detail.number)?;
         let count = stack.len();
         let trunk = stack.last()?.base_ref_name.clone();
+        // A sibling opens on this page's device: its remote target, or this
+        // computer named outright so nothing else picks one.
+        let device = self
+            .target
+            .clone()
+            .or_else(|| self.state.read(cx).local_device_id.clone());
         // The rail from each state mark down to the next, ending at the
         // trunk's dot.
         let rail = || {
@@ -1575,6 +1621,7 @@ impl PullRequestDetailPage {
         let rows = stack.iter().enumerate().map(|(ix, entry)| {
             let current = ix == position;
             let url = entry.url.clone();
+            let device = device.clone();
             let (glyph, color, _) = state_style("OPEN", entry.is_draft, theme);
             div()
                 .id(SharedString::from(format!("pr-stack-{}", entry.number)))
@@ -1597,7 +1644,10 @@ impl PullRequestDetailPage {
                         .tab_index(0)
                         .hover(|style| style.bg(theme.glass_hover().opacity(0.6)))
                         .on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(OpenPullRequest(url.clone(), None)), cx)
+                            window.dispatch_action(
+                                Box::new(OpenPullRequest(url.clone(), device.clone())),
+                                cx,
+                            )
                         })
                 })
                 .child(rail())
@@ -1684,7 +1734,13 @@ impl PullRequestDetailPage {
                                     .border_color(theme.text_muted),
                             ),
                         )
-                        .child(trunk),
+                        // Read from a partial list, the last base may not
+                        // be the trunk: say so rather than name it as one.
+                        .child(if detail.stack_partial {
+                            format!("{trunk} · more of the stack may continue")
+                        } else {
+                            trunk
+                        }),
                 ),
         )
     }

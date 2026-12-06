@@ -517,8 +517,7 @@ fn exercise_draws(
                 .assets
                 .require(asset)
                 .and_then(|bytes| {
-                    crate::image::displayable_dimensions(&bytes)
-                        .map_err(|e| format!("'{asset}': {e}"))
+                    crate::image::check_displayable(&bytes).map_err(|e| format!("'{asset}': {e}"))
                 })
                 .map_err(|e| VisualError::script(format!("ui.image: {e}")))?;
         }

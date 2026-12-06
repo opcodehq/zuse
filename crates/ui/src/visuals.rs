@@ -243,6 +243,17 @@ impl VisualFrame {
     }
 }
 
+impl VisualFrame {
+    /// Drop the `ui.image` assets this frame decoded, from gpui's asset
+    /// cache and every window's sprite atlas too. Another frame showing the
+    /// same bytes decodes them again on its next paint.
+    fn evict_decoded_images(&mut self, cx: &mut App) {
+        for (image, _, _) in self.images.drain().filter_map(|(_, decoded)| decoded) {
+            gpui::ImageSource::Image(image).evict(None, cx);
+        }
+    }
+}
+
 /// An asset `ui.image` can show, ready for `img`, with its pixel size.
 fn decode_image(bytes: &[u8]) -> Option<(Arc<gpui::Image>, u32, u32)> {
     let (width, height) = zuse_visual::image::displayable_dimensions(bytes).ok()?;
@@ -379,6 +390,7 @@ impl VisualFrame {
         cx.on_release(|this, cx| {
             let images = this.local.borrow_mut().prune(None);
             free_images(images, cx);
+            this.evict_decoded_images(cx);
         })
         .detach();
         // A frame made before its computer connected (or across a
@@ -532,7 +544,7 @@ impl VisualFrame {
         match zuse_visual::Visual::load(script, seed) {
             Ok(visual) => {
                 let visual = visual.with_assets(assets);
-                self.images.clear();
+                self.evict_decoded_images(cx);
                 self.wake_requested = false;
                 self.runtime = Some(Rc::new(RefCell::new(visual)));
                 self.load = Load::Ready;
@@ -1242,6 +1254,7 @@ impl VisualFrame {
                     | NodeKind::Canvas(_)
                     | NodeKind::Scene(_)
                     | NodeKind::Table(_)
+                    | NodeKind::Image { .. }
                     | NodeKind::Rule
             );
             let mut wrapper = div().min_w_0();

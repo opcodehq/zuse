@@ -528,6 +528,13 @@ fn quote_child_ix(ix: usize, child_ix: usize) -> usize {
     ix * 100 + child_ix
 }
 
+/// A collapsible section's children: never the section's own index, so a
+/// nested section (whose open state keys on its index) differs from every
+/// ancestor, the first child of the first block included.
+fn details_child_ix(ix: usize, child_ix: usize) -> usize {
+    ix.wrapping_mul(100).wrapping_add(child_ix + 1)
+}
+
 fn list_child_ix(ix: usize, item_ix: usize, child_ix: usize) -> usize {
     ix * 100 + item_ix * 10 + child_ix
 }
@@ -539,11 +546,14 @@ pub(crate) fn code_block_indices(block: &Block, ix: usize) -> Vec<usize> {
     fn collect(block: &Block, ix: usize, out: &mut Vec<usize>) {
         match block {
             Block::CodeBlock { .. } => out.push(ix),
-            Block::BlockQuote { children }
-            | Block::Callout { children, .. }
-            | Block::Details { children, .. } => {
+            Block::BlockQuote { children } | Block::Callout { children, .. } => {
                 for (child_ix, child) in children.iter().enumerate() {
                     collect(child, quote_child_ix(ix, child_ix), out);
+                }
+            }
+            Block::Details { children, .. } => {
+                for (child_ix, child) in children.iter().enumerate() {
+                    collect(child, details_child_ix(ix, child_ix), out);
                 }
             }
             Block::List { items, .. } => {
@@ -688,36 +698,86 @@ pub fn render_block(
             // re-renders and is independent per comment.
             let key: SharedString = format!("{}:details:{top_ix}:{ix}", opts.row_key).into();
             let open = details_open(&key);
-            let summary_text: String = summary.iter().map(|run| run.text.as_str()).collect();
-            let row = div()
-                .id(SharedString::from(format!("{key}:summary")))
-                .role(gpui::Role::Button)
-                .aria_expanded(open)
-                .tab_index(0)
-                .w_full()
-                .min_h(px(28.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .text_size(crate::typography::text_sm())
-                .text_color(theme.text_muted)
-                .hover(|style| style.text_color(theme.text))
-                .child(div().flex_1().min_w_0().truncate().child(summary_text))
-                .child(
-                    crate::icons::icon(if open {
-                        crate::icons::ALT_ARROW_DOWN
-                    } else {
-                        crate::icons::ALT_ARROW_RIGHT
-                    })
-                    .size(px(11.0))
-                    .flex_none()
-                    .text_color(theme.text_muted),
-                )
-                .on_click(move |_, window, _| {
+            let chevron = crate::icons::icon(if open {
+                crate::icons::ALT_ARROW_DOWN
+            } else {
+                crate::icons::ALT_ARROW_RIGHT
+            })
+            .size(px(11.0))
+            .flex_none()
+            .text_color(theme.text_muted);
+            let toggle = {
+                let key = key.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, _: &mut gpui::App| {
                     toggle_details(&key);
                     window.refresh();
-                });
+                }
+            };
+            // A summary with a link keeps the link: its text renders as
+            // inline runs and only the chevron opens the section.
+            let linked = summary.iter().any(|run| run.style.link.is_some());
+            let row = if linked {
+                div()
+                    .w_full()
+                    .min_h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_color(theme.text_muted)
+                    .child(div().flex_1().min_w_0().child(text_element(
+                        summary,
+                        opts.prose_text_size(),
+                        prose_line_height,
+                        false,
+                        top_ix,
+                        ix.wrapping_mul(4099).wrapping_add(4097),
+                        opts,
+                        theme,
+                    )))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{key}:summary")))
+                            .role(gpui::Role::Button)
+                            .aria_label(if open {
+                                "Collapse section"
+                            } else {
+                                "Expand section"
+                            })
+                            .aria_expanded(open)
+                            .tab_index(0)
+                            .flex_none()
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.glass_hover()))
+                            .child(chevron)
+                            .on_click(toggle),
+                    )
+                    .into_any_element()
+            } else {
+                let summary_text: String = summary.iter().map(|run| run.text.as_str()).collect();
+                div()
+                    .id(SharedString::from(format!("{key}:summary")))
+                    .role(gpui::Role::Button)
+                    .aria_expanded(open)
+                    .tab_index(0)
+                    .w_full()
+                    .min_h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text_muted)
+                    .hover(|style| style.text_color(theme.text))
+                    .child(div().flex_1().min_w_0().truncate().child(summary_text))
+                    .child(chevron)
+                    .on_click(toggle)
+                    .into_any_element()
+            };
             div()
                 .w_full()
                 .flex()
@@ -735,7 +795,7 @@ pub fn render_block(
                                 render_block(
                                     child,
                                     top_ix,
-                                    quote_child_ix(ix, ci),
+                                    details_child_ix(ix, ci),
                                     opts,
                                     theme,
                                     window,
@@ -3005,6 +3065,26 @@ pub fn runs_for_syntax_line_with_plain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_sections_never_share_an_ancestors_index() {
+        let tree =
+            crate::markdown::parser::fold_details(crate::markdown::parser::parse_full(&format!(
+                "{o} Outer\n\n{o} Inner\n\n```rs\nfn main() {{}}\n```\n\n{c}\n\n{c}\n",
+                o = crate::markdown::parser::DETAILS_OPEN,
+                c = crate::markdown::parser::DETAILS_CLOSE
+            )));
+        let (outer, inner) = (0, details_child_ix(0, 0));
+        assert_ne!(
+            outer, inner,
+            "the first nested section keys apart from its parent"
+        );
+        // The code block's index follows the same path the renderer takes.
+        assert_eq!(
+            code_block_indices(&tree.blocks[0].block, 0),
+            [details_child_ix(inner, 0)]
+        );
+    }
     use crate::markdown::parser::{InlineStyle, parse_full};
     use gpui::TestAppContext;
 
