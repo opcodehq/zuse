@@ -2,6 +2,7 @@
 // plugins and cloud sections, so it follows the route to the installed list or the Cloud workspaces page.
 import { Match, Switch } from "solid-js";
 import { navigate, view } from "@/core/view";
+import { PageBar } from "@/features/workspace/PageBar";
 import { PageTitle } from "./ui";
 import { Browse } from "./plugins/Browse";
 import { Installed } from "./plugins/Installed";
@@ -28,6 +29,7 @@ export function openCloud(tab: CloudTab = "setup") {
 export function Plugins() {
   return (
     <div class="pc-root">
+      <PageBar />
       <div class="pc-scroll">
         <Switch fallback={<Browse />}>
           <Match when={settingsSection() === "cloud"}>
