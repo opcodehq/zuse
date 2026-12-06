@@ -16,8 +16,8 @@ const setVar = (name: string, value: string | null) => {
 /** Sizes the root to the visible area. */
 const sync = () => {
   const viewport = window.visualViewport;
-  // A pinch zoom is not a keyboard: its height is the zoomed-in part of the page, not the space the keyboard leaves.
-  // iOS also zooms on focus, but only for a field under 16px, so those fields are 16px on iOS (composer.css).
+  // A zoom is not a keyboard: the height is the zoomed-in part of the page, not the space the keyboard leaves. iOS
+  // zooms on focus when a field has text under 16px. The app waits until the user zooms out.
   if (!viewport || viewport.scale > 1.01) return;
   setVar("--app-height", `${viewport.height}px`);
   const layoutHeight = root.clientHeight;

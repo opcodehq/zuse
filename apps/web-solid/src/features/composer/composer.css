@@ -188,9 +188,6 @@ button.cmp-pill-body { cursor: pointer; }
   background: transparent; color: var(--text); font: 400 12px / 18px var(--font-sans); overflow-y: auto;
 }
 /* The editor shows focus with its caret; keep the global control ring off this surface. */
-/* iOS Safari zooms the page when a field under 16px takes focus, and shell/viewport.ts pauses while the page is zoomed.
-   Only iOS has this zoom, so only iOS gets the larger text; -webkit-touch-callout exists only there. */
-@supports (-webkit-touch-callout: none) { .cmp-input { font-size: 16px; line-height: 22px; } }
 .cmp-input:focus, .cmp-input:focus-visible { outline: none; box-shadow: none; }
 .cmp-input::placeholder { color: var(--text-faint); }
 .cmp-input:disabled { opacity: 0.6; }
