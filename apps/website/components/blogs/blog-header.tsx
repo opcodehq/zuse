@@ -30,6 +30,20 @@ export const BlogHeader = ({
 						timeZone: "UTC",
 					})}
 				</time>
+				{page.data.updated && (
+					<time
+						className="editorial-label text-muted-foreground ml-3"
+						dateTime={page.data.updated.toISOString()}
+					>
+						{copy.updated}{" "}
+						{page.data.updated.toLocaleDateString(copy.dateLocale, {
+							month: "long",
+							day: "numeric",
+							year: "numeric",
+							timeZone: "UTC",
+						})}
+					</time>
+				)}
 				<h1 className="mt-6 text-[clamp(2.25rem,5vw,4.25rem)] text-balance">
 					{page.data.title}
 				</h1>

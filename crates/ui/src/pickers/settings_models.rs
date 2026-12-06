@@ -42,7 +42,7 @@ impl Pickers {
         }
         open
     }
-    pub(super) fn return_settings_focus(&self, cx: &mut Context<Self>) {
+    pub(super) fn return_model_trigger_focus(&self, cx: &mut Context<Self>) {
         if let Some(window) = self.settings_model.window {
             let trigger = self.settings_model.trigger.clone();
             cx.defer(move |cx| {

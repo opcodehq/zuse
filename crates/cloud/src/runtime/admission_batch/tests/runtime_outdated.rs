@@ -37,12 +37,89 @@ pub(super) async fn exercise(
         access,
         master,
         plan("runtime-current"),
-        Some(current),
+        Some(current.clone()),
         now,
     )
     .await;
     current_computer_admits_files_and_access_changes(control, pool, access, "runtime-current", now)
         .await;
+    // A runtime that takes direct uploads but predates twenty files per
+    // message: up to eight run, a ninth waits for an update instead of
+    // being refused by the computer after every upload finished.
+    computer(
+        control,
+        pool,
+        access,
+        master,
+        plan("runtime-eight"),
+        Some(current.clone()),
+        now,
+    )
+    .await;
+    let eight = vec![FILE; 8];
+    control
+        .task_command_submit(
+            "runtime-eight",
+            access,
+            run("runtime-eight", "eight", &eight, false),
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(admitted(pool, "runtime-eight", "eight").await);
+    let before = enqueued(pool, "runtime-eight").await;
+    let nine = vec![FILE; 9];
+    let refused = control
+        .task_command_submit(
+            "runtime-eight",
+            access,
+            run("runtime-eight", "nine", &nine, false),
+            now + 1,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
+    );
+    assert!(!admitted(pool, "runtime-eight", "nine").await);
+    assert_eq!(enqueued(pool, "runtime-eight").await, before);
+    // A runtime that takes twenty runs twenty; the server refuses a 21st.
+    let mut twenty_caps = current;
+    twenty_caps.push(json!(w::MESSAGE_ATTACHMENTS_CAPABILITY));
+    computer(
+        control,
+        pool,
+        access,
+        master,
+        plan("runtime-twenty"),
+        Some(twenty_caps),
+        now,
+    )
+    .await;
+    let twenty = vec![FILE; 20];
+    control
+        .task_command_submit(
+            "runtime-twenty",
+            access,
+            run("runtime-twenty", "twenty", &twenty, false),
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(admitted(pool, "runtime-twenty", "twenty").await);
+    let too_many = vec![FILE; 21];
+    let refused = control
+        .task_command_submit(
+            "runtime-twenty",
+            access,
+            run("runtime-twenty", "twenty-one", &too_many, false),
+            now + 1,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, axum::http::StatusCode::BAD_REQUEST);
+    assert!(!admitted(pool, "runtime-twenty", "twenty-one").await);
 }
 
 pub(super) async fn computer(

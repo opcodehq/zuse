@@ -59,6 +59,8 @@ pub mod recovery;
 
 pub mod image;
 
+pub mod handoff;
+
 #[cfg(unix)]
 pub mod github;
 

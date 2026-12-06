@@ -348,3 +348,69 @@ async fn subagent_transcripts_are_refused_by_name() {
     );
     source.core.sessions.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_move_to_a_device_carries_the_whole_transcript_and_the_checkout() {
+    let source = source_with(|core| {
+        vec![
+            entry(
+                core,
+                "ask",
+                zuse_doc::MessageRole::User,
+                vec![
+                    MessagePart::Text {
+                        id: "t0".into(),
+                        text: "Fix the layout".into(),
+                    },
+                    MessagePart::Image {
+                        id: "i0".into(),
+                        path: "/home/zuse/.zuse-data/uploads/shot.png".into(),
+                        name: "shot.png".into(),
+                        mime_type: "image/png".into(),
+                    },
+                ],
+            ),
+            entry(
+                core,
+                "reply",
+                zuse_doc::MessageRole::Assistant,
+                vec![
+                    tool("spawn", None, None, Some("source--sub--1".into())),
+                    tool("missing", Some("source/elsewhere".into()), None, None),
+                ],
+            ),
+        ]
+    });
+    let root = std::path::PathBuf::from(
+        source
+            .core
+            .workspace
+            .chat("source")
+            .unwrap()
+            .unwrap()
+            .cwd
+            .unwrap(),
+    );
+    std::fs::write(root.join("work.txt"), "unstaged\n").unwrap();
+    std::fs::write(root.join("new.txt"), "untracked\n").unwrap();
+    let rpc = source.core.rpc_service();
+    let capture = rpc.capture_chat_handoff("source").await.unwrap();
+    let opened = zuse_handoff::v2::open(
+        capture.checkpoint.file.path(),
+        &capture.checkpoint.sha256,
+        &source._temporary.path().join("scratch"),
+    )
+    .unwrap();
+    let conversation = &opened.manifest.conversation;
+    assert_eq!(conversation["version"], 2);
+    assert_eq!(conversation["sourceChatId"], "source");
+    let parts = &conversation["messages"][0]["parts"];
+    assert_eq!(parts[1]["text"], "[Image: shot.png]");
+    assert!(conversation["messages"][1]["parts"][0]["subagentRef"].is_null());
+    assert!(conversation["harnessSession"].is_null());
+    assert_eq!(opened.manifest.moved.unstaged, ["work.txt"]);
+    assert_eq!(opened.manifest.moved.untracked, ["new.txt"]);
+    // The source checkout is untouched.
+    assert_eq!(std::fs::read(root.join("work.txt")).unwrap(), b"unstaged\n");
+    source.core.sessions.shutdown().await;
+}

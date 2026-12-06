@@ -80,9 +80,20 @@ impl Pickers {
         cx.notify();
     }
 
+    pub(super) fn reset_automation_reasoning(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut choice) = self
+            .automation
+            .as_ref()
+            .map(|binding| binding.choice.clone())
+            && choice.reasoning.take().is_some()
+        {
+            self.pick_automation_choice(choice, cx);
+        }
+    }
+
     fn sync_automation_draft(&mut self) {
         if let Some(binding) = &self.automation {
-            self.config.harness = Some(binding.choice.harness);
+            self.config.harness = Some(chat_provider(&binding.choice));
             self.config.model = binding.choice.model.clone();
             self.config.reasoning = binding.choice.reasoning;
         }
@@ -130,10 +141,16 @@ mod tests {
             assert!(!picker.harness_locked(cx));
             let mut deep = bare_model("deep", "Deep");
             deep.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+            let mut codex = descriptor(HarnessId::Codex, "Codex");
+            codex.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
             picker.harnesses = Loadable::Ready(vec![
                 descriptor(HarnessId::ClaudeCode, "Claude Code"),
-                descriptor(HarnessId::Codex, "Codex"),
+                codex,
             ]);
+            picker.models.insert(
+                HarnessId::Codex,
+                Loadable::Ready(vec![bare_model("codex-model", "Codex model")]),
+            );
             picker.models.insert(
                 HarnessId::ClaudeCode,
                 Loadable::Ready(vec![bare_model("fast", "Fast"), deep]),
@@ -162,6 +179,55 @@ mod tests {
             // Nothing leaked into the composer's sticky last-used memory.
             assert_eq!(picker.defaults.model_for(HarnessId::ClaudeCode), None);
             assert_eq!(picker.defaults.reasoning, None);
+        });
+    }
+
+    #[gpui::test]
+    fn detail_edits_pin_the_model_and_reasoning_can_reset_independently(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use zuse_providers::claude::{CONNECTION_OPTION, PROXY_CONNECTION};
+
+        let state = cx.new(|_| AppState::new());
+        let mut choice = agent();
+        choice
+            .model_options
+            .insert(CONNECTION_OPTION.into(), PROXY_CONNECTION.into());
+        let picker = cx.new(|cx| Pickers::new_for_automation(state, choice, None, cx));
+        picker.update(cx, |picker, cx| {
+            let harness = HarnessId::ClaudeProxy;
+            assert_eq!(picker.effective_harness(cx), Some(harness));
+            let mut model = bare_model("long", "Long");
+            model.reasoning_levels = vec![ReasoningLevel::High];
+            model.options = serde_json::from_value(serde_json::json!([
+                {"id":"contextWindow","label":"Context","defaultChoice":"200k",
+                 "choices":[{"id":"200k","label":"200K"},{"id":"1m","label":"1M"}]}
+            ]))
+            .unwrap();
+            picker.harnesses = Loadable::Ready(vec![descriptor(harness, "Claude Proxy")]);
+            picker.models.insert(harness, Loadable::Ready(vec![model]));
+            picker.active = picker.selected_model_index(cx);
+            picker.set_detail_option(
+                harness,
+                "long",
+                "contextWindow".into(),
+                "1m".into(),
+                false,
+                cx,
+            );
+
+            let choice = picker.bound_choice().unwrap();
+            assert_eq!(choice.model.as_deref(), Some("long"));
+            assert_eq!(choice.reasoning, None);
+            assert_eq!(choice.model_options["contextWindow"], "1m");
+            assert_eq!(choice.model_options[CONNECTION_OPTION], PROXY_CONNECTION);
+
+            picker.pick_reasoning(ReasoningLevel::High, cx);
+            picker.reset_automation_reasoning(cx);
+            let choice = picker.bound_choice().unwrap();
+            assert_eq!(choice.model.as_deref(), Some("long"));
+            assert_eq!(choice.reasoning, None);
+            assert_eq!(choice.model_options["contextWindow"], "1m");
         });
     }
 }

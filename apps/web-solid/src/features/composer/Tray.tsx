@@ -10,7 +10,7 @@ import { Dialog } from "@kobalte/core/dialog";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
-import { attachmentsFor, clearFailure, composer, focusComposer, removeAttachment, setComposer } from "./drafts";
+import { attachmentsFor, clearFailure, composer, draftFor, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
 import { useUsageResume } from "./usageResume";
@@ -533,6 +533,20 @@ function QueuePanel() {
   );
 }
 
+/** Staged chat context shares the tray with attachments and queued messages. */
+function AnnotationRow() {
+  const key = () => draftKey();
+  return <Show when={draftFor(key()).annotations?.length}>
+    <div class="cmp-annotations" aria-label="Annotations to send">
+      <For each={draftFor(key()).annotations}>{annotation => <div class="cmp-annotation" title={`${annotation.quote}\n\n${annotation.note}`}>
+        <Icon name="pen" size={12} />
+        <span>Annotation</span>
+        <button type="button" aria-label="Remove annotation" onClick={() => removeDraftAnnotation(key(), annotation.id)}><Icon name="close" size={10} /></button>
+      </div>}</For>
+    </div>
+  </Show>;
+}
+
 /** Every tray row for the current composer, in desktop's order. */
 export function TrayRows() {
   const spaceId = () => selectedChat()?.spaceId ?? draftSpace()?.id;
@@ -542,6 +556,7 @@ export function TrayRows() {
       <TranscriptNotice />
       <ProjectCreationNotice spaceId={spaceId()} />
       <AttachmentsRow />
+      <AnnotationRow />
       <SendFailure />
       <ProviderRows />
       <QueuePanel />

@@ -10,7 +10,7 @@ import { CHANGELOG_INDEX_FULL_NOTES, changelogPath } from "@/lib/changelog-route
 import { getSEO } from "@/lib/seo";
 
 const TITLE = "Change Log";
-const DESCRIPTION = "All notable Zuse product changes, grouped by release.";
+const DESCRIPTION = "Explore Zuse release notes, new features, improvements, and bug fixes for local and cloud coding agents, grouped by product version.";
 
 export const metadata = getSEO({
 	title: TITLE,

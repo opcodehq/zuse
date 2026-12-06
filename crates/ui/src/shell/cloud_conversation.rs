@@ -7,6 +7,7 @@ mod activity;
 mod checkout_sync;
 mod computer;
 mod environment_card;
+mod handoff;
 mod monitor;
 mod open_menu;
 mod reconnect;
@@ -20,8 +21,24 @@ pub(super) use load::{MachineLoad, machine_load};
 const LIVE_DOWN_FIRST_READ: std::time::Duration = std::time::Duration::from_secs(5);
 /// Longest wait between saved-history reads while the live connection is down.
 const LIVE_DOWN_POLL_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+/// The wait before saved-history read `reads` (counted from 0) while no
+/// live transcript flows: the first at 5 s, the second at 20 s (when the
+/// strip may show), then one a minute. The schedule used to step back from
+/// 15 s to 5 s and kept alternating, never slowing down.
+fn saved_read_delay(reads: u32) -> std::time::Duration {
+    match reads {
+        0 => LIVE_DOWN_FIRST_READ,
+        1 => reconnect::SHOW_AFTER.saturating_sub(LIVE_DOWN_FIRST_READ),
+        _ => LIVE_DOWN_POLL_MAX,
+    }
+}
 
 pub(super) enum CloudConversationEvent {
+    DraftCleared {
+        key: String,
+        text: String,
+        revision: u64,
+    },
     Sleep,
     Desktop,
     Terminal,
@@ -32,6 +49,8 @@ pub(super) enum CloudConversationEvent {
     OpenPathIn(super::open_in::OpenTarget, String),
     /// Detect this computer's apps again (the Computer menu opened).
     RefreshOpenTargets,
+    /// The chat moved to a device: open it there.
+    OpenLocalChat(String),
     /// The composer's background-work tray asked for a running subagent.
     OpenSubagent {
         chat_id: String,
@@ -139,6 +158,9 @@ pub(super) struct CloudConversation {
     live_down_since: Option<std::time::Instant>,
     /// Re-reads saved history while the live connection stays down.
     live_down_poll: Option<Task<()>>,
+    /// Re-reads saved history while the computer starts or works with no
+    /// live connection attached (see `follows_saved_history`).
+    saved_follow_poll: Option<Task<()>>,
     operation: Option<Task<()>>,
     sleep_command: Option<String>,
     /// A message's files asked for a wake while a sleep was still running.
@@ -251,6 +273,15 @@ impl CloudConversation {
                 }
             }),
             cx.subscribe(&composer, |this: &mut Self, _, event, cx| match event {
+                ComposerEvent::DraftCleared {
+                    key,
+                    text,
+                    revision,
+                } => cx.emit(CloudConversationEvent::DraftCleared {
+                    key: key.clone(),
+                    text: text.clone(),
+                    revision: *revision,
+                }),
                 ComposerEvent::CloudLaunchChanged => this.refresh_history(cx),
                 ComposerEvent::CloudForegroundAdmitted => this.foreground_admitted(cx),
                 ComposerEvent::CloudStatusRetry => this.retry_failed_computer(cx),
@@ -296,6 +327,11 @@ impl CloudConversation {
                 _ => {}
             }),
             cx.subscribe(&transcript, |this: &mut Self, _, event, cx| match event {
+                crate::transcript::TranscriptEvent::StageContext(context) => {
+                    this.composer.update(cx, |composer, cx| {
+                        composer.stage_context(context.clone(), cx)
+                    });
+                }
                 crate::transcript::TranscriptEvent::RetryNotSent => {
                     this.composer.update(cx, |composer, cx| {
                         composer.retry_cloud_messages_not_sent(cx)
@@ -305,6 +341,10 @@ impl CloudConversation {
                     this.composer.update(cx, |composer, cx| {
                         composer.remove_cloud_message_not_sent(cx)
                     });
+                }
+                crate::transcript::TranscriptEvent::FocusRefusedDraft => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
                 }
                 _ => {}
             }),
@@ -400,6 +440,7 @@ impl CloudConversation {
             reconnect_manual: false,
             live_down_since: None,
             live_down_poll: None,
+            saved_follow_poll: None,
             operation: None,
             sleep_command: None,
             wake_after_sleep: false,
@@ -667,7 +708,12 @@ impl CloudConversation {
             }
         }
         let computer = self.computer_activity(cx);
-        let agent = self.agent_activity(cx);
+        // A message its computer refused went back to the draft, whose tray
+        // says why; the status row doesn't repeat it.
+        let refused = self.composer.read(cx).cloud_refused_note(cx);
+        let agent = self
+            .agent_activity(cx)
+            .filter(|activity| !refused || activity.busy);
         // Only issues (a failed stage, a message that needs checking) reach
         // the status line; startup phases are the environment card's.
         let status = activity::status_line(computer.as_ref(), agent.as_ref());
@@ -703,7 +749,9 @@ impl CloudConversation {
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_external_activity(line, cx);
             transcript.set_external_not_sent(not_sent, cx);
+            transcript.set_external_refused(refused && !not_sent, cx);
         });
+        self.observe_saved_follow(cx);
     }
 
     pub(super) fn branch_label(&self) -> Option<String> {
@@ -1373,6 +1421,8 @@ impl CloudConversation {
             self.learn_harness(cx);
         }
         self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
+        self.config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
+            value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD].clone();
         if let Some(registered) = registered {
             self.registered = registered;
         }
@@ -1432,6 +1482,26 @@ impl CloudConversation {
         if refresh_logs {
             self.refresh_computer(cx);
         }
+        if self.environment_waits_on_stale_state(cx) {
+            // The computer woke without this chat asking (a send's wake on
+            // the server): the watch that read it asleep waits for an
+            // explicit retry, so it is asked to look again.
+            self.retry_execution(cx);
+        }
+    }
+    /// The server's record says the computer is running, yet the
+    /// environment watch still holds what it read before (asleep) or has
+    /// stopped, and nothing is connecting or waiting to: without a retry
+    /// the live connection never opens.
+    fn environment_waits_on_stale_state(&self, cx: &App) -> bool {
+        self.authorized
+            && self.computer.metadata["state"] == "ready"
+            && !self.domain_sleeping()
+            && (self.environment.is_none() || self.status["state"] == "paused")
+            && self.execution.is_none()
+            && self.reconnect_wait.is_none()
+            && self.operation.is_none()
+            && !self.live_connected(cx)
     }
     fn foreground_admitted(&mut self, cx: &mut Context<Self>) {
         if !self.authorized || self.access_revoked {
@@ -1581,6 +1651,13 @@ impl CloudConversation {
                     this.status = status;
                     this.publish_computer_online(cx);
                     if ready && !this.domain_sleeping() {
+                        // The controller connects only once the server reads
+                        // the computer as ready. The record this chat last
+                        // read (a wake's "resuming") is older: read it again
+                        // so the computer shows as running.
+                        if this.computer.metadata["state"] != "ready" {
+                            this.refresh_history(cx);
+                        }
                         this.connect_execution(cx);
                     }
                     cx.notify();
@@ -1799,9 +1876,9 @@ impl CloudConversation {
                     // The computer publishes its saved transcript within ~2 s,
                     // so the first read is already at least as new as the
                     // last live frame; an immediate one could step back.
-                    let mut delay = LIVE_DOWN_FIRST_READ;
+                    let mut reads = 0;
                     loop {
-                        reconnect::wait(executor.clone(), delay).await;
+                        reconnect::wait(executor.clone(), saved_read_delay(reads)).await;
                         let still_down = this
                             .update(cx, |this, cx| {
                                 if this.live_down_since.is_none() {
@@ -1816,12 +1893,8 @@ impl CloudConversation {
                         if !still_down {
                             return;
                         }
-                        delay = if delay < reconnect::SHOW_AFTER {
-                            // The next tick shows the strip on time.
-                            reconnect::SHOW_AFTER.saturating_sub(delay)
-                        } else {
-                            (delay * 2).min(LIVE_DOWN_POLL_MAX)
-                        };
+                        // The second tick shows the strip on time.
+                        reads += 1;
                     }
                 }));
             }
@@ -1835,6 +1908,64 @@ impl CloudConversation {
                     attached, "Cloud chat live connection up");
                 cx.notify();
             }
+            _ => {}
+        }
+        self.observe_saved_follow(cx);
+    }
+    /// The computer is starting, or the agent is working on a message, and
+    /// no live transcript flows: no connection is attached yet, or it is
+    /// still opening. Saved history (and the computer's record that comes
+    /// with it) is then the only way this chat learns anything. Account
+    /// events may be off, and a live connection may never open (a wake the
+    /// server started, a gateway that keeps failing): waiting on it alone
+    /// left a resumed, working computer showing "Resuming computer" forever.
+    /// An attached connection that went down is `observe_live_connection`'s.
+    fn follows_saved_history(&self, cx: &App) -> bool {
+        self.authorized
+            && !self.access_revoked
+            && !self.domain_sleeping()
+            && self.live_down_since.is_none()
+            && !self.live_connected(cx)
+            && (self
+                .computer_activity(cx)
+                .is_some_and(|activity| activity.busy)
+                || self.turn_running(cx))
+    }
+    /// Start or stop the saved-history reads `follows_saved_history` asks
+    /// for: 5 s, then 20 s, then every 60 s at most, like a connection that
+    /// went down. Each read refreshes the computer's record too, so the
+    /// chat follows it to running, and a turn to its end.
+    fn observe_saved_follow(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.follows_saved_history(cx);
+        match (wanted, self.saved_follow_poll.is_some()) {
+            (true, false) => {
+                tracing::info!(workspace = %self.target.workspace,
+                    state = self.computer.metadata["state"].as_str().unwrap_or_default(),
+                    connection = self.status["state"].as_str().unwrap_or_default(),
+                    "Cloud chat not attached while its computer is busy; following saved history");
+                let executor = cx.background_executor().clone();
+                self.saved_follow_poll = Some(cx.spawn(async move |this, cx| {
+                    let mut reads = 0;
+                    loop {
+                        reconnect::wait(executor.clone(), saved_read_delay(reads)).await;
+                        let still = this
+                            .update(cx, |this, cx| {
+                                if !this.follows_saved_history(cx) {
+                                    this.saved_follow_poll = None;
+                                    return false;
+                                }
+                                this.refresh_history(cx);
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !still {
+                            return;
+                        }
+                        reads += 1;
+                    }
+                }));
+            }
+            (false, true) => self.saved_follow_poll = None,
             _ => {}
         }
     }
@@ -2132,38 +2263,59 @@ impl Shell {
             }));
         let conversation = view.clone();
         self.cloud_conversation_events =
-            Some(cx.subscribe(view, move |this, _, event, cx| match event {
-                CloudConversationEvent::Sleep => {
-                    this.sleep_cloud_computer(conversation.clone(), cx)
-                }
-                CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
-                CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
-                CloudConversationEvent::Skills => this.open_skills_page(cx),
-                CloudConversationEvent::Files => {
-                    this.pending_workspace_command = Some(crate::composer::WorkspaceCommand::Files);
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.clone());
-                    cx.notify();
-                }
-                CloudConversationEvent::OpenPathIn(target, path) => {
-                    this.open_path_in(target.clone(), path.clone(), cx);
-                }
-                CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
-                CloudConversationEvent::OpenSubagent {
-                    chat_id,
-                    doc_id,
-                    title,
-                } => this.add_subagent_surface_in(
-                    state.clone(),
-                    chat_id.clone(),
-                    doc_id.clone(),
-                    title.clone(),
-                    false,
-                    cx,
-                ),
-            }));
+            Some(
+                cx.subscribe(view, move |this, view, event, cx| match event {
+                    CloudConversationEvent::DraftCleared {
+                        key,
+                        text,
+                        revision,
+                    } => this.remember_sidebar_change(
+                        super::sidebar_undo::Change::Draft {
+                            composer: view.read(cx).composer.downgrade(),
+                            key: key.clone(),
+                            text: text.clone(),
+                            revision: *revision,
+                        },
+                        "Draft cleared",
+                        cx,
+                    ),
+                    CloudConversationEvent::Sleep => {
+                        this.sleep_cloud_computer(conversation.clone(), cx)
+                    }
+                    CloudConversationEvent::Desktop => this.open_desktop_panel(cx),
+                    CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
+                    CloudConversationEvent::Skills => this.open_skills_page(cx),
+                    CloudConversationEvent::Files => {
+                        this.pending_workspace_command =
+                            Some(crate::composer::WorkspaceCommand::Files);
+                        cx.notify();
+                    }
+                    CloudConversationEvent::OpenFile(path) => {
+                        this.pending_chip_file = Some(path.clone());
+                        cx.notify();
+                    }
+                    CloudConversationEvent::OpenPathIn(target, path) => {
+                        this.open_path_in(target.clone(), path.clone(), cx);
+                    }
+                    CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
+                    CloudConversationEvent::OpenLocalChat(chat_id) => {
+                        let chat_id = chat_id.clone();
+                        state.update(cx, |state, cx| state.select_chat(Some(chat_id), cx));
+                    }
+                    CloudConversationEvent::OpenSubagent {
+                        chat_id,
+                        doc_id,
+                        title,
+                    } => this.add_subagent_surface_in(
+                        state.clone(),
+                        chat_id.clone(),
+                        doc_id.clone(),
+                        title.clone(),
+                        false,
+                        cx,
+                    ),
+                }),
+            );
     }
     pub(super) fn open_cloud_conversation(
         &mut self,
@@ -5257,6 +5409,271 @@ mod tests {
         assert!(fixture.connected(cx));
         assert!(!fixture.strip(cx), "the strip goes once connected");
         fixture.close(cx);
+    }
+    /// A computer the server wakes for a message: its saved history and
+    /// record, served from `workspace` and `admissions`, and what a new
+    /// environment watch finds (`environment`). Account events are off, as in
+    /// production, so only this chat's own reads can learn anything.
+    struct WakeController {
+        workspace: std::sync::Mutex<Value>,
+        admissions: std::sync::Mutex<Value>,
+        history_reads: std::sync::atomic::AtomicUsize,
+        environment_calls: std::sync::atomic::AtomicUsize,
+        environment: tokio::sync::watch::Sender<Value>,
+    }
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for WakeController {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use futures::StreamExt as _;
+            use std::sync::atomic::Ordering;
+            let pending = |initial: Value| {
+                zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::once(async move { initial }).chain(futures::stream::pending()),
+                ))
+            };
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => {
+                    Ok(pending(json!({"user":{"id":"owner"},"orgId":null})))
+                }
+                methods::CLOUD_EVENTS => Ok(pending(
+                    json!({"accountId":"owner","organizationId":null,"data":{"type":"disabled"}}),
+                )),
+                methods::CLOUD_HISTORY => {
+                    let reads = self.history_reads.fetch_add(1, Ordering::SeqCst) as i64;
+                    let mut value = retained_history(true);
+                    let mut workspace = self.workspace.lock().unwrap().clone();
+                    workspace["revision"] = json!(reads + 1);
+                    value["workspace"] = workspace;
+                    value["commandAdmissions"] = self.admissions.lock().unwrap().clone();
+                    value["head"]["cursor"]["version"] = json!(reads + 1);
+                    Ok(zuse_rpc::RpcReply::Value(value))
+                }
+                methods::CLOUD_ENVIRONMENT => {
+                    // Like a watch that read the computer asleep: it says
+                    // what it found and waits, so only a new watch sees more.
+                    self.environment_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(pending(self.environment.borrow().clone()))
+                }
+                methods::CLOUD_RPC if params["method"] == methods::ENGINE_INFO => Ok(
+                    zuse_rpc::RpcReply::Stream(Box::pin(futures::stream::iter([
+                        json!({"id":params["requestId"],"ok":{"deviceId":"cloud:task","workspaceScope":"synced","capabilities":[]},"done":true}),
+                    ]))),
+                ),
+                _ => Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::pending(),
+                ))),
+            }
+        }
+    }
+    /// The chat opened on a sleeping computer, then a message was admitted
+    /// and the server started its wake.
+    fn open_on_a_woken_computer(
+        cx: &mut TestAppContext,
+        watch_after_send: Value,
+    ) -> (WakeFixture, std::sync::Arc<WakeController>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let service = std::sync::Arc::new(WakeController {
+            workspace: std::sync::Mutex::new(
+                json!({"workspaceId":"task","state":"paused","desiredState":"paused","runtimeState":"offline"}),
+            ),
+            admissions: std::sync::Mutex::new(json!([])),
+            history_reads: 0.into(),
+            environment_calls: 0.into(),
+            environment: tokio::sync::watch::Sender::new(
+                json!({"state":"paused","epoch":0,"message":zuse_engine::cloud::environment::PAUSED_MESSAGE}),
+            ),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let view = {
+            let _entered = runtime.enter();
+            cx.update(|cx| {
+                initialize(cx);
+                gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            });
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                service.clone(),
+            ));
+            cx.new(|cx| {
+                CloudConversation::new(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","state":"paused","desiredState":"paused"}),
+                    Value::Null,
+                    boot(directory.path()),
+                    cx,
+                )
+            })
+        };
+        let fixture = WakeFixture {
+            runtime,
+            _directory: directory,
+            view,
+        };
+        fixture.pump(cx);
+        fixture.view.read_with(cx, |view, _| {
+            assert_eq!(view.computer_summary().label, "Sleeping");
+        });
+        // A message is admitted: the server starts the wake in the same
+        // transaction, and the agent's turn waits for the computer.
+        *service.workspace.lock().unwrap() = json!({"workspaceId":"task","state":"provisioning",
+            "desiredState":"ready","statusCode":"resume-waking","startupPhase":"resuming","runtimeState":"offline"});
+        *service.admissions.lock().unwrap() = json!([{"commandId":"send","sessionId":"session",
+            "messageId":"sent","text":"was that recovered?","executionState":"queued","createdAt":2}]);
+        let asleep = watch_after_send["state"] == "paused";
+        service.environment.send_replace(watch_after_send);
+        {
+            let _entered = fixture.runtime.enter();
+            fixture
+                .view
+                .update(cx, |view, cx| view.foreground_admitted(cx));
+        }
+        fixture.pump(cx);
+        fixture.view.read_with(cx, |view, cx| {
+            // A watch still holding what it read before the wake says
+            // asleep; otherwise the record's wake shows.
+            let label = if asleep { "Sleeping" } else { "Starting…" };
+            assert_eq!(view.computer_summary().label, label);
+            assert!(!view.computer_online());
+            assert!(!view.live_connected(cx));
+        });
+        (fixture, service)
+    }
+    struct WakeFixture {
+        runtime: tokio::runtime::Runtime,
+        _directory: tempfile::TempDir,
+        view: Entity<CloudConversation>,
+    }
+    impl WakeFixture {
+        fn pump(&self, cx: &mut TestAppContext) {
+            let _entered = self.runtime.enter();
+            for _ in 0..40 {
+                cx.run_until_parked();
+                self.runtime.block_on(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await
+                });
+            }
+        }
+        fn wait(&self, cx: &mut TestAppContext, seconds: u64) {
+            for _ in 0..seconds {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(1));
+                self.pump(cx);
+            }
+        }
+        fn close(self, cx: &mut TestAppContext) {
+            {
+                let _entered = self.runtime.enter();
+                self.view.update(cx, |view, cx| view.revoke(cx));
+            }
+            self.pump(cx);
+        }
+    }
+    /// Production, 2026-12-05: a message woke an older computer from sleep.
+    /// The server had it running within 17 s and the agent wrote its reply,
+    /// but the chat never attached a live connection and account events
+    /// were off, so nothing read the computer again: it showed "Resuming
+    /// computer" and "Waiting for computer…" for good. A computer that is
+    /// starting or working with no live transcript is followed through its
+    /// saved history until it shows as running and the turn ends.
+    #[gpui::test]
+    fn a_woken_computer_shows_running_and_its_turn_without_a_live_connection(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::atomic::Ordering;
+        // The connection keeps saying it is starting: it never attaches.
+        let (fixture, service) = open_on_a_woken_computer(
+            cx,
+            json!({"state":"starting","epoch":0,"message":"Preparing cloud computer…"}),
+        );
+        // The server finishes the wake and the agent starts working.
+        *service.workspace.lock().unwrap() = json!({"workspaceId":"task","state":"ready",
+            "desiredState":"ready","statusCode":"ready","runtimeState":"online"});
+        *service.admissions.lock().unwrap() = json!([{"commandId":"send","sessionId":"session",
+            "messageId":"sent","text":"was that recovered?","executionState":"running","createdAt":2}]);
+        let before = service.history_reads.load(Ordering::SeqCst);
+        fixture.wait(cx, 5);
+        assert!(
+            service.history_reads.load(Ordering::SeqCst) > before,
+            "saved history is read while the computer starts unattached"
+        );
+        fixture.view.read_with(cx, |view, cx| {
+            assert_eq!(view.computer_summary().label, "Running");
+            assert!(
+                view.computer_online(),
+                "a resumed computer reads as running"
+            );
+            assert!(view.turn_running(cx), "its turn shows as working");
+            assert!(!view.live_connected(cx));
+        });
+        // The turn ends on the computer: its saved history says so, and the
+        // reads stop once there is nothing left to follow.
+        *service.admissions.lock().unwrap() = json!([{"commandId":"send","sessionId":"session",
+            "messageId":"sent","text":"was that recovered?","executionState":"completed","createdAt":2}]);
+        fixture.wait(cx, 15);
+        fixture.view.read_with(cx, |view, cx| {
+            assert!(!view.turn_running(cx), "the finished turn stops working");
+            assert!(view.saved_follow_poll.is_none(), "nothing left to follow");
+        });
+        let settled = service.history_reads.load(Ordering::SeqCst);
+        fixture.wait(cx, 90);
+        assert_eq!(
+            service.history_reads.load(Ordering::SeqCst),
+            settled,
+            "an idle running computer is not polled"
+        );
+        fixture.close(cx);
+    }
+    /// The chat read the computer asleep before the server woke it: that
+    /// watch waits for an explicit retry and never looks again. Once saved
+    /// history shows the computer running, the watch is asked again, and
+    /// its ready opens the live connection.
+    #[gpui::test]
+    fn a_watch_that_read_the_computer_asleep_looks_again_once_it_runs(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+        let (fixture, service) = open_on_a_woken_computer(
+            cx,
+            json!({"state":"paused","epoch":0,"message":zuse_engine::cloud::environment::PAUSED_MESSAGE}),
+        );
+        *service.workspace.lock().unwrap() = json!({"workspaceId":"task","state":"ready",
+            "desiredState":"ready","statusCode":"ready","runtimeState":"online"});
+        *service.admissions.lock().unwrap() = json!([{"commandId":"send","sessionId":"session",
+            "messageId":"sent","text":"was that recovered?","executionState":"running","createdAt":2}]);
+        let watches = service.environment_calls.load(Ordering::SeqCst);
+        // What a fresh look finds: the computer is up.
+        service
+            .environment
+            .send_replace(json!({"state":"ready","epoch":1}));
+        fixture.wait(cx, 5);
+        assert!(
+            service.environment_calls.load(Ordering::SeqCst) > watches,
+            "the stale watch is asked to look again"
+        );
+        fixture.view.read_with(cx, |view, cx| {
+            assert!(view.computer_online());
+            assert!(view.live_connected(cx), "the live connection opens");
+            assert!(
+                view.saved_follow_poll.is_none(),
+                "live transcript takes over"
+            );
+        });
+        fixture.close(cx);
+    }
+    #[test]
+    fn saved_history_reads_slow_down_to_once_a_minute() {
+        let delays: Vec<_> = (0..5).map(|n| saved_read_delay(n).as_secs()).collect();
+        assert_eq!(delays, vec![5, 15, 60, 60, 60]);
     }
     /// A computer's runtime updates in place (an older computer moving to a
     /// newer runtime): the open tools connection sees a new identity and

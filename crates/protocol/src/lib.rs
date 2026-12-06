@@ -17,6 +17,7 @@ pub mod cloud_commands;
 pub mod cloud_computers;
 pub mod cloud_connections;
 pub mod cloud_gateway;
+pub mod cloud_handoff;
 pub mod cloud_task_commands;
 pub mod control;
 pub mod creation_source;

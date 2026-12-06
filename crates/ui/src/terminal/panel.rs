@@ -1927,6 +1927,10 @@ impl Render for TerminalPanel {
                     .key_context("Terminal")
                     .track_focus(&self.focus_handle)
                     .on_hover(cx.listener(Self::on_terminal_hover))
+                    .on_action(cx.listener(|this, _: &crate::composer::Copy, _, cx| {
+                        // The terminal owns native Copy even when it has no selection.
+                        this.copy_selection(cx);
+                    }))
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))

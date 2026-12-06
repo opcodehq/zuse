@@ -306,7 +306,7 @@ fn read_states(profile: &Path) -> Vec<(PathBuf, State)> {
 
 /// Where chats' folders go: `ZUSE_CLOUD_SYNC_ROOT` when set, otherwise
 /// `~/zuse/cloud`.
-fn folders_root() -> Result<PathBuf> {
+pub(crate) fn folders_root() -> Result<PathBuf> {
     if let Some(root) = std::env::var_os("ZUSE_CLOUD_SYNC_ROOT").map(PathBuf::from)
         && root.is_absolute()
     {
@@ -340,7 +340,12 @@ fn segment_name(value: &str) -> String {
 /// The folder for a chat of `repository` (`host/owner/repo`) under `root`:
 /// `<owner>-<repo>/<the chat id's last 8 letters and digits>`, with a number
 /// added when something else is already there.
-fn folder_for(root: &Path, repository: &str, chat: &str, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
+pub(crate) fn folder_for(
+    root: &Path,
+    repository: &str,
+    chat: &str,
+    taken: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
     let mut parts = repository.rsplit('/');
     let repo = parts.next().unwrap_or("repository");
     let owner = parts.next();
@@ -1527,7 +1532,7 @@ async fn cycle(
 
 /// The connected repository a cloud workspace was started from, as
 /// `host/owner/repo` (lowercase), and its clone URL when Cloud knows one.
-async fn repository(
+pub(crate) async fn repository(
     api: &CloudApi,
     auth: &Auth,
     account: &str,
@@ -1560,7 +1565,7 @@ async fn repository(
 }
 
 /// One spelling for a repository: lowercase `host/owner/repo`.
-fn normalize(identity: &str) -> String {
+pub(crate) fn normalize(identity: &str) -> String {
     let mut value = identity.trim().to_ascii_lowercase();
     for scheme in ["https://", "http://", "ssh://", "git://"] {
         if let Some(rest) = value.strip_prefix(scheme) {

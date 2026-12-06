@@ -161,8 +161,26 @@ impl Pickers {
         if self.is_settings_model() {
             return None;
         }
+        if self.is_automation() {
+            if let Some(label) = self.automation_reasoning_label(cx) {
+                return Some(label);
+            }
+            if self.effective_model_id(cx).is_none() {
+                return None;
+            }
+        }
         let effort = self.compact_effort(cx)?;
         effort.labels.get(effort.selected).cloned()
+    }
+
+    fn automation_reasoning_label(&self, cx: &App) -> Option<SharedString> {
+        let ladder = self.trait_ladder(cx);
+        match self.explicit_reasoning(cx) {
+            Some(level) if ladder.contains(&level) => Some(reasoning_label(level).into()),
+            Some(level) => Some(format!("{} (unavailable)", reasoning_label(level)).into()),
+            None if !ladder.is_empty() => Some("Default".into()),
+            None => None,
+        }
     }
 
     /// The row the card describes: the hovered or keyboard-highlighted row,
@@ -335,6 +353,11 @@ impl Pickers {
             return false;
         };
         if self.row_is_selected(&row, cx) {
+            // The first catalog row can stand in for an unset model in the
+            // menu. An edit to its card needs that model in the saved config.
+            if self.is_automation() && self.effective_model_id(cx).is_none() {
+                self.pick_model(model.to_owned(), cx);
+            }
             return true;
         }
         if self.effective_harness(cx) != Some(harness) {
@@ -548,12 +571,41 @@ impl Pickers {
             .flex()
             .flex_col()
             .gap(px(8.));
-        if let Some(effort) = detail.effort.as_ref() {
-            let current = effort
-                .labels
-                .get(effort.selected)
-                .cloned()
-                .unwrap_or_default();
+        let selected_automation_row = self.is_automation() && self.row_is_selected(&detail.row, cx);
+        let reset_reasoning = selected_automation_row && self.explicit_reasoning(cx).is_some();
+        let native_reasoning = selected_automation_row
+            .then(|| self.automation_reasoning_label(cx))
+            .flatten();
+        if let Some(current) = native_reasoning.or_else(|| {
+            let effort = detail.effort.as_ref()?;
+            effort.labels.get(effort.selected).cloned()
+        }) {
+            let reset = crate::settings::widgets::text_action(
+                &theme,
+                crate::settings::widgets::ActionTone::Quiet,
+                "Reset",
+            )
+            .id("model-detail-reset-reasoning")
+            .role(gpui::Role::Button)
+            .tab_index(0)
+            .aria_label("Reset reasoning to agent default")
+            .px(px(6.))
+            .min_h(px(20.))
+            .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.reset_automation_reasoning(cx);
+                window.focus(&this.focus, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    && !event.keystroke.modifiers.modified()
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.reset_automation_reasoning(cx);
+                    window.focus(&this.focus, cx);
+                }
+            }));
             body = body.child(
                 div()
                     .flex()
@@ -561,9 +613,18 @@ impl Pickers {
                     .justify_between()
                     .text_size(crate::typography::text_xs())
                     .child(div().text_color(theme.text_muted).child("Reasoning"))
-                    .child(div().text_color(theme.text).child(current)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(div().text_color(theme.text).child(current))
+                            .when(reset_reasoning, |row| row.child(reset)),
+                    ),
             );
-            if effort.labels.len() > 1 {
+            if let Some(effort) = detail.effort.as_ref()
+                && effort.labels.len() > 1
+            {
                 body =
                     body.child(self.detail_slider(effort, harness, model_id.clone(), &theme, cx));
             }

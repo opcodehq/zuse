@@ -5,6 +5,7 @@ import { M } from "@/core/methods";
 import { RpcError, type Subscription } from "@/core/rpc";
 import { state } from "@/core/store";
 import { PreferencesScope } from "./preferences-scope";
+import { rememberSidebarUndo, clearSidebarUndo } from "./undo";
 import { toast } from "@/ui/primitives";
 import type { AttentionEntry, ZapperBinding } from "@/core/attention-model";
 import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
@@ -258,10 +259,18 @@ export function changePins(change: PinChange) {
   pump();
 }
 
-export function setPinned(chatId: string, pinned: boolean) {
+export function setPinned(chatId: string, pinned: boolean, undoable = true) {
   const pins = pinnedIds();
   if (pinned === pins.includes(chatId)) return;
+  if (!rpc.connected || !received()) { changePins(pinned ? { action: "pin", sessionId: chatId, after: null, before: pins[0] ?? null } : { action: "unpin", sessionId: chatId }); return; }
+  const token = preferencesToken();
   changePins(pinned ? { action: "pin", sessionId: chatId, after: null, before: pins[0] ?? null } : { action: "unpin", sessionId: chatId });
+  // eslint-disable-next-line solid/reactivity -- Undo invokes this callback as a later user action.
+  if (undoable) rememberSidebarUndo(pinned ? "Thread pinned" : "Thread unpinned", () => {
+    if (pinnedIds().includes(chatId) !== pinned) return;
+    const index = pins.indexOf(chatId);
+    changePins(pinned ? { action: "unpin", sessionId: chatId } : { action: "pin", sessionId: chatId, after: pins[index - 1] ?? null, before: pins[index + 1] ?? null });
+  }, () => token === preferencesToken());
 }
 
 /** Place `chatId` among the pins: before `before`, else after `after`. */
@@ -279,3 +288,5 @@ export function changeSection(change: SectionChange) {
 /** Attention entries and bindings from the engine's confirmed preferences. */
 export const attentionPreferences = () => store.confirmed;
 export const attentionReady = received;
+
+onScopeSwitch(clearSidebarUndo);

@@ -388,8 +388,13 @@ pub struct PullRequestCard {
     fixture: bool,
     fetch: Option<Task<()>>,
     _poll: Option<Task<()>>,
-    watch_engine: Option<crate::state::EngineHandle>,
+    watch_engine: Option<crate::state::PullRequestRoute>,
+    /// The chat's own engine was attached for the last graph read, which
+    /// needs its checkout. Tracked apart from the PR route, which may stay
+    /// on this computer while that engine comes and goes.
+    checkout_attached: bool,
     connection_subscription: Option<Subscription>,
+    route_subscription: Option<Subscription>,
     update: Option<Task<()>>,
     merging: bool,
     notice: Option<SharedString>,
@@ -431,7 +436,9 @@ impl PullRequestCard {
             fetch: None,
             _poll: None,
             watch_engine: None,
+            checkout_attached: false,
             connection_subscription: None,
+            route_subscription: None,
             update: None,
             merging: false,
             notice: None,
@@ -448,6 +455,10 @@ impl PullRequestCard {
         card.connection_subscription = Some(cx.observe(&card.state, |card, _, cx| {
             card.ensure_watch(cx);
         }));
+        card.route_subscription = Some(crate::state::observe_pull_request_routes(
+            cx,
+            |card: &mut Self, cx| card.ensure_watch(cx),
+        ));
         card.ensure_watch(cx);
         card
     }
@@ -528,6 +539,27 @@ impl PullRequestCard {
     }
 
     /// The chat's device when it isn't this one.
+    /// Where the pull request is read and updated; see
+    /// [`crate::state::AppState::pull_request_route`].
+    fn route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.state
+            .read(cx)
+            .pull_request_route(self.target(cx).as_deref(), cx)
+    }
+
+    /// The chat's own engine, for reads of its checkout. Present only while
+    /// that engine is attached, so this never wakes a cloud computer.
+    fn checkout_route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.state
+            .read(cx)
+            .engine()
+            .cloned()
+            .map(|engine| crate::state::PullRequestRoute {
+                engine,
+                target: self.target(cx),
+            })
+    }
+
     fn target(&self, cx: &App) -> Option<String> {
         let state = self.state.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == self.chat_id)?;
@@ -552,29 +584,29 @@ impl PullRequestCard {
     }
 
     fn ensure_watch(&mut self, cx: &mut Context<Self>) {
-        let engine = self.state.read(cx).engine().cloned();
+        let route = self.route(cx);
         let selected = self.state.read(cx).selected_chat.as_deref() == Some(self.chat_id.as_str());
         if !selected || self.fixture || self.url.is_none() {
             self._poll = None;
             self.watch_engine = None;
             return;
         }
-        if match (&self.watch_engine, &engine) {
-            (Some(a), Some(b)) => a.same_connection(b),
+        self.ensure_graph(cx);
+        if match (&self.watch_engine, &route) {
+            (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
             _ => false,
         } {
             return;
         }
         self._poll = None;
-        self.watch_engine = engine.clone();
-        let Some(engine) = engine else {
+        self.watch_engine = route.clone();
+        let Some(route) = route else {
             return;
         };
         let mut params = serde_json::json!({"url":self.url});
-        if let Some(target) = self.target(cx) {
-            params["targetDeviceId"] = target.into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 match engine
@@ -666,6 +698,23 @@ impl PullRequestCard {
         }));
     }
 
+    /// Read the branch graph a detached checkout left out, once the chat's
+    /// engine attaches. A read already in flight keeps the old answer, so
+    /// wait for it to finish before deciding.
+    fn ensure_graph(&mut self, cx: &mut Context<Self>) {
+        if self.checkout_route(cx).is_none() {
+            self.checkout_attached = false;
+            return;
+        }
+        if self.checkout_attached || self.fetch.is_some() {
+            return;
+        }
+        self.checkout_attached = true;
+        if self.graph.is_none() && self.detail.is_some() {
+            self.refresh(false, cx);
+        }
+    }
+
     fn set_graph(&mut self, graph: Option<BranchGraph>) {
         // New commits enter top to bottom; after the first load they also
         // flash, so the base moving on reads as something that happened.
@@ -705,10 +754,11 @@ impl PullRequestCard {
         if self.fixture || self.fetch.is_some() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return;
         };
-        let target = self.target(cx);
+        // The branch graph reads the chat's checkout, only on its own device.
+        let checkout = self.checkout_route(cx);
         let cwd = self.chat(cx).and_then(|chat| {
             chat.cwd
                 .or_else(|| chat.source_context.map(|source| source.cwd))
@@ -721,14 +771,12 @@ impl PullRequestCard {
             .filter(|base| !base.is_empty());
         self.fetch = Some(cx.spawn(async move |this, cx| {
             let with_target = |mut params: serde_json::Value| {
-                if let Some(target) = &target {
-                    params["targetDeviceId"] = target.clone().into();
-                }
+                route.apply(&mut params);
                 params
             };
             let result = match &url {
                 Some(url) => crate::pull_request_detail::read_request(
-                        &engine,
+                        &route.engine,
                         methods::GET_CHANGE_REQUEST,
                         with_target(serde_json::json!({ "url": url, "refresh": refresh, "summary": true })),
                         cx.background_executor().clone(),
@@ -762,25 +810,27 @@ impl PullRequestCard {
                 .filter(|base| !base.is_empty())
                 .or(base)
                 .unwrap_or_else(|| "main".into());
-            let graph = match cwd {
-                Some(cwd) => {
+            let graph = match (cwd, checkout) {
+                (Some(cwd), Some(checkout)) => {
                     let request = BranchGraphRequest {
                         cwd,
                         base,
                         fetch: false,
                         limit: Some(24),
                     };
+                    let mut params = serde_json::to_value(request).unwrap_or_default();
+                    checkout.apply(&mut params);
                     crate::pull_request_detail::read_request(
-                            &engine,
+                            &checkout.engine,
                             methods::GET_BRANCH_GRAPH,
-                            with_target(serde_json::to_value(request).unwrap_or_default()),
+                            params,
                             cx.background_executor().clone(),
                         )
                         .await
                         .ok()
                         .and_then(|value| serde_json::from_value::<BranchGraph>(value).ok())
                 }
-                None => None,
+                _ => None,
             };
             let _ = this.update(cx, |card, cx| {
                 if card.url != url {
@@ -812,13 +862,12 @@ impl PullRequestCard {
         let Some(url) = self.url.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         let mut params = serde_json::json!({ "url": url, "update": update });
-        if let Some(target) = self.target(cx) {
-            params["targetDeviceId"] = target.into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self.merge_menu = false;
         self.merging = true;
         self.notice = None;
@@ -2119,6 +2168,121 @@ mod tests {
             1,
             "polling must keep the in-flight read"
         );
+    }
+
+    #[gpui::test]
+    fn cloud_card_reads_its_graph_once_the_computer_attaches(cx: &mut gpui::TestAppContext) {
+        use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let runtime = fixture::runtime();
+        let _runtime = runtime.enter();
+        fixture::init(cx);
+        // Counts (detail reads, graph reads) an engine served.
+        let engine = || {
+            let counts = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+            let rpc = ScriptedRpc::new({
+                let counts = counts.clone();
+                move |method, _| {
+                    let counts = counts.clone();
+                    async move {
+                        match method.as_str() {
+                            methods::GET_CHANGE_REQUEST => {
+                                counts.0.fetch_add(1, Ordering::SeqCst);
+                                zuse_rpc::RpcReply::value(&ChangeRequestDetail {
+                                    title: "Read here".into(),
+                                    base_ref_name: "main".into(),
+                                    ..Default::default()
+                                })
+                            }
+                            methods::GET_BRANCH_GRAPH => {
+                                counts.1.fetch_add(1, Ordering::SeqCst);
+                                zuse_rpc::RpcReply::value(&BranchGraph::default())
+                            }
+                            _ => Err(zuse_rpc::RpcError::UnknownMethod(method)),
+                        }
+                    }
+                }
+            });
+            (rpc, counts)
+        };
+        let (local, local_counts) = engine();
+        let (computer, computer_counts) = engine();
+        let state = cx.update(|cx| {
+            AppState::set_this_computer_engine_for_test(
+                crate::state::EngineHandle::from_test_client(local.client()),
+                cx,
+            );
+            let state = fixture::state(cx, None);
+            state.update(cx, |state, _| {
+                state.hosted_on_cloud_computer = true;
+                state.connection = crate::state::ConnectionStatus::Ready;
+                state.selected_chat = Some("chat".into());
+                state.chats.push(zuse_protocol::Chat {
+                    id: "chat".into(),
+                    device_id: "cloud-computer".into(),
+                    title: None,
+                    archived: false,
+                    cwd: Some("/repo".into()),
+                    branch: None,
+                    checkout_id: None,
+                    source_context: None,
+                    config: None,
+                    last_message_preview: None,
+                    last_message_at: None,
+                    created_at: Utc::now(),
+                    harness_session_id: None,
+                    harness_session_cwd: None,
+                    space_id: None,
+                    last_seen_at: None,
+                    room_gen: None,
+                    parent_chat_id: None,
+                    thread_id: None,
+                })
+            });
+            state
+        });
+        let card = cx.update(|cx| {
+            cx.new(|cx| {
+                PullRequestCard::new(
+                    state.clone(),
+                    "chat".into(),
+                    &OpenedPullRequest {
+                        url: Some("https://github.com/acme/app/pull/1".into()),
+                        step: None,
+                    },
+                    cx,
+                )
+            })
+        });
+        local.settle(cx, &runtime, |cx| {
+            card.read_with(cx, |card, _| card.detail.is_some() && card.fetch.is_none())
+        });
+        // The computer sleeps: details come from here, and nothing reads its
+        // checkout.
+        assert_eq!(local_counts.1.load(Ordering::SeqCst), 0);
+        assert!(card.read_with(cx, |card, _| card.graph.is_none()));
+
+        state.update(cx, |state, cx| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_computer(
+                computer.client(),
+            ));
+            cx.notify();
+        });
+        // The refresh rereads the details here first, then the graph there.
+        local.settle(cx, &runtime, |_| local_counts.0.load(Ordering::SeqCst) == 2);
+        computer.settle(cx, &runtime, |cx| {
+            card.read_with(cx, |card, _| card.graph.is_some())
+        });
+        assert_eq!(
+            computer_counts.0.load(Ordering::SeqCst),
+            0,
+            "details stay here"
+        );
+        assert_eq!(computer_counts.1.load(Ordering::SeqCst), 1);
+        assert_eq!(local_counts.1.load(Ordering::SeqCst), 0);
     }
 
     fn exec(command: &str) -> ToolCall {

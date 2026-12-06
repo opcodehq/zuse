@@ -356,7 +356,9 @@ impl Shared {
                         staged.push(crate::attachments::stage_file(&path)?);
                     }
                     if staged.len() > zuse_protocol::cloud_assets::MAX_ASSETS {
-                        return Err("Attach up to eight files.".to_owned());
+                        return Err(zuse_protocol::cloud_assets::too_many_message(
+                            zuse_protocol::cloud_assets::MAX_ASSETS,
+                        ));
                     }
                     Ok::<_, String>(staged)
                 })

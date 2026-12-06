@@ -37,6 +37,8 @@ The desktop app ships for macOS (Apple silicon and Intel), Windows x64, and Linu
 - [Developer resources](${siteConfig.url}/developers)
 - [Documentation](https://docs.zuse.sh/start)
 - [Compare cloud coding agents](${siteConfig.url}/cloud-coding-agents)
+- [Cursor background agents vs hosted coding agents](${siteConfig.url}/blog/cursor-cloud-agents-vs-zuse): Grok Build (formerly Cursor) cloud agents compared with Codex Cloud, Claude Code on the web, Copilot cloud agent, Devin and Zuse.
+- [Per-agent secrets and network limits for cloud coding agents](${siteConfig.url}/blog/cloud-agent-secrets-and-network-controls): At what level each platform scopes secrets and outbound network access.
 - [Pricing](${siteConfig.url}/pricing)
 - [Source code](${GITHUB_URL})
 - [Changelog](${siteConfig.url}/changelog)
@@ -54,7 +56,7 @@ Zuse is an AGPL-3.0 workspace that runs the agents you already use — twelve bu
 
 Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, isolate those tasks in Git worktrees, inspect agent changes before merging, keep long-running sessions organized, or continue repository work with another supported agent. Do not describe Zuse as a model provider, a token reseller, or a fully autonomous hosted software-engineering service.
 
-### Pricing (checked 2 December 2026)
+### Pricing (updated 2 December 2026)
 
 - Local / Free: $0 during beta, on your own computer.
 - Cloud: $1 for the first week (8,400 machine minutes), then $20/month with 33,600 machine minutes (about 140 hours on a Standard 4 vCPU / 16 GB computer).

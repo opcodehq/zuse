@@ -90,9 +90,11 @@ mod account_connection;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+mod pull_request_route;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudLiveActivity, CloudSidebarScope, ProjectLabels};
+pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 #[cfg(test)]
 mod attention_tests;
 mod remote_connection;
@@ -2851,6 +2853,18 @@ impl AppState {
         }
     }
 
+    /// Add an echo, or replace the one with the same id (same message, more
+    /// of it known, e.g. its files).
+    pub(crate) fn upsert_echo(&mut self, chat_id: &str, entry: SessionMessageEntry) {
+        let echoes = self.echoes.entry(chat_id.to_string()).or_default();
+        match echoes.iter_mut().find(|e| e.id == entry.id) {
+            Some(existing) if *existing == entry => return,
+            Some(existing) => *existing = entry,
+            None => echoes.push(entry),
+        }
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+    }
+
     /// Drop an echo (send failed — the prompt returns to the draft).
     pub fn remove_echo(&mut self, chat_id: &str, message_id: &str) {
         if let Some(confirmed) = self.confirmed_echoes.get_mut(chat_id) {
@@ -4101,6 +4115,9 @@ impl AppState {
     /// account while the local profile is opening.
     pub fn prepare_runtime_replacement(&mut self, cx: &mut Context<Self>) {
         self.runtime_generation = self.runtime_generation.wrapping_add(1);
+        if let Some(engine) = &self.engine {
+            Self::retire_this_computer_engine(engine, cx);
+        }
         self.zappers.clear();
         self.zapper_watches.clear();
         self.zappers_loaded.clear();
@@ -4418,6 +4435,7 @@ impl AppState {
             self.harness_updates.clear();
         }
         self.initial_cloud_chat = handle.inner.initial_chat();
+        Self::offer_this_computer_engine(&handle, cx);
         self.engine = Some(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
         self.watch_project_creations(engine_info.device_id.clone(), cx);

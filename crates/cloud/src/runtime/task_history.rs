@@ -301,6 +301,8 @@ impl RuntimeControl {
                 value["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
                 value["queueRunSelectionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION);
+                value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
+                    json!(zuse_protocol::cloud_assets::MAX_ASSETS);
                 value["commandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
                 value["taskCommandCanEdit"] = json!(

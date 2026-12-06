@@ -11,6 +11,7 @@ use zuse_protocol::zappers::*;
 pub(super) struct ZapperUi {
     /// New Zapper or Zapper settings. Outlives the route so Back returns to the draft.
     pub(super) page: Option<Form>,
+    pub(super) choosing_computer: bool,
     pub(super) dialog: Option<Form>,
     pub(super) panel_hidden: bool,
     tabs: ZapperPanelTabs,
@@ -444,7 +445,35 @@ impl Shell {
             })
             .cloned()
     }
-    pub(super) fn render_zapper_sidebar(
+    pub(super) fn new_zapper_selected(&self, cx: &App) -> bool {
+        self.zapper_ui.choosing_computer
+            || self
+                .active_remote_workspace
+                .and_then(|index| self.remote_workspaces.get(index))
+                .map_or_else(
+                    || self.creating_zapper(),
+                    |workspace| workspace.shell.read(cx).creating_zapper(),
+                )
+    }
+
+    pub(super) fn zapper_sidebar_heading(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        spaces::sidebar_section_heading(theme, "Zappers", "sidebar-zappers-label")
+            .child(
+                spaces::sidebar_header_button("new-zapper", icons::PLUS, theme)
+                    .debug_selector(|| "new-zapper".into())
+                    .aria_label("New Zapper")
+                    .when(self.new_zapper_selected(cx), |d| d.bg(theme.bg_selected))
+                    .tip("New Zapper")
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_new_zapper_computer(cx))),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_zapper_sidebar_rows(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -473,15 +502,6 @@ impl Shell {
             .iter()
             .filter_map(|c| Some((c.id.clone(), c.title.clone()?)))
             .collect();
-        let header = spaces::sidebar_section_heading(theme, "Zappers", "sidebar-zappers-label")
-            .child(
-                spaces::sidebar_header_button("new-zapper", icons::PLUS, theme)
-                    .debug_selector(|| "new-zapper".into())
-                    .aria_label("New Zapper")
-                    .when(creating, |d| d.bg(theme.bg_selected))
-                    .tip("New Zapper")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_new_zapper(cx))),
-            );
         let mut list = div()
             .flex()
             .flex_col()
@@ -786,12 +806,7 @@ impl Shell {
                 );
             }
         }
-        div()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(list)
-            .into_any_element()
+        list.into_any_element()
     }
     /// Archived threads leave every Zapper list and live under Archived.
     fn zapper_thread_archived(&self, chat: &str, cx: &App) -> bool {

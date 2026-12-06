@@ -13,6 +13,7 @@ mod bridge_tests;
 mod github_browser_policy_test;
 mod github_organizations;
 mod github_pull_request_links;
+mod handoffs;
 mod machine_setup;
 mod recreations;
 mod refusal_log;
@@ -567,6 +568,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(task_commands::asset_upload_commit).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/assets/uploads/discard",
+            post(task_commands::asset_upload_discard).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/assets/{asset}/chunks",
             get(task_commands::asset_read),
         )
@@ -608,6 +613,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         );
     }
     if state.runtime.is_some() {
+        app = handoffs::routes(app);
         app = app
             .route("/v1/cloud/workspaces/{id}/delete", post(workspace_delete))
             .route(
@@ -1184,8 +1190,14 @@ async fn context(
         }
         _ => None,
     };
+    // How many files a new chat's first message may carry: what the runtime
+    // a new computer boots takes.
+    let launch_attachment_limit = match (&state.runtime, command_admission_version) {
+        (Some(runtime), Some(_)) => runtime.launch_attachment_limit().await?,
+        _ => zuse_protocol::cloud_assets::LEGACY_MAX_ASSETS,
+    };
     Ok(Json(
-        json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
+        json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
     ))
 }
 

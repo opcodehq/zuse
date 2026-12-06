@@ -10,6 +10,25 @@ pub(super) struct ChipAttachment {
     pub(super) name: Option<SharedString>,
 }
 
+/// A file's upload while it happens ahead of Send: the bytes sent of the
+/// total, shown as a thin ring over its chip's icon.
+#[derive(Clone, Default)]
+pub(crate) struct UploadRing {
+    pub(crate) sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) total: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+impl UploadRing {
+    /// How much is up, 0 to 1.
+    pub(crate) fn fraction(&self) -> f32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let total = self.total.load(Relaxed);
+        if total == 0 {
+            return 0.0;
+        }
+        (self.sent.load(Relaxed) as f64 / total as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
 /// Spaces reserve room at the start of every chip for its icon well, which is
 /// painted over them, so the text, caret and wrapping all treat the chip as
 /// plain text. Non-breaking spaces, because the bundled Geist has no wider or
@@ -413,6 +432,57 @@ pub(crate) fn paint_chip(
         // A picture still decoding keeps the empty well.
         ChipIcon::Thumbnail(_) => {}
     }
+}
+
+/// The upload ring over a chip's icon well: a faint track and the part sent,
+/// clockwise from the top. The icon stays readable under it.
+pub(crate) fn paint_upload_ring(
+    window: &mut Window,
+    chip: Bounds<Pixels>,
+    fraction: f32,
+    theme: &Theme,
+) {
+    let well = chip.size.height - px(2.0);
+    let center = chip.origin + point(px(1.0) + well / 2.0, px(1.0) + well / 2.0);
+    let stroke = 1.5_f32;
+    let radius = f32::from(well) / 2.0 - stroke;
+    if radius <= 0.0 {
+        return;
+    }
+    // A dim veil so the ring reads over a bright thumbnail.
+    window.paint_quad(quad(
+        Bounds::new(chip.origin + point(px(1.0), px(1.0)), size(well, well)),
+        px(4.0),
+        theme.surface.opacity(0.35),
+        px(0.0),
+        gpui::transparent_black(),
+        BorderStyle::default(),
+    ));
+    let mut arc = |sweep: f32, color: gpui::Hsla| {
+        if sweep <= 0.0 {
+            return;
+        }
+        let steps = ((48.0 * sweep).ceil() as usize).max(2);
+        let at = |i: usize| {
+            let theta = -std::f32::consts::FRAC_PI_2
+                + std::f32::consts::TAU * sweep * (i as f32 / steps as f32);
+            point(
+                center.x + px(radius * theta.cos()),
+                center.y + px(radius * theta.sin()),
+            )
+        };
+        let mut builder = gpui::PathBuilder::stroke(px(stroke));
+        builder.move_to(at(0));
+        for i in 1..=steps {
+            builder.line_to(at(i));
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    };
+    arc(1.0, theme.text_muted.opacity(0.25));
+    // A sliver shows from the start, so a file still shrinking reads as busy.
+    arc(fraction.max(0.04), theme.text);
 }
 
 /// A sent message's text with its chips painted over their spans, for rows

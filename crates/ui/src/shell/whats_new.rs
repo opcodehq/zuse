@@ -253,7 +253,7 @@ fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
 
 /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
 #[cfg(test)]
-pub(super) const SCENES: [&str; 8] = [
+pub(super) const SCENES: [&str; 9] = [
     "update-channel",
     "model-picker",
     "computer-approval",
@@ -262,6 +262,7 @@ pub(super) const SCENES: [&str; 8] = [
     "cloud-desktop",
     "pr-feedback",
     "steady-chat",
+    "fast-attachments",
 ];
 
 /// Sizes scaled for the dialog (`k = 1`), a narrow dialog, or the sidebar card.
@@ -1842,6 +1843,280 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Fast-attachments scene in scene units: the shrink note above a cloud
+/// composer whose screenshots upload side by side.
+const FAST_WIDTH: f32 = 436.0;
+const FAST_NOTE_HEIGHT: f32 = 24.0;
+const FAST_GAP: f32 = 8.0;
+const FAST_UPLOAD_ROW: f32 = 30.0;
+const FAST_STRIP_TOP: f32 = 16.0;
+const FAST_THUMB: f32 = 52.0;
+const FAST_INPUT_ROW: f32 = 48.0;
+const FAST_HEIGHT: f32 = FAST_NOTE_HEIGHT
+    + FAST_GAP
+    + FAST_UPLOAD_ROW
+    + FAST_STRIP_TOP
+    + FAST_THUMB
+    + FAST_INPUT_ROW
+    + 2.0;
+/// How far along each screenshot's upload is; 1.0 is finished.
+const FAST_PROGRESS: [f32; 6] = [1.0, 1.0, 1.0, 0.82, 0.64, 0.4];
+
+/// A cloud message with six screenshots, each shrunk and uploading at once,
+/// laid out like the composer's staged strip (`render_image_strip`, with
+/// its "20 max" inset) under the send's "Uploading N files" row.
+fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // A screenshot thumbnail: a little window with a title bar and lines.
+    let thumb = |ix: usize, progress: f32| {
+        let dark = ix % 2 == 1;
+        let page = if dark {
+            mix(theme.surface_dialog, theme.text_strong, 0.78)
+        } else {
+            mix(theme.surface_dialog, theme.text_strong, 0.06)
+        };
+        let line = if dark {
+            theme.surface_dialog.opacity(0.4)
+        } else {
+            theme.text_faint.opacity(0.45)
+        };
+        let bar = |width: f32| {
+            div()
+                .flex_none()
+                .h(k.px(3.0))
+                .w(k.px(width))
+                .rounded(k.px(1.5))
+                .bg(line)
+        };
+        let widths = [[30.0, 22.0, 26.0], [24.0, 32.0, 18.0], [28.0, 20.0, 30.0]][ix % 3];
+        let done = progress >= 1.0;
+        div()
+            .flex_none()
+            .relative()
+            .size(k.px(FAST_THUMB))
+            .rounded(k.px(8.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.border)
+            .bg(page)
+            .child(
+                div()
+                    .h(k.px(9.0))
+                    .px(k.px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(k.px(2.0))
+                    .bg(line.opacity(0.35))
+                    .children(
+                        (0..3).map(|_| div().flex_none().size(k.px(3.0)).rounded_full().bg(line)),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(k.px(6.0))
+                    .px(k.px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(k.px(4.0))
+                    .children(widths.map(bar)),
+            )
+            .when(!done, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme.surface_dialog.opacity(0.35)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(k.px(5.0))
+                        .right(k.px(5.0))
+                        .bottom(k.px(5.0))
+                        .h(k.px(4.0))
+                        .rounded(k.px(2.0))
+                        .bg(theme.surface_dialog.opacity(0.85))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(progress))
+                                .rounded(k.px(2.0))
+                                .bg(theme.accent),
+                        ),
+                )
+            })
+            .when(done, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .right(k.px(4.0))
+                        .bottom(k.px(4.0))
+                        .size(k.px(14.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme.success)
+                        .child(icon(icons::CHECK).size(k.px(9.0)).text_color(gpui::white())),
+                )
+            })
+    };
+    // Screenshots go at a fraction of their size: the shrink, above the
+    // composer.
+    let note = div()
+        .flex_none()
+        .self_end()
+        .h(k.px(FAST_NOTE_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(11.0))
+        .child(
+            icon(icons::FAST_TIER)
+                .flex_none()
+                .size(k.px(12.0))
+                .text_color(theme.accent),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.text_muted)
+                .child("6 screenshots · 14 MB"),
+        )
+        .child(
+            icon(icons::ALT_ARROW_RIGHT)
+                .flex_none()
+                .size(k.px(10.0))
+                .text_color(theme.text_faint),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .child("2.8 MB"),
+        );
+    let upload = div()
+        .flex_none()
+        .h(k.px(FAST_UPLOAD_ROW))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.5))
+        .child(
+            icon(icons::UPLOAD)
+                .flex_none()
+                .size(k.px(13.0))
+                .text_color(theme.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text)
+                .child("Uploading 6 files · 81%"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(10.5))
+                .text_color(theme.text_muted)
+                .child("All at once"),
+        );
+    let strip = div()
+        .relative()
+        .flex_none()
+        .pt(k.px(FAST_STRIP_TOP))
+        .px(k.px(12.0))
+        .flex()
+        .gap(k.px(8.0))
+        .child(
+            div()
+                .absolute()
+                .top(k.px(0.0))
+                .right(k.px(12.0))
+                .text_size(k.px(10.0))
+                .line_height(k.px(FAST_STRIP_TOP))
+                .text_color(theme.text_muted)
+                .child("20 max"),
+        )
+        .children(
+            FAST_PROGRESS
+                .iter()
+                .enumerate()
+                .map(|(ix, progress)| thumb(ix, *progress)),
+        );
+    let send = popover::dither_key(
+        div()
+            .flex_none()
+            .size(k.px(28.0))
+            .rounded(k.px(8.0))
+            .flex()
+            .items_center()
+            .justify_center(),
+        theme,
+        popover::DitherKey::Primary,
+        8.0 * k.0,
+    )
+    .child(
+        icon(icons::DITHER_SEND)
+            .relative()
+            .size(k.px(13.0))
+            .text_color(gpui::white()),
+    );
+    let composer = scene_panel(theme, k, FAST_WIDTH, 14.0)
+        .flex_none()
+        .overflow_hidden()
+        .child(upload)
+        .child(strip)
+        .child(
+            div()
+                .h(k.px(FAST_INPUT_ROW))
+                .px(k.px(12.0))
+                .flex()
+                .items_center()
+                .gap(k.px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(k.px(12.5))
+                        .text_color(theme.text)
+                        .child("Match the spacing in these screens"),
+                )
+                .child(send),
+        );
+    div()
+        .w(k.px(FAST_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(FAST_HEIGHT))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .gap(k.px(FAST_GAP))
+                .child(note)
+                .child(composer),
+        )
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -1878,6 +2153,10 @@ fn stage(
         ),
         "steady-chat" => (
             steady_chat_scene(theme, fit_scale(k, height, STEADY_HEIGHT)),
+            None,
+        ),
+        "fast-attachments" => (
+            fast_attachments_scene(theme, fit_scale(k, height, FAST_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -2701,6 +2980,20 @@ mod tests {
             (STEADY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
             "steady chat scene overflows the sidebar thumbnail"
         );
+    }
+
+    #[test]
+    fn fast_attachments_scene_keeps_the_strip_and_composer_on_short_stages() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, FAST_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, FAST_HEIGHT).0;
+        assert!(compact < COMPACT_SCALE);
+        assert!(
+            (FAST_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "fast attachments scene overflows the sidebar thumbnail"
+        );
+        // Six thumbnails, their gaps and the strip's padding fit the panel.
+        let strip = FAST_PROGRESS.len() as f32 * (FAST_THUMB + 8.0) - 8.0 + 24.0;
+        assert!(strip <= FAST_WIDTH);
     }
 
     #[test]

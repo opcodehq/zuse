@@ -270,6 +270,27 @@ pub fn offered_options(
     selections
 }
 
+/// Keep only the picks a cloud computer accepts: option ids and choices the
+/// cloud catalog offers for `model`. This computer's saved account and Claude
+/// connection never apply there (cloud agents run on the account's cloud
+/// connections), and the server refuses anything outside the catalog. With
+/// no catalog model to check against, only the local-only picks are dropped.
+pub(crate) fn cloud_options(
+    model: Option<&Model>,
+    mut selections: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    selections.retain(|id, choice| match model {
+        Some(model) => model.options.iter().any(|option| {
+            option.id == *id
+                && choice
+                    .as_str()
+                    .is_some_and(|choice| option.choices.iter().any(|c| c.id == choice))
+        }),
+        None => id != accounts::OPTION && id != zuse_providers::claude::CONNECTION_OPTION,
+    });
+    selections
+}
+
 // ---------------------------------------------------------------------------
 // Pure: folder-browser navigation (used by the shell's add-space flow)
 // ---------------------------------------------------------------------------
@@ -1406,6 +1427,9 @@ impl Pickers {
 
     /// Effective harness: picked, or the chat's config, or the first listed.
     fn effective_harness(&self, cx: &App) -> Option<HarnessId> {
+        if let Some(binding) = &self.automation {
+            return Some(chat_provider(&binding.choice));
+        }
         if let Some(choice) = self.bound_choice() {
             return Some(choice.harness);
         }
@@ -1724,8 +1748,11 @@ impl Pickers {
         &self,
         cx: &App,
     ) -> serde_json::Map<String, serde_json::Value> {
+        if let Some(binding) = &self.automation {
+            return binding.choice.model_options.clone();
+        }
         if let Some(choice) = self.bound_choice() {
-            return choice.model_options.clone();
+            return self.cloud_task_options(choice);
         }
 
         if !self.model_configuration_available(cx) {
@@ -1741,6 +1768,14 @@ impl Pickers {
         let Some(harness) = self.effective_harness(cx) else {
             return Default::default();
         };
+        if self.cloud_models_active(cx) {
+            let remembered = self
+                .effective_model_id(cx)
+                .and_then(|id| self.defaults.model_options_for(harness, id))
+                .cloned()
+                .unwrap_or_default();
+            return cloud_options(self.selected_model(cx), remembered);
+        }
         match self.selected_model(cx) {
             Some(model) => offered_options(
                 model,
@@ -1853,6 +1888,13 @@ impl Pickers {
             }
             to_wire(harness, &mut resolved.model_options);
         }
+        if self.cloud_models_active(cx) {
+            // What a cloud launch sends: never a pick the catalog refuses.
+            resolved.model_options = cloud_options(
+                self.selected_model(cx),
+                std::mem::take(&mut resolved.model_options),
+            );
+        }
         resolved
     }
 
@@ -1902,8 +1944,8 @@ impl Pickers {
     /// Begin the exit animation (shared by every close path).
     fn animate_close(&mut self, cx: &mut Context<Self>) {
         if self.is_open() {
-            if self.is_settings_model() {
-                self.return_settings_focus(cx);
+            if self.is_settings_model() || self.is_automation() {
+                self.return_model_trigger_focus(cx);
             } else {
                 cx.emit(ReturnComposerFocus::default());
             }
@@ -1976,7 +2018,11 @@ impl Pickers {
         if self.open_kind() == Some(kind) || pressed_open {
             self.animate_close(cx);
             if pressed_open {
-                cx.emit(ReturnComposerFocus::default());
+                if self.is_automation() {
+                    self.return_model_trigger_focus(cx);
+                } else {
+                    cx.emit(ReturnComposerFocus::default());
+                }
             }
             cx.notify();
             return;
@@ -2759,11 +2805,12 @@ impl Pickers {
     /// the same ladder resolution as [`Self::trait_ladder`] (model levels,
     /// else the provider's advertised ladder).
     fn clamp_to_catalog(&self, config: &mut ChatConfig, cx: &App) {
-        let Some(models) = self
-            .model_catalog(cx)
-            .get(&config.harness)
-            .and_then(|l| l.ready())
-        else {
+        let harness = if self.is_automation() {
+            chat_provider(config)
+        } else {
+            config.harness
+        };
+        let Some(models) = self.model_catalog(cx).get(&harness).and_then(|l| l.ready()) else {
             return;
         };
         let model = config
@@ -2777,18 +2824,27 @@ impl Pickers {
             && let Some(descriptor) = self
                 .harness_catalog(cx)
                 .ready()
-                .and_then(|list| list.iter().find(|d| d.id == config.harness))
+                .and_then(|list| list.iter().find(|d| d.id == harness))
         {
             ladder = descriptor.reasoning_levels.clone();
         }
-        if !ladder.is_empty() {
+        if !ladder.is_empty() && (!self.is_automation() || config.reasoning.is_some()) {
             config.reasoning = clamp_reasoning(config.reasoning, &ladder);
         }
         // A model switch must not carry picks the new model doesn't offer
         // (e.g. a 1M context onto Haiku).
         if let Some(model) = model {
-            config.model_options =
-                offered_options(model, std::mem::take(&mut config.model_options));
+            let mut options = std::mem::take(&mut config.model_options);
+            let connection = self
+                .is_automation()
+                .then(|| options.remove(zuse_providers::claude::CONNECTION_OPTION))
+                .flatten();
+            config.model_options = offered_options(model, options);
+            if let Some(connection) = connection {
+                config
+                    .model_options
+                    .insert(zuse_providers::claude::CONNECTION_OPTION.into(), connection);
+            }
         }
     }
 
@@ -7043,6 +7099,8 @@ impl Render for Pickers {
                     .unwrap_or_else(|| id.to_owned())
                     .into(),
             }
+        } else if self.is_automation() && self.effective_model_id(cx).is_none() {
+            "Agent default".into()
         } else {
             match &model_name {
                 ModelName::Named(label) => label.clone(),
@@ -7061,7 +7119,8 @@ impl Render for Pickers {
             && catalog_loading;
         // Harness known but nothing names the model yet (fresh install, no
         // remembered pick): a ghost label instead of a bare icon.
-        let chip_label_loading = self.title.is_none() && model_name == ModelName::Loading;
+        let chip_label_loading =
+            !self.is_automation() && self.title.is_none() && model_name == ModelName::Loading;
         let chip_harness = match &self.title {
             Some(title) => title.harness,
             None => self.effective_harness(cx),
@@ -7180,8 +7239,21 @@ impl Render for Pickers {
                     .bg(fill)
                     .hover(move |view| view.bg(lifted))
                     .font_weight(gpui::FontWeight::NORMAL)
-                    .text_size(px(12.))
+                    .text_size(crate::typography::text_xs())
+                    .track_focus(&self.settings_model.trigger)
+                    .role(gpui::Role::Button)
+                    .focus_visible(|view| view.border_1().border_color(theme.border_strong))
                     .aria_label("Automation model")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if this.settings_model.trigger.is_focused(window)
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            && !event.keystroke.modifiers.modified()
+                        {
+                            window.prevent_default();
+                            this.toggle(PickerKind::HarnessModel, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
             })
             .when(self.is_settings_model(), |view| {
                 view.w(px(256.))

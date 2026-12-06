@@ -52,6 +52,21 @@ impl Shell {
         }
     }
 
+    pub(super) fn stage_transcript_context(
+        &mut self,
+        transcript: &Entity<Transcript>,
+        context: crate::context_items::ContextItem,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self
+            .side_chats
+            .values()
+            .find(|side| side.transcript == *transcript)
+            .map(|side| side.composer.clone())
+            .unwrap_or_else(|| self.composer.clone());
+        composer.update(cx, |composer, cx| composer.stage_context(context, cx));
+    }
+
     /// Send `text` through the composer that belongs to `transcript`, leaving
     /// its draft alone. False when that composer can't send it.
     pub(super) fn send_transcript_reply(
@@ -387,8 +402,22 @@ impl Shell {
             cx.subscribe(&transcript, Self::on_transcript_event),
             cx.subscribe(&composer, {
                 let transcript = transcript.clone();
-                move |this: &mut Self, _, event, cx| {
+                move |this: &mut Self, composer, event, cx| {
                     match event {
+                        ComposerEvent::DraftCleared {
+                            key,
+                            text,
+                            revision,
+                        } => this.remember_sidebar_change(
+                            super::sidebar_undo::Change::Draft {
+                                composer: composer.downgrade(),
+                                key: key.clone(),
+                                text: text.clone(),
+                                revision: *revision,
+                            },
+                            "Draft cleared",
+                            cx,
+                        ),
                         ComposerEvent::WorkspaceCommand(command) => {
                             this.pending_workspace_command = Some(*command);
                             cx.notify();

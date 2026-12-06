@@ -2,7 +2,7 @@
 //! ZUSE_SIDEBAR_BY_PROJECT groups by project, with a remote clone of the local repository.
 //! ZUSE_SIDEBAR_CONNECTED uses separate computer shells to review the unified sidebar.
 //! ZUSE_SIDEBAR_WHATS_NEW opens the "What's new" dialog (a number picks a release, 0 = newest).
-//! ZUSE_SIDEBAR_WINDOW=WIDTHxHEIGHT sizes the window.
+//! ZUSE_SIDEBAR_WINDOW=WIDTHxHEIGHT sizes the window. ZUSE_SIDEBAR_ACTIVITY=1 (or `collapsed`) shows Activity.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use zuse_ui::*;
 
@@ -24,6 +24,13 @@ fn main() -> anyhow::Result<()> {
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();
         settings.sidebar_organization = if by_project { settings::SidebarOrganization::ByProject } else { settings::SidebarOrganization::InOneList };
         settings.sidebar_width = 310.0;
+        // ZUSE_SIDEBAR_ACTIVITY shows the Activity layout; `collapsed` folds every shelf.
+        if let Ok(activity) = std::env::var("ZUSE_SIDEBAR_ACTIVITY") {
+            settings.sidebar_layout = zuse_protocol::activity::SidebarLayout::Activity;
+            if activity == "collapsed" {
+                settings.sidebar_collapsed_shelves.push("active".into());
+            }
+        }
         if std::env::var_os("ZUSE_SIDEBAR_CONNECTED").is_none() {
             settings.sidebar_pins_mut("local".into()).extend(["chat-0".into(), "chat-1".into()]);
         }

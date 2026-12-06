@@ -1,3 +1,5 @@
+import { rememberSidebarUndo } from "@/features/sidebar/undo";
+import { preferencesToken } from "@/features/sidebar/pins";
 import { frameId } from "@/features/connection/multi/model";
 // Composer-local state: drafts per chat (persisted), staged attachments, failures and in-flight work.
 
@@ -5,6 +7,8 @@ import { frameId } from "@/features/connection/multi/model";
 import { view } from "@/core/view";
 import { releaseImageUrl } from "@/ui/imageUrl";
 import { createStore, snapshot as snapshotStore } from "solid-js";
+import { uuid } from "@/core/util";
+import type { DraftAnnotation } from "./annotations";
 import type { Skill } from "./completion";
 
 /** A completed `@` pick, kept so the visible `@path` becomes a canonical file link at send. */
@@ -12,6 +16,7 @@ export interface Mention { token: string; path: string; isDir: boolean }
 export interface SkillPick { token: string; skill: Skill }
 
 export interface Draft {
+  annotations?: DraftAnnotation[];
   text: string;
   mentions: Mention[];
   skills: SkillPick[];
@@ -77,7 +82,7 @@ function flush() {
   const stored = loadDrafts();
   for (const key of touched) {
     const draft = held.get(key) ?? composer.drafts[key];
-    if (draft?.text.trim()) stored[key] = snapshotStore(draft);
+    if (draft && (draft.text.trim() || draft.annotations?.length)) stored[key] = snapshotStore(draft);
     else delete stored[key];
   }
   touched.clear();
@@ -103,16 +108,18 @@ window.addEventListener("storage", (event) => {
       const next = incoming[key];
       if (next) {
         if (JSON.stringify(snapshotStore(composer.drafts[key])) !== JSON.stringify(next)) setComposer(draft => { draft["drafts"]![key] = next; });
-      } else if (composer.drafts[key]?.text.trim()) setComposer(draft => { draft["drafts"]![key] = emptyDraft(); });
+      } else if (composer.drafts[key]?.text.trim() || composer.drafts[key]?.annotations?.length) setComposer(draft => { draft["drafts"]![key] = emptyDraft(); });
     }
   })();
 });
 
 export const draftFor = (key: string): Draft => composer.drafts[key] ?? emptyDraft();
 /** A detached copy: store setters merge into the live draft, so anything kept across a clear must copy. */
-export const snapshotDraft = (key: string): Draft => structuredClone(snapshotStore(draftFor(key)));
+export const snapshotDraft = (key: string): Draft => structuredClone({ annotations: [], ...snapshotStore(draftFor(key)) });
 
+const draftVersions = new Map<string, number>();
 export function setDraft(key: string, draft: Partial<Draft>) {
+  draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1);
   setComposer(state => { state.drafts[key] = { ...(state.drafts[key] ?? emptyDraft()), ...draft }; });
   persist(key);
 }
@@ -125,9 +132,31 @@ export function holdPersistedDraft(key: string, draft: Draft | null) {
   flush();
 }
 
+export function addDraftAnnotation(key: string, value: Omit<DraftAnnotation, "id">) {
+  setDraft(key, { annotations: [...(draftFor(key).annotations ?? []), { ...value, id: uuid() }] });
+  focusComposer();
+}
+
+export function removeDraftAnnotation(key: string, id: string) {
+  setDraft(key, { annotations: (draftFor(key).annotations ?? []).filter(item => item.id !== id) });
+}
+
 export function clearDraft(key: string) {
+  draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1);
   setComposer(draft => { draft["drafts"]![key] = emptyDraft(); });
   persist(key);
+}
+
+export function discardDraft(key: string) {
+  const saved = snapshotDraft(key);
+  if (!saved.text.trim() && !saved.annotations?.length) return;
+  const token = preferencesToken();
+  clearDraft(key);
+  const version = draftVersions.get(key);
+  // eslint-disable-next-line solid/reactivity -- Undo reads the latest draft when the user invokes it.
+  rememberSidebarUndo("Draft cleared", () => {
+    if (!draftFor(key).text && !draftFor(key).annotations?.length) { setDraft(key, saved); focusComposer(); }
+  }, () => token === preferencesToken() && draftVersions.get(key) === version);
 }
 
 export const attachmentsFor = (key: string) => composer.attachments[key] ?? [];

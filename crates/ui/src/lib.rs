@@ -849,3 +849,6 @@ pub fn cloud_saved_history_fixture(
 ) -> gpui::AnyWindowHandle {
     cloud_history::saved_fixture(client, cx)
 }
+
+#[cfg(test)]
+mod clipboard_tests;

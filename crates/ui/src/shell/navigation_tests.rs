@@ -501,10 +501,25 @@ fn copy_shortcut_copies_transcript_selection_after_clicking_the_transcript(
     cx.update(|window, cx| {
         let shell = shell.read(cx);
         assert!(!shell.composer.focus_handle(cx).is_focused(window));
-        assert!(shell.navigation_focus.main.is_focused(window));
+        assert!(shell.navigation_focus.main.contains_focused(window, cx));
     });
     select_transcript_text(cx);
     cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("selected"));
+    clear_transcript_selection();
+}
+
+#[gpui::test]
+fn native_cmd_c_copies_from_the_selected_read_only_pane(cx: &mut TestAppContext) {
+    let _selection = crate::markdown::selection::test_state_lock();
+    let (shell, cx) = setup(cx);
+    cx.update(|window, cx| {
+        let focus = shell.read(cx).navigation_focus.main.clone();
+        window.focus(&focus, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    select_transcript_text(cx);
+    cx.simulate_keystrokes("cmd-c");
     assert_eq!(clipboard_text(cx).as_deref(), Some("selected"));
     clear_transcript_selection();
 }
@@ -1510,4 +1525,76 @@ fn a_pull_request_tab_shows_its_page_whatever_the_pull_request_state(cx: &mut Te
             assert_eq!(shell.zapper_tabs().active(), &pr, "{state:?}: after click");
         });
     }
+}
+
+#[gpui::test]
+fn native_chat_selection_annotation_uses_the_composer_context_tray(cx: &mut TestAppContext) {
+    let _selection = crate::markdown::selection::test_state_lock();
+    let (shell, cx) = setup(cx);
+    shell.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, cx| {
+            let entries = vec![zuse_doc::SessionMessageEntry {
+                id: "annotation-reply".into(),
+                role: zuse_doc::MessageRole::Assistant,
+                parts: vec![zuse_doc::MessagePart::Text {
+                    id: "text".into(),
+                    text: "A passage to annotate in this response.".into(),
+                }],
+                created_at: 0,
+                device_id: "local".into(),
+                status: Some(zuse_doc::MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            }];
+            state
+                .receive_transcript_update(
+                    zuse_doc::TranscriptUpdate {
+                        frame: zuse_doc::TranscriptFrame::reset(&entries),
+                        context_usage: None,
+                        replay_baseline: None,
+                    },
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let text = crate::markdown::render::selection_test_bounds("annotation-reply#text.0:0");
+    let start = text.origin + gpui::point(px(1.0), px(8.0));
+    let end = start + gpui::point(px(100.0), px(0.0));
+    cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    let quote = crate::markdown::selection::selected_text().expect("selected response text");
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard_text(cx).as_deref(), Some(quote.as_str()));
+    let toolbar = cx
+        .debug_bounds("chat-selection-annotation")
+        .expect("annotation toolbar");
+    assert!(
+        toolbar.bottom() <= text.top(),
+        "toolbar is above the selected passage"
+    );
+    cx.simulate_click(toolbar.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(
+        crate::markdown::selection::selected_text().as_deref(),
+        Some(quote.as_str()),
+        "the selected passage stays highlighted while editing the note"
+    );
+    cx.simulate_input("Please verify this passage.");
+    cx.update(|window, cx| window.draw(cx).clear());
+    let add = cx
+        .debug_bounds("chat-annotation-add")
+        .expect("compact submit button");
+    cx.simulate_click(add.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    shell.read_with(cx, |shell, cx| {
+        let contexts = shell.state.read(cx).context_items("parent");
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(contexts[0].label, "Annotation");
+        assert!(contexts[0].body.contains(&quote));
+        assert!(contexts[0].body.contains("Please verify this passage."));
+    });
 }

@@ -25,7 +25,7 @@ export async function generateMetadata(props: {
 	if (!page) notFound();
 
 	const metadata = getSEO({
-		title: page.data.title,
+		title: page.data.seoTitle ?? page.data.title,
 		description: page.data.description,
 		path: page.url,
 		image: blogOgImagePath(page.url),
@@ -37,7 +37,7 @@ export async function generateMetadata(props: {
 			...metadata.openGraph,
 			type: "article",
 			publishedTime: page.data.date.toISOString(),
-			modifiedTime: page.data.updated?.toISOString(),
+			modifiedTime: (page.data.updated ?? page.data.date).toISOString(),
 			authors: [page.data.authorName],
 		},
 	};

@@ -176,3 +176,51 @@ async fn cloud_archive_uses_bound_controller_lifecycle_and_verifies_the_reply() 
     target.subject = "someone-else".into();
     assert!(target.archive("archive-command").await.is_err());
 }
+
+/// A tab left open on an archived thread retried its connection every few
+/// seconds for hours ("remote reconnect attempt failed attempt=530 error=
+/// Unarchive this thread before connecting."). The refusal now ends the
+/// reconnect loop like a sleeping computer does; a passing network failure
+/// still retries.
+#[tokio::test]
+async fn an_archived_thread_stops_its_reconnect_loop() {
+    struct Archived;
+    #[async_trait]
+    impl RpcService for Archived {
+        async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+            let once = |value: Value| {
+                Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async move { value }).chain(stream::pending()),
+                )))
+            };
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => once(json!({"user":{"id":"owner"}})),
+                methods::CLOUD_ENVIRONMENT => once(
+                    json!({"state":"blocked","epoch":1,"message":zuse_engine::cloud::environment::ARCHIVED_MESSAGE}),
+                ),
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(Archived))),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    };
+    let source = Source::open(target).await.unwrap();
+    let error = match source.clone().connect().await {
+        Err(error) => error,
+        Ok(_) => panic!("an archived thread cannot connect"),
+    };
+    assert!(source.blocked_error(&error), "{error} must stop the loop");
+    for message in [
+        zuse_engine::cloud::environment::PAUSED_MESSAGE,
+        zuse_engine::cloud::environment::PAUSING_MESSAGE,
+    ] {
+        assert!(source.blocked_error(&RpcError::Failed(message.into())));
+    }
+    assert!(!source.blocked_error(&RpcError::Transport("Cloud connection interrupted".into())));
+    assert!(!source.blocked_error(&RpcError::Failed("Cloud connection interrupted".into())));
+}

@@ -57,6 +57,7 @@ use crate::syntax_cache::{DocumentHighlightKey, SyntaxHighlightCache};
 use crate::theme::Theme;
 use zuse_syntax::LanguageId as Lang;
 
+mod annotation;
 mod find;
 mod image_generation;
 
@@ -3781,6 +3782,9 @@ pub struct Transcript {
     /// server stayed unreachable): the line under them says "Not sent" with
     /// Retry instead of any working line.
     external_not_sent: bool,
+    /// A cloud message its computer refused went back to the draft: a faint
+    /// note under the chat says so (see [`Self::set_external_refused`]).
+    external_refused: bool,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -3965,6 +3969,8 @@ pub struct Transcript {
     scroll_anim: Option<Task<()>>,
     /// Last pointer sample while markdown selection owns a left-button drag.
     selection_drag_position: Option<Point<Pixels>>,
+    selection_focus: gpui::FocusHandle,
+    annotation: Option<annotation::SelectionAnnotation>,
     /// One-shot timer rescheduled only while the pointer remains in an edge
     /// zone. Dropping it on mouse-up stops all selection scroll work.
     selection_scroll_task: Option<Task<()>>,
@@ -4079,6 +4085,8 @@ enum BlobFetch {
 /// Shell-facing events (the transcript itself hosts no surfaces).
 #[derive(Debug, Clone)]
 pub enum TranscriptEvent {
+    /// Staged alongside other context in the composer that owns this transcript.
+    StageContext(crate::context_items::ContextItem),
     /// A spawn chip's "Open subagent" affordance: open the subagent's
     /// transcript as a right-pane tab. `chat_id` is the doc the chip lives
     /// in (the frozen blob is keyed `{chat_id}/{doc_id}`); `frozen` means
@@ -4114,6 +4122,9 @@ pub enum TranscriptEvent {
     /// The not-sent line's Remove: the first message the server never took
     /// leaves the chat and goes back to the draft with its files.
     RemoveNotSent,
+    /// The refused note's click: the draft the message went back to takes
+    /// focus.
+    FocusRefusedDraft,
 }
 
 /// Where a reply's Fork menu sends the copy.
@@ -4477,6 +4488,7 @@ impl Transcript {
             doc_live: doc_override.is_some() && follow,
             external_activity: None,
             external_not_sent: false,
+            external_refused: false,
             last_notice: None,
             doc_override,
             saved_viewports: SavedViewportCache::default(),
@@ -4543,6 +4555,8 @@ impl Transcript {
             spring_scheduled: false,
             scroll_anim: None,
             selection_drag_position: None,
+            selection_focus: cx.focus_handle(),
+            annotation: None,
             selection_scroll_task: None,
             rail_enabled,
             bottom_clearance: 0.0,
@@ -4643,6 +4657,16 @@ impl Transcript {
     pub(crate) fn set_external_not_sent(&mut self, not_sent: bool, cx: &mut Context<Self>) {
         if self.external_not_sent != not_sent {
             self.external_not_sent = not_sent;
+            self.remeasure_last_row();
+            cx.notify();
+        }
+    }
+
+    /// Show (or clear) the note that a refused cloud message went back to
+    /// the draft.
+    pub(crate) fn set_external_refused(&mut self, refused: bool, cx: &mut Context<Self>) {
+        if self.external_refused != refused {
+            self.external_refused = refused;
             self.remeasure_last_row();
             cx.notify();
         }
@@ -5116,7 +5140,7 @@ impl Transcript {
     fn on_selection_mouse_down(
         &mut self,
         event: &gpui::MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Text listeners claim the drag before it bubbles here. Stop following
@@ -5125,6 +5149,8 @@ impl Transcript {
         if !crate::markdown::selection::is_dragging() {
             return;
         }
+        self.dismiss_selection_annotation(cx);
+        window.focus(&self.selection_focus, cx);
         self.selection_drag_position = Some(event.position);
         self.discard_pending_viewport();
         self.user_collapse_scroll = None;
@@ -5148,6 +5174,7 @@ impl Transcript {
             cx.write_to_primary(ClipboardItem::new_string(_text));
         }
         if was_selecting {
+            self.show_selection_annotation(cx);
             self.last_scroll_distance = self.distance_from_bottom();
             self.show_jump_button =
                 jump_visibility(self.show_jump_button, self.last_scroll_distance);
@@ -5451,8 +5478,24 @@ impl Transcript {
                 px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
             )));
         } else if self.own_turn.is_none() {
-            self.list.set_tail_reservation(None);
+            self.list.set_tail_reservation(self.resting_reservation());
         }
+    }
+
+    /// Once a turn's hold retires, its prompt keeps the space below it: a
+    /// short conversation rests at the top instead of sinking to the
+    /// composer, and a later resize (sidebar toggle, window drag) cannot drop
+    /// the last prompt back down (user report). Content taller than the
+    /// viewport consumes it, so long transcripts are unchanged.
+    fn resting_reservation(&self) -> Option<(usize, Pixels)> {
+        if self.doc_override.is_some() {
+            return None;
+        }
+        let ix = self
+            .rows
+            .iter()
+            .rposition(|row| row.turn_start && matches!(row.kind, RowKind::User { .. }))?;
+        Some((ix, px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX)))
     }
 
     fn scroll_own_turn_by(&self, delta: f32) {
@@ -5961,6 +6004,8 @@ impl Transcript {
                 self.own_turn_kick = false;
                 self.own_turn_last_tick = None;
             }
+            self.dismiss_selection_annotation(cx);
+            crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
             self.chat_id = selected;
             self.recent_pdf = None;
             self.rows.clear();
@@ -9465,6 +9510,37 @@ impl Transcript {
         }
     }
 
+    /// The refused note (see [`Self::set_external_refused`]): one faint
+    /// line at the chat's right edge; its click focuses the draft.
+    fn render_refused_note(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let (faint, muted) = (theme.text_muted.opacity(0.7), theme.text_muted);
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .pt(px(Theme::SPACE_SM))
+            .child(
+                div()
+                    .id("refused-note")
+                    .debug_selector(|| "refused-note".into())
+                    .role(gpui::Role::Button)
+                    .aria_label("Your last message didn't send. Go to your draft")
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(faint)
+                    .hover(move |s| s.text_color(muted))
+                    .child(SharedString::from(
+                        "Your last message didn't send \u{2014} it's back in your draft \u{2193}",
+                    ))
+                    .on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::FocusRefusedDraft)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// The not-sent line (see [`Self::set_external_not_sent`]): its click
     /// asks the owner to send those messages again.
     fn render_not_sent_line(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -9537,6 +9613,11 @@ impl Transcript {
                 // their Retry, never a turn starting for them.
                 if self.external_not_sent {
                     return Some(self.render_not_sent_line(cx));
+                }
+                // A message its computer refused went back to the draft:
+                // a faint note, never a working line for it.
+                if self.external_refused {
+                    return Some(self.render_refused_note(cx));
                 }
                 // Failed-send state first: past the grace window the trailer IS
                 // the retry affordance, whatever the indicator fell back to.
@@ -13674,6 +13755,13 @@ impl Render for Transcript {
             content.into_any_element()
         };
         let root = div()
+            .key_context("TranscriptSelection")
+            .track_focus(&self.selection_focus)
+            .on_action(|_: &crate::composer::Copy, _, cx| {
+                if let Some(text) = crate::markdown::selection::selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            })
             .relative()
             .size_full()
             .min_h_0()
@@ -13693,6 +13781,7 @@ impl Render for Transcript {
                 cx.entity_id().as_u64(),
             ))
             .child(content);
+        let root = root.children(self.render_selection_annotation(cx));
         let root = root.children(self.render_find_bar(cx));
         let root = root.children(self.render_image_menu(cx));
         // Full-size viewer for a clicked user-bubble thumbnail
@@ -21143,6 +21232,10 @@ mod tests {
 
 #[cfg(feature = "appshots-fixture")]
 impl Transcript {
+    /// Show the note that a refused cloud message went back to the draft.
+    pub fn fixture_refused_note(&mut self, cx: &mut Context<Self>) {
+        self.set_external_refused(true, cx);
+    }
     pub fn fixture_appshots_start(&mut self, cx: &mut Context<Self>) {
         self.list.scroll_to(gpui::ListOffset::default());
         cx.notify();

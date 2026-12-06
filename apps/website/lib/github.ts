@@ -11,6 +11,7 @@ export async function getGitHubStars(): Promise<number | null> {
 			},
 
 			next: { revalidate: 300 },
+			signal: AbortSignal.timeout(1500),
 		});
 		if (!response.ok) return null;
 

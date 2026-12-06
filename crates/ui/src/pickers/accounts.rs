@@ -169,7 +169,7 @@ impl Pickers {
         }));
     }
 
-    fn apply_account_rows(&mut self, rows: Vec<AgentAccount>, cx: &mut Context<Self>) {
+    pub(super) fn apply_account_rows(&mut self, rows: Vec<AgentAccount>, cx: &mut Context<Self>) {
         self.accounts.rows = rows;
         self.catalog_rev += 1;
         self.model_menu.hover.reset();
@@ -178,8 +178,18 @@ impl Pickers {
     }
 
     /// A provider's saved accounts the picker offers, when it has more than
-    /// one: each gets its own rail tab and model group.
-    pub(super) fn account_choices(&self, harness: HarnessId) -> Vec<&AgentAccount> {
+    /// one: each gets its own rail tab and model group. Saved accounts live
+    /// on this computer, so a Cloud destination offers none: its agents run
+    /// on the account's cloud connections.
+    pub(super) fn account_choices(&self, harness: HarnessId, cx: &App) -> Vec<&AgentAccount> {
+        if self.cloud_models_active(cx) {
+            return vec![];
+        }
+        self.local_account_choices(harness)
+    }
+
+    /// [`Self::account_choices`] for this computer, whatever the destination.
+    fn local_account_choices(&self, harness: HarnessId) -> Vec<&AgentAccount> {
         let choices: Vec<_> = self
             .accounts
             .rows
@@ -193,7 +203,7 @@ impl Pickers {
     /// (favorites, single-line lists); `None` when the provider has one.
     pub(super) fn account_tag(&self, row: &ModelRowData) -> Option<SharedString> {
         let id = row.account_id.as_deref()?;
-        let choices = self.account_choices(row.harness);
+        let choices = self.local_account_choices(row.harness);
         let index = choices.iter().position(|a| a.id == id)?;
         names(&choices).into_iter().nth(index).map(Into::into)
     }
@@ -272,7 +282,7 @@ impl Pickers {
 
     /// Fixture: click the rail tab of the saved account at `index`.
     pub fn fixture_scope_account(&mut self, index: usize, cx: &mut Context<Self>) {
-        let id = self.account_choices(HarnessId::ClaudeCode)[index]
+        let id = self.local_account_choices(HarnessId::ClaudeCode)[index]
             .id
             .clone();
         self.scope_model_account(Some(HarnessId::ClaudeCode), Some(id), cx);

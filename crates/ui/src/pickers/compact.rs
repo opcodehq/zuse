@@ -605,7 +605,7 @@ impl Pickers {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if index == effort.selected {
+        if index == effort.selected && (!self.is_automation() || effort.option_id().is_some()) {
             return;
         }
         match effort.stops {
@@ -613,7 +613,11 @@ impl Pickers {
                 let Some(level) = levels.get(index).copied() else {
                     return;
                 };
-                self.pick_reasoning(level, cx);
+                if !self.is_automation() || self.explicit_reasoning(cx) != Some(level) {
+                    self.pick_reasoning(level, cx);
+                } else {
+                    return;
+                }
             }
             EffortStops::Option {
                 id,

@@ -626,6 +626,15 @@ impl RuntimeControl {
         let payload = &canonical_payload;
         let id = required(row, "workspace_id")?;
         let owner = &access.owner_id;
+        // A chat being handed off, or already moved to a device, takes no new
+        // work here; interrupting its turn is part of the handoff.
+        if !matches!(
+            payload,
+            SessionCommandPayload::Interrupt {} | SessionCommandPayload::StopBackgroundTask { .. }
+        ) && let Some(code) = crate::runtime::handoff::fence_tx(tx, id, session, now).await?
+        {
+            return Err(ApiError::conflict(code));
+        }
         let (policy, revision) = self.task_policy_tx(tx, row).await?;
         let run = matches!(payload, SessionCommandPayload::Run { .. });
         if let SessionCommandPayload::Run { request, .. } = payload {
@@ -648,15 +657,14 @@ impl RuntimeControl {
             {
                 return Err(error("cloud_task_model_reasoning_invalid"));
             }
-            for (name, value) in &request.model_options {
-                let choice = value
-                    .as_str()
-                    .ok_or_else(|| error("cloud_task_model_option_invalid"))?;
-                if !model.options.iter().any(|option| {
-                    option.id == *name && option.choices.iter().any(|v| v.id == choice)
-                }) {
-                    return Err(error("cloud_task_model_option_invalid"));
-                }
+            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
+                tracing::warn!(
+                    agent = ?harness,
+                    model = %model.id,
+                    option = %name,
+                    "Run refused a model option the cloud catalog does not offer"
+                );
+                return Err(error("cloud_task_model_option_invalid"));
             }
             // An older guest runtime fails on a run carrying computer file
             // paths, leaving the command's outcome unknown and the chat
@@ -669,6 +677,31 @@ impl RuntimeControl {
             {
                 return Err(self
                     .demand_runtime_update(tx, row, wire::DIRECT_UPLOADS_CAPABILITY, now)
+                    .await);
+            }
+            // Older runtimes refuse more than eight files, or more than
+            // 20 MB of server-held files together, only after delivery
+            // (after every upload finished). Hold such a message for an
+            // update instead, before anything is enqueued.
+            if wire::needs_message_attachments_capability(
+                request.attachments.len() + assets.len(),
+                validation::held_bytes(assets),
+            ) && !crate::runtime::runtime_capable(row, wire::MESSAGE_ATTACHMENTS_CAPABILITY)
+            {
+                return Err(self
+                    .demand_runtime_update(tx, row, wire::MESSAGE_ATTACHMENTS_CAPABILITY, now)
+                    .await);
+            }
+            // A directly uploaded file reaches only a computer that reads
+            // object storage itself. An older one leased the run, failed to
+            // fetch the file and left its outcome unknown, shown as a lost
+            // turn on every Retry (2026-12-05). Hold it for an update instead.
+            if !assets.is_empty()
+                && !crate::runtime::runtime_capable(row, wire::ASSET_LINKS_CAPABILITY)
+                && self.direct_uploads_among_tx(tx, id, assets).await?
+            {
+                return Err(self
+                    .demand_runtime_update(tx, row, wire::ASSET_LINKS_CAPABILITY, now)
                     .await);
             }
             let (sandbox, auto) = match policy.runtime_mode {

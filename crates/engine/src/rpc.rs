@@ -54,13 +54,15 @@ mod archive_review;
 #[cfg(test)]
 mod attention_tests;
 mod automations;
+#[cfg(unix)]
+mod cloud_move;
 mod creation_sources;
 mod desktop_import;
 mod dictation;
 mod external_chats;
 mod force_delete;
 mod git_workspace;
-mod handoff;
+pub mod handoff;
 mod list_watch;
 mod simulators;
 mod transcript_window;
@@ -2151,6 +2153,7 @@ fn forwardable(method: &str) -> bool {
             | methods::WORKSPACE_SYNC_SNAPSHOT
             | zuse_protocol::handoff::EXPORT
             | zuse_protocol::handoff::STAGE
+            | zuse_protocol::handoff::MOVE_CLOUD_CHAT
             | methods::LIST_WORKSPACE_DIRECTORY
             | methods::SEARCH_WORKSPACE_FILES
             | methods::WARM_WORKSPACE_SEARCH
@@ -2258,6 +2261,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PR_WATCHES
             | methods::WATCH_PULL_REQUEST_LINKS
+            | zuse_protocol::handoff::MOVE_CLOUD_CHAT
     )
 }
 
@@ -3410,6 +3414,18 @@ impl EngineRpc {
             zuse_protocol::handoff::EXPORT | zuse_protocol::handoff::STAGE
         ) {
             return self.task_checkpoint(method, params).await;
+        }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::CLOUD_HANDOFF_STATUS {
+            return self.cloud_handoff_status(params).await;
+        }
+        if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
+            #[cfg(unix)]
+            return self.move_cloud_chat(params).await;
+            #[cfg(not(unix))]
+            return Err(RpcError::Failed(
+                "Handing off to this computer needs macOS or Linux.".into(),
+            ));
         }
         if method == "TranscribeDictation" {
             return self.transcribe_dictation(params).await;
