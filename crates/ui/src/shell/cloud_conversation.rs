@@ -598,23 +598,13 @@ impl CloudConversation {
             let pending_changed = pending.is_some() != shown;
             match (pending, shown) {
                 (Some(text), false) => self.state.update(cx, |state, cx| {
-                    let device = state.local_device_id.clone().unwrap_or_default();
-                    state.push_echo(
-                        &session,
-                        zuse_model::SessionMessageEntry {
-                            id: echo.clone(),
-                            role: zuse_model::MessageRole::User,
-                            parts: vec![zuse_model::MessagePart::Text {
-                                id: format!("text:{echo}"),
-                                text,
-                            }],
-                            created_at: chrono::Utc::now().timestamp_millis(),
-                            device_id: device,
-                            status: None,
-                            continuation_of: None,
-                            duration_ms: None,
-                        },
+                    let entry = state.user_echo(
+                        &echo,
+                        format!("text:{echo}"),
+                        text,
+                        chrono::Utc::now().timestamp_millis(),
                     );
+                    state.push_echo(&session, entry);
                     cx.notify();
                 }),
                 (None, true) => self.state.update(cx, |state, cx| {

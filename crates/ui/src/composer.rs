@@ -10865,19 +10865,10 @@ impl Composer {
 
         // Optimistic echo (client-minted id doubles as the persisted message id,
         // so the doc frame dedups it away).
-        let echo = SessionMessageEntry {
-            id: message_id.clone(),
-            role: zuse_doc::MessageRole::User,
-            parts: vec![MessagePart::Text {
-                id: "t0".into(),
-                text: echo_text.clone(),
-            }],
-            created_at,
-            device_id: "local".into(),
-            status: None,
-            continuation_of: None,
-            duration_ms: None,
-        };
+        let echo =
+            self.state
+                .read(cx)
+                .user_echo(&message_id, "t0".into(), echo_text.clone(), created_at);
         self.launching_new_chat = is_new;
         if is_new {
             cx.emit(ComposerEvent::NewThreadTransitionStarted);
@@ -11034,22 +11025,12 @@ impl Composer {
                     // flicker. A queued message has no transcript echo at all;
                     // its queue row is the only representation until dispatch.
                     if should_publish_optimistic_echo(queue) {
-                        let refreshed = SessionMessageEntry {
-                            id: message_id.clone(),
-                            role: zuse_doc::MessageRole::User,
-                            parts: vec![MessagePart::Text {
-                                id: "t0".into(),
-                                text: content.clone(),
-                            }],
-                            created_at,
-                            device_id: "local".into(),
-                            status: None,
-                            continuation_of: None,
-                            duration_ms: None,
-                        };
                         let echo_chat_id = chat_id.clone();
+                        let text = content.clone();
                         this.update(cx, |composer, cx| {
                             composer.state.update(cx, |s, cx| {
+                                let refreshed =
+                                    s.user_echo(&message_id, "t0".into(), text, created_at);
                                 s.remove_echo(&echo_chat_id, &message_id);
                                 s.push_echo(&echo_chat_id, refreshed);
                                 cx.notify();

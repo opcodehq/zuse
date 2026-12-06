@@ -2843,6 +2843,28 @@ impl AppState {
         self.sub_transcripts.insert(doc_id, entries);
     }
 
+    /// A message this app just sent, as the chat shows it until the host's
+    /// copy arrives. Every echo is built here, so they all carry the same
+    /// device: this state's own, where the message was written.
+    pub(crate) fn user_echo(
+        &self,
+        id: &str,
+        part_id: String,
+        text: String,
+        created_at: i64,
+    ) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.to_owned(),
+            role: zuse_doc::MessageRole::User,
+            parts: vec![zuse_doc::MessagePart::Text { id: part_id, text }],
+            created_at,
+            device_id: self.local_device_id.clone().unwrap_or_default(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
     /// Add an optimistic user echo (composer send path).
     pub fn push_echo(&mut self, chat_id: &str, entry: SessionMessageEntry) {
         let echoes = self.echoes.entry(chat_id.to_string()).or_default();

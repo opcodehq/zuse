@@ -666,26 +666,13 @@ impl Composer {
         let text = text.to_owned();
         let session = session.to_owned();
         self.state.update(cx, |state, cx| {
-            let device = state
-                .selected_chat_row()
-                .map(|chat| chat.device_id.clone())
-                .unwrap_or_default();
-            state.push_echo(
-                &session,
-                zuse_model::SessionMessageEntry {
-                    id: message.clone(),
-                    role: zuse_model::MessageRole::User,
-                    parts: vec![zuse_model::MessagePart::Text {
-                        id: format!("text:{message}"),
-                        text,
-                    }],
-                    created_at: chrono::Utc::now().timestamp_millis(),
-                    device_id: device,
-                    status: None,
-                    continuation_of: None,
-                    duration_ms: None,
-                },
+            let echo = state.user_echo(
+                &message,
+                format!("text:{message}"),
+                text,
+                chrono::Utc::now().timestamp_millis(),
             );
+            state.push_echo(&session, echo);
             cx.notify();
         });
     }
