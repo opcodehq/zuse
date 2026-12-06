@@ -20,7 +20,7 @@ const expect = (value, what) => {
 const input = `document.querySelector(".cmp-input")`;
 
 // A key press is sent when the app calls preventDefault on it. Otherwise the browser inserts a newline.
-const press = async ({ keyboard, touch = false, shift = false, alt = false }) => {
+const press = async ({ keyboard, touch = false, shift = false, alt = false, viewport }) => {
   // A send can leave the screen, so reload to a clean composer before each press.
   await reload();
   await E(`(() => { const t = ${input}; t.focus(); t.value = ""; t.dispatchEvent(new Event("input", { bubbles: true })); return true })()`);
@@ -34,6 +34,8 @@ const press = async ({ keyboard, touch = false, shift = false, alt = false }) =>
   if (keyboard === "gboard") await key(`{ key: "Backspace", code: "Backspace", keyCode: 8 }`);
   // Gboard also reports keyCode 229 while an external keyboard types, for example when it ends a composition.
   if (keyboard === "external-ime") await key(`{ key: "Unidentified", code: "", keyCode: 229 }`);
+  // The window and the visual viewport of a phone, in CSS pixels, with the zoom. A software keyboard takes space on the screen.
+  if (viewport) await E(`(() => { const v = ${JSON.stringify(viewport)}; const set = (target, name, value) => Object.defineProperty(target, name, { get: () => value, configurable: true }); set(window, "innerHeight", v.innerHeight); set(visualViewport, "height", v.height); set(visualViewport, "scale", v.scale); return true })()`);
   await E(`(() => { window.__prevented = null; document.addEventListener("keydown", (e) => { if (e.key === "Enter") window.__prevented = e.defaultPrevented; }, { once: true }); return true })()`);
   await page.call("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: (alt ? 1 : 0) | (shift ? 8 : 0) });
   await page.call("Input.dispatchKeyEvent", { type: "char", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13, modifiers: (alt ? 1 : 0) | (shift ? 8 : 0) });
@@ -92,6 +94,24 @@ try {
     await setMode("auto", false);
     expect(!(await sends({ keyboard: "gboard", touch: true })), "software Enter should insert a new line");
     expect(await sends({ keyboard: "external", touch: true }), "physical Enter should send");
+  });
+
+  await step("auto mode on iOS: letters look physical, so only the open keyboard gives a new line", async () => {
+    await setMode("auto", true);
+    await page.call("Network.setUserAgentOverride", { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 16_7_16 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6.2 Mobile/15E148 Safari/604.1" });
+    try {
+      const inner = await E(`innerHeight`);
+      // The keyboard takes 269 px of the screen. iOS zooms on focus, and then the window size follows the zoom:
+      // a real iPhone with a 1.333 zoom reported inner 476 and, with the keyboard open, vv 274, for a full height of 635.
+      const open = (scale) => ({ innerHeight: inner / scale, height: (inner - 269) / scale, scale });
+      const hidden = (scale) => ({ innerHeight: inner / scale, height: inner / scale, scale });
+      expect(!(await sends({ keyboard: "external", touch: true, viewport: open(1) })), "keyboard open should insert a new line");
+      expect(!(await sends({ keyboard: "external", touch: true, viewport: open(1.333) })), "keyboard open and zoomed by iOS should insert a new line");
+      expect(await sends({ keyboard: "external", touch: true, viewport: hidden(1) }), "keyboard hidden should send");
+      expect(await sends({ keyboard: "external", touch: true, viewport: hidden(1.333) }), "keyboard hidden and zoomed by iOS should send");
+    } finally {
+      await page.call("Network.setUserAgentOverride", { userAgent: "" });
+    }
   });
 
   await step("the Settings > General control stores the choice and the composer follows it", async () => {

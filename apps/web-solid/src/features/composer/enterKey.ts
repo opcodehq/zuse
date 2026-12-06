@@ -1,6 +1,7 @@
 // Decides whether a plain Enter in the composer sends or inserts a newline.
 // A touch keyboard has no Shift+Enter, so "auto" tells it apart from a physical keyboard on every key press.
 // Android Gboard reports its Enter key as a physical one (`code` "Enter"), but its letters as `Unidentified` with keyCode 229.
+// The iOS keyboard reports its letters as physical ones (`code` "KeyA"), so on iOS only the visible keyboard tells the two apart.
 import type { EnterKeyMode } from "../settings/prefs";
 
 export interface EnterInput {
@@ -12,6 +13,8 @@ export interface EnterInput {
   coarse: boolean;
   /** Whether a software keyboard covers part of the page. */
   shrunk: boolean;
+  /** Whether the browser is WebKit on an iPhone or an iPad. Its software keyboard letters look like physical ones. */
+  ios: boolean;
 }
 
 const touching = (pointer: string) => pointer === "touch" || pointer === "pen";
@@ -20,6 +23,8 @@ export function enterSends(mode: EnterKeyMode, input: EnterInput): boolean {
   if (mode !== "auto") return mode === "send";
   // A mouse and a keyboard. A desktop input method reports keyCode 229 too, so it must not count here.
   if (!input.coarse && !touching(input.pointer)) return true;
+  // The letters say nothing here. A hardware keyboard keeps the software one hidden.
+  if (input.ios) return !input.shrunk;
   if (input.typed) return input.typed === "physical";
   // Nothing typed yet, for example after dictation. A wrong newline costs less than a wrong send.
   return !(input.shrunk || touching(input.pointer));
@@ -61,7 +66,16 @@ export const forgetKeys = () => void (lastTyped = "");
 
 export const coarsePointer = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
-// The visual viewport is shorter than the window while a software keyboard is open. Pinch zoom also shrinks it.
-const keyboardShrunk = () => typeof visualViewport === "object" && !!visualViewport && visualViewport.scale === 1 && innerHeight - visualViewport.height > 120;
+// The visual viewport is shorter than the window while a software keyboard is open. iOS zooms on focus and then reports
+// the window size of the zoomed page, so the gap holds for a zoom, and its size on the screen is the gap times the scale.
+// Elsewhere a pinch zoom shrinks only the visual viewport, so a zoomed page is not taken for a keyboard.
+const keyboardShrunk = (ios: boolean) =>
+  typeof visualViewport === "object" && !!visualViewport && (ios || visualViewport.scale === 1) && (innerHeight - visualViewport.height) * visualViewport.scale > 120;
 
-export const enterInput = (): EnterInput => ({ typed: lastTyped, pointer: lastPointer, coarse: coarsePointer(), shrunk: keyboardShrunk() });
+// iPadOS asks for the desktop site by default, so its user agent says Macintosh. A Mac has no touch points.
+const iosBrowser = () => typeof navigator === "object" && (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1));
+
+export const enterInput = (): EnterInput => {
+  const ios = iosBrowser();
+  return { typed: lastTyped, pointer: lastPointer, coarse: coarsePointer(), shrunk: keyboardShrunk(ios), ios };
+};

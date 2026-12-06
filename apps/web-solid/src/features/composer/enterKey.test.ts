@@ -2,8 +2,8 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { enterHint, enterInput, enterSends, forgetKeys, keyKind, noteKey, notePointer, type EnterInput } from "./enterKey";
 
-const desktop: EnterInput = { typed: "physical", pointer: "mouse", coarse: false, shrunk: false };
-const phone: EnterInput = { typed: "", pointer: "touch", coarse: true, shrunk: true };
+const desktop: EnterInput = { typed: "physical", pointer: "mouse", coarse: false, shrunk: false, ios: false };
+const phone: EnterInput = { typed: "", pointer: "touch", coarse: true, shrunk: true, ios: false };
 const input = (base: EnterInput, patch: Partial<EnterInput> = {}): EnterInput => ({ ...base, ...patch });
 
 describe("enterSends", () => {
@@ -45,6 +45,27 @@ describe("enterSends", () => {
     const laptop = input(desktop, { typed: "software" });
     assert.equal(enterSends("auto", laptop), true);
     assert.equal(enterSends("auto", input(laptop, { pointer: "touch" })), false);
+  });
+});
+
+describe("enterSends on iOS", () => {
+  // The iOS keyboard reports its letters as physical ones, so the letters must not decide.
+  const iphone = input(phone, { ios: true, typed: "physical" });
+
+  test("auto inserts a newline while the software keyboard is open", () => {
+    assert.equal(enterSends("auto", iphone), false);
+    assert.equal(enterSends("auto", input(iphone, { typed: "" })), false);
+  });
+
+  test("auto sends when the software keyboard is hidden, as with a hardware keyboard", () => {
+    assert.equal(enterSends("auto", input(iphone, { shrunk: false })), true);
+    assert.equal(enterSends("auto", input(iphone, { shrunk: false, typed: "" })), true);
+  });
+
+  test("auto still sends from a mouse, and the fixed modes do not change", () => {
+    assert.equal(enterSends("auto", input(desktop, { ios: true })), true);
+    assert.equal(enterSends("send", iphone), true);
+    assert.equal(enterSends("newline", input(iphone, { shrunk: false })), false);
   });
 });
 
