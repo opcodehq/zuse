@@ -1,0 +1,61 @@
+---
+title: "Let cloud agents coordinate work"
+icon: Network
+navTitle: "Agent coordination"
+description: "Create conversations, delegate tasks, exchange messages, and read results from cloud agents."
+section: how-to
+order: 30
+platforms: [desktop, browser]
+providers: []
+prerequisites: [/how-to/cloud-start-chat]
+related: [/how-to/cloud-agent-local-commands]
+lastVerified: "2026-12-06"
+---
+
+Cloud agents use the `cloud_agent` tool to coordinate work. Start with `{"operation":"context"}` to see available operations, installed agents and models, and the current access limit. Use `{"operation":"discover"}` to find other permitted cloud computers in the same account scope. When discovery returns `nextCursor`, pass it as `after_workspace_id` to continue. An explicit `workspace_id` selects one of them; omitting it selects the current computer.
+
+## Delegate to another conversation
+
+Create an empty conversation, then send its task. Keep these calls sequential because the send depends on creation:
+
+```json
+{"operation":"create_session","session_id":"worker-review","command_id":"create-review-once","title":"Review changes"}
+```
+
+```json
+{"operation":"send","session_id":"worker-review","command_id":"review-task-once","text":"Review the current changes and report bugs without editing files."}
+```
+
+Conversations on one cloud computer share files. Coordinate edits or use separate worktrees to avoid conflicting changes. `send` accepts `harness`, `model`, and `reasoning` from the destination's `context`; choices must be installed and permitted there. Plan mode cannot start other agents or send executing work, and delegation cannot increase the source agent's access.
+
+Use `cloud_agents` to send independent requests concurrently:
+
+```json
+{"requests":[{"operation":"send","session_id":"worker-review","command_id":"review-two-once","text":"Review error handling."},{"operation":"send","session_id":"worker-tests","command_id":"tests-once","text":"Run the relevant tests and report results."}]}
+```
+
+Create both destination conversations first. Batch results preserve request order and report each error separately; successful requests remain accepted.
+
+## Start a separate computer
+
+```json
+{"operation":"create_thread","command_id":"new-worker-once","text":"Inspect the repository and propose a focused fix."}
+```
+
+This creates a fresh computer and checkout at the source workspace's base ref. It inherits the source project, resource size, environment revision, selected secrets, original agent connection, and effective access level. It does not copy uncommitted files or conversation history. The first prompt identifies the parent workspace and conversation so the child can report back. Normal cloud creation, account access, billing and availability checks still apply. Imported custom permission rules that cannot be preserved are rejected.
+
+The returned `thread` contains the new workspace receipt. Use that workspace's `context` and `sessions` to find its conversation. A later `send` can select another installed agent or model. These operations create conversations and computers; they do not focus desktop windows or tabs.
+
+## Follow work and exchange results
+
+`send` starts idle work or delivers to compatible running work. Use `mode:"steer"` to explicitly steer a running turn, or `mode:"queue"` to hold work until the current turn ends. Messages identify their originating workspace and conversation.
+
+```json
+{"operation":"wait","command_id":"review-task-once","timeout_seconds":30}
+```
+
+`wait` checks command status for up to 60 seconds. A timeout leaves work running. Continue waiting with the same command ID. Terminal or blocked states include `completed`, `failed`, `cancelled`, `outcome-unknown`, and `waiting-input`. Use `status` for a single check and `read` with a `session_id` for visible messages. If an agent is waiting for input, use `respond` with its exact `request_id` and `answers`. Use `interrupt` with a session ID to stop its turn.
+
+Transcript reads return bounded visible text and pending questions, excluding hidden reasoning, private model state and encryption keys. Messages may have `textTruncated:true`; the overall reply may have `truncated:true`. Older projected pages can be requested using `epoch`, `version`, and `before_sequence` from the returned cursor and `olderMessageSequence`. A projection that has not arrived yet returns `available:false`.
+
+Keep each mutation's `command_id`, session ID and input unchanged when reconciling a lost response. Check status before retrying uncertain work; use a new command ID for a new action. Sleeping or unavailable computers are reported through normal cloud admission rather than silently resumed with greater authority.

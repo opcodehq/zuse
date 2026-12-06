@@ -1252,6 +1252,22 @@ impl Tools {
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.zuse.origin().chat_id.is_some();
         let mut all = catalog();
+        if self.cloud_computers && in_chat {
+            all.extend(crate::cloud_agent::definitions());
+            all.retain(|t| {
+                !matches!(
+                    t.name,
+                    "create_chat"
+                        | "create_chats"
+                        | "send_message"
+                        | "send_messages"
+                        | "interrupt_chat"
+                        | "respond_to_input"
+                        | "archive_chat"
+                        | "wait_for_turn"
+                )
+            });
+        }
         for (name, description) in [
             ("zapper_command", zapper_command_description()),
             (
@@ -1308,6 +1324,14 @@ impl Tools {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         if self.zuse.is_coordinator() && !coordinator_tool(name) {
             return Err("a Zapper delegates repository work to threads; use zapper_command".into());
+        }
+        if matches!(name, crate::cloud_agent::SINGLE | crate::cloud_agent::BATCH) {
+            if !self.cloud_computers || !self.has(name) {
+                return Err("Cloud orchestration requires a cloud chat".into());
+            }
+            return crate::cloud_agent::call(self.zuse.clone(), name, args)
+                .await
+                .map_err(|e| format!("{e:#}"));
         }
         let result = match name {
             "request_secret" => {
