@@ -3,7 +3,7 @@
 import { setView, view, type RightPanel as Panel } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { IconButton, Menu, Spinner } from "@/ui/primitives";
-import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { closePanelTab, openPanel, selectedTarget, targetMemoOptions, workspace } from "./store";
 // Surfaces load when first opened; the chat screen does not need them.
 const Changes = lazy(() => import("./Changes").then((m) => ({ default: m.Changes })));
@@ -83,6 +83,13 @@ export function RightPanel() {
       setView(draft => { draft["preferences"]!["rightPanelWidth"] = window.innerWidth; });
     }
   };
+
+  // Closing the panel unmounts this state, so an expanded panel hands back the width it had. The saved width then
+  // stays the one the user dragged, and the next open does not start expanded.
+  onCleanup(() => {
+    const previous = expanded();
+    if (previous !== null) setView(draft => { draft["preferences"]!["rightPanelWidth"] = previous; });
+  });
 
   return (
     <div class="ws-right">
