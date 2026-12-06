@@ -60,7 +60,7 @@ mod dictation;
 mod external_chats;
 mod force_delete;
 mod git_workspace;
-mod handoff;
+pub mod handoff;
 mod list_watch;
 mod simulators;
 mod transcript_window;
