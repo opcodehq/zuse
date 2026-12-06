@@ -865,8 +865,13 @@ struct CloudStartupStatus: Equatable {
     if !source.isCloud { home = place }
     prunePlaces()
     openingSessionID = sessionID
-    if waking { place.wakesCloud = true }
-    place.open()
+    if waking, !place.connected {
+      // Also when an attempt that wouldn't wake it is under way.
+      place.wakesCloud = true
+      place.reopen()
+    } else {
+      place.open()
+    }
     if place.rpc != nil { broughtIntoFocus(place) }
     if let sessionID { showSavedChat(sessionID) }
     if place.connected { Task { await connectionReady(place) } }
@@ -1041,7 +1046,9 @@ struct CloudStartupStatus: Equatable {
   }
   func gitState(for session: SessionRow) -> JSONValue { gitStates[gitKey(session)] ?? .null }
   func requestGitState(_ session: SessionRow, refresh: Bool = false) {
-    guard connectionState == "Connected", rpc != nil else { return }
+    guard connectionState == "Connected", rpc != nil, computer(with: session) === focused else {
+      return
+    }
     let key = gitKey(session)
     guard refresh || gitStates[key] == nil, gitQueued.insert(key).inserted else { return }
     gitQueue.append((key, session))
@@ -1831,13 +1838,15 @@ struct CloudStartupStatus: Equatable {
     draftTask?.cancel()
     guard composerEditable, let session = selectedSession, let archive else { return }
     let value = draft
-    draftTask = Task {
+    let save = Task {
       if !immediate { try? await Task.sleep(for: .milliseconds(250)) }
       guard !Task.isCancelled else { return }
       do { try await archive.saveDraft(value, sessionID: session.id) } catch {
         self.error = error.localizedDescription
       }
     }
+    // Leaving a chat saves what was typed whatever opens next.
+    if !immediate { draftTask = save }
   }
   private func checkpointTranscript() {
     checkpointRevision = UUID()
