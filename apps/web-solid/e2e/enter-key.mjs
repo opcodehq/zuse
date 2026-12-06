@@ -6,8 +6,9 @@ import { buildApp, openBrowser, startEngine } from "./harness.mjs";
 
 const assets = process.env.ZUSE_ASSETS ?? buildApp();
 const engine = await startEngine({ assets });
-const page = await openBrowser(engine.url, { width: 1280, height: 820 });
-const E = (expression) => page.eval(expression);
+// Opened inside the try below, so the engine closes even when the browser does not start.
+let page;
+const E =(expression) => page.eval(expression);
 const step = async (name, fn) => {
   process.stdout.write(`- ${name} … `);
   await fn();
@@ -54,6 +55,7 @@ const setMode = async (mode, coarse = false) => {
 const sends = async (options) => (await press(options)) === true;
 
 try {
+  page = await openBrowser(engine.url, { width: 1280, height: 820 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && !!${input}`);
 
   await step("send mode: Enter sends, Shift+Enter does not", async () => {
@@ -110,6 +112,6 @@ try {
   expect(page.errors.length === 0, `Browser errors: ${page.errors.join("\n")}`);
   console.log("enter-key e2e passed");
 } finally {
-  await page.close();
+  await page?.close();
   await engine.close();
 }
