@@ -626,6 +626,15 @@ impl RuntimeControl {
         let payload = &canonical_payload;
         let id = required(row, "workspace_id")?;
         let owner = &access.owner_id;
+        // A chat being handed off, or already moved to a device, takes no new
+        // work here; interrupting its turn is part of the handoff.
+        if !matches!(
+            payload,
+            SessionCommandPayload::Interrupt {} | SessionCommandPayload::StopBackgroundTask { .. }
+        ) && let Some(code) = crate::runtime::handoff::fence_tx(tx, id, session, now).await?
+        {
+            return Err(ApiError::conflict(code));
+        }
         let (policy, revision) = self.task_policy_tx(tx, row).await?;
         let run = matches!(payload, SessionCommandPayload::Run { .. });
         if let SessionCommandPayload::Run { request, .. } = payload {

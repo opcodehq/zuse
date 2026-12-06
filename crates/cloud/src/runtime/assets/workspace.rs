@@ -3,7 +3,7 @@
 //! SQL locks; scoped shared write fences exclude destructive cleanup.
 use super::*;
 impl RuntimeControl {
-    pub(super) async fn workspace_asset_authorize(
+    pub(in crate::runtime) async fn workspace_asset_authorize(
         &self,
         id: &str,
         access: &Access,
@@ -52,7 +52,7 @@ impl RuntimeControl {
         }
         Ok(())
     }
-    pub(super) async fn workspace_asset_locked<'a>(
+    pub(in crate::runtime) async fn workspace_asset_locked<'a>(
         &self,
         id: &str,
         access: &Access,

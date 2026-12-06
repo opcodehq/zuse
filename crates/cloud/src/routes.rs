@@ -13,6 +13,7 @@ mod bridge_tests;
 mod github_browser_policy_test;
 mod github_organizations;
 mod github_pull_request_links;
+mod handoffs;
 mod machine_setup;
 mod recreations;
 mod refusal_log;
@@ -612,6 +613,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         );
     }
     if state.runtime.is_some() {
+        app = handoffs::routes(app);
         app = app
             .route("/v1/cloud/workspaces/{id}/delete", post(workspace_delete))
             .route(

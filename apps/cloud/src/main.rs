@@ -1624,6 +1624,18 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
+                    // Unfinished handoffs past their deadline release their
+                    // chat; restored checkpoints leave object storage.
+                    for _ in 0..10 {
+                        match runtime.sweep_handoffs_once(now_ms()).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(code = error.code, "Handoff sweep deferred");
+                                break;
+                            }
+                        }
+                    }
                     asset_cleanup_at = now_ms() + MAINTENANCE_MS;
                 }
                 if once {
