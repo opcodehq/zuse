@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use zuse_protocol::cloud_task_commands as w;
 
 #[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, Vec<u8>>>);
+pub(super) struct Memory(Mutex<BTreeMap<String, Vec<u8>>>);
 impl Memory {
-    fn keys(&self, asset: &str) -> usize {
+    pub(super) fn keys(&self, asset: &str) -> usize {
         self.0
             .lock()
             .unwrap()
@@ -61,7 +61,7 @@ impl crate::objects::Objects for Memory {
 }
 impl Memory {
     /// What an app does with a signed PUT link: store the sealed part.
-    fn put_link(&self, url: &str, bytes: &[u8]) {
+    pub(super) fn put_link(&self, url: &str, bytes: &[u8]) {
         let (key, query) = url
             .strip_prefix("https://objects.test/")
             .unwrap()
@@ -71,7 +71,7 @@ impl Memory {
         self.0.lock().unwrap().insert(key.into(), bytes.to_vec());
     }
     /// What a computer does with a signed GET link.
-    fn get_link(&self, url: &str) -> Vec<u8> {
+    pub(super) fn get_link(&self, url: &str) -> Vec<u8> {
         let key = url
             .strip_prefix("https://objects.test/")
             .unwrap()
@@ -81,11 +81,11 @@ impl Memory {
     }
 }
 
-const WS: &str = "release-task";
-const SESSION: &str = "session-release-task";
+pub(super) const WS: &str = "release-task";
+pub(super) const SESSION: &str = "session-release-task";
 const DISK: &str = "disk:release-task";
 
-fn access() -> crate::access::Access {
+pub(super) fn access() -> crate::access::Access {
     crate::access::Access {
         actor: crate::auth::Principal {
             account_id: "user-test".into(),
@@ -132,12 +132,17 @@ async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
     committed["asset"].clone()
 }
 
-fn run(cid: &str, assets: &[&Value]) -> w::Request {
+pub(super) fn run(cid: &str, assets: &[&Value]) -> w::Request {
     serde_json::from_value(json!({"commandId":cid,"sessionId":SESSION,"action":{"type":"submit","messageId":format!("m:{cid}"),"attachments":assets,"payload":{"kind":"run","messageId":format!("m:{cid}"),"request":{"prompt":"read the file","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}}})).unwrap()
 }
 
 /// Lease the next command, acknowledge delivery, and report these states.
-async fn execute(control: &RuntimeControl, expected: &str, states: &[w::ExecutionState], now: i64) {
+pub(super) async fn execute(
+    control: &RuntimeControl,
+    expected: &str,
+    states: &[w::ExecutionState],
+    now: i64,
+) {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
         control_only: false,
         max_items: None,
@@ -213,19 +218,19 @@ async fn state(pool: &PgPool, asset: &Value) -> (String, Option<String>) {
     sqlx::query_as("SELECT state,release_reason FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2").bind(WS).bind(asset["assetId"].as_str().unwrap()).fetch_one(pool).await.unwrap()
 }
 
-struct Fixture {
-    control: Arc<RuntimeControl>,
-    application: PgPool,
-    pool: PgPool,
+pub(super) struct Fixture {
+    pub(super) control: Arc<RuntimeControl>,
+    pub(super) application: PgPool,
+    pub(super) pool: PgPool,
     admin: PgPool,
     schema: String,
-    objects: Arc<Memory>,
-    now: i64,
+    pub(super) objects: Arc<Memory>,
+    pub(super) now: i64,
     pending: Vec<zuse_protocol::cloud_assets::Asset>,
     _staging: tokio::sync::MutexGuard<'static, ()>,
 }
 impl Fixture {
-    async fn close(self) {
+    pub(super) async fn close(self) {
         let Fixture {
             application,
             pool,
@@ -253,7 +258,7 @@ impl Fixture {
 
 /// One online server-admitted computer whose launch command holds `pending`
 /// first-message files (declared, not yet uploaded), under the restricted role.
-async fn fixture(pending: &[&str]) -> Fixture {
+pub(super) async fn fixture(pending: &[&str]) -> Fixture {
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
     let parsed = reqwest::Url::parse(&url).unwrap();
     assert!(matches!(

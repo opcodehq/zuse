@@ -256,14 +256,18 @@ impl RuntimeControl {
         // retain their queue without creating a lifecycle or allocation action.
         let paused:bool=sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active'").bind(id).bind(session).fetch_one(&mut *tx).await?;
         let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane LIKE 'task-execution:%' OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND (e.state IN ('queued','starting','running','waiting-input') OR (e.state='outcome-unknown' AND NOT e.unknown_reviewed)))").bind(id).bind(session).fetch_one(&mut *tx).await?;
+        let handoff = crate::runtime::handoff::fence_tx(&mut tx, id, session, now).await?;
         if paused
             || busy
+            || handoff.is_some()
             || !item["edit_lease_hash"].is_null()
             || workspace["desired_state"] != "ready"
         {
             // Say why the queue holds, so every app shows it next to the
             // queued messages instead of leaving them silently waiting.
-            let held = if paused {
+            let held = if let Some(code) = handoff {
+                Some(code)
+            } else if paused {
                 Some(QUEUE_PAUSED)
             } else if busy && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)").bind(id).bind(session).fetch_one(&mut *tx).await? {
                 Some(QUEUE_REVIEW_REQUIRED)

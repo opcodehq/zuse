@@ -32,6 +32,7 @@ mod fast_start;
 pub mod github;
 mod grant_receipts;
 pub mod grants;
+pub mod handoff;
 pub mod harness_updates;
 mod internal_observations;
 pub mod keep_running;
