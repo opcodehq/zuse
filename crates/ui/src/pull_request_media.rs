@@ -216,7 +216,9 @@ fn apply_image_hints(tree: &mut BlockTree) {
             Block::BlockQuote { children } | Block::Callout { children, .. } => {
                 children.iter_mut().for_each(visit)
             }
-            Block::Details { summary, children } => {
+            Block::Details {
+                summary, children, ..
+            } => {
                 runs(summary);
                 children.iter_mut().for_each(visit)
             }
@@ -228,6 +230,17 @@ fn apply_image_hints(tree: &mut BlockTree) {
     for top in &mut tree.blocks {
         visit(&mut std::sync::Arc::make_mut(top).block);
     }
+}
+
+/// The URL an image draws from: a `<picture>`'s dark variant in dark
+/// appearances, falling back to the default image when that can't load.
+fn shown_image_url(image: &InlineImage, dark: bool, pr_url: &str) -> Option<url::Url> {
+    image
+        .dark_source
+        .as_deref()
+        .filter(|_| dark)
+        .and_then(|source| image_url(source, pr_url))
+        .or_else(|| image_url(&image.source, pr_url))
 }
 
 fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
@@ -365,10 +378,9 @@ impl gpui::Asset for PrImageLoader {
                 .acquire()
                 .await
                 .map_err(|_| SharedString::from("image loading stopped"))?;
-            let mut response = client
-                .get(source.as_ref(), ().into(), true)
+            let mut response = fetch_pr_image(client, source.as_ref())
                 .await
-                .map_err(|error| SharedString::from(error.to_string()))?;
+                .map_err(SharedString::from)?;
             if !response.status().is_success() {
                 return Err(format!("image request failed: {}", response.status()).into());
             }
@@ -542,18 +554,60 @@ impl gpui::Element for PreviewImage {
     }
 }
 
-thread_local! {
-    /// Hosts the reader chose to load images from, for this run of the app.
-    static ALLOWED_IMAGE_HOSTS: RefCell<std::collections::HashSet<String>> =
-        RefCell::new(std::collections::HashSet::new());
-}
+/// Hosts the reader chose to load images from, for this run of the app.
+/// Image requests run off the main thread and check their redirects here.
+static ALLOWED_IMAGE_HOSTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(Default::default);
 
 fn image_host_allowed(host: &str) -> bool {
-    ALLOWED_IMAGE_HOSTS.with(|hosts| hosts.borrow().contains(host))
+    ALLOWED_IMAGE_HOSTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(host)
 }
 
 fn allow_image_host(host: &str) {
-    ALLOWED_IMAGE_HOSTS.with(|hosts| hosts.borrow_mut().insert(host.to_owned()));
+    ALLOWED_IMAGE_HOSTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(host.to_owned());
+}
+
+/// Most redirects an image request follows.
+const PR_IMAGE_MAX_REDIRECTS: usize = 5;
+
+/// GET an image shown inline in pull request text. Redirects are followed
+/// here rather than by the transport, so every hop goes only to a host that
+/// would load inline anyway: GitHub's, or one the reader approved.
+pub(super) async fn fetch_pr_image(
+    client: std::sync::Arc<dyn gpui::http_client::HttpClient>,
+    source: &str,
+) -> Result<gpui::http_client::Response<gpui::http_client::AsyncBody>, String> {
+    let mut url = url::Url::parse(source).map_err(|error| error.to_string())?;
+    for _ in 0..=PR_IMAGE_MAX_REDIRECTS {
+        let response = client
+            .get(url.as_str(), ().into(), false)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_redirection() {
+            return Ok(response);
+        }
+        let next = response
+            .headers()
+            .get("location")
+            .and_then(|location| location.to_str().ok())
+            .and_then(|location| url.join(location).ok())
+            .ok_or("image redirect without a destination")?;
+        let host = next.host_str().unwrap_or_default();
+        if !(github_hosted(&next) || image_host_allowed(host)) {
+            return Err(format!(
+                "image redirects to {host}, which isn't approved for images"
+            ));
+        }
+        url = next;
+    }
+    Err("too many image redirects".into())
 }
 
 pub(super) fn media(
@@ -564,12 +618,7 @@ pub(super) fn media(
     MediaUi {
         diagram: None,
         image: image_renderer(move |image, id, theme| {
-            // A `<picture>` names the variant drawn for dark appearances.
-            let wanted = match &image.dark_source {
-                Some(dark) if theme.appearance.is_dark() => dark,
-                _ => &image.source,
-            };
-            let Some(source) = image_url(wanted, &pr_url) else {
+            let Some(source) = shown_image_url(image, theme.appearance.is_dark(), &pr_url) else {
                 return placeholder(
                     "Image unavailable here. Open the pull request in your browser to see it."
                         .into(),
@@ -1141,7 +1190,7 @@ mod tests {
             "<details>\n<summary>\n\nBuild logs\n\n</summary>\n\nBody\n\n</details>",
         );
         assert!(
-            matches!(&tree.blocks[0].block, Block::Details { summary, children }
+            matches!(&tree.blocks[0].block, Block::Details { summary, children, .. }
                 if summary.iter().map(|r| r.text.as_str()).collect::<String>() == "Build logs"
                     && children.len() == 1),
             "{:?}",
@@ -1165,7 +1214,10 @@ mod tests {
             ),
             "{blocks:#?}"
         );
-        let Block::Details { summary, children } = blocks[1] else {
+        let Block::Details {
+            summary, children, ..
+        } = blocks[1]
+        else {
             panic!("{blocks:#?}")
         };
         assert_eq!(
@@ -1234,6 +1286,81 @@ mod tests {
                 true,
             ))
         }
+    }
+
+    #[test]
+    fn an_unusable_dark_variant_falls_back_to_the_default_image() {
+        let pr = "https://github.com/a/b/pull/1";
+        let image = |dark: &str| InlineImage {
+            source: "https://example.com/light.png".into(),
+            alt: String::new(),
+            title: String::new(),
+            link: None,
+            width: None,
+            height: None,
+            dark_source: Some(dark.into()),
+        };
+        let shown =
+            |image: &InlineImage, dark: bool| shown_image_url(image, dark, pr).map(String::from);
+        let usable = image("https://example.com/dark.png");
+        assert_eq!(
+            shown(&usable, true).as_deref(),
+            Some("https://example.com/dark.png")
+        );
+        assert_eq!(
+            shown(&usable, false).as_deref(),
+            Some("https://example.com/light.png")
+        );
+        let unusable = image("http://127.0.0.1/dark.png");
+        assert_eq!(
+            shown(&unusable, true).as_deref(),
+            Some("https://example.com/light.png")
+        );
+    }
+
+    /// An image host the reader approved can't hand the request on to one
+    /// they didn't: the redirect stops before its destination is asked.
+    #[test]
+    fn image_redirects_stop_at_hosts_the_reader_has_not_approved() {
+        use gpui::http_client::{FakeHttpClient, Response};
+        use std::sync::{Arc, Mutex};
+        let requested = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = requested.clone();
+        let client = FakeHttpClient::create(move |request| {
+            log.lock().unwrap().push(request.uri().to_string());
+            let location = match request.uri().path() {
+                "/tracker" => Some("https://tracker.example/pixel.png"),
+                "/mirror" => Some("https://redirect-approved.example/a.png"),
+                "/attachment" => Some("https://private-user-images.githubusercontent.com/a.png"),
+                _ => None,
+            };
+            async move {
+                Ok(match location {
+                    Some(location) => Response::builder()
+                        .status(302)
+                        .header("location", location)
+                        .body(Default::default())?,
+                    None => Response::builder().status(200).body(Default::default())?,
+                })
+            }
+        });
+        let fetch = |source: &str| {
+            futures::executor::block_on(fetch_pr_image(client.clone(), source)).map(|r| r.status())
+        };
+        let refused = fetch("https://images.example/tracker").unwrap_err();
+        assert!(refused.contains("tracker.example"), "{refused}");
+        assert!(
+            !requested
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|uri| uri.contains("tracker.example")),
+            "the unapproved host is never asked"
+        );
+        allow_image_host("redirect-approved.example");
+        assert_eq!(fetch("https://images.example/mirror").unwrap(), 200);
+        // GitHub's attachments redirect within GitHub, which loads inline.
+        assert_eq!(fetch("https://github.com/attachment").unwrap(), 200);
     }
 
     #[gpui::test]

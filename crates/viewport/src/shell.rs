@@ -1652,7 +1652,9 @@ pub(super) fn markdown_block(block: &Block) -> AnyElement {
             .children(children.iter().map(markdown_block))
             .into_any_element(),
         // Shown open: this view has no per-section state.
-        Block::Details { summary, children } => column()
+        Block::Details {
+            summary, children, ..
+        } => column()
             .gap_2()
             .child(
                 div()

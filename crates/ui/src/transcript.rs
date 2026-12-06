@@ -708,7 +708,9 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
             }
         }
-        Block::Details { summary, children } => {
+        Block::Details {
+            summary, children, ..
+        } => {
             let bold: Vec<InlineRun> = summary
                 .iter()
                 .map(|r| {

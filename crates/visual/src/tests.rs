@@ -473,7 +473,7 @@ fn images_show_assets_and_the_check_names_what_is_wrong() {
     let middle = corrupt.len() / 2;
     corrupt[middle..].iter_mut().for_each(|byte| *byte ^= 0x5a);
     let corrupt_assets = Assets::new(
-        [("broken.png".to_owned(), corrupt.into())]
+        [("broken.png".to_owned(), corrupt.clone().into())]
             .into_iter()
             .collect(),
     );
@@ -485,6 +485,38 @@ fn images_show_assets_and_the_check_names_what_is_wrong() {
     .unwrap_err();
     assert!(
         error.message.contains("'broken.png': unreadable image"),
+        "{}",
+        error.message
+    );
+    // An image checked once isn't decoded again, but one first shown
+    // after an interaction still is.
+    let both = Assets::new(
+        [
+            ("shot.png".to_owned(), png(6, 4).into()),
+            ("broken.png".to_owned(), corrupt.into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let error = check_with_assets(
+        r#"
+        local s = ui.state { tab = "a" }
+        return function()
+          local shown = s.tab == "a" and "shot.png" or "broken.png"
+          return ui.column {
+            ui.tabs { options = { "a", "b" }, value = s.tab, on_change = function(v) s.tab = v end },
+            ui.image { asset = "shot.png" },
+            ui.image { asset = shown },
+          }
+        end
+        "#,
+        1,
+        both,
+    )
+    .unwrap_err();
+    assert!(
+        error.message.starts_with("after selecting tab 'b':")
+            && error.message.contains("'broken.png'"),
         "{}",
         error.message
     );
