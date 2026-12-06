@@ -94,6 +94,7 @@ impl Glide {
 struct ToastAction {
     key: SharedString,
     label: SharedString,
+    inline: bool,
     run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
@@ -101,6 +102,7 @@ struct Toast {
     id: u64,
     kind: ToastKind,
     message: SharedString,
+    description: Option<SharedString>,
     action: Option<ToastAction>,
     created: Instant,
     /// Countdown left, and when it last resumed (`None` while paused).
@@ -164,6 +166,7 @@ fn push_with_action(
     cx: &mut App,
     kind: ToastKind,
     message: SharedString,
+    description: Option<SharedString>,
     action: Option<ToastAction>,
     duration: Option<Duration>,
 ) {
@@ -188,6 +191,7 @@ fn push_with_action(
         .find(|toast| toast.closing.is_none())
         && front.kind == kind
         && front.message == message
+        && front.description == description
         && front.action.as_ref().map(|action| &action.key)
             == action.as_ref().map(|action| &action.key)
     {
@@ -202,6 +206,7 @@ fn push_with_action(
             id,
             kind,
             message,
+            description,
             action,
             created: now,
             remaining: duration,
@@ -241,9 +246,11 @@ pub fn error_with_action(
         cx,
         ToastKind::Error,
         message.into(),
+        None,
         Some(ToastAction {
             key: key.into(),
             label: label.into(),
+            inline: false,
             run: Rc::new(run),
         }),
         None,
@@ -267,6 +274,72 @@ pub fn undo_with_action(
         }),
         Some(Duration::from_secs(5)),
     );
+}
+
+/// An error with a short heading, optional guidance and an inline copy action.
+pub(crate) fn error_with_diagnostics(
+    cx: &mut App,
+    message: impl Into<SharedString>,
+    description: Option<SharedString>,
+    key: impl Into<SharedString>,
+    copy_details: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    push_with_action(
+        cx,
+        ToastKind::Error,
+        message.into(),
+        description,
+        Some(ToastAction {
+            key: key.into(),
+            label: "Copy details".into(),
+            inline: true,
+            run: Rc::new(copy_details),
+        }),
+    );
+}
+
+fn render_toast_action(id: u64, action: ToastAction, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.glass_hover();
+    let accent = theme.accent;
+    let button = if action.inline {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .min_h(crate::typography::ui_rems(24.0))
+            .px(px(7.0))
+            .rounded(px(Theme::CONTROL_RADIUS))
+            .bg(theme.element_hover)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .text_size(crate::typography::text_xs())
+            .text_color(theme.text)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .child(action.label.clone())
+    } else {
+        crate::popover::btn_ghost(theme, &action.label, format!("toast-action-{id}"))
+            .text_color(theme.danger)
+            .border_1()
+            .border_color(theme.danger.opacity(0.25))
+    };
+    button
+        .id(("toast-action", id as usize))
+        .debug_selector(move || format!("toast-action-{id}"))
+        .role(gpui::Role::Button)
+        .aria_label(action.label)
+        .when(action.inline, |el| {
+            el.tab_index(0)
+                .focus_visible(move |el| el.border_color(accent))
+                .hover(move |el| el.bg(hover))
+        })
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            dismiss(id, cx);
+            (action.run)(window, cx);
+        })
 }
 
 /// Close live toasts whose action key is `key`, for when the failure they
@@ -570,16 +643,25 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         }
         let kind = toast.kind;
         let message = toast.message.clone();
-        let action = toast.action.clone();
+        let description = toast.description.clone();
+        let announcement = description.as_ref().map_or_else(
+            || message.clone(),
+            |text| format!("{message}. {text}").into(),
+        );
+        let (inline_action, block_action) = match toast.action.clone() {
+            Some(action) if action.inline => (Some(action), None),
+            action => (None, action),
+        };
+        let compact = inline_action.is_some();
         let content = div()
             .id(("toast-content", id as usize))
             .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
-            .px(px(14.0))
-            .py(px(13.0))
+            .gap(px(if compact { 8.0 } else { 10.0 }))
+            .px(px(if compact { 11.0 } else { 14.0 }))
+            .py(px(if compact { 9.0 } else { 13.0 }))
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
             .child(kind_icon(kind, &theme))
@@ -589,34 +671,30 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .child(message.clone())
-                    .when_some(action, |view, action| {
-                        view.child(
-                            div().flex().child(
-                                crate::popover::btn_ghost(
-                                    &theme,
-                                    &action.label,
-                                    format!("toast-action-{id}"),
-                                )
-                                .id(("toast-action", id as usize))
-                                .role(gpui::Role::Button)
-                                .aria_label(action.label.clone())
-                                .text_color(theme.danger)
-                                .border_1()
-                                .border_color(theme.danger.opacity(0.25))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    dismiss(id, cx);
-                                    (action.run)(window, cx);
-                                }),
-                            ),
+                    .gap(px(if compact { 2.0 } else { 10.0 }))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("toast-message-{id}"))
+                            .when(compact, |el| {
+                                el.font_weight(gpui::FontWeight::MEDIUM)
+                                    .line_height(crate::typography::ui_rems(17.0))
+                            })
+                            .child(message),
+                    )
+                    .when_some(description, |el, description| {
+                        el.child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .line_height(crate::typography::ui_rems(16.0))
+                                .text_color(theme.text_muted)
+                                .child(description),
                         )
+                    })
+                    .when_some(block_action, |el, action| {
+                        el.child(div().flex().child(render_toast_action(id, action, &theme)))
                     }),
             )
+            .children(inline_action.map(|action| render_toast_action(id, action, &theme)))
             .child(
                 div()
                     .id(("toast-dismiss", id as usize))
@@ -684,7 +762,7 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 ToastKind::Error => gpui::Role::Alert,
                 _ => gpui::Role::Status,
             })
-            .aria_label(message)
+            .aria_label(announcement)
             .absolute()
             .left(px(inset + swipe.max(0.0)))
             .right(px(inset - swipe.max(0.0)))
@@ -803,6 +881,7 @@ mod tests {
             id: store.next_id,
             kind: ToastKind::Error,
             message: message.to_owned().into(),
+            description: None,
             action: None,
             created: now,
             remaining: DURATION,
@@ -903,6 +982,34 @@ mod tests {
         });
         // Nothing to close is fine.
         cx.update(|_, cx| dismiss_by_key(cx, "agent-update:b:Hermes"));
+    }
+
+    #[gpui::test]
+    fn diagnostic_toast_places_copy_details_beside_the_heading(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        let copied = Rc::new(std::cell::Cell::new(false));
+        cx.update(|_, cx| {
+            crate::motion::set_reduced_motion(cx, true);
+            let copied = copied.clone();
+            error_with_diagnostics(
+                cx,
+                "Claude Code update check failed",
+                None,
+                "agent-update:local:ClaudeCode",
+                move |_, _| copied.set(true),
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let heading = cx.debug_bounds("toast-message-1").unwrap();
+        let action = cx.debug_bounds("toast-action-1").unwrap();
+        let dismiss = cx.debug_bounds("toast-dismiss-1").unwrap();
+        assert!(heading.right() <= action.left() && action.right() <= dismiss.left());
+        assert!((heading.center().y - action.center().y).abs() <= px(1.0));
+        cx.simulate_click(action.center(), gpui::Modifiers::default());
+        assert!(copied.get());
+        cx.update(|_, cx| assert!(messages(cx).is_empty()));
     }
 
     #[gpui::test]
