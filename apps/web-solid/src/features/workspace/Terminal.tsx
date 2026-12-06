@@ -409,6 +409,11 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
     openSession(props.target, key, term?.cols ?? 80, term?.rows ?? 24);
   });
 
+  // The PTY keeps the size from its open request; send the current grid once its id is known.
+  createEffect(() => props.tab.terminalId, (id) => {
+    if (id && term) sendResize();
+  });
+
   createEffect(() => props.tab.error, () => {
     const error = props.tab.error;
     if (error && term) term.write(`\x1b[31m${error}\x1b[0m\r\n`);
