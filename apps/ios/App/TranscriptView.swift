@@ -29,11 +29,13 @@ import ZuseCore
     private static let windowStep = 160
     var body: some View {
       let total = messages.count
-      let windowed = total > window ? Array(messages.suffix(window)) : messages
+      let start = ChatTimeline.windowStart(messages, keeping: window)
+      let windowed = start > 0 ? Array(messages[start...]) : messages
       TranscriptScroll(
         sessionID: sessionID, items: ChatTimeline.project(windowed, running: running),
-        hasEarlier: total > window,
-        showEarlier: { window = min(total, window + Self.windowStep) },
+        hasEarlier: start > 0,
+        // From what is shown, which a turn boundary may have made longer than the window.
+        showEarlier: { window = min(total, total - start + Self.windowStep) },
         rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
         openFile: openFile
       )
@@ -125,12 +127,16 @@ import ZuseCore
     /// from it, a button brings it back.
     @State private var atLatest = true
     /// The row at the top when "Show earlier" was tapped, so the revealed messages land above it
-    /// and the reader keeps their place instead of snapping to the latest.
+    /// and the reader keeps their place instead of jumping to the oldest. It lands by estimated
+    /// heights, within about a message of where it was.
     @State private var earlierAnchor: String?
 
     var body: some View {
       ScrollView {
-        LazyVStack(spacing: 0) {
+        VStack(spacing: 0) {
+          // Outside the lazy stack on purpose: a lazy stack guesses the height of rows it hasn't
+          // drawn from the first rows it has. A short button as its first row made every guess
+          // far too small, so a long chat opened past the end of its content on a blank screen.
           if hasEarlier {
             Button {
               earlierAnchor = items.first?.id
@@ -141,14 +147,17 @@ import ZuseCore
             }
             .buttonStyle(.plain).accessibilityIdentifier("show-earlier-messages")
           }
-          ForEach(items) { item in
-            TranscriptRow(
-              item: item, rpc: rpc, respond: respond, openChanges: openChanges, openFile: openFile
-            )
-            .equatable()
+          LazyVStack(spacing: 0) {
+            ForEach(items) { item in
+              TranscriptRow(
+                item: item, rpc: rpc, respond: respond, openChanges: openChanges,
+                openFile: openFile
+              )
+              .equatable()
+            }
           }
+          .scrollTargetLayout()
         }
-        .scrollTargetLayout()
       }
       .scrollPosition($position)
       .defaultScrollAnchor(
@@ -191,12 +200,21 @@ import ZuseCore
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
         if let anchor = earlierAnchor, new > old {
-          // "Show earlier" revealed older rows above: hold the previously-top row in place
-          // rather than settling to the latest.
+          // "Show earlier" revealed older rows above: keep the previously-top row in view
+          // rather than settling to the latest. A window starts at a turn, so its rows keep
+          // their identity as it grows.
           earlierAnchor = nil
-          var quiet = Transaction()
-          quiet.disablesAnimations = true
-          withTransaction(quiet) { position.scrollTo(id: anchor, anchor: .top) }
+          // The revealed rows exist only after this update, so it is set again on the next pass.
+          let scrollToAnchor = {
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { position.scrollTo(id: anchor, anchor: .top) }
+          }
+          scrollToAnchor()
+          Task { @MainActor in
+            await Task.yield()
+            if !scrolling { scrollToAnchor() }
+          }
           return
         }
         // Any new rows — the next turn after one finishes, a queued message, or history
@@ -209,6 +227,15 @@ import ZuseCore
       // composer re-pins to the latest message instead of resting past the end on a blank screen.
       .onChange(of: bottomInset) { settleAtEnd() }
       .accessibilityIdentifier("chat-transcript")
+      .overlay(alignment: .top) {
+        // Messages dissolve into the top edge instead of cutting off hard under the navigation
+        // bar, mirroring the fade into the composer at the bottom.
+        LinearGradient(
+          colors: [AppTheme.surface, AppTheme.surface.opacity(0)],
+          startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: 28).allowsHitTesting(false)
+      }
       .overlay(alignment: .bottom) {
         // Only once the reader has scrolled away: while following, a growing reply can be
         // briefly short of the end without needing the button.

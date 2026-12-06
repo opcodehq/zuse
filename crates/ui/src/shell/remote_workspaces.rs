@@ -1539,7 +1539,7 @@ impl Shell {
             } else {
                 entry.selected(self, cx)
             };
-            if selected
+            if (entry.shelf != zuse_protocol::activity::ActivityShelf::Active && selected)
                 || (!self.shelf_collapsed(entry.shelf)
                     && (entry.shelf != zuse_protocol::activity::ActivityShelf::Settled
                         || settled <= self.activity_settled_limit))

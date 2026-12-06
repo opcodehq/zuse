@@ -51,6 +51,25 @@ private func users(_ items: [TimelineItem]) -> [TimelineUser] {
   #expect(reply(items)?.text == "All good.")
 }
 
+@Test func windowStartsAtATurnSoRowsKeepTheirIdentityAsItGrows() {
+  let messages = [
+    legacy("ask-1", "user", role: "user", text: "First"),
+    legacy("a", "assistant", text: "One."),
+    legacy("ask-2", "user", role: "user", text: "Second"),
+    legacy("call", "tool_use", item: "x"), legacy("out", "tool_result", item: "x"),
+    legacy("b", "assistant", text: "Two."), legacy("c", "assistant", text: "Three."),
+  ]
+  // The newest two messages are mid-turn; the window reaches back to that turn's question.
+  let start = ChatTimeline.windowStart(messages, keeping: 2)
+  #expect(start == 2)
+  let windowed = ChatTimeline.project(Array(messages[start...]))
+  let full = ChatTimeline.project(messages)
+  #expect(windowed.map(\.id) == Array(full.map(\.id).suffix(windowed.count)))
+  #expect(activity(windowed)?.steps.first?.result?.id == "out")
+  #expect(ChatTimeline.windowStart(messages, keeping: 99) == 0)
+  #expect(ChatTimeline.windowStart(messages, keeping: 5) == 2)
+}
+
 @Test func legacyOutputScopedToAnotherParentStaysUnpaired() {
   let items = ChatTimeline.project([
     legacy("call", "tool_use", item: "a", parent: "one"),
