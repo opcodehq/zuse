@@ -15,3 +15,7 @@
 **Chat window**: The newest stretch of a conversation that a viewer has loaded. It grows backwards as the reader scrolls up; the computer keeps the whole conversation.
 
 **Resume hint**: A fingerprint of the chat window a viewer already has, so the computer sends only what is missing.
+
+**Connection owner**: The one module that decides when a phone opens, checks and replaces its connection to a computer. Everything else only reports what happened.
+
+**Standby socket**: A second connection a paired link opens when the current one goes quiet, so the session can move over without waiting for a timeout.
