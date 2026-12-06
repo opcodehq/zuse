@@ -6,7 +6,7 @@ use zuse_i18n::messages as msg;
 
 /// Width of the property rows' label column (icon and name).
 pub(super) const PROPERTY_LABEL: f32 = 112.0;
-const PROPERTY_HEIGHT: f32 = 32.0;
+const PROPERTY_HEIGHT: f32 = 28.0;
 /// A description this long starts clamped behind Show more.
 const DESCRIPTION_LONG_BYTES: usize = 360;
 const DESCRIPTION_LONG_LINES: usize = 8;
@@ -414,7 +414,7 @@ fn review_decision(raw: &str, theme: &Theme) -> Option<(String, gpui::Hsla)> {
     match raw.to_ascii_uppercase().as_str() {
         "" => None,
         "APPROVED" => Some(("Approved".into(), theme.success)),
-        "CHANGES_REQUESTED" => Some(("Changes requested".into(), theme.warning)),
+        "CHANGES_REQUESTED" => Some(("Changes requested".into(), theme.text)),
         "REVIEW_REQUIRED" => Some(("Awaiting review".into(), theme.text_muted)),
         other => Some((humanize(other), theme.text_muted)),
     }
@@ -1115,7 +1115,7 @@ impl PullRequestDetailPage {
                             .id("pr-unresolved-threads")
                             .debug_selector(|| "pr-unresolved-threads".into())
                             .flex_none()
-                            .text_color(theme.warning)
+                            .text_color(theme.text_muted)
                             .child(unresolved),
                     )
             })
@@ -1186,7 +1186,7 @@ impl PullRequestDetailPage {
                             .truncate()
                             .text_color(match tone {
                                 Tone::Good => theme.success,
-                                Tone::Warning => theme.warning,
+                                Tone::Warning => theme.text_muted,
                                 Tone::Bad => theme.danger,
                                 Tone::Muted => theme.text_muted,
                             })
@@ -1197,7 +1197,7 @@ impl PullRequestDetailPage {
         let properties = div()
             .id("pr-properties")
             .debug_selector(|| "pr-properties".into())
-            .mt(px(10.0))
+            .mt(px(8.0))
             .px(px(8.0))
             .flex()
             .flex_col()
@@ -1375,7 +1375,7 @@ impl PullRequestDetailPage {
                             .id("pr-review-preview")
                             .flex()
                             .flex_col()
-                            .gap(px(16.0))
+                            .gap(px(8.0))
                             .children(feedback.iter().take(FEEDBACK_PREVIEW).map(
                                 |(index, comment)| {
                                     self.feedback_row(*index, comment, theme, window, cx)
@@ -1453,7 +1453,7 @@ impl PullRequestDetailPage {
                                 .text_size(crate::typography::text_xs())
                                 .text_color(match tone {
                                     Tone::Good => theme.success,
-                                    Tone::Warning => theme.warning,
+                                    Tone::Warning => theme.text_muted,
                                     _ => theme.text_muted,
                                 })
                                 .child(label),
@@ -1538,7 +1538,7 @@ impl PullRequestDetailPage {
             })
             .children(description)
             .children(self.stack_section(detail, theme))
-            .child(div().h(px(24.0)).flex_none())
+            .child(div().h(px(16.0)).flex_none())
             .child(checks_toggle)
             .children(checks_list)
             .children(feedback_section)
@@ -1644,7 +1644,7 @@ impl PullRequestDetailPage {
             div()
                 .id("pr-stack")
                 .debug_selector(|| "pr-stack".into())
-                .mt(px(24.0))
+                .mt(px(16.0))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -1864,6 +1864,10 @@ impl PullRequestDetailPage {
         div()
             .id(SharedString::from(format!("pr-review-preview-{index}")))
             .min_w_0()
+            .py(px(6.0))
+            .pb(px(10.0))
+            .rounded(px(8.0))
+            .bg(super::code::card_fill(theme))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -2100,7 +2104,7 @@ fn check_rank(status: &str) -> u8 {
 }
 
 fn section_gap() -> gpui::Div {
-    div().h(px(16.0)).flex_none()
+    div().h(px(12.0)).flex_none()
 }
 
 /// A quiet section heading that folds what follows it.

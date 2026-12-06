@@ -756,6 +756,8 @@ pub struct PullRequestDetailPage {
     file_search_subscription: Option<Subscription>,
     file_query: String,
     files_expanded: bool,
+    /// The Code toolbar's commit menu is open.
+    commits_open: bool,
     /// The page's own width, measured after layout (a frame late).
     page_width: Option<f32>,
     scroll: widgets::PageScroll,
@@ -894,6 +896,7 @@ impl PullRequestDetailPage {
             file_search_subscription: None,
             file_query: String::new(),
             files_expanded: false,
+            commits_open: false,
             page_width: None,
             scroll: widgets::PageScroll::default(),
             comment_input: cx.new(|cx| {
@@ -1510,6 +1513,13 @@ impl PullRequestDetailPage {
             .debug_selector(move || format!("pr-message-{index}"))
             .min_w_0()
             .w_full()
+            // A card of its own; a reply inside a thread shares the thread's.
+            .when(!nested, |el| {
+                el.px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(code::card_fill(theme))
+            })
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -1615,7 +1625,7 @@ impl PullRequestDetailPage {
                         .border_color(theme.border)
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(px(6.0))
                         .children(
                             threads
                                 .iter()
@@ -1790,6 +1800,9 @@ impl PullRequestDetailPage {
         div()
             .min_w_0()
             .w_full()
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(code::card_fill(theme))
             .flex()
             .flex_col()
             .child(header)
@@ -3656,7 +3669,7 @@ fn status_chip(raw: &str, theme: &Theme) -> AnyElement {
         .text_color(match tone {
             StatusTone::Neutral => theme.text_muted,
             StatusTone::Positive => theme.success,
-            StatusTone::Warning => theme.warning,
+            StatusTone::Warning => theme.text,
             StatusTone::Negative => theme.danger,
             StatusTone::Merged => theme.code_text,
         })
@@ -3778,7 +3791,7 @@ impl Render for PullRequestDetailPage {
                     }
                     Tab::Activity => {
                         let no_activity = detail.activity_comments().next().is_none();
-                        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0)).gap(px(20.0))
+                        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0)).gap(px(10.0))
                             // Authors line up with the title and metadata above;
                             // your own replies stay flush with the composer.
                             .pl(px(8.0))
@@ -5254,14 +5267,20 @@ mod tests {
             assert!(toolbar.bottom() <= viewport.top());
             assert_eq!(
                 toolbar.left(),
-                viewport.left(),
-                "toolbar and stream share an edge"
+                viewport.left() + px(12.0),
+                "the toolbar is a card inset like the files"
             );
             let scroll = cx.debug_bounds("pr-code-scroll").unwrap();
-            // Rows run edge to edge under the toolbar's hairline.
+            // The stream runs edge to edge; its rows inset the file cards.
             assert_eq!(scroll.left(), viewport.left());
             assert_eq!(scroll.right(), viewport.right());
-            assert_eq!(scroll.top(), viewport.top() + px(1.0));
+            assert_eq!(scroll.top(), viewport.top());
+            let first = cx.debug_bounds("pr-file-header-0").unwrap();
+            assert_eq!(
+                first.left(),
+                viewport.left() + px(12.0),
+                "cards inset from the pane"
+            );
             let header = cx.debug_bounds("pr-file-header-0").unwrap();
             assert_eq!(header.size.height, px(crate::changes::FILE_HEADER_HEIGHT));
             click(cx, "pr-files");
@@ -5364,9 +5383,9 @@ mod tests {
         let viewport = cx.debug_bounds("pr-code-scroll").unwrap();
         let header = cx.debug_bounds("pr-file-header-1").unwrap();
         assert_eq!(
-            header.top() + px(1.0),
+            header.top(),
             viewport.top(),
-            "the jumped-to header's divider hides above the scroll viewport"
+            "the jumped-to header lands at the top of the scroll viewport"
         );
         assert!(
             cx.debug_bounds("pr-sticky-file-1").is_none(),
