@@ -6,10 +6,10 @@ const root = document.documentElement;
 
 const sync = () => {
   const viewport = window.visualViewport;
-  if (!viewport) return;
-  // The height is in zoomed pixels, so times the scale it is the height at 100% zoom. A pinch zoom (or the zoom iOS
-  // adds to a focused field under 16px) then keeps the app height, and only the keyboard changes it.
-  root.style.setProperty("--app-height", `${viewport.height * viewport.scale}px`);
+  // A pinch zoom is not a keyboard: its height is the zoomed-in part of the page, not the space the keyboard leaves.
+  // iOS also zooms on focus, but only for a field under 16px, so those fields are 16px on iOS (composer.css).
+  if (!viewport || viewport.scale > 1.01) return;
+  root.style.setProperty("--app-height", `${viewport.height}px`);
   // The browser pans the page to show the focused field. Move the root with the pan, so the card keeps its place.
   if (viewport.offsetTop > 0) root.style.setProperty("--app-top", `0 ${viewport.offsetTop}px`);
   else root.style.removeProperty("--app-top");
