@@ -1,3 +1,4 @@
+import { annotationPrompt } from "./annotations";
 // `@` file mentions and `/` commands: token detection, engine catalogs, and send-time canonical links.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -139,7 +140,7 @@ export function canonicalText(draft: Draft): string {
     const pattern = new RegExp(`(^|\\s)${pick.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "g");
     text = text.replace(pattern, (_, lead: string) => `${lead}${pick.link}`);
   }
-  return text;
+  return [annotationPrompt(draft.annotations), text].filter(Boolean).join("\n\n");
 }
 
 function decodePath(encoded: string) {

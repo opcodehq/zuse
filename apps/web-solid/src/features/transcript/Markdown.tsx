@@ -71,9 +71,10 @@ export function Markdown(props: { text: string; live: boolean; class?: string; h
       <For keyed={false} each={blocks()}>
         {(block, ix) => {
           const settled = () => !isTail(ix);
+          const html = createMemo(() => decorate(blockHtml(block().token)));
           return (
             // eslint-disable-next-line solid/no-innerhtml -- blockHtml output is DOMPurify-sanitized
-            <Switch fallback={<div class="md-block" innerHTML={decorate(blockHtml(block().token))} />}>
+            <Switch fallback={<div class="md-block" innerHTML={html()} />}>
               <Match when={block().token.type === "code" && (block().token as Tokens.Code)}>
                 {(code) => <CodeBlock code={code().text} lang={code().lang} settled={settled()} closed={hasClosedFence(code().raw)} preview={props.htmlPreview} />}
               </Match>

@@ -10,10 +10,10 @@ import { openShortcuts } from "@/features/extras/overlay";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } from "./catalog";
-import { readableDraft } from "./completion";
+import { canonicalText, readableDraft } from "./completion";
 import "./composer.css";
 import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
-import { composer, draftFor, focusComposer, setDraft } from "./drafts";
+import { composer, draftFor, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
 import { Editor, type EditorApi } from "./Editor";
 import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHistory, showFlash, StashButton, stashDraft, stashKeys } from "./Lists";
 import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
@@ -104,7 +104,7 @@ function Live() {
     if (editing()) return void commitQueueEdit();
     recall = null;
     if (cloudTarget()) {
-      if (sendCloud(draftFor(key()).text)) setDraft(key(), { text: "" });
+      if (sendCloud(canonicalText(snapshotDraft(key())))) clearDraft(key());
       return;
     }
     void submit({ steer, openModelPicker });
