@@ -87,9 +87,11 @@ mod history_window;
 use history_window::{HistoryFrame, NativeHistory, WatchSeed};
 
 mod account_connection;
+mod cloud_availability;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+pub(crate) use cloud_availability::{Access, CloudAvailability, Controls, Lifecycle, Tools};
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudChatActivity, CloudLiveActivity, ProjectLabels};
@@ -1111,13 +1113,11 @@ pub struct AppState {
     /// (a file tab opened while it sleeps). The conversation that owns the
     /// computer answers each new request once.
     pub(crate) cloud_wake_requests: u64,
-    /// Why the last wake did not bring the computer up; the next request
-    /// clears it.
-    pub(crate) cloud_wake_failure: Option<gpui::SharedString>,
-    /// The conversation that owns this cloud computer reports it running.
-    /// Its tools may still be unconnected (the connection is opening, or
-    /// closed meanwhile): a file waiting on it is loading, never waking.
-    pub(crate) cloud_computer_online: bool,
+    /// The computer's availability, as the conversation that owns it
+    /// publishes it. Online with its tools unconnected (the connection is
+    /// opening, or closed meanwhile), a file waiting on it is loading, never
+    /// waking.
+    pub(crate) cloud_computer: CloudAvailability,
     initial_cloud_chat: Option<String>,
     pub(crate) pending_cloud_resume: Option<(String, String, bool)>,
     pub selected_chat: Option<String>,
@@ -1348,8 +1348,7 @@ impl AppState {
             cloud_project: None,
             hosted_on_cloud_computer: false,
             cloud_wake_requests: 0,
-            cloud_wake_failure: None,
-            cloud_computer_online: false,
+            cloud_computer: CloudAvailability::default(),
             initial_cloud_chat: None,
             selected_chat: None,
             pending_cloud_resume: None,
@@ -2371,7 +2370,7 @@ impl AppState {
     /// Ask the conversation that owns this cloud computer to wake it.
     pub(crate) fn request_cloud_wake(&mut self, cx: &mut Context<Self>) {
         self.cloud_wake_requests = self.cloud_wake_requests.wrapping_add(1);
-        self.cloud_wake_failure = None;
+        self.cloud_computer.failure = None;
         cx.notify();
     }
 

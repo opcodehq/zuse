@@ -229,14 +229,14 @@ impl CloudConversation {
     /// Keep the status current: often while synced or while the menu shows
     /// it, rarely otherwise.
     pub(super) fn watch_checkout(&mut self, cx: &mut Context<Self>) {
-        if self.computer.checkout.poll.is_some() || !self.authorized {
+        if self.computer.checkout.poll.is_some() || !self.availability.owner() {
             return;
         }
         let target = self.target.clone();
         self.computer.checkout.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some((body, idle, often, revision))) = this.update(cx, |this, cx| {
-                    if !this.authorized {
+                    if !this.availability.owner() {
                         return None;
                     }
                     let body = this.checkout_body(cx)?;
@@ -282,7 +282,7 @@ impl CloudConversation {
     /// Call `method` with the chat's scope plus `extra`, and show the status
     /// it answers with.
     fn change_checkout(&mut self, method: &'static str, extra: Value, cx: &mut Context<Self>) {
-        if self.computer.checkout.change.is_some() || !self.authorized {
+        if self.computer.checkout.change.is_some() || !self.availability.owner() {
             return;
         }
         let Some(mut body) = self.checkout_body(cx) else {

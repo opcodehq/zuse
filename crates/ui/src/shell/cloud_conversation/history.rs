@@ -188,7 +188,7 @@ impl CloudConversation {
         // transcript arrives the saved copy is all there is to show.
         let live = self.live_transcript_replayed(cx);
         let painted = !self.state.read(cx).transcript.is_empty();
-        if self.access_revoked || self.history.fresh_received || live || painted {
+        if self.availability.revoked() || self.history.fresh_received || live || painted {
             tracing::info!(workspace = %self.target.workspace,
                 ms = self.opened_at.elapsed().as_millis() as u64,
                 fresh = self.history.fresh_received, live, painted,
@@ -212,7 +212,7 @@ impl CloudConversation {
                 }
                 this.history.provisional_read = None;
                 this.history.provisional_request = None;
-                if this.access_revoked
+                if this.availability.revoked()
                     || this.history.fresh_received
                     || this.live_transcript_replayed(cx)
                     || !this.state.read(cx).transcript.is_empty()
@@ -277,8 +277,7 @@ impl CloudConversation {
         state.engine().is_some() && state.transcript_replayed
     }
     pub(super) fn load_older(&mut self, cx: &mut Context<Self>) {
-        if !self.authorized
-            || self.access_revoked
+        if !self.availability.owner()
             || self.state.read(cx).engine().is_some()
             || self.history.retains_complete_live()
             || self.history.older_read.is_some()
@@ -301,7 +300,7 @@ impl CloudConversation {
         self.history.older_read = Some(cx.spawn(async move |this,cx| {
             let result = target.controller.client().call_scoped(methods::CLOUD_HISTORY, params).await;
             let _ = this.update(cx,|this,cx| {
-                if !this.authorized || this.access_revoked
+                if !this.availability.owner()
                     || this.target.subject != target.subject
                     || this.target.organization != target.organization
                     || this.target.workspace != target.workspace
@@ -367,8 +366,7 @@ impl CloudConversation {
         });
     }
     pub(super) fn render_older_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.authorized
-            || self.access_revoked
+        if !self.availability.owner()
             || self.state.read(cx).engine().is_some()
             || self.history.retains_complete_live()
             || self.history.head.as_ref()?.older_message_sequence.is_none()

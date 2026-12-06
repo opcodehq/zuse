@@ -130,7 +130,7 @@ impl FilesSurface {
             return None;
         }
         let state = self.state.read(cx);
-        let online = state.cloud_computer_online;
+        let online = state.cloud_computer.online();
         if self.computer_wake.timed_out {
             return Some(WakeView::Failed(if awaiting && !online {
                 "The computer is taking too long to wake.".into()
@@ -140,7 +140,7 @@ impl FilesSurface {
                 "Couldn't open this file.".into()
             }));
         }
-        if awaiting && let Some(failure) = state.cloud_wake_failure.clone() {
+        if awaiting && let Some(failure) = state.cloud_computer.failure.clone() {
             return Some(WakeView::Failed(failure));
         }
         // A computer that is up is never shown as waking.
@@ -259,7 +259,7 @@ pub(super) fn retry_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{AppState, EngineHandle};
+    use crate::state::{AppState, CloudAvailability, EngineHandle, Lifecycle};
     use gpui::{Entity, TestAppContext};
     use std::sync::{Arc, Mutex};
     use zuse_protocol::methods;
@@ -287,7 +287,11 @@ mod tests {
         cx.new(|_| {
             let mut state = AppState::new();
             state.hosted_on_cloud_computer = true;
-            state.cloud_computer_online = online;
+            state.cloud_computer = CloudAvailability::of(if online {
+                Lifecycle::Running
+            } else {
+                Lifecycle::Asleep
+            });
             state.local_device_id = Some("cloud-computer".into());
             state.apply_chats(vec![
                 serde_json::from_value(serde_json::json!({
@@ -402,7 +406,7 @@ mod tests {
         assert_eq!(requests(&state, cx), 1);
         // The computer reports itself up before its tools connect.
         state.update(cx, |state, cx| {
-            state.cloud_computer_online = true;
+            state.cloud_computer = CloudAvailability::of(Lifecycle::Running);
             cx.notify();
         });
         cx.run_until_parked();

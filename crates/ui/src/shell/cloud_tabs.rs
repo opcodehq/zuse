@@ -753,7 +753,7 @@ impl Shell {
                 .state
                 .read(cx)
                 .cloud_sidebar_workspace(workspace, cx)
-                .is_some_and(super::chat_peek::cloud_row_online),
+                .is_some_and(|row| crate::state::Lifecycle::of_row(row).online()),
         }
     }
     /// `(agent working, computer online)` as the open conversations of

@@ -161,10 +161,9 @@ impl Shell {
 
     /// The wake did not reach the computer.
     pub fn fixture_fail_wake(&mut self, cx: &mut Context<Self>) {
-        self.conversation_state(cx).update(cx, |state, cx| {
-            state.cloud_wake_failure = Some("Couldn't reach the computer.".into());
-            cx.notify();
-        });
+        if let Some(view) = self.front.cloud().cloned() {
+            view.update(cx, |view, cx| view.fail_wake_for_fixture(cx));
+        }
     }
 
     /// The computer wakes and its tools connect, serving `png`.

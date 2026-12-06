@@ -391,7 +391,7 @@ impl CloudConversation {
             }
             Pick::Ssh(action) => {
                 self.close_nested(cx);
-                if self.computer_running() {
+                if self.computer_running(cx) {
                     self.open_ssh(action, cx);
                 }
             }
@@ -415,7 +415,7 @@ impl CloudConversation {
         let items = self.nested_items(kind);
         let enabled = match kind {
             Kind::Folder => self.computer.checkout.change_idle(),
-            Kind::Ssh => self.computer_running() && !self.ssh_busy(),
+            Kind::Ssh => self.computer_running(cx) && !self.ssh_busy(),
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, item) in items.iter().enumerate() {

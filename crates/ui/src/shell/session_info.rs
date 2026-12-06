@@ -468,7 +468,7 @@ impl Shell {
             (
                 view.synced_folder().is_some(),
                 matches!(
-                    view.computer_summary().tone,
+                    view.computer_summary(cx).tone,
                     super::cloud_conversation::Tone::Running
                 ),
             )
@@ -772,7 +772,7 @@ impl Shell {
         let (summary, synced, resources) = {
             let view = conversation.read(cx);
             (
-                view.computer_summary(),
+                view.computer_summary(cx),
                 view.synced_folder(),
                 view.resources().clone(),
             )

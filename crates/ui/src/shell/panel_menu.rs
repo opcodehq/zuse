@@ -173,7 +173,8 @@ impl Shell {
         } else if let Some(error) = self
             .conversation_state(cx)
             .read(cx)
-            .cloud_wake_failure
+            .cloud_computer
+            .failure
             .clone()
         {
             self.pending_panel_choice = None;

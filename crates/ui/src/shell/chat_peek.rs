@@ -3,6 +3,7 @@
 //! only what the sidebar already holds (local chat rows, the cloud catalog),
 //! so opening it never polls or calls the network.
 use super::*;
+use crate::state::Lifecycle;
 use crate::tooltip::HoverCardExt;
 use serde_json::Value;
 
@@ -87,25 +88,18 @@ impl ChatPeek {
     }
 }
 
-/// A cloud computer's state as the sidebar words it, and whether it is up.
-/// Mirrors the conversation header's reading of the same workspace state.
-pub(super) fn cloud_machine(state: Option<&str>) -> (Option<&'static str>, bool) {
-    match state {
-        Some("ready") => (Some("Running"), true),
-        Some("paused") => (Some("Sleeping"), false),
-        Some("pausing") => (Some("Going to sleep"), false),
-        Some("failed" | "error" | "blocked") => (Some("Needs attention"), false),
-        Some("archiving" | "archived") => (Some("Archived"), false),
-        Some("deleting" | "deleted") => (Some("Deleted"), false),
-        Some(_) => (Some("Starting"), false),
-        None => (None, false),
-    }
-}
-
-/// Whether a listed cloud computer is up: running, and its runtime not
-/// reported offline. A sleeping, starting or archived one is not.
-pub(super) fn cloud_row_online(row: &serde_json::Value) -> bool {
-    cloud_machine(row["state"].as_str()).1 && row["runtimeState"].as_str() != Some("offline")
+/// A cloud computer's state as the sidebar words it.
+fn machine_label(lifecycle: Lifecycle) -> Option<&'static str> {
+    Some(match lifecycle {
+        Lifecycle::Running | Lifecycle::Offline => "Running",
+        Lifecycle::Asleep => "Sleeping",
+        Lifecycle::Pausing => "Going to sleep",
+        Lifecycle::Failed => "Needs attention",
+        Lifecycle::Archived => "Archived",
+        Lifecycle::Deleted => "Deleted",
+        Lifecycle::Starting => "Starting",
+        Lifecycle::Unknown => return None,
+    })
 }
 
 fn non_empty(text: Option<&str>) -> Option<String> {
@@ -166,7 +160,8 @@ pub(super) fn cloud_peek(
     status: Option<&str>,
     time_ago: &str,
 ) -> ChatPeek {
-    let (machine, online) = cloud_machine(row["state"].as_str());
+    let lifecycle = Lifecycle::of_row(row);
+    let (machine, online) = (machine_label(lifecycle), lifecycle.online());
     ChatPeek {
         title: transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
             row["title"]
@@ -444,27 +439,24 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_cloud_computer_is_online_only_while_running() {
+    fn a_listed_cloud_computers_card_words_its_state() {
         use serde_json::json;
-        assert!(cloud_row_online(
-            &json!({"state":"ready","runtimeState":"online"})
-        ));
-        assert!(cloud_row_online(&json!({"state":"ready"})));
-        assert!(!cloud_row_online(
-            &json!({"state":"ready","runtimeState":"offline"})
-        ));
-        for state in ["paused", "pausing", "archived", "provisioning", "failed"] {
+        let place = |row: serde_json::Value| cloud_peek(&row, None, None, "").place;
+        for (row, label, lit) in [
+            (json!({"state":"ready"}), Some("Running"), true),
+            (
+                json!({"state":"ready","runtimeState":"offline"}),
+                Some("Running"),
+                false,
+            ),
+            (json!({"state":"paused"}), Some("Sleeping"), false),
+            (json!({"state":"setup"}), Some("Starting"), false),
+            (json!({}), None, false),
+        ] {
             assert!(
-                !cloud_row_online(&json!({"state":state,"runtimeState":"online"})),
-                "{state}"
+                matches!(place(row.clone()), PeekPlace::Cloud { machine, online } if machine == label && online == lit),
+                "{row}"
             );
         }
-    }
-    #[test]
-    fn cloud_machines_read_online_only_while_running() {
-        assert_eq!(cloud_machine(Some("ready")), (Some("Running"), true));
-        assert_eq!(cloud_machine(Some("paused")), (Some("Sleeping"), false));
-        assert_eq!(cloud_machine(Some("setup")), (Some("Starting"), false));
-        assert_eq!(cloud_machine(None), (None, false));
     }
 }

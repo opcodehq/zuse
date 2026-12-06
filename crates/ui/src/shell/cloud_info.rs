@@ -332,11 +332,11 @@ impl Shell {
             .to_owned();
         // One Cloud option: the infrastructure behind it is never shown.
         let environment = "Cloud".to_owned();
-        let status = match metadata["state"].as_str() {
-            Some("ready") => "Running",
-            Some("paused") => "Paused",
-            Some("pausing") => "Pausing…",
-            Some("failed") => "Failed",
+        let status = match crate::state::Lifecycle::of_row(metadata) {
+            crate::state::Lifecycle::Running | crate::state::Lifecycle::Offline => "Running",
+            crate::state::Lifecycle::Asleep | crate::state::Lifecycle::Archived => "Paused",
+            crate::state::Lifecycle::Pausing => "Pausing…",
+            crate::state::Lifecycle::Failed => "Failed",
             _ => "Starting…",
         }
         .to_owned();
