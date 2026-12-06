@@ -100,9 +100,13 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         let fork = request.fork_repository.is_some();
-        self.sealed_github_grant(authority, id, credential, request, now)
+        let started = std::time::Instant::now();
+        let result = self
+            .sealed_github_grant(authority, id, credential, request, now)
             .await
-            .map_err(|error| fork_error(fork, error))
+            .map_err(|error| fork_error(fork, error));
+        log_grant_outcome(&result, started.elapsed());
+        result
     }
     async fn sealed_github_grant(
         &self,
@@ -167,6 +171,23 @@ impl RuntimeControl {
         Ok(
             json!({"protocolVersion":1,"requestId":request.request_id,"runtimeGeneration":request.runtime_generation,"expiresAtMs":grant.authority_expires_at,"authorityExpiresAtMs":grant.authority_expires_at,"providerExpiresAtMs":grant.provider_expires_at,"sealedGrant":sealed}),
         )
+    }
+}
+
+/// One line per Git grant, inside the request span (workspace, fork), so a
+/// refused `git push` or `gh` call can be traced to its code. Never logs the
+/// token, the sealed grant or the runtime credential.
+fn log_grant_outcome(result: &Result<Value, ApiError>, elapsed: std::time::Duration) {
+    let duration_ms = elapsed.as_millis() as u64;
+    match result {
+        Ok(_) => tracing::info!(outcome = "granted", duration_ms, "Cloud GitHub grant"),
+        Err(error) => tracing::warn!(
+            outcome = "refused",
+            code = error.code,
+            status = error.status.as_u16(),
+            duration_ms,
+            "Cloud GitHub grant"
+        ),
     }
 }
 
