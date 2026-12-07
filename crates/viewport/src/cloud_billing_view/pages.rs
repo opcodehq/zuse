@@ -1106,7 +1106,15 @@ pub fn billing<T: 'static>(
             "Buy more minutes",
             "",
             Some(credits_header(data, cx, act)),
-            credits_body(data, focus, false, cx, act),
+            credits_body(data, focus, false, cx, act).when(!data.personal && data.manage_limits, |body| {
+                body.child(kit::row_item(
+                    false,
+                    None,
+                    "Automatic top-up",
+                    "Unavailable for workspace minute plans",
+                    Some(kit::info_tip("Automatic top-up", "You can buy more minutes when needed.").into_any_element()),
+                ))
+            }),
         ));
     }
     if let Some(limits) = limits {
