@@ -383,6 +383,26 @@ impl Composer {
         cx.notify();
         true
     }
+    /// Whether Update computer from here is still following a recreation.
+    pub(crate) fn cloud_computer_recreating(&self) -> bool {
+        matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. }))
+    }
+    /// The conversation's computer is updating (`Some(step)`) or not: the
+    /// status above the composer says where it is.
+    pub(crate) fn set_cloud_computer_update_step(
+        &mut self,
+        step: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.update_step != step {
+            self.cloud.update_step = step;
+            cx.notify();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn cloud_computer_update_step(&self) -> Option<&'static str> {
+        self.cloud.update_step
+    }
     /// The computer is ready: send every held message again, in order.
     fn send_held_cloud_messages(&mut self, recreated: bool, cx: &mut Context<Self>) {
         let runtime = &mut self.cloud.runtime;
@@ -531,6 +551,23 @@ impl Composer {
             .as_ref()
             .filter(|_| !self.cloud.runtime.held.is_empty())
         else {
+            // Updating, whoever started it: where it is.
+            if let Some(step) = self.cloud.update_step
+                && !self.cloud_queue_needs_update_computer(cx)
+                && self.cloud.waiting_copy.is_none()
+            {
+                return Some(
+                    TrayPill::new("cloud-computer-updating", UPDATING)
+                        .subtitle(step)
+                        .icon_element(crate::loaders::mini_mono_spinner(
+                            "cloud-computer-updating-spinner",
+                            2.,
+                            theme.text_muted,
+                            cx.entity_id(),
+                            cx,
+                        )),
+                );
+            }
             // Nothing held here: the server's queue says what it waits for.
             return self.cloud_queue_waiting_row(theme, cx);
         };
@@ -553,7 +590,7 @@ impl Composer {
                 })
                 .icon_element(spinner(cx)),
             Phase::Recreating { .. } => TrayPill::new("cloud-runtime-update", UPDATING)
-                .subtitle(RESTART_NOTE)
+                .subtitle(self.cloud.update_step.unwrap_or(RESTART_NOTE))
                 .icon_element(spinner(cx)),
             Phase::NotSent(reason) => {
                 let title = match self.cloud.runtime.held.len() {

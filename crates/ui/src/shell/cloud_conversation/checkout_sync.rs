@@ -3,7 +3,7 @@
 //! and the folder's row. The local engine makes the folder (a
 //! worktree of the user's clone, or a fresh clone) and keeps it in sync; the
 //! user's own checkout is never touched.
-use super::computer::Tone;
+use super::computer::{Tone, UPDATING_TIP};
 use super::open_menu::{self, Kind};
 use super::*;
 use std::time::Duration;
@@ -533,20 +533,30 @@ impl CloudConversation {
         {
             out.push(self.render_checkout_folder(path, theme, cx));
         }
+        let updating = self.computer_updating(cx);
         for remedy in shape.remedies {
-            if remedy == Remedy::UpdateComputer && self.update_computer_action().is_none() {
-                // Nothing this menu can run (no permission, or a recreation
-                // already underway): the message below says what's needed.
+            let update = remedy == Remedy::UpdateComputer;
+            if update && !updating && self.update_computer_action().is_none() {
+                // Nothing this menu can run (no permission): the message
+                // below says what's needed.
                 continue;
             }
-            let available = !busy;
+            // An update already running shows here, off, until it's done.
+            let available = !busy && !(update && updating);
             let id = format!("checkout-sync-{remedy:?}");
             let row = popover::menu_row(theme, false, id.clone())
                 .id(SharedString::from(id))
                 .role(gpui::Role::Button)
                 .opacity(if available { 1. } else { 0.5 })
                 .text_size(crate::typography::text_xs())
-                .when_some(remedy.tip(), |row, tip| row.tip(tip))
+                .when_some(
+                    if update && updating {
+                        Some(UPDATING_TIP)
+                    } else {
+                        remedy.tip()
+                    },
+                    |row, tip| row.tip(tip),
+                )
                 .child(
                     icon(remedy.glyph())
                         .size(px(14.))

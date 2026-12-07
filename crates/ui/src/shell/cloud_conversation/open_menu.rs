@@ -457,7 +457,10 @@ impl CloudConversation {
         match kind {
             Kind::Folder => self.computer.checkout.change_idle(),
             Kind::Ssh => self.computer_running(cx) && !self.ssh_busy(),
-            Kind::Handoff => !self.handoff_running(),
+            Kind::Handoff => {
+                !self.handoff_running()
+                    && super::computer::updating_step(&self.computer.metadata).is_none()
+            }
         }
     }
 

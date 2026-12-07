@@ -47,7 +47,7 @@ impl RpcService for Controller {
             let mut frames = vec![json!({"state":"connecting","message":"Waking…"})];
             if !matches!(
                 std::env::var("FIXTURE_COMPUTER_STATE").as_deref(),
-                Ok("starting" | "asleep")
+                Ok("starting" | "asleep") | Ok("backing-up" | "creating" | "restoring")
             ) {
                 frames.push(json!({"state":"ready","epoch":1}));
             }
@@ -521,6 +521,20 @@ fn computer_seed() -> Value {
         workspace["state"] = json!(state);
         workspace["desiredState"] = json!(desired);
         workspace["statusCode"] = json!(code);
+        // `FIXTURE_COMPUTER_STATE=backing-up|creating|restoring`: Update
+        // computer is replacing the machine, which sleeps meanwhile.
+        let update = match std::env::var("FIXTURE_COMPUTER_STATE").as_deref() {
+            Ok("backing-up") => Some(("capturing", "archive-uploading")),
+            Ok("creating") => Some(("retiring", "paused")),
+            Ok("restoring") => Some(("restoring", "allocating")),
+            _ => None,
+        };
+        if let Some((phase, code)) = update {
+            workspace["state"] = json!("paused");
+            workspace["desiredState"] = json!("paused");
+            workspace["statusCode"] = json!(code);
+            workspace["computerRecreation"] = json!({"operationId":"fixture-update","state":phase});
+        }
     }
     // `FIXTURE_CHECKOUT`: the chat's repository has a checkout on this Mac.
     if checkout_mode().is_some() {

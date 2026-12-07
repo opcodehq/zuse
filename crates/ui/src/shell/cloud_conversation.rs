@@ -801,7 +801,13 @@ impl CloudConversation {
             if online {
                 "Cloud computer: running"
             } else {
-                "Cloud computer: not available"
+                match self.computer_summary(cx).step {
+                    Some(computer::BACKING_UP) => "Updating computer · Backing up files…",
+                    Some(computer::CREATING) => "Updating computer · Creating new computer…",
+                    Some(computer::RESTORING) => "Updating computer · Restoring files…",
+                    Some(_) => "Updating computer",
+                    None => "Cloud computer: not available",
+                }
             },
             cx.listener(|this, _, _, cx| {
                 if this.computer.menu.take_press_was_open() {
@@ -1441,6 +1447,12 @@ impl CloudConversation {
     /// panels, the sidebar through the shell), and to the composer, whose
     /// Send wakes a sleeping computer.
     pub(super) fn publish_availability(&mut self, cx: &mut Context<Self>) {
+        // The composer says where an update is, never "asleep".
+        let step = self.computer_summary(cx).step;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_cloud_computer_update_step(step, cx)
+        });
+        self.follow_computer_update(cx);
         let value = self.availability(cx);
         let sleeping = value.sleeping();
         self.composer
@@ -2328,6 +2340,100 @@ mod tests {
         assert_eq!(params["action"], "start");
         assert_eq!(params["targetRelease"], "latest");
         assert_eq!(params["workspaceId"], "task");
+    }
+    /// While Update computer from the menu runs, the computer reads
+    /// "Updating computer" with its step, never "Sleeping" or "not
+    /// available", though the old machine is stopped; the composer shows
+    /// the same step, and Hand off and Update computer are off until ready.
+    #[gpui::test]
+    fn an_updating_computer_says_its_step_instead_of_sleeping(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first","agent":"codex","model":"fixture"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            view.computer.metadata = json!({"workspaceId":"task","state":"ready",
+                "computerRecreationCanEdit":true,"computerRecreationAvailable":true});
+            assert!(!view.computer_updating(cx));
+            view.update_computer(cx);
+            // Asked for, before the server answers: already updating here.
+            assert!(view.computer_updating(cx));
+        });
+        // The old machine is stopped while its files are backed up.
+        let steps = [
+            (
+                json!({"state":"paused","desiredState":"paused","statusCode":"archive-uploading",
+                    "computerRecreation":{"operationId":"op","state":"capturing"}}),
+                Some(computer::BACKING_UP),
+            ),
+            (
+                json!({"state":"paused","desiredState":"paused",
+                    "computerRecreation":{"operationId":"op","state":"retiring"}}),
+                Some(computer::CREATING),
+            ),
+            (
+                json!({"state":"starting","desiredState":"running",
+                    "computerRecreation":{"operationId":"op","state":"restoring"}}),
+                Some(computer::RESTORING),
+            ),
+            (
+                json!({"state":"ready","desiredState":"running",
+                    "computerRecreation":{"operationId":"op","state":"ready"}}),
+                None,
+            ),
+        ];
+        for (row, step) in steps {
+            let mut row = row;
+            row["workspaceId"] = json!("task");
+            view.update(cx, |view, cx| {
+                view.apply_computer_metadata(&row, cx);
+                let summary = view.computer_summary(cx);
+                assert_eq!(summary.step, step, "{row}");
+                let composer_step = view.composer.read(cx).cloud_computer_update_step();
+                assert_eq!(composer_step, step, "{row}");
+                if step.is_some() {
+                    assert_eq!(summary.label, "Updating computer");
+                    assert!(!summary.sleeping, "never Sleeping while updating");
+                    assert!(view.computer_updating(cx));
+                } else {
+                    assert_eq!(summary.label, "Running");
+                }
+            });
+        }
     }
     /// The chat's own state is the cloud computer's and lists no devices;
     /// Hand off reads the app's account state, so every device of the
