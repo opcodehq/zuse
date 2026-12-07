@@ -5,18 +5,18 @@ import ZuseCore
 /// repositories, agent catalog and connections; capabilities decide the computer and its size.
 struct CloudLaunchView: View {
   let workspace: WorkspaceModel
-  let prompt: Binding<String>
-  let destination: AnyView?
+  let draft: NewChatDraft
+  let destination: AnyView
   var busyChanged: (Bool) -> Void
   @Environment(\.scenePhase) private var scenePhase
   private let client: CloudClient
   private let accountGeneration: UUID
   private let accountIdentity: String?
   init(
-    workspace: WorkspaceModel, prompt: Binding<String> = .constant(""),
-    destination: AnyView? = nil, busyChanged: @escaping (Bool) -> Void = { _ in }
+    workspace: WorkspaceModel, draft: NewChatDraft, destination: AnyView,
+    busyChanged: @escaping (Bool) -> Void = { _ in }
   ) {
-    self.prompt = prompt
+    self.draft = draft
     self.destination = destination
     self.busyChanged = busyChanged
     self.workspace = workspace
@@ -30,23 +30,25 @@ struct CloudLaunchView: View {
   @State private var provider = ""
   @State private var providerProblem: String?
   @State private var project = ""
-  @State private var size: String?
-  @State private var agent = ""
-  @State private var model = ""
+  @State private var size = NewChatMemory.shared.choices.size
+  @State private var agent = NewChatMemory.shared.choices.agent ?? ""
+  @State private var model = NewChatMemory.shared.choices.model ?? ""
   @State private var modelOptions: [String: String] = [:]
   @State private var branch = ""
-  @State private var runtimeMode = AccessLevel.ask
-  @State private var repository = ""
-  @State private var repositoryBranch = "main"
-  @State private var isPrivate = true
+  @State private var access = NewChatMemory.shared.choices.access ?? AccessLevel.ask
   @State private var busy = false
   @State private var loaded = false
   @State private var failure: String?
   @State private var pendingIntent: CloudIntent?
-  @AppStorage("cloud.lastProject") private var lastProject = ""
-  @State private var showOptions = false
+  /// Files already uploaded, and the request they belong to, so a retry doesn't send them again.
+  @State private var uploads: (request: String, files: [String: JSONValue])?
+  @State private var uploading = false
   /// The created workspace; kept so the page keeps cloud state fresh until its chat opens.
   @State private var launched: String?
+  private var memory: NewChatMemory { .shared }
+  private var runtimeMode: String {
+    AccessLevel.choices(for: agent).contains(access) ? access : AccessLevel.ask
+  }
   private var selectedProject: CloudProject? { projects.first { $0.projectId == project } }
   private var selectedAgent: CloudAgent? { CloudAgent(harness: agent) }
   private var agentTitle: String {
@@ -71,48 +73,74 @@ struct CloudLaunchView: View {
   private var blocker: String? { providerProblem ?? options?.allocationProblem }
   private var locked: Bool { pendingIntent != nil || busy }
   var body: some View {
-    NewChatPage(subtitle: selectedProject?.displayName) {
-      if let failure {
-        Text(failure).font(.footnote).foregroundStyle(.red)
-          .padding(.horizontal, 6).padding(.bottom, 6)
-      }
-      if let destination { destination }
-      repositoryMenu
+    NewChatPage {
+      if let failure = failure ?? draft.problem { NewChatNotice(text: failure, failed: true) }
+      if uploading { NewChatNotice(text: "Adding files…") }
       if needsConnection {
-        Label(connectHint, systemImage: "desktopcomputer").font(.caption)
-          .foregroundStyle(.secondary).padding(.vertical, 4).padding(.leading, 6)
+        NewChatNotice(text: connectHint, icon: "desktopcomputer")
           .accessibilityIdentifier("cloud-launch-connect-agent")
       }
-      if let blocker {
-        Label(blocker, systemImage: "exclamationmark.triangle").font(.caption)
-          .foregroundStyle(.orange).padding(.vertical, 4).padding(.leading, 6)
+      if let blocker { NewChatNotice(text: blocker, icon: "exclamationmark.triangle") }
+      // Saved before it is sent, a message only failed once nothing is sending it.
+      if pendingIntent != nil, !busy {
+        NewChatNotice(
+          text: "Your last message didn’t go through. Send it again?",
+          action: ("Discard", discardIntent))
       }
-      if pendingIntent != nil {
-        HStack {
-          Text("Your last message didn’t go through. Send it again?")
-            .foregroundStyle(.secondary)
-          Button("Discard", role: .destructive) { discardIntent() }
-        }.font(.footnote).padding(.vertical, 4).padding(.leading, 6)
+    } selectors: {
+      destination
+      RepositoryChip(
+        title: "Repository", choices: repositories, selected: project,
+        placeholder: !loaded
+          ? memory.choices.repositoryName ?? "Loading…"
+          : projects.isEmpty ? "Connect a repository" : "Choose a repository", draft: draft
+      )
+      .disabled(locked || !loaded)
+      if let selectedProject, !branch.isEmpty, branch != selectedProject.defaultBranch {
+        SetupChip(icon: "arrow.triangle.branch", title: branch, menu: false)
       }
     } composer: {
-      NewChatDraftComposer(
-        text: prompt,
-        enabled: !busy && selectedProject != nil && !provider.isEmpty && !agent.isEmpty
-          && !model.isEmpty && blocker == nil,
-        busy: busy, editable: pendingIntent == nil,
-        options: AnyView(optionsMenu), models: AnyView(modelMenu)
-      ) { Task { await launch() } }
+      NewChatComposer(
+        draft: draft,
+        enabled: !busy && !draft.addingFiles && selectedProject != nil && !provider.isEmpty
+          && catalog.contains { $0.id == agent } && !model.isEmpty && blocker == nil,
+        busy: busy && loaded, editable: pendingIntent == nil, access: runtimeMode
+      ) {
+        models.button { draft.sheet = .model }.disabled(locked || catalog.isEmpty)
+      } submit: {
+        Task { await launch() }
+      }
     }
-    .sheet(isPresented: $showOptions) { optionsSheet }
+    .newChatSheet(draft) { sheet in
+      switch sheet {
+      case .add:
+        AddToMessageSheet(hasRows: true, add: draft.add) {
+          Section {
+            ChatOptionRow(icon: "arrow.triangle.branch", title: "Branch") {
+              TextField(selectedProject?.defaultBranch ?? "Default", text: $branch)
+                .verbatimInput().autocorrectionDisabled().multilineTextAlignment(.trailing)
+                .foregroundStyle(.secondary)
+            }
+            ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
+              AccessMenu(agent: agent, access: Binding(get: { runtimeMode }, set: chooseAccess))
+            }
+            if sizeChoices.count > 1 {
+              ChatOptionRow(icon: "cpu", title: "Computer") { sizeMenu }
+            }
+          }
+        }
+      case .model: models.sheet
+      case .repository:
+        RepositorySheet(
+          title: "Repository", choices: repositories, selected: project, select: choose
+        ) { ConnectRepositoryView(connect: connectRepository) }
+      }
+    }
     .onChange(of: project) {
       guard pendingIntent == nil else { return }
       branch = selectedProject?.defaultBranch ?? ""
     }
     .onChange(of: busy) { _, value in busyChanged(value) }
-    .onChange(of: agent) {
-      // A harness without "Approve for me" can't keep that pick; fall back to asking.
-      if !AccessLevel.choices(for: agent).contains(runtimeMode) { runtimeMode = AccessLevel.ask }
-    }
     .task {
       await load()
     }
@@ -134,27 +162,12 @@ struct CloudLaunchView: View {
 
   // MARK: Selectors
 
-  private var repositoryMenu: some View {
-    Menu {
-      Picker("Repository", selection: $project) {
-        if selectedProject == nil { Text("Choose a repository").tag("") }
-        ForEach(projects) { row in Text(row.displayName).tag(row.projectId) }
-      }
-      Button("Connect a repository…", systemImage: "plus") { showOptions = true }
-    } label: {
-      SetupSelectorLabel(
-        icon: "folder",
-        title: selectedProject?.displayName
-          ?? (!loaded
-            ? "Loading…" : projects.isEmpty ? "Connect a repository" : "Choose a repository"))
-    }
-    .accessibilityIdentifier("cloud-launch-repository").disabled(locked)
-  }
   private var sizeMenu: some View {
     Menu {
       ForEach(sizeChoices) { choice in
         Button {
           size = choice.id
+          memory.choices.size = choice.id
         } label: {
           if choice.id == resolvedSize?.id {
             Label(sizeTitle(choice), systemImage: "checkmark")
@@ -168,19 +181,6 @@ struct CloudLaunchView: View {
     }
     .accessibilityIdentifier("cloud-launch-size")
   }
-  /// The access level the cloud computer starts under; the chat's ··· menu can change it later.
-  private var permissionMenu: some View {
-    Menu {
-      Picker("Permissions", selection: $runtimeMode) {
-        ForEach(AccessLevel.choices(for: agent), id: \.self) { level in
-          Label(AccessLevel.label(level), systemImage: AccessLevel.icon(level)).tag(level)
-        }
-      }
-    } label: {
-      OptionValue(title: AccessLevel.label(runtimeMode))
-    }
-    .accessibilityIdentifier("cloud-launch-permissions")
-  }
   private func sizeTitle(_ choice: CloudSizeOption) -> String {
     // Plan sizes already describe their resources; provider sizes only name themselves.
     var title =
@@ -192,56 +192,30 @@ struct CloudLaunchView: View {
     }
     return title
   }
-  private var optionsMenu: some View {
-    Button {
-      showOptions = true
-    } label: {
-      Image(systemName: "slider.horizontal.3").frame(width: 36, height: 40)
-    }
-    .accessibilityLabel("Chat options")
-    .accessibilityIdentifier("cloud-launch-options")
-  }
-  private var modelMenu: some View {
-    ModelPickerButton(
-      catalog: catalog, providerID: agent, modelID: model, modelOptions: $modelOptions
+  private var repositories: [RepositoryChoice] { RepositoryChoice.cloud(projects) }
+  private var models: ModelPicker {
+    ModelPicker(
+      catalog: catalog, providerID: agent, modelID: model, newChat: true,
+      modelOptions: $modelOptions
     ) { providerID, modelID in
       agent = providerID
       model = modelID
-    }.disabled(locked || catalog.isEmpty)
+    }
   }
-  private var optionsSheet: some View {
-    NavigationStack {
-      Form {
-        Section("This chat") {
-          LabeledContent("Branch") {
-            TextField(selectedProject?.defaultBranch ?? "Default", text: $branch)
-              .verbatimInput().autocorrectionDisabled().multilineTextAlignment(.trailing)
-          }
-          LabeledContent("Permissions") { permissionMenu }
-          if sizeChoices.count > 1 { LabeledContent("Computer") { sizeMenu } }
-        }
-        Section {
-          TextField("Repository URL", text: $repository).verbatimInput().autocorrectionDisabled()
-          TextField("Default branch", text: $repositoryBranch).verbatimInput()
-            .autocorrectionDisabled()
-          Toggle("Private repository", isOn: $isPrivate)
-          Button("Connect repository") { Task { await connectRepository() } }
-            .disabled(
-              busy || repository.trimmingCharacters(in: .whitespaces).isEmpty
-                || repositoryBranch.trimmingCharacters(in: .whitespaces).isEmpty)
-        } header: {
-          Text("Connect a repository")
-        } footer: {
-          Text("Private repositories need the Zuse GitHub app installed on their owner.")
-        }
-      }.settingsList().disabled(pendingIntent != nil).navigationTitle("Chat options")
-        .compactNavigationTitle()
-        .toolbar {
-          ToolbarItem(placement: .sheetClose) {
-            SheetCloseButton { showOptions = false }
-          }
-        }
-    }.nativeSheetSize(width: 420, height: 480)
+  private func choose(_ id: String) {
+    project = id
+    rememberProject()
+  }
+  private func chooseAccess(_ level: String) {
+    access = level
+    memory.choices.access = level
+  }
+  private func rememberProject() {
+    guard let selectedProject else { return }
+    memory.choices.pick(
+      project: selectedProject.projectId,
+      repository: selectedProject.repositoryIdentity ?? selectedProject.repositoryUrl,
+      place: NewChatChoices.cloudPlace)
   }
 
   // MARK: Loading
@@ -274,7 +248,12 @@ struct CloudLaunchView: View {
     if selectedProject == nil, pendingIntent == nil {
       // The repository used last, while it is still offered.
       project =
-        projects.first { $0.projectId == lastProject || projects.count == 1 }?.projectId ?? ""
+        memory.choices.project(
+          in: projects.map {
+            (id: $0.projectId, repository: $0.repositoryIdentity ?? $0.repositoryUrl)
+          },
+          place: NewChatChoices.cloudPlace)
+        ?? (projects.count == 1 ? projects[0].projectId : "")
     }
     switch value.provider() {
     case .success(let id):
@@ -289,16 +268,19 @@ struct CloudLaunchView: View {
     )
     catalog = agents
     if pendingIntent == nil {
-      if !agents.contains(where: { $0.id == agent }) {
-        // Prefer an agent that can start right away.
-        agent =
-          agents.first { !value.requiresConnection || value.connection(forHarness: $0.id) != nil }?
-          .id ?? agents.first?.id ?? ""
+      func usable(_ id: String) -> Bool {
+        !value.requiresConnection || value.connection(forHarness: id) != nil
       }
-      let models = agents.first { $0.id == agent }
-      if models?.models.contains(where: { $0.id == model }) != true {
-        model = models?.defaultModel ?? ""
-        modelOptions = [:]
+      // The last agent and model, when that agent can start right away. Later refreshes keep the
+      // current picks.
+      if !loaded || !agents.contains(where: { $0.id == agent }) {
+        agent = memory.choices.agent(in: agents, usable: usable)?.id ?? ""
+      }
+      if let models = agents.first(where: { $0.id == agent }),
+        !loaded || !models.models.contains(where: { $0.id == model })
+      {
+        model = memory.choices.model(in: models)
+        modelOptions = memory.choices.options(in: models, model: model)
       }
       if let size, !sizeChoices.contains(where: { $0.id == size }) { self.size = nil }
     }
@@ -316,7 +298,9 @@ struct CloudLaunchView: View {
       return
     }
     pendingIntent = pending
-    prompt.wrappedValue = request.firstMessage ?? ""
+    let saved = request.firstMessage ?? ""
+    let sameFiles = saved == Self.filesOnly && draft.text.isEmpty && !draft.files.isEmpty
+    draft.show(saved: sameFiles ? "" : saved)
     project = request.projectId
     provider = request.providerId
     size = request.sizeId
@@ -331,21 +315,19 @@ struct CloudLaunchView: View {
     do {
       if let key = intentKey { try Vault.write(nil, key: key) }
       pendingIntent = nil
+      uploads = nil
+      draft.restore()
       if let options { apply(options) }
     } catch { failure = error.localizedDescription }
   }
 
   // MARK: Actions
 
-  private func connectRepository() async {
-    guard accountGeneration == workspace.account.generation else { return }
-    busy = true
-    failure = nil
-    defer { busy = false }
-    let request = CloudProjectConnectRequest(
-      repositoryUrl: repository, defaultBranch: repositoryBranch, isPrivate: isPrivate)
+  private func connectRepository(_ request: CloudProjectConnectRequest) async throws {
+    guard accountGeneration == workspace.account.generation, let account = accountIdentity else {
+      throw ClientError("Sign in first.")
+    }
     do {
-      guard let account = accountIdentity else { throw ClientError("Sign in first.") }
       let key = CloudIntent.key(account: account, operation: "repository")
       let intent = try CloudIntent.prepare(request.body, key: key)
       let row = try await client.connectProject(body: intent.requestBody())
@@ -354,12 +336,10 @@ struct CloudLaunchView: View {
       guard accountGeneration == workspace.account.generation, !Task.isCancelled else { return }
       projects = rows.filter { $0.canCreate != false }
       if !projects.contains(where: { $0.projectId == row.projectId }) { projects.append(row) }
-      project = row.projectId
-      repository = ""
-      showOptions = false
+      choose(row.projectId)
     } catch {
       workspace.account.recordAuthenticationFailure(error)
-      failure = error.localizedDescription
+      throw error
     }
   }
   private func makeRequest() throws -> CloudWorkspaceCreateRequest? {
@@ -377,14 +357,15 @@ struct CloudLaunchView: View {
       catalog.first { $0.id == agent }?.models.first { $0.id == model }?.reasoning?.options?.map(
         \.id) ?? []
     let reasoning = modelOptions["reasoning"].flatMap { levels.contains($0) ? $0 : nil }
-    let text = prompt.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let message = text.isEmpty && !draft.files.isEmpty ? Self.filesOnly : draft.text
     let name = branch.trimmingCharacters(in: .whitespaces)
     var request = CloudWorkspaceCreateRequest(
       projectId: selectedProject.projectId, providerId: provider,
       baseRef: CloudWorkspaceCreateRequest.baseRef(
         branch: name.isEmpty ? selectedProject.defaultBranch : name),
       agent: agent, model: model, agentConnectionId: connectionID, sizeId: sizeID,
-      reasoning: reasoning, firstMessage: text.isEmpty ? nil : prompt.wrappedValue,
+      reasoning: reasoning, firstMessage: text.isEmpty && draft.files.isEmpty ? nil : message,
       initialMessageDelivery: options.serverAdmission(provider: provider)
         ? CloudWorkspaceCreateRequest.serverAdmitted : nil)
     request.runtimeMode = AccessLevel.cloudRuntimeMode(runtimeMode)
@@ -395,23 +376,24 @@ struct CloudLaunchView: View {
     guard accountGeneration == workspace.account.generation, !busy else { return }
     failure = nil
     let generation = accountGeneration
-    let body: JSONValue
-    do {
-      if let pendingIntent {
-        body = pendingIntent.body
-      } else {
-        guard let request = try makeRequest() else { return }
-        body = request.body
-      }
-    } catch {
-      failure = error.localizedDescription
-      return
-    }
     busy = true
     defer { busy = false }
     do {
       guard let key = intentKey else { throw ClientError("Sign in first.") }
-      let intent = try pendingIntent ?? CloudIntent.prepare(body, key: key)
+      let intent: CloudIntent
+      if let pendingIntent {
+        intent = pendingIntent
+      } else {
+        guard var request = try makeRequest() else { return }
+        if draft.files.isEmpty {
+          intent = try CloudIntent.prepare(request.body, key: key)
+        } else {
+          let (id, files) = try await uploadFiles()
+          guard workspace.account.generation == generation else { return }
+          request.attachments = files
+          intent = try CloudIntent.prepare(request.body, id: id, key: key)
+        }
+      }
       pendingIntent = intent
       let result: CloudWorkspaceCreated
       do {
@@ -421,6 +403,7 @@ struct CloudLaunchView: View {
         // can change before trying again.
         try Vault.write(nil, key: key)
         pendingIntent = nil
+        uploads = nil
         throw error
       }
       guard workspace.account.generation == generation else { return }
@@ -435,40 +418,58 @@ struct CloudLaunchView: View {
         worktreeId: nil)
       workspace.openCloud(
         workspaceID: result.workspaceId, sessionID: result.initialSessionId,
-        provisional: provisional, prompt: prompt.wrappedValue,
+        provisional: provisional, prompt: intent.body["firstMessage"].string ?? "",
         repository: selectedProject?.displayName,
         agent: catalog.first { $0.id == agent }?.name)
       // The page closes when the chat is selected; a refused open returns to the form.
       guard workspace.error == nil else { return }
       launched = result.workspaceId
-      lastProject = project
-      prompt.wrappedValue = ""
+      rememberProject()
+      memory.choices.pick(agent: agent, model: model)
+      memory.choices.cloud = true
+      draft.clear()
+      uploads = nil
       await workspace.refreshCloud()
     } catch {
       workspace.account.recordAuthenticationFailure(error)
       failure = error.localizedDescription
     }
   }
+  /// What an agent is asked when a chat starts with files and no words.
+  private static let filesOnly = "Please review the attached files."
+  /// Uploads the draft's files under one new request's identity, which it returns with them.
+  private func uploadFiles() async throws -> (String, [JSONValue]) {
+    let limit = options?.context.launchAttachmentLimit ?? CloudLaunchFiles.defaultLimit
+    guard draft.files.count <= limit else {
+      throw ClientError("A cloud message takes up to \(limit) files. Remove some and send again.")
+    }
+    uploading = true
+    defer { uploading = false }
+    let request = uploads?.request ?? UUID().uuidString
+    var done = uploads?.files ?? [:]
+    do {
+      for file in draft.files where done[file.id] == nil {
+        done[file.id] = try await client.uploadLaunchFile(
+          file.data, name: file.name, uploadID: file.id, idempotencyKey: request)
+        uploads = (request, done)
+      }
+    } catch let error as ClientError where error.code == "cloud_launch_upload_expired" {
+      // Sending again starts over under a new identity.
+      uploads = nil
+      throw error
+    }
+    return (request, draft.files.compactMap { done[$0.id] })
+  }
   /// Definite refusals: the request was validated and rejected, so no workspace exists.
   private static func rejected(_ error: ClientError) -> Bool {
     guard let code = error.code else { return false }
     return code == "agent_connection_required" || code.hasPrefix("invalid_")
       || [
+        "cloud_launch_upload_expired", "cloud_launch_attachments_limited",
+        "cloud_launch_attachments_runtime_update_required", "cloud_task_assets_too_large",
+        "too_many_launch_assets", "launch_asset_unavailable", "launch_asset_released",
         "cloud_provider_unavailable", "cloud_size_unavailable", "runtime_agent_unsupported",
         "runtime_permission_import_required", "access-unavailable",
       ].contains(code)
-  }
-}
-
-/// A menu's current choice at the end of a form row.
-private struct OptionValue: View {
-  let title: String
-  var body: some View {
-    HStack(spacing: 5) {
-      Text(title).lineLimit(1)
-      Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(.tertiary)
-    }
-    .foregroundStyle(.secondary)
   }
 }

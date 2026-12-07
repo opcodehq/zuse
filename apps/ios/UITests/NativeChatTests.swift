@@ -29,7 +29,7 @@ final class NativeChatTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Fixture conversation"].firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.staticTexts["#42"].waitForExistence(timeout: 10))
     app.buttons["chats-more"].tap()
-    app.buttons["New chat"].tap()
+    app.buttons["New chat"].firstMatch.tap()
     XCTAssertTrue(app.buttons["new-chat-destination"].waitForExistence(timeout: 5))
     let create = app.buttons["new-chat-create"]
     XCTAssertTrue(create.waitForExistence(timeout: 10))

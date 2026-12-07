@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
@@ -40,12 +39,7 @@ import ZuseCore
 struct WorkspaceView: View {
   @Bindable var workspace: WorkspaceModel
   @State private var linkedInvitation: String?
-  @State private var photo: PhotosPickerItem?
-  @State private var showPhotoPicker = false
-  @State private var photoTarget: UUID?
-  @State private var photoImport = UUID()
-  @State private var showFilePicker = false
-  @State private var attachmentTarget: UUID?
+  @State private var addingToMessage = false
   @State private var connectionMethod: ConnectionMethod?
   @State private var showDiff = false
   @State private var newChat: NewChatRoute?
@@ -409,14 +403,7 @@ struct WorkspaceView: View {
   #endif
   private var interactiveWorkspace: some View {
     observedWorkspace
-      .fileImporter(
-        isPresented: $showFilePicker, allowedContentTypes: [.item], onCompletion: importFile
-      )
-      .photosPicker(
-        isPresented: $showPhotoPicker, selection: $photo, matching: .images,
-        preferredItemEncoding: .current
-      )
-      .onChange(of: photo) { _, value in importPhoto(value) }
+      .sheet(isPresented: $addingToMessage) { AddToMessageSheet(add: attachFiles) }
   }
   private var routedWorkspace: some View {
     layout
@@ -621,67 +608,18 @@ struct WorkspaceView: View {
     case .search: break
     }
   }
-  private func importFile(_ result: Result<URL, Error>) {
-    let target = attachmentTarget
-    guard target == workspace.sessionSelection, let lease = workspace.beginAttachmentImport() else {
-      return
-    }
+  private func attachFiles(_ load: @escaping @MainActor () async throws -> [ComposerFile]) {
+    let target = workspace.sessionSelection
+    guard let lease = workspace.beginAttachmentImport() else { return }
     Task {
       defer { workspace.endAttachmentImport(lease) }
       do {
-        let url = try result.get()
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let resources = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
-        guard (resources.fileSize ?? 0) <= Attachments.maximumBytes else {
-          throw ClientError("Attachments must be 100 MB or smaller.")
+        for file in try await load() {
+          guard target == workspace.sessionSelection else { return }
+          await workspace.attach(file.data, name: file.name, mimeType: file.mimeType)
         }
-        let data = try await Task.detached(priority: .userInitiated) {
-          let file = try FileHandle(forReadingFrom: url)
-          defer { try? file.close() }
-          return try file.read(upToCount: Attachments.maximumBytes + 1) ?? Data()
-        }.value
-        guard target == workspace.sessionSelection else { return }
-        await workspace.attach(
-          data, name: url.lastPathComponent,
-          mimeType: resources.contentType?.preferredMIMEType ?? "application/octet-stream")
       } catch {
         if target == workspace.sessionSelection { workspace.error = error.localizedDescription }
-      }
-    }
-  }
-  private func importPhoto(_ value: PhotosPickerItem?) {
-    guard let value else { return }
-    guard let target = photoTarget else {
-      photo = nil
-      return
-    }
-    let operation = photoImport
-    // Clear immediately so the same image can be chosen again, including after a failed import.
-    photo = nil
-    guard target == workspace.sessionSelection, let lease = workspace.beginAttachmentImport() else {
-      return
-    }
-    Task {
-      defer { workspace.endAttachmentImport(lease) }
-      do {
-        guard target == workspace.sessionSelection else { return }
-        guard let data = try await value.loadTransferable(type: Data.self), !data.isEmpty else {
-          throw ClientError("The selected photo could not be read. Please choose it again.")
-        }
-        guard target == workspace.sessionSelection, operation == photoImport else { return }
-        guard
-          let type = value.supportedContentTypes.first(where: {
-            $0.conforms(to: .image) && $0.preferredMIMEType != nil
-              && $0.preferredFilenameExtension != nil
-          }), let fileExtension = type.preferredFilenameExtension,
-          let mimeType = type.preferredMIMEType
-        else { throw ClientError("The selected photo has an unsupported image format.") }
-        await workspace.attach(data, name: "Photo." + fileExtension, mimeType: mimeType)
-      } catch {
-        if target == workspace.sessionSelection, operation == photoImport {
-          workspace.error = error.localizedDescription
-        }
       }
     }
   }
@@ -804,8 +742,9 @@ struct WorkspaceView: View {
       } else if let session = selection {
         chatScreen(session)
       } else {
+        // One page whichever computer it's on, so switching keeps what was written.
         NewChatSetupView(workspace: workspace, showsClose: false, close: {})
-          .id(workspace.operationScope ?? "new-chat")
+          .id("new-chat")
       }
     }
     .inspector(isPresented: $showDiff) {
@@ -1411,17 +1350,8 @@ struct WorkspaceView: View {
     }
   }
   private var attachmentMenu: some View {
-    Menu {
-      Button("Photo library", systemImage: "photo") {
-        photo = nil
-        photoTarget = workspace.sessionSelection
-        photoImport = UUID()
-        showPhotoPicker = true
-      }
-      Button("Choose file", systemImage: "doc") {
-        attachmentTarget = workspace.sessionSelection
-        showFilePicker = true
-      }
+    Button {
+      addingToMessage = true
     } label: {
       Group {
         if workspace.uploading || workspace.importingAttachment {
@@ -1430,7 +1360,7 @@ struct WorkspaceView: View {
           Image(systemName: "plus").font(.system(size: 20))
         }
       }.frame(width: 44, height: 48).contentShape(Rectangle())
-    }.foregroundStyle(.secondary).accessibilityLabel("Add attachment")
+    }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Add attachment")
       .disabled(
         !workspace.composerEditable || workspace.uploading || workspace.importingAttachment
           || workspace.connectionState != "Connected")
