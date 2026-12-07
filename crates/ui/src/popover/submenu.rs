@@ -202,6 +202,12 @@ impl Submenus {
             .any(|panel| panel.contains(&point))
     }
 
+    /// Move the keyboard highlight of the menu at `depth`, for hosts that
+    /// run their own keys over an open submenu.
+    pub fn set_highlighted(&mut self, depth: usize, index: Option<usize>) {
+        self.set_highlight(depth, index);
+    }
+
     fn set_highlight(&mut self, depth: usize, index: Option<usize>) {
         if self.highlight.len() <= depth {
             self.highlight.resize(depth + 1, None);

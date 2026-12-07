@@ -896,8 +896,8 @@ static CHECKOUT_CHANGED: Mutex<Option<Value>> = Mutex::new(None);
 /// `FIXTURE_CHECKOUT=off|kept|synced|paused|behind|update|error`: this chat
 /// synced to a folder of its own on this Mac. `kept` is off with the folder
 /// left behind; `update` means the cloud computer is too old to sync.
-/// `FIXTURE_NESTED=folder|ssh` (with a click that opens the computer menu,
-/// e.g. `FIXTURE_CLICKS`) also opens the folder's or SSH's app menu.
+/// `FIXTURE_NESTED=folder|ssh|handoff` (with a click that opens the
+/// computer menu, e.g. `FIXTURE_CLICKS`) also opens that row's submenu.
 fn checkout_reply(method: &str, params: &Value) -> Option<Result<RpcReply, RpcError>> {
     let mode = checkout_mode()?;
     if !matches!(

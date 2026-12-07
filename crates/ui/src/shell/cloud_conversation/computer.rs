@@ -215,10 +215,14 @@ pub(super) struct State {
     pub(super) handoff: super::handoff::Handoff,
     /// Which page of the menu shows.
     page: Page,
-    /// The app menu floating over this one (the folder's or SSH's), and
-    /// where it last painted, so a press inside it keeps this menu open.
-    pub(super) nested: popover::Popup<super::open_menu::Nested>,
-    pub(super) nested_bounds: Option<gpui::Bounds<Pixels>>,
+    /// The submenu open beside this menu (the folder's apps, the ways in
+    /// over SSH, the hand-off devices): which one, its highlight, and where
+    /// it painted, so a press inside it keeps this menu open.
+    pub(super) submenus: popover::Submenus,
+    /// The open submenu's row, where a press leaves the submenu open.
+    pub(super) submenu_row: Option<gpui::Bounds<Pixels>>,
+    /// Delete folder is waiting for its second press.
+    pub(super) confirm_delete: bool,
     /// SSH access: the host once prepared, the preparation, its failure.
     ssh: Option<crate::cloud_ssh::Prepared>,
     ssh_task: Option<Task<()>>,
@@ -461,86 +465,14 @@ fn request(mut scope: Value, action: Action, key: &str, row: &Value, check: bool
     }
     Some(scope)
 }
-/// A bordered, monospace field with a main action and a chevron for more,
-/// like the previous Zuse summary card's SSH and synced-folder controls.
-pub(super) fn split_field(theme: &Theme) -> gpui::Div {
-    div()
-        .mx(px(8.))
-        .my(px(6.))
-        .h(px(28.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.text.opacity(0.15))
-        .bg(theme.muted_fill().opacity(0.4))
-        .overflow_hidden()
-        .font_family("Geist Mono")
-}
-pub(super) fn split_main(theme: &Theme, id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.element_hover))
-}
-/// A split button's chevron that opens `kind`'s app menu over the computer
-/// menu (the caller adds the menu as a child).
-pub(super) fn nested_chevron(
-    theme: &Theme,
-    id: &'static str,
-    kind: super::open_menu::Kind,
-    open: bool,
-    cx: &mut Context<CloudConversation>,
-) -> gpui::Stateful<gpui::Div> {
-    split_chevron(theme, id)
-        .relative()
-        .aria_expanded(open)
-        .when(open, |chevron| chevron.bg(theme.element_hover))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, _| this.note_nested_press(kind)),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if kind == super::open_menu::Kind::Ssh && !this.computer_running(cx) {
-                return;
-            }
-            this.toggle_nested(kind, cx);
-        }))
-}
-fn split_chevron(theme: &Theme, id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .w(px(28.))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_l_1()
-        .border_color(theme.text.opacity(0.15))
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.element_hover))
-        .role(gpui::Role::Button)
-        .child(
-            icon(icons::ALT_ARROW_DOWN)
-                .size(px(13.))
-                .text_color(theme.text_muted),
-        )
-}
 impl CloudConversation {
     pub(super) fn close_computer(&mut self, cx: &mut Context<Self>) {
         self.computer.open = false;
         self.computer.page = Page::Summary;
         self.computer.confirm = None;
-        self.computer.nested = Default::default();
-        self.computer.nested_bounds = None;
+        self.computer.submenus.close_all();
+        self.computer.submenu_row = None;
+        self.computer.confirm_delete = false;
         if self.computer.menu.begin_close() {
             popover::reap_popup(cx, |this: &mut Self| &mut this.computer.menu);
         }
@@ -1362,27 +1294,33 @@ impl CloudConversation {
         if let Some(wake) = card.last_wake.clone() {
             status_row = status_row.tip(wake);
         }
+        // The rows by the submenu rows close an open submenu on hover.
+        let level = super::open_menu::level();
+        let mut plain = super::open_menu::PLAIN_ROWS..;
         menu = menu
             .child(popover::menu_separator())
             .child(
-                detail("computer-environment", "Environment", icons::CLOUD)
-                    .child(value().child(text(card.environment.clone()))),
-            )
-            .child(status_row);
-        if let Some(startup) = card.startup.clone() {
-            menu = menu.child(
-                detail("computer-startup", "Startup", icons::CLOCK_CIRCLE).child(
-                    value()
-                        .child(crate::loaders::mini_mono_spinner(
-                            "computer-startup-spinner",
-                            2.,
-                            theme.text_muted,
-                            cx.entity_id(),
-                            cx,
-                        ))
-                        .child(text(startup)),
+                level.item(
+                    plain.next().unwrap_or_default(),
+                    detail("computer-environment", "Environment", icons::CLOUD)
+                        .child(value().child(text(card.environment.clone()))),
+                    cx,
                 ),
+            )
+            .child(level.item(plain.next().unwrap_or_default(), status_row, cx));
+        if let Some(startup) = card.startup.clone() {
+            let startup_row = detail("computer-startup", "Startup", icons::CLOCK_CIRCLE).child(
+                value()
+                    .child(crate::loaders::mini_mono_spinner(
+                        "computer-startup-spinner",
+                        2.,
+                        theme.text_muted,
+                        cx.entity_id(),
+                        cx,
+                    ))
+                    .child(text(startup)),
             );
+            menu = menu.child(level.item(plain.next().unwrap_or_default(), startup_row, cx));
         }
         // Live readings carry a small dithered load bar before the value.
         let load = super::load::machine_load(&self.computer.resources);
@@ -1420,9 +1358,9 @@ impl CloudConversation {
                 let bar = fraction.map(|fraction| {
                     crate::dither_bar::load_bar(fraction, &theme).w(px(COMPUTER_LOAD_BAR_WIDTH))
                 });
-                menu = menu.child(
-                    detail(id, label, glyph).child(value().children(bar).child(text(reading))),
-                );
+                let reading_row =
+                    detail(id, label, glyph).child(value().children(bar).child(text(reading)));
+                menu = menu.child(level.item(plain.next().unwrap_or_default(), reading_row, cx));
             }
         }
 
@@ -1510,52 +1448,48 @@ impl CloudConversation {
                     .into_any_element(),
             );
         }
-        // SSH, while the computer runs: the main part opens a terminal, the
-        // chevron lists every way in.
+        // SSH, while the computer runs: the row opens a terminal; hovering
+        // it or its chevron lists every way in beside the menu.
         let ssh_busy = self.computer.ssh_task.is_some();
         let host = crate::cloud_ssh::host_alias(&self.target.workspace);
-        let ssh_menu = self.render_nested(super::open_menu::Kind::Ssh, &theme, cx);
-        let ssh_open = self.nested_open(super::open_menu::Kind::Ssh);
-        menu = menu.child(
-            split_field(&theme)
-                .opacity(if running { 1. } else { 0.45 })
-                .child(
-                    split_main(&theme, "computer-ssh")
-                        .role(gpui::Role::Button)
-                        .child(
-                            icon(icons::TERMINAL)
-                                .size(px(14.))
-                                .flex_none()
-                                .text_color(theme.text_muted),
-                        )
-                        .child(div().min_w_0().truncate().child(if ssh_busy {
-                            "Setting up SSH…"
-                        } else {
-                            "Open via SSH"
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if running {
-                                this.open_ssh(SshAction::Terminal, cx);
-                            }
-                        })),
-                )
-                .child(
-                    nested_chevron(
-                        &theme,
-                        "computer-ssh-more",
-                        super::open_menu::Kind::Ssh,
-                        ssh_open,
-                        cx,
-                    )
-                    .aria_label("Other ways to open via SSH")
-                    .when(!ssh_open, |chevron| {
-                        chevron.tip(format!(
-                            "Open in an app over SSH. Adds the host {host} to your SSH config."
-                        ))
-                    })
-                    .children(ssh_menu),
-                ),
-        );
+        let ssh_body = div()
+            .id("computer-ssh-open")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .role(gpui::Role::Button)
+            .aria_label("Open via SSH")
+            .tip(format!(
+                "Open a terminal over SSH. Adds the host {host} to your SSH config."
+            ))
+            .child(
+                icon(icons::TERMINAL)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(theme.text_muted),
+            )
+            .child(div().min_w_0().truncate().child(if ssh_busy {
+                "Setting up SSH…"
+            } else {
+                "Open via SSH"
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // The row's own click; the chevron opens the list.
+                cx.stop_propagation();
+                if running {
+                    this.open_ssh(SshAction::Terminal, cx);
+                }
+            }));
+        menu = menu.child(self.submenu_row(
+            super::open_menu::Kind::Ssh,
+            "computer-ssh",
+            ssh_body.into_any_element(),
+            running,
+            &theme,
+            cx,
+        ));
         if let Some(error) = self.computer.ssh_error.clone() {
             menu = menu.child(
                 div()

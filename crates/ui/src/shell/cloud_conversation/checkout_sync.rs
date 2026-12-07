@@ -1,9 +1,9 @@
 //! This chat's files in a folder of its own on this computer: the switch in
 //! the computer menu, its status there and beside the header's cloud icon,
-//! and the folder's split button. The local engine makes the folder (a
+//! and the folder's row. The local engine makes the folder (a
 //! worktree of the user's clone, or a fresh clone) and keeps it in sync; the
 //! user's own checkout is never touched.
-use super::computer::{Tone, nested_chevron, split_field, split_main};
+use super::computer::Tone;
 use super::open_menu::{self, Kind};
 use super::*;
 use std::time::Duration;
@@ -385,8 +385,8 @@ impl CloudConversation {
         )
     }
 
-    /// The folder's split button: its app and path open it there; the
-    /// chevron lists every app.
+    /// The folder's row: its app and path open it there; hovering it or its
+    /// chevron lists every app beside the menu.
     fn render_checkout_folder(
         &mut self,
         path: String,
@@ -417,28 +417,34 @@ impl CloudConversation {
             Some(app) => format!("Open in {} · {path}", app.label),
             None => format!("Open folder · {path}"),
         };
-        let menu = self.render_nested(Kind::Folder, theme, cx);
-        let open = self.nested_open(Kind::Folder);
-        split_field(theme)
-            .child(
-                split_main(theme, "checkout-sync-open")
-                    .role(gpui::Role::Button)
-                    .aria_label(SharedString::from(tip.clone()))
-                    .tip(tip)
-                    .child(glyph)
-                    .child(div().min_w_0().truncate().child(shown))
-                    .on_click(cx.listener(move |_, _, _, cx| match app.clone() {
-                        Some(app) => cx.emit(CloudConversationEvent::OpenPathIn(app, path.clone())),
-                        None => cx.reveal_path(std::path::Path::new(&path)),
-                    })),
-            )
-            .child(
-                nested_chevron(theme, "checkout-sync-open-more", Kind::Folder, open, cx)
-                    .aria_label("Open the folder in…")
-                    .when(!open, |chevron| chevron.tip("Open in…"))
-                    .children(menu),
-            )
-            .into_any_element()
+        let body = div()
+            .id("checkout-sync-open")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(tip.clone()))
+            .tip(tip)
+            .child(glyph)
+            .child(div().min_w_0().truncate().child(shown))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                // The row's own click; the chevron lists every app.
+                cx.stop_propagation();
+                match app.clone() {
+                    Some(app) => cx.emit(CloudConversationEvent::OpenPathIn(app, path.clone())),
+                    None => cx.reveal_path(std::path::Path::new(&path)),
+                }
+            }));
+        self.submenu_row(
+            Kind::Folder,
+            "checkout-sync-folder",
+            body.into_any_element(),
+            true,
+            theme,
+            cx,
+        )
     }
 
     /// The computer menu's rows: the switch, then its status, the folder,
@@ -457,42 +463,47 @@ impl CloudConversation {
         let request_failed = checkout.error.is_some() || checkout.read_error.is_some();
         let shape = rows(&status);
         let mut out = Vec::new();
+        // Rows by the folder's row close its open submenu on hover.
+        let level = open_menu::level();
+        let mut plain = open_menu::PLAIN_ROWS + 32..;
+        let toggle = div()
+            .id("checkout-sync-toggle")
+            .mt(px(4.))
+            .px(px(8.))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .role(gpui::Role::Switch)
+            .aria_label("Sync to a local folder")
+            .aria_toggled(if enabled {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .tip("This chat gets its own folder on this computer, kept in sync with the cloud computer. Your own checkout is never touched.")
+            .opacity(if busy || !loaded { 0.5 } else { 1. })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Sync to a local folder"),
+            )
+            .child(crate::settings::widgets::toggle_switch(
+                theme,
+                enabled,
+                "checkout-sync",
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !busy && loaded {
+                    this.set_checkout_sync(!enabled, cx);
+                }
+            }));
         out.push(
-            div()
-                .id("checkout-sync-toggle")
-                .mt(px(4.))
-                .px(px(8.))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .role(gpui::Role::Switch)
-                .aria_label("Sync to a local folder")
-                .aria_toggled(if enabled {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .tip("This chat gets its own folder on this computer, kept in sync with the cloud computer. Your own checkout is never touched.")
-                .opacity(if busy || !loaded { 0.5 } else { 1. })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child("Sync to a local folder"),
-                )
-                .child(crate::settings::widgets::toggle_switch(
-                    theme,
-                    enabled,
-                    "checkout-sync",
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !busy && loaded {
-                        this.set_checkout_sync(!enabled, cx);
-                    }
-                }))
+            level
+                .item(plain.next().unwrap_or_default(), toggle, cx)
                 .into_any_element(),
         );
         if shape.status {
@@ -533,24 +544,26 @@ impl CloudConversation {
             }
             let available = !busy;
             let id = format!("checkout-sync-{remedy:?}");
+            let row = popover::menu_row(theme, false, id.clone())
+                .id(SharedString::from(id))
+                .role(gpui::Role::Button)
+                .opacity(if available { 1. } else { 0.5 })
+                .text_size(crate::typography::text_xs())
+                .when_some(remedy.tip(), |row, tip| row.tip(tip))
+                .child(
+                    icon(remedy.glyph())
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                )
+                .child(remedy.label())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if available {
+                        this.run_remedy(remedy, cx);
+                    }
+                }));
             out.push(
-                popover::menu_row(theme, false, id.clone())
-                    .id(SharedString::from(id))
-                    .role(gpui::Role::Button)
-                    .opacity(if available { 1. } else { 0.5 })
-                    .text_size(crate::typography::text_xs())
-                    .when_some(remedy.tip(), |row, tip| row.tip(tip))
-                    .child(
-                        icon(remedy.glyph())
-                            .size(px(14.))
-                            .text_color(theme.text_muted),
-                    )
-                    .child(remedy.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if available {
-                            this.run_remedy(remedy, cx);
-                        }
-                    }))
+                level
+                    .item(plain.next().unwrap_or_default(), row, cx)
                     .into_any_element(),
             );
         }
