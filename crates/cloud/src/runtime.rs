@@ -1737,6 +1737,8 @@ pub(super) fn fence_reason(row: &Value, credential: &str, now: i64) -> &'static 
         "credential_expired"
     } else if !enrollment_matches(row) {
         "bootstrap_receipt_mismatch"
+    } else if !lifecycle_enrolled(row) {
+        "storage_not_enrolled"
     } else {
         "other_fence"
     }
@@ -1861,6 +1863,29 @@ fn storage_enrolled(row: &Value) -> bool {
         && storage["signingKeyThumbprint"] == config["runtimeSigningKeyThumbprint"]
 }
 
+/// Whether this runtime may use the lifecycle endpoint: its storage is
+/// committed, or its bootstrap negotiated a startup binding (prepared in the
+/// bootstrap transaction, committed by its first gateway upgrade).
+///
+/// The second case covers the window between bootstrap and that commit. The
+/// runtime asks for lifecycle directives there whenever its first gateway
+/// attempt fails, to learn whether an archive or delete won first. Refusing it
+/// as fenced made the runtime exit with nothing left to run the computer
+/// (workspace_5a72faaa, 2026-12-07). The binding pins the same generation,
+/// machine, disk and keys as committed storage, and the credential is still
+/// checked by the caller, so this grants nothing a commit would not.
+pub(super) fn lifecycle_enrolled(row: &Value) -> bool {
+    let config = &row["request_config"];
+    storage_enrolled(row)
+        || (enrollment_matches(row)
+            && config["rustStorageEnrollment"]["phase"] == "prepared"
+            && startup_binding::negotiated(
+                config,
+                row,
+                config["runtimeGeneration"].as_i64().unwrap_or(1),
+            ))
+}
+
 fn native_commands_supported(row: &Value) -> bool {
     let config = &row["request_config"];
     let capabilities =
@@ -1939,5 +1964,80 @@ impl RuntimeControl {
             tenant,
             subject: owner,
         })
+    }
+}
+#[cfg(test)]
+mod fence_reason_tests {
+    use super::*;
+
+    /// workspace_5a72faaa (2026-12-07): bootstrap prepared the startup
+    /// binding, the first gateway upgrade failed before committing it, and the
+    /// runtime's lifecycle query was refused as fenced, so it exited.
+    #[test]
+    fn a_prepared_startup_binding_may_use_lifecycle_before_its_commit() {
+        let prepared = json!({
+            "workspace_id":"ws","state":"setup","desired_state":"ready",
+            "provider_sandbox_id":"machine",
+            "runtime_credential_hash":hash("current"),
+            "request_config":{
+                "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAtMs":10,
+                "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+                "rustFastStartVersion":1,"startupBindingVersion":2,
+                "runtimeBootstrapReceipt":{"workspaceId":"ws","generation":1,"gatewayEpoch":1,
+                    "capabilities":["rust-fast-start-v1",zuse_protocol::cloud::STARTUP_BIND_CAPABILITY]},
+                "rustRuntimeStorage":{"storageIncarnationId":"disk"},
+                "rustStorageEnrollment":{"enrollmentId":"e","phase":"prepared","generation":1,
+                    "sourceSandboxId":"machine","storageIncarnationId":"disk",
+                    "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key"}
+            }
+        });
+        assert!(!storage_enrolled(&prepared));
+        assert!(lifecycle_enrolled(&prepared));
+        assert_eq!(fence_reason(&prepared, "current", 1), "other_fence");
+        // Committed storage stays enrolled.
+        let mut committed = prepared.clone();
+        committed["request_config"]["rustStorageEnrollment"]["phase"] = json!("committed");
+        assert!(storage_enrolled(&committed) && lifecycle_enrolled(&committed));
+        // A binding that does not pin this exact runtime is still fenced.
+        for (pointer, value) in [
+            ("/request_config/startupBindingVersion", json!(null)),
+            ("/request_config/runtimeGeneration", json!(2)),
+            ("/provider_sandbox_id", json!("other-machine")),
+            (
+                "/request_config/rustRuntimeStorage/storageIncarnationId",
+                json!("other-disk"),
+            ),
+            (
+                "/request_config/runtimeCredentialKeyThumbprint",
+                json!("other-key"),
+            ),
+            (
+                "/request_config/runtimeBootstrapReceipt/capabilities",
+                json!([]),
+            ),
+            (
+                "/request_config/rustStorageEnrollment/phase",
+                json!("unknown"),
+            ),
+        ] {
+            let mut stale = prepared.clone();
+            *stale.pointer_mut(pointer).unwrap() = value;
+            assert!(!lifecycle_enrolled(&stale), "{pointer}");
+            assert!(
+                matches!(
+                    fence_reason(&stale, "current", 1),
+                    "storage_not_enrolled" | "bootstrap_receipt_mismatch"
+                ),
+                "{pointer}"
+            );
+        }
+        // No storage record at all (an older runtime before its own enroll).
+        let mut bare = prepared.clone();
+        bare["request_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rustStorageEnrollment");
+        assert!(!lifecycle_enrolled(&bare));
     }
 }

@@ -114,6 +114,19 @@ fn conflict_message(code: &str) -> Option<&'static str> {
         "cloud_lifecycle_runtime_update_required" | "cloud_delete_runtime_update_required" => {
             "This computer needs an update before it can do that."
         }
+        "cloud_computer_setup_incomplete" => {
+            "This computer never finished setting up. Archive or delete this chat, or start a new one."
+        }
+        "cloud_archive_without_computer" => {
+            "This chat was archived before its computer finished setting up, so there's no computer to bring back. Start a new chat to continue."
+        }
+        "cloud_lifecycle_provider_unsupported" => {
+            "This computer's provider can't pause, archive or wake it."
+        }
+        "cloud_workspace_deleted" => "This computer was deleted.",
+        "cloud_archive_state_changed" => {
+            "This computer changed while it was being archived. Try again."
+        }
         "computer_recreation_in_progress" => {
             "This computer is being recreated. Try again when it finishes."
         }
@@ -2672,6 +2685,26 @@ mod context_failure_tests {
         }
         let conflict = CloudHttpFailure(reqwest::StatusCode::CONFLICT, None);
         assert!(!withdraws_access(&conflict));
+    }
+    #[test]
+    fn lifecycle_refusals_name_their_real_reason() {
+        for code in [
+            "cloud_computer_setup_incomplete",
+            "cloud_archive_without_computer",
+            "cloud_archive_state_changed",
+            "cloud_lifecycle_provider_unsupported",
+            "cloud_workspace_deleted",
+        ] {
+            let shown =
+                CloudHttpFailure(reqwest::StatusCode::CONFLICT, Some(code.into())).to_string();
+            assert!(!shown.contains(code), "{code}: {shown}");
+            assert!(!shown.contains("update"), "{code}: {shown}");
+        }
+        let update = CloudHttpFailure(
+            reqwest::StatusCode::CONFLICT,
+            Some("cloud_lifecycle_runtime_update_required".into()),
+        );
+        assert!(update.to_string().contains("needs an update"));
     }
 }
 

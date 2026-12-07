@@ -25,6 +25,11 @@ fn source_matches(row: &Value, op: &Value, marker: &Value) -> bool {
 /// a runtime before the deadline. Its Retry runs the start again on that same
 /// machine; no create is involved.
 const MACHINE_PRESENT: &str = "machine-present";
+/// The job error of a start stopped because its enrolled runtime never came
+/// online before the deadline.
+pub(crate) const START_OVERDUE: &str = "cloud_runtime_start_overdue";
+/// Workspace config key recording that stop (the backstop records its own).
+pub(crate) const START_OVERDUE_MARKER: &str = "rustAllocationStartOverdue";
 fn machine_present(marker: &Value, row: &Value) -> bool {
     marker["createReceiptState"] == MACHINE_PRESENT
         && marker["machineId"].is_string()
@@ -123,6 +128,10 @@ impl RuntimeControl {
     /// machine-less case it stops visibly with Retry and Delete; Retry runs the
     /// start again on the same machine. The machine itself stays under the
     /// awake backstop until Retry or Delete.
+    ///
+    /// A start whose runtime did enroll but is not online by then is stopped
+    /// by [`Self::stop_overdue_enrolled_allocation`] instead, under the same
+    /// lock and in the same claim-time check.
     pub(super) async fn stop_overdue_started_allocation(
         &self,
         job: &jobs::Job,
@@ -134,15 +143,21 @@ impl RuntimeControl {
         if generation != job.generation
             || blocked(&row)
             || row["desired_state"] != "ready"
-            || row["state"] != "provisioning"
             || !row["provider_sandbox_id"].is_string()
-            || !row["runtime_credential_hash"].is_null()
-            || !config["rustStorageEnrollment"].is_null()
-            || !config["runtimeBootstrapReceipt"].is_null()
             || row["runtime_state"] == "online"
             || super::super::repair::leases_blocked(&row)
             || super::super::recreation::leases_blocked(&row)
         {
+            return Ok(false);
+        }
+        let never_enrolled = row["state"] == "provisioning"
+            && row["runtime_credential_hash"].is_null()
+            && config["rustStorageEnrollment"].is_null()
+            && config["runtimeBootstrapReceipt"].is_null();
+        let enrolled = matches!(row["state"].as_str(), Some("provisioning" | "setup"))
+            && (row["runtime_credential_hash"].is_string()
+                || config["runtimeBootstrapReceipt"]["generation"] == generation);
+        if !never_enrolled && !enrolled {
             return Ok(false);
         }
         let op:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(a) FROM zuse_rust_allocations a WHERE operation_id=$1 AND workspace_id=$2 AND generation=$3 FOR UPDATE")
@@ -150,6 +165,11 @@ impl RuntimeControl {
         let Some(op) = op else { return Ok(false) };
         if !started_overdue(&row, &op, now) {
             return Ok(false);
+        }
+        if !never_enrolled {
+            return self
+                .stop_overdue_enrolled_allocation(tx, job, &row, &op, now)
+                .await;
         }
         let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_provider_rejected',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$3 AND resource_generation=$4")
             .bind(&job.id).bind(&job.lease_token).bind(now).bind(generation).execute(&mut *tx).await?;
@@ -164,6 +184,57 @@ impl RuntimeControl {
         tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
             machine=op["machine_id"].as_str().unwrap_or(""),
             "Cloud start did not enroll a runtime before its deadline; Retry or Delete required");
+        Ok(true)
+    }
+    /// The enrolled half of [`Self::stop_overdue_started_allocation`]: the
+    /// runtime enrolled but is not online at the deadline. Its gateway never
+    /// attached (so its storage binding never committed) or dropped and never
+    /// came back, and no preparation hold owns the start. Nothing relaunches
+    /// an enrolled runtime (`relaunch_allowed`), so this state used to
+    /// re-inspect the machine every two seconds while it ran, billed, with no
+    /// runtime on it (workspace_5a72faaa, 2026-12-07).
+    ///
+    /// The job fails with [`START_OVERDUE`] and, in the same transaction, the
+    /// computer sleeps through the ordinary retained lifecycle (as the
+    /// max-quiet-awake backstop would, an hour later): the machine stops.
+    async fn stop_overdue_enrolled_allocation(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        job: &jobs::Job,
+        row: &Value,
+        op: &Value,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        if super::preparation_hold::active(row, op) {
+            return Ok(false);
+        }
+        let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=$5,lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$3 AND resource_generation=$4")
+            .bind(&job.id).bind(&job.lease_token).bind(now).bind(job.generation).bind(START_OVERDUE).execute(&mut *tx).await?;
+        if changed.rows_affected() != 1 {
+            return Ok(false);
+        }
+        // Without a retained machine and disk there is nothing to sleep:
+        // dropping the transaction keeps the job as it was.
+        let Some((alive, _)) = super::super::lifecycle::backstop::force_sleep_tx(
+            &mut tx,
+            row,
+            job.generation,
+            now,
+            START_OVERDUE_MARKER,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        tx.commit().await?;
+        tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
+            machine=op["machine_id"].as_str().unwrap_or(""),
+            status_code=row["status_code"].as_str().unwrap_or(""),
+            runtime_state=row["runtime_state"].as_str().unwrap_or(""),
+            storage=row["request_config"]["rustStorageEnrollment"]["phase"].as_str().unwrap_or(""),
+            runtime_alive=alive,
+            "Cloud start enrolled a runtime that never came online before its deadline; computer slept");
+        super::super::lifecycle::wakeup::send();
         Ok(true)
     }
     async fn stop_allocation(
