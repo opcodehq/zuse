@@ -536,9 +536,6 @@ def _():
     return U(body, rings), header
 
 # ---- settings & tools -----------------------------------------------------
-@icon('settings', 'settings-general')
-def _(): return circle(12, 12, 2.4), gear()
-
 @icon('settings-minimalistic', 'action-configure')
 def _(): return gear(6, 7.2, 2.8, 4.4)
 
@@ -555,7 +552,7 @@ def _():
     right = poly([(12.8, 12.4), (20.4, 8.6), (20.4, 17), (12.8, 21.2)], .9)
     return U(left, right), top
 
-@icon('settings-plugins', 'plug')
+@icon('plug')
 def _():
     body = rr(6, 9, 12, 7.5, 3.2, (0, 0, 1, 1))
     return U(rr(8.6, 3, 2.1, 5, 1.05), rr(13.3, 3, 2.1, 5, 1.05), line([(12, 17), (12, 21)], S)), body
@@ -686,10 +683,6 @@ def _(): return U(circle(12, 12, 4.2), *[rot(line([(12, 2.6), (12, 4.6)], S), a)
 
 @icon('moon')
 def _(): return soften(cut(circle(11.2, 12.8, 8.4), circle(17.2, 7, 6.6)), .4)
-
-@icon('cloud')
-def _():
-    return None, soften(U(circle(8, 14.6, 4.2), circle(13, 11.6, 5.2), circle(17.4, 15, 3.6), rr(4, 13.6, 16.8, 6.2, 3.1)), .7)
 
 @icon('global', 'globe', 'tool-web')
 def _():
