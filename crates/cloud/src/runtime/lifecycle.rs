@@ -600,8 +600,10 @@ impl RuntimeControl {
                     .staging_candidate
                     .as_ref()
                     .is_some_and(|pin| pin.expires_at > authority_now));
+        // A runtime between bootstrap and its first gateway commit is the
+        // computer's only runtime, not a fenced one (see `lifecycle_enrolled`).
         if deleted(&row)
-            || !storage_enrolled(&row)
+            || !lifecycle_enrolled(&row)
             || row["runtime_credential_hash"]
                 .as_str()
                 .is_none_or(|h| !equal(h, &hash(credential)))
@@ -610,6 +612,7 @@ impl RuntimeControl {
                 .unwrap_or(0)
                 <= authority_now
         {
+            log_fence("lifecycle", id, &row, credential, authority_now);
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         if shared {

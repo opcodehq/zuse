@@ -645,3 +645,159 @@ async fn archive_or_delete_cancels_a_stuck_first_start() {
         }
     }
 }
+
+/// REGRESSION GUARD for workspace_5a72faaa (2026-12-07): the runtime enrolled
+/// (setup, `runtime-authenticating`, startup binding prepared), its first
+/// gateway upgrade failed and it exited. Nothing relaunches an enrolled
+/// runtime, so the allocation re-inspected the running machine every two
+/// seconds, past attempt 400, with nothing on it.
+///
+/// Invariant: a first start whose runtime enrolled but is not online stops at
+/// `ALLOCATION_START_DEADLINE_MS`: the job fails and, in the same transaction,
+/// the computer sleeps (a quiesced pause of its machine). Before the deadline
+/// it keeps waiting without relaunching. An online runtime is never stopped.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_enrolled_runtime_that_never_comes_online_stops_its_machine_at_the_deadline() {
+    struct Shape {
+        name: &'static str,
+        state: &'static str,
+        runtime_state: &'static str,
+        storage_phase: &'static str,
+        stops: bool,
+    }
+    let shapes = [
+        Shape {
+            name: "binding prepared, gateway never attached (the incident)",
+            state: "setup",
+            runtime_state: "connecting",
+            storage_phase: "prepared",
+            stops: true,
+        },
+        Shape {
+            name: "enrolled while the row still read provisioning",
+            state: "provisioning",
+            runtime_state: "connecting",
+            storage_phase: "prepared",
+            stops: true,
+        },
+        Shape {
+            name: "storage committed, gateway dropped, no preparation hold",
+            state: "setup",
+            runtime_state: "offline",
+            storage_phase: "committed",
+            stops: true,
+        },
+        Shape {
+            name: "runtime online and still setting up",
+            state: "setup",
+            runtime_state: "online",
+            storage_phase: "committed",
+            stops: false,
+        },
+    ];
+    for shape in shapes {
+        let label = shape.name;
+        let f = Fixture::new(false).await;
+        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+            .execute(&f.pool).await.unwrap();
+        let fake = Fake::new(Create::Ok, Find::Works);
+        let name: String = sqlx::query_scalar(
+            "SELECT machine_name FROM zuse_rust_allocations WHERE operation_id=$1",
+        )
+        .bind(&f.op)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        *fake.machine.lock().unwrap() = Some(Machine {
+            id: "machine-1".into(),
+            name,
+            state: MachineState::Running,
+            vcpu: None,
+            memory_bytes: None,
+        });
+        let disk: String = sqlx::query_scalar("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE operation_id=$1 RETURNING storage_incarnation_id")
+            .bind(&f.op).fetch_one(&f.pool).await.unwrap();
+        let enrolled = json!({
+            "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+            "rustFastStartVersion":1,"startupBindingVersion":2,
+            "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+            "runtimeCredentialExpiresAtMs":clock_ms()+15*MIN,
+            "runtimeBootstrapReceipt":{"workspaceId":f.id,"generation":1,"gatewayEpoch":1},
+            "rustStorageEnrollment":{"enrollmentId":"enrollment","phase":shape.storage_phase,"generation":1,
+                "sourceSandboxId":"machine-1","storageIncarnationId":disk,
+                "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key",
+                "capabilities":[zuse_protocol::cloud_lifecycle::CAPABILITY]}
+        });
+        sqlx::query("UPDATE api_cloud_workspaces SET state=$2,runtime_state=$3,status_code='runtime-authenticating',provider_sandbox_id='machine-1',runtime_credential_hash='live',request_config=request_config||$4 WHERE workspace_id=$1")
+            .bind(&f.id).bind(shape.state).bind(shape.runtime_state).bind(enrolled).execute(&f.pool).await.unwrap();
+        // The launch succeeded (attempt 2 in production), so nothing relaunches.
+        f.exec(&format!("UPDATE zuse_rust_jobs SET payload=jsonb_set(payload,'{{launchedAt}}',to_jsonb({}::bigint)) WHERE resource_id=$1 AND kind='{JOB_KIND}'", clock_ms())).await;
+        let launches = || fake.launches.load(Ordering::SeqCst);
+        // Before the deadline: waits, re-inspecting, without relaunching.
+        for pass in 0..20 {
+            assert!(f.attempt(&fake).await.unwrap(), "{label}: pass {pass}");
+            assert_eq!(f.job_state().await, "pending", "{label}: pass {pass}");
+        }
+        assert_eq!(launches(), 0, "{label}: an enrolled runtime was relaunched");
+        f.age_start(11 * MIN).await;
+        assert!(f.attempt(&fake).await.unwrap(), "{label}");
+        let row = f.row().await;
+        let sleeps: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' AND phase='quiesced' AND source_machine_id='machine-1'",
+        )
+        .bind(&f.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        if !shape.stops {
+            assert_eq!(f.job_state().await, "pending", "{label}");
+            assert_eq!(row["state"], shape.state, "{label}");
+            assert_eq!(sleeps, 0, "{label}");
+            f.close().await;
+            continue;
+        }
+        // At the deadline: the start fails and the machine is slept.
+        let (job_state, code): (String, Option<String>) = sqlx::query_as(
+            "SELECT state,last_error_code FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2",
+        )
+        .bind(&f.id)
+        .bind(JOB_KIND)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(job_state, "failed", "{label}");
+        assert_eq!(code.as_deref(), Some(rejection::START_OVERDUE), "{label}");
+        assert_eq!(row["state"], "pausing", "{label}");
+        assert_eq!(row["desired_state"], "paused", "{label}");
+        assert_eq!(row["runtime_state"], "offline", "{label}");
+        assert_eq!(sleeps, 1, "{label}");
+        let config = &row["request_config"];
+        assert_eq!(
+            config["rustLifecycleOperation"]["action"], "pause",
+            "{label}"
+        );
+        assert_eq!(
+            config["rustLifecycleOperation"]["phase"], "quiesced",
+            "{label}"
+        );
+        assert_eq!(
+            config[rejection::START_OVERDUE_MARKER]["statusCode"],
+            "runtime-authenticating",
+            "{label}"
+        );
+        let lifecycle: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2 AND state='pending'",
+        )
+        .bind(&f.id)
+        .bind(super::super::lifecycle::JOB_KIND)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(lifecycle, 1, "{label}: the pause is queued");
+        // Settled: nothing claims the start again, creates or launches.
+        assert!(!f.attempt(&fake).await.unwrap(), "{label}");
+        assert_eq!((fake.creates(), launches()), (0, 0), "{label}");
+        f.close().await;
+    }
+}

@@ -93,6 +93,7 @@ pub async fn serve(
         let link_cancel = cancel.child_token();
         let (connected, mut connection) = tokio::sync::oneshot::channel();
         let mut connection_pending = true;
+        let mut attached = false;
         let mut socket = AbortOnDropHandle::new(tokio::spawn({
             let service = service.clone();
             let workspace = bootstrap.workspace_id.clone();
@@ -117,6 +118,7 @@ pub async fn serve(
                 _=cancel.cancelled()=> {link_cancel.cancel();let _=(&mut socket).await;return Ok(());}
                 result=&mut connection, if connection_pending => {
                     connection_pending = false;
+                    attached = result.is_ok();
                     tracing::info!(workspace=%bootstrap.workspace_id, phase="runtime-gateway-connect", duration_ms=connection_started.elapsed().as_millis() as u64, succeeded=result.is_ok(), "Cloud startup phase");
                     if result.is_ok() && bootstrap.extra.get("startupBindingVersion") == Some(&serde_json::json!(2)) {
                         let mut committed = bootstrap.clone();
@@ -128,6 +130,12 @@ pub async fn serve(
                     }
                 }
                 result=&mut socket=> {
+                    // Say why an upgrade failed (a first one also leaves the
+                    // startup binding uncommitted). Dial errors are static
+                    // transport messages, never a credential.
+                    if let (false, Ok(Err(error))) = (attached, &result) {
+                        tracing::warn!(workspace=%bootstrap.workspace_id, %error, "Cloud gateway connection failed");
+                    }
                     match result {
                         // A socket that still carried the credential this
                         // runtime has since renewed reconnects with the new

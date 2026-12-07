@@ -399,6 +399,8 @@ impl RuntimeControl {
             attempt=job.attempts, claimed_at=now, "Cloud allocation attempt started");
         // A start whose machine never enrolled a runtime stops visibly at its
         // deadline, whether its attempts fail or keep observing "not yet".
+        // One whose runtime enrolled but never came online stops too, and its
+        // computer is slept: nothing relaunches an enrolled runtime.
         if self.stop_overdue_started_allocation(job, now).await? {
             return Ok(());
         }
