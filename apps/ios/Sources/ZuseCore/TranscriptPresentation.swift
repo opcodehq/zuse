@@ -338,6 +338,8 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
   case detail(ChatMessage)
   /// The agent hasn't produced anything for the running turn yet.
   case waiting(id: String, since: Date?)
+  /// What the chat's computer is doing before it can answer your last message.
+  case starting(ChatStarting)
   /// The end of a settled turn: its timing, the files it changed and actions on the reply.
   case footer(TimelineFooter)
 
@@ -350,6 +352,7 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
     case .images(let id, _, _): id
     case .detail(let message): message.id
     case .waiting(let id, _): id
+    case .starting: "starting"
     case .footer(let value): value.id
     }
   }
@@ -419,10 +422,20 @@ public enum ChatTimeline {
   /// `running` says the host reports a turn in progress. `sending` has your messages the host
   /// hasn't shown yet; they follow without ending the turn it is still working on.
   public static func project(
-    _ messages: [ChatMessage], running: Bool = false, sending: [ChatMessage]
+    _ messages: [ChatMessage], running: Bool = false, sending: [ChatMessage],
+    starting: ChatStarting? = nil
   ) -> [TimelineItem] {
-    let items = project(messages, running: running)
-    return sending.isEmpty ? items : items + project(sending)
+    var items = project(messages, running: running)
+    if !sending.isEmpty { items += project(sending) }
+    if let starting {
+      // Getting the code can still fail once the agent has started to answer.
+      if case .steps(let progress, _) = starting, progress.failure != nil, !items.isEmpty {
+        items.append(.starting(starting))
+      } else if case .user = items.last {
+        items.append(.starting(starting))
+      }
+    }
+    return items
   }
   public static func project(_ messages: [ChatMessage], running: Bool = false) -> [TimelineItem] {
     let parts = normalize(messages)

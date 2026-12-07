@@ -43,6 +43,7 @@ struct CloudLaunchView: View {
   @State private var loaded = false
   @State private var failure: String?
   @State private var pendingIntent: CloudIntent?
+  @AppStorage("cloud.lastProject") private var lastProject = ""
   @State private var showOptions = false
   /// The created workspace; kept so the page keeps cloud state fresh until its chat opens.
   @State private var launched: String?
@@ -71,16 +72,12 @@ struct CloudLaunchView: View {
   private var locked: Bool { pendingIntent != nil || busy }
   var body: some View {
     NewChatPage(subtitle: selectedProject?.displayName) {
-      if let failure { Text(failure).font(.caption).foregroundStyle(.red).padding(.bottom, 6) }
+      if let failure {
+        Text(failure).font(.footnote).foregroundStyle(.red)
+          .padding(.horizontal, 6).padding(.bottom, 6)
+      }
       if let destination { destination }
       repositoryMenu
-      if sizeChoices.count > 1 { sizeMenu }
-      Button {
-        showOptions = true
-      } label: {
-        SetupSelectorLabel(icon: "arrow.triangle.branch", title: branchTitle)
-      }.buttonStyle(.plain).disabled(locked)
-      permissionMenu
       if needsConnection {
         Label(connectHint, systemImage: "desktopcomputer").font(.caption)
           .foregroundStyle(.secondary).padding(.vertical, 4).padding(.leading, 6)
@@ -90,14 +87,12 @@ struct CloudLaunchView: View {
         Label(blocker, systemImage: "exclamationmark.triangle").font(.caption)
           .foregroundStyle(.orange).padding(.vertical, 4).padding(.leading, 6)
       }
-      if !loaded && busy {
-        ProgressView("Loading Cloud…").font(.caption).padding(.vertical, 6).padding(.leading, 6)
-      }
       if pendingIntent != nil {
         HStack {
-          Text("A saved workspace request is ready to retry.")
+          Text("Your last message didn’t go through. Send it again?")
+            .foregroundStyle(.secondary)
           Button("Discard", role: .destructive) { discardIntent() }
-        }.font(.caption).padding(.vertical, 4)
+        }.font(.footnote).padding(.vertical, 4).padding(.leading, 6)
       }
     } composer: {
       NewChatDraftComposer(
@@ -139,10 +134,6 @@ struct CloudLaunchView: View {
 
   // MARK: Selectors
 
-  private var branchTitle: String {
-    let name = branch.isEmpty ? selectedProject?.defaultBranch ?? "" : branch
-    return name.isEmpty ? "Default branch" : name
-  }
   private var repositoryMenu: some View {
     Menu {
       Picker("Repository", selection: $project) {
@@ -154,7 +145,8 @@ struct CloudLaunchView: View {
       SetupSelectorLabel(
         icon: "folder",
         title: selectedProject?.displayName
-          ?? (loaded && projects.isEmpty ? "Connect a repository" : "Choose a repository"))
+          ?? (!loaded
+            ? "Loading…" : projects.isEmpty ? "Connect a repository" : "Choose a repository"))
     }
     .accessibilityIdentifier("cloud-launch-repository").disabled(locked)
   }
@@ -172,9 +164,9 @@ struct CloudLaunchView: View {
         }.disabled(!choice.available)
       }
     } label: {
-      SetupSelectorLabel(icon: "cpu", title: resolvedSize.map(sizeTitle) ?? "Computer size")
+      OptionValue(title: resolvedSize.map(sizeTitle) ?? "Choose")
     }
-    .accessibilityIdentifier("cloud-launch-size").disabled(locked)
+    .accessibilityIdentifier("cloud-launch-size")
   }
   /// The access level the cloud computer starts under; the chat's ··· menu can change it later.
   private var permissionMenu: some View {
@@ -185,10 +177,9 @@ struct CloudLaunchView: View {
         }
       }
     } label: {
-      SetupSelectorLabel(
-        icon: AccessLevel.icon(runtimeMode), title: AccessLevel.label(runtimeMode))
+      OptionValue(title: AccessLevel.label(runtimeMode))
     }
-    .accessibilityIdentifier("cloud-launch-permissions").disabled(locked)
+    .accessibilityIdentifier("cloud-launch-permissions")
   }
   private func sizeTitle(_ choice: CloudSizeOption) -> String {
     // Plan sizes already describe their resources; provider sizes only name themselves.
@@ -207,7 +198,8 @@ struct CloudLaunchView: View {
     } label: {
       Image(systemName: "slider.horizontal.3").frame(width: 36, height: 40)
     }
-    .accessibilityLabel("Branch and repository")
+    .accessibilityLabel("Chat options")
+    .accessibilityIdentifier("cloud-launch-options")
   }
   private var modelMenu: some View {
     ModelPickerButton(
@@ -220,12 +212,13 @@ struct CloudLaunchView: View {
   private var optionsSheet: some View {
     NavigationStack {
       Form {
-        Section {
-          TextField("Branch", text: $branch).verbatimInput().autocorrectionDisabled()
-        } header: {
-          Text("Start from")
-        } footer: {
-          Text("The cloud computer checks out this branch of the repository.")
+        Section("This chat") {
+          LabeledContent("Branch") {
+            TextField(selectedProject?.defaultBranch ?? "Default", text: $branch)
+              .verbatimInput().autocorrectionDisabled().multilineTextAlignment(.trailing)
+          }
+          LabeledContent("Permissions") { permissionMenu }
+          if sizeChoices.count > 1 { LabeledContent("Computer") { sizeMenu } }
         }
         Section {
           TextField("Repository URL", text: $repository).verbatimInput().autocorrectionDisabled()
@@ -241,7 +234,7 @@ struct CloudLaunchView: View {
         } footer: {
           Text("Private repositories need the Zuse GitHub app installed on their owner.")
         }
-      }.settingsList().disabled(pendingIntent != nil).navigationTitle("Cloud options")
+      }.settingsList().disabled(pendingIntent != nil).navigationTitle("Chat options")
         .compactNavigationTitle()
         .toolbar {
           ToolbarItem(placement: .sheetClose) {
@@ -279,7 +272,9 @@ struct CloudLaunchView: View {
     options = value
     projects = value.context.projects.filter { $0.canCreate != false }
     if selectedProject == nil, pendingIntent == nil {
-      project = projects.count == 1 ? projects[0].projectId : ""
+      // The repository used last, while it is still offered.
+      project =
+        projects.first { $0.projectId == lastProject || projects.count == 1 }?.projectId ?? ""
     }
     switch value.provider() {
     case .success(let id):
@@ -432,18 +427,21 @@ struct CloudLaunchView: View {
       try Vault.write(nil, key: key)
       pendingIntent = nil
       // Drop straight into the conversation while the computer boots in the background, the way
-      // desktop does: the chat opens now with an inline "Starting cloud computer" banner, and the
-      // first message (already carried in the create request) streams in once the runtime connects.
+      // desktop does: the chat opens now on its first message (already carried in the create
+      // request), and the reply streams in under it once the runtime connects.
       let provisional = SessionRow(
         id: result.initialSessionId, projectId: selectedProject?.projectId ?? "",
-        title: selectedProject?.displayName ?? "Cloud chat", providerId: agent, model: model,
+        title: "New chat", providerId: agent, model: model,
         worktreeId: nil)
       workspace.openCloud(
         workspaceID: result.workspaceId, sessionID: result.initialSessionId,
-        provisional: provisional)
+        provisional: provisional, prompt: prompt.wrappedValue,
+        repository: selectedProject?.displayName,
+        agent: catalog.first { $0.id == agent }?.name)
       // The page closes when the chat is selected; a refused open returns to the form.
       guard workspace.error == nil else { return }
       launched = result.workspaceId
+      lastProject = project
       prompt.wrappedValue = ""
       await workspace.refreshCloud()
     } catch {
@@ -459,5 +457,18 @@ struct CloudLaunchView: View {
         "cloud_provider_unavailable", "cloud_size_unavailable", "runtime_agent_unsupported",
         "runtime_permission_import_required", "access-unavailable",
       ].contains(code)
+  }
+}
+
+/// A menu's current choice at the end of a form row.
+private struct OptionValue: View {
+  let title: String
+  var body: some View {
+    HStack(spacing: 5) {
+      Text(title).lineLimit(1)
+      Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.tertiary)
+    }
+    .foregroundStyle(.secondary)
   }
 }

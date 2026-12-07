@@ -67,6 +67,10 @@ struct TimelineItemView: View {
       .padding(.vertical, 6)
     case .waiting(_, let since):
       LiveLine(title: "Thinking…", since: since).padding(.vertical, 6)
+    case .starting(.line(let title)):
+      LiveLine(title: title, since: nil).padding(.vertical, 6)
+    case .starting(.steps(let progress, let since)):
+      CloudStartupSteps(progress: progress, since: since).padding(.vertical, 8)
     }
   }
 }
@@ -394,8 +398,96 @@ private struct LiveLine: View {
   }
 }
 
+/// A new cloud chat's machine and agent getting ready, where the reply will appear.
+private struct CloudStartupSteps: View {
+  let progress: CloudStartupProgress
+  let since: Date
+  @Environment(\.retryCloudStart) private var retry
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(progress.steps) { step in
+        HStack(spacing: 10) {
+          glyph(step.state).frame(width: 16)
+          if step.state == .active {
+            Text(step.title).font(.system(size: TextSize.meta, weight: .medium)).lineLimit(1)
+            Elapsed(since: since).foregroundStyle(.secondary).fixedSize()
+          } else {
+            Text(step.title).font(.system(size: TextSize.meta)).lineLimit(1)
+              .foregroundStyle(tone(step.state))
+          }
+          Spacer(minLength: 0)
+        }
+        .frame(minHeight: 30)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(step.title)
+        .accessibilityValue(label(step.state))
+      }
+      if let failure = progress.failure {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(failure).font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          if let retry, progress.retry != nil {
+            Button("Try again", action: retry)
+              .font(.system(size: TextSize.meta, weight: .semibold)).buttonStyle(.bordered)
+              .buttonBorderShape(.capsule).tint(.primary)
+              .accessibilityIdentifier("cloud-start-retry")
+          }
+        }
+        .padding(.top, 8)
+      } else {
+        // A slow start says it is safe to leave: the cloud carries on by itself.
+        TimelineView(.periodic(from: since, by: 5)) { context in
+          if context.date.timeIntervalSince(since) >= 45 {
+            Text("Taking a little longer. You can leave, and it will keep going.")
+              .font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 8)
+          }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .animation(.easeOut(duration: 0.25), value: progress)
+    .accessibilityIdentifier("cloud-starting")
+  }
+  @ViewBuilder private func glyph(_ state: CloudStartupProgress.StepState) -> some View {
+    switch state {
+    case .done:
+      Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+        .foregroundStyle(AppTheme.accent)
+    case .active: ProgressView().controlSize(.mini)
+    case .pending:
+      Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 1.5)
+        .frame(width: 11, height: 11)
+    case .failed:
+      Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13))
+        .foregroundStyle(AppTheme.removed)
+    }
+  }
+  private func tone(_ state: CloudStartupProgress.StepState) -> AnyShapeStyle {
+    switch state {
+    case .failed: AnyShapeStyle(.primary)
+    case .pending: AnyShapeStyle(.tertiary)
+    case .done, .active: AnyShapeStyle(.secondary)
+    }
+  }
+  private func label(_ state: CloudStartupProgress.StepState) -> String {
+    switch state {
+    case .done: "Done"
+    case .active: "In progress"
+    case .pending: "Waiting"
+    case .failed: "Failed"
+    }
+  }
+}
+
+extension EnvironmentValues {
+  /// Starts the open cloud chat's machine again after it failed.
+  @Entry var retryCloudStart: (() -> Void)?
+}
+
 /// Muted text with a band of light passing over it; still when motion is reduced.
-private struct ShimmerText: View {
+struct ShimmerText: View {
   let text: String
   let size: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
