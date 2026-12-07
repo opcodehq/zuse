@@ -97,7 +97,7 @@ impl RuntimeControl {
             super::grants::agents::selected(&row["request_config"], provider, &access.owner_id)?;
         if selected
             .as_ref()
-            .map(|(owner, id)| (owner.as_str(), id.as_str()))
+            .map(|binding| (binding.owner_id.as_str(), binding.connection_id.as_str()))
             != Some((
                 required(&claims, "connectionOwner")?,
                 required(&claims, "connection")?,

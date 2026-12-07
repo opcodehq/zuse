@@ -262,6 +262,11 @@ impl ChatRevision {
         SharingPolicy::parse(&row["request_config"]).is_ok_and(|policy| policy == self.0)
     }
 
+    pub(crate) fn has_other_editors(&self) -> bool {
+        (self.0.audience == Audience::Organization && self.0.permission == Permission::Edit)
+            || self.0.grants.iter().any(|grant| grant.permission == Permission::Edit)
+    }
+
     pub(crate) fn creator_subject(&self) -> &str {
         &self.0.creator_subject
     }

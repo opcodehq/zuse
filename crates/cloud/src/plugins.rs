@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod egress;
 mod executor;
+mod effective;
 pub(crate) mod routes;
 mod views;
 
@@ -677,21 +678,6 @@ impl PluginControl {
         Ok(rows.iter().map(ConnectionRow::from_row).collect())
     }
 
-    /// [`Self::visible`] from the tenant view.
-    async fn visible_cached(
-        &self,
-        identity: &PluginIdentity,
-    ) -> Result<(views::View, Vec<ConnectionRow>), ApiError> {
-        let view = self.view(&identity.tenant).await?;
-        let rows = view
-            .rows
-            .iter()
-            .filter(|row| row.subject == identity.subject || row.owner == "organization")
-            .cloned()
-            .collect();
-        Ok((view, rows))
-    }
-
     async fn attempt(&self, tenant: &str, id: &str) -> Result<Option<Attempt>, ApiError> {
         Ok(
             sqlx::query("SELECT * FROM zuse_plugin_attempts WHERE tenant_id=$1 AND attempt_id=$2")
@@ -898,34 +884,21 @@ impl PluginControl {
         tenant: PluginTenant,
         actor: &PluginActor,
     ) -> Result<PluginResponse, ApiError> {
-        let (view, visible) = self.visible_cached(identity).await?;
+        let effective = self.effective_plugins(identity).await?;
+        let view = &effective.workspace;
         let mut catalog: Vec<PluginDefinition> = view
             .servers
             .iter()
             .filter_map(|(id, server)| public_server(id, server))
             .collect();
         let mut connections = Vec::new();
-        if identity.organization() {
+        if let Some(personal) = &effective.personal {
             let personal_tenant = format!("personal:{}", identity.subject);
-            let personal = self.view(&personal_tenant).await?;
-            let personal_rows: Vec<&ConnectionRow> = personal
-                .rows
-                .iter()
-                .filter(|row| row.subject == identity.subject && row.parent_id.is_none())
-                .collect();
-            let personal_names: std::collections::HashSet<String> = personal_rows
-                .iter()
-                .map(|row| plugin_name_key(&row.label))
-                .collect();
-            for row in visible.iter().filter(|row| row.workspace()) {
+            let personal_rows = effective.personal_rows();
+            for row in effective.workspace_rows().filter(|row| row.workspace()) {
                 let mut public = row.public();
                 if row.template() {
-                    // Each member signs in: show the caller's own sign-in state.
-                    let own = visible.iter().find(|other| {
-                        !other.workspace()
-                            && other.parent_id.as_deref() == Some(row.id.as_str())
-                            && other.subject == identity.subject
-                    });
+                    let own = effective.member_sign_in(row);
                     public.state = own
                         .map(|own| own.public().state)
                         .unwrap_or(PluginConnectionState::NeedsAuth);
@@ -935,7 +908,7 @@ impl PluginControl {
                 public.can_unshare = (sharer || actor.can_manage)
                     && Self::unshare_source(&view.rows, row).is_some();
                 public.can_remove = actor.can_manage;
-                public.shadowed = personal_names.contains(&plugin_name_key(&row.label));
+                public.shadowed = effective.personal_override(&row.label);
                 connections.push(public);
             }
             for row in personal_rows {
@@ -951,7 +924,7 @@ impl PluginControl {
                 }
             }
         } else {
-            connections.extend(visible.iter().map(|row| {
+            connections.extend(effective.workspace_rows().map(|row| {
                 let mut public = row.public();
                 public.can_remove = true;
                 public
@@ -2167,62 +2140,13 @@ impl PluginControl {
             .map_err(|_| ApiError::unavailable("plugin_operation_interrupted"))?
     }
 
-    /// Connected, enabled plugins an agent in this tenant may use: the
-    /// tenant's own (workspace plugins and the caller's sign-ins for them) and,
-    /// in a workspace, the chat creator's personal plugins, which win over a
-    /// workspace plugin with the same name.
-    async fn usable(
-        &self,
-        identity: &PluginIdentity,
-    ) -> Result<Vec<(ConnectionRow, Definition)>, ApiError> {
-        let view = self.view(&identity.tenant).await?;
-        let mut workspace = Vec::new();
-        for row in view.rows.iter().filter(|row| {
-            row.workspace() || identity.member.as_deref() == Some(row.subject.as_str())
-        }) {
-            if row.state != "connected" || !row.enabled || row.template() {
-                continue;
-            }
-            if let Some(parent) = row.parent_id.as_deref() {
-                // Only a completed member sign-in of an enabled "each member" plugin.
-                if !view
-                    .rows
-                    .iter()
-                    .any(|entry| entry.id == parent && entry.template() && entry.enabled)
-                {
-                    continue;
-                }
-            }
-            if let Some(definition) = Self::view_definition(&view, &row.plugin_id) {
-                workspace.push((row.clone(), definition));
-            }
-        }
-        let mut personal = Vec::new();
-        if let Some(subject) = identity
-            .personal
-            .as_deref()
-            .filter(|_| identity.organization())
-        {
-            let view = self.view(&format!("personal:{subject}")).await?;
-            for row in view.rows.iter() {
-                if row.subject != subject || row.state != "connected" || !row.enabled {
-                    continue;
-                }
-                if let Some(definition) = Self::view_definition(&view, &row.plugin_id) {
-                    personal.push((row.clone(), definition));
-                }
-            }
-        }
-        Ok(personal_first(personal, workspace, |(row, _)| &row.label))
-    }
-
     async fn tools_inner(
         &self,
         identity: &PluginIdentity,
         input: PluginToolRequest,
     ) -> Result<Value, ApiError> {
         let _guard = self.admit_local(&identity.tenant).await?;
-        let connected = self.usable(identity).await?;
+        let connected = self.effective_plugins(identity).await?.usable();
         match &input {
             PluginToolRequest::List => Ok(Value::Array(
                 connected

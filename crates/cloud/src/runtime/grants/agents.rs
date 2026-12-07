@@ -1,6 +1,58 @@
 //! Pin a permitted connection on its first agent use; revocation never selects another identity.
 use super::*;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::runtime) struct ModelBinding {
+    pub owner_id: String,
+    pub connection_id: String,
+}
+
+impl ModelBinding {
+    fn new(owner: &str, connection: &str) -> Self {
+        Self {
+            owner_id: owner.into(),
+            connection_id: connection.into(),
+        }
+    }
+}
+
+impl RuntimeControl {
+    /// The guest keeps credentials and provider sessions between turns. A
+    /// shared editor's turn needs a workspace-backed session throughout.
+    pub(in crate::runtime) async fn require_shared_model_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        binding: &ModelBinding,
+    ) -> Result<(), ApiError> {
+        let chat = crate::access::WorkspaceChat::from_row(row)?;
+        if !chat
+            .revision()
+            .ok()
+            .flatten()
+            .is_some_and(|policy| policy.has_other_editors())
+        {
+            return Ok(());
+        }
+        let authorized: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM cloud_agent_connections
+                WHERE owner_id=$1 AND connection_id=$2 AND method='api-key'
+                  AND state='connected' AND credential_ciphertext IS NOT NULL)",
+        )
+        .bind(chat.owner())
+        .bind(&binding.connection_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if binding.owner_id != chat.owner() || !authorized {
+            return Err(ApiError::forbidden(
+                "workspace_model_connection_required_for_shared_edit",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn initial_agent(config: &Value) -> Option<&str> {
     config["agent"].as_str().map(|agent| {
         if agent == "claude-code" {
@@ -10,7 +62,7 @@ fn initial_agent(config: &Value) -> Option<&str> {
         }
     })
 }
-fn binding(config: &Value, agent: &str) -> Result<Option<(String, String)>, ApiError> {
+fn binding(config: &Value, agent: &str) -> Result<Option<ModelBinding>, ApiError> {
     if config
         .get("agentConnectionBindings")
         .is_some_and(|map| !map.is_object())
@@ -25,7 +77,7 @@ fn binding(config: &Value, agent: &str) -> Result<Option<(String, String)>, ApiE
         let id = value["connectionId"].as_str().filter(|s| !s.is_empty());
         return owner
             .zip(id)
-            .map(|(owner, id)| Some((owner.into(), id.into())))
+            .map(|(owner, id)| Some(ModelBinding::new(owner, id)))
             .ok_or_else(|| ApiError::conflict("agent_connection_binding_invalid"));
     }
     Ok(None)
@@ -34,17 +86,14 @@ pub(in crate::runtime) fn selected(
     config: &Value,
     agent: &str,
     account: &str,
-) -> Result<Option<(String, String)>, ApiError> {
+) -> Result<Option<ModelBinding>, ApiError> {
     if let Some(value) = binding(config, agent)? {
         return Ok(Some(value));
     }
     Ok(config["agentConnectionId"].as_str().map(|id| {
-        (
-            config["agentConnectionOwnerId"]
-                .as_str()
-                .unwrap_or(account)
-                .into(),
-            id.into(),
+        ModelBinding::new(
+            config["agentConnectionOwnerId"].as_str().unwrap_or(account),
+            id,
         )
     }))
 }
@@ -72,7 +121,7 @@ impl RuntimeControl {
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         agent: &str,
-    ) -> Result<Option<(String, String)>, ApiError> {
+    ) -> Result<Option<ModelBinding>, ApiError> {
         let config = &row["request_config"];
         let Some(initial_id) = config["agentConnectionId"].as_str() else {
             return Ok(None);
@@ -94,7 +143,9 @@ impl RuntimeControl {
             .await?,
         };
         if known_agent.as_deref() == Some(agent) {
-            return Ok(Some((initial_owner.into(), initial_id.into())));
+            let connection = ModelBinding::new(initial_owner, initial_id);
+            self.require_shared_model_tx(tx, row, &connection).await?;
+            return Ok(Some(connection));
         }
         if !matches!(agent, "claude" | "codex" | "grok") {
             return Err(ApiError::conflict("cloud_task_agent_not_installed"));
@@ -106,7 +157,11 @@ impl RuntimeControl {
             _ => zuse_protocol::HarnessId::Grok,
         };
         policy.catalog_for(&harness)?;
-        if let Some((owner, id)) = binding(config, agent)? {
+        if let Some(connection) = binding(config, agent)? {
+            let ModelBinding {
+                owner_id: owner,
+                connection_id: id,
+            } = &connection;
             if owner != account && owner != actor {
                 return Err(ApiError::forbidden("agent_connection_owner_mismatch"));
             }
@@ -115,15 +170,18 @@ impl RuntimeControl {
             if !valid {
                 return Err(ApiError::unavailable("agent_connection_reconnect_required"));
             }
-            return Ok(Some((owner, id)));
+            self.require_shared_model_tx(tx, row, &connection).await?;
+            return Ok(Some(connection));
         }
         let candidates: Vec<(String,String)> = sqlx::query_as("SELECT owner_id,connection_id FROM cloud_agent_connections WHERE owner_id IN($1,$2) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (owner_id=$2 OR method='api-key') ORDER BY CASE WHEN owner_id=$2 THEN 0 ELSE 1 END,connection_id LIMIT 2")
             .bind(account).bind(actor).bind(agent).fetch_all(&mut **tx).await?;
         let (owner, id) = unbound_connection(candidates, account, actor)
             .ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+        let connection = ModelBinding::new(&owner, &id);
+        self.require_shared_model_tx(tx, row, &connection).await?;
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{agentConnectionBindings}',COALESCE(request_config->'agentConnectionBindings','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE workspace_id=$1")
-            .bind(required(row,"workspace_id")?).bind(agent).bind(json!({"ownerId":owner,"connectionId":id})).execute(&mut **tx).await?;
-        Ok(Some((owner, id)))
+            .bind(required(row,"workspace_id")?).bind(agent).bind(json!(connection)).execute(&mut **tx).await?;
+        Ok(Some(connection))
     }
 }
 
@@ -225,7 +283,7 @@ mod tests {
                 .bind_task_agent_tx(&mut first, &row, "claude")
                 .await
                 .unwrap(),
-            Some(("member".into(), "claude-a".into()))
+            Some(ModelBinding::new("member", "claude-a"))
         );
         let second_started = tokio::sync::Notify::new();
         let second = async {
@@ -247,7 +305,7 @@ mod tests {
             first.commit().await.unwrap();
         };
         let (second, ()) = tokio::join!(second, release);
-        assert_eq!(second, Some(("member".into(), "claude-a".into())));
+        assert_eq!(second, Some(ModelBinding::new("member", "claude-a")));
         for (agent, expected_owner, expected) in [
             ("codex", "member", "codex-a"),
             ("claude", "member", "claude-a"),
@@ -261,7 +319,7 @@ mod tests {
                     .bind_task_agent_tx(&mut tx, &row, agent)
                     .await
                     .unwrap(),
-                Some((expected_owner.into(), expected.into()))
+                Some(ModelBinding::new(expected_owner, expected))
             );
             tx.commit().await.unwrap();
         }
@@ -290,11 +348,33 @@ mod tests {
                 .bind_task_agent_tx(&mut tx, &row, "codex")
                 .await
                 .unwrap(),
-            Some(("member".into(), "codex-a".into()))
+            Some(ModelBinding::new("member", "codex-a"))
         );
         assert_eq!(
             row["request_config"]["agentConnectionBindings"]["claude"]["connectionId"],
             "claude-a"
+        );
+        let mut shared = row.clone();
+        shared["request_config"]["sharingPolicy"] = json!({"creatorSubject":"member",
+            "creatorMembershipId":"m-member","audience":"organization","permission":"edit","revision":2});
+        let rejected = control
+            .bind_task_agent_tx(&mut tx, &shared, "codex")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            rejected.code,
+            "workspace_model_connection_required_for_shared_edit"
+        );
+        sqlx::query("INSERT INTO cloud_agent_connections VALUES('team-codex','organization:team','codex','connected','synthetic',1,'api-key')")
+            .execute(&mut *tx).await.unwrap();
+        shared["request_config"]["agentConnectionId"] = json!("team-codex");
+        shared["request_config"]["agentConnectionOwnerId"] = json!("organization:team");
+        assert_eq!(
+            control
+                .bind_task_agent_tx(&mut tx, &shared, "codex")
+                .await
+                .unwrap(),
+            Some(ModelBinding::new("organization:team", "team-codex"))
         );
         tx.rollback().await.unwrap();
         pool.close().await;

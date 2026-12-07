@@ -733,7 +733,10 @@ impl RuntimeControl {
             } else {
                 &policy.agent
             };
-            if requested != initial {
+            if requested != initial
+                || crate::access::WorkspaceChat::from_row(row)?.revision().ok().flatten()
+                    .is_some_and(|revision| revision.has_other_editors())
+            {
                 self.bind_task_agent_tx(tx, row, requested).await?;
             }
         } else if !assets.is_empty() {

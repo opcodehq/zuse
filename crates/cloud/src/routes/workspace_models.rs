@@ -151,7 +151,7 @@ async fn runtime_models(
         .strip_prefix("organization:")
         .ok_or_else(|| ApiError::forbidden("workspace_scope_required"))?
         .to_owned();
-    let inventory = catalog(State(state), headers, Path(organization)).await?.0;
+    let inventory = catalog_for(&state, &headers, &organization, &access, Some(&claims)).await?;
     let mut rows = Vec::new();
     for connection in inventory["connections"].as_array().into_iter().flatten() {
         for model in connection["models"].as_array().into_iter().flatten() {
@@ -185,15 +185,7 @@ async fn runtime_infer(
         .connections
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("model_proxy_unavailable"))?;
-    let binding = control
-        .proxy_bindings(&access.actor.account_id, &access.owner_id)
-        .await?
-        .into_iter()
-        .find(|b| {
-            Some(b.id.as_str()) == claims["connection"].as_str()
-                && Some(b.owner.as_str()) == claims["connectionOwner"].as_str()
-        })
-        .ok_or_else(|| ApiError::forbidden("model_proxy_connection_changed"))?;
+    let binding = control.resolve_bound_proxy(&access, &claims).await?;
     let routed = if binding.endpoint.is_some() {
         format!("custom-{}", binding.id)
     } else {
@@ -242,23 +234,26 @@ async fn catalog(
 ) -> Result<Json<Value>, ApiError> {
     let headers = scoped(headers, &organization)?;
     let access = authorize(&state, &headers).await?;
-    let control = state
-        .store
-        .connections
-        .as_ref()
-        .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
     let runtime = proxy_claims(&state, &headers).await?;
+    Ok(Json(catalog_for(&state, &headers, &organization, &access,
+        runtime.as_ref().map(|(_, claims)| claims)).await?))
+}
+
+async fn catalog_for(
+    state: &AppState,
+    headers: &HeaderMap,
+    organization: &str,
+    access: &Access,
+    claims: Option<&Value>,
+) -> Result<Value, ApiError> {
+    let control = state.store.connections.as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
+    let bindings = match claims {
+        Some(claims) => vec![control.resolve_bound_proxy(access, claims).await?],
+        None => control.proxy_bindings(&access.actor.account_id, &access.owner_id).await?,
+    };
     let mut connections = vec![];
-    for binding in control
-        .proxy_bindings(&access.actor.account_id, &access.owner_id)
-        .await?
-    {
-        if runtime.as_ref().is_some_and(|(_, c)| {
-            Some(binding.id.as_str()) != c["connection"].as_str()
-                || Some(binding.owner.as_str()) != c["connectionOwner"].as_str()
-        }) {
-            continue;
-        }
+    for binding in bindings {
         let owner = binding.owner.clone();
         let id = binding.id.clone();
         let provider = if binding.endpoint.is_some() {
@@ -307,7 +302,7 @@ async fn catalog(
             {
                 return Err(ApiError::conflict("native_model_connection_changed"));
             }
-            authorize(&state, &headers).await?;
+            authorize(state, headers).await?;
             let response = request(
                 client.get(url),
                 if protocol == "messages" {
@@ -366,10 +361,8 @@ async fn catalog(
         }
         connections.push(json!({"id":id,"provider":provider,"authorityEpoch":credential.authority_epoch,"endpoint":format!("/v1/workspaces/{organization}/models/{provider}/{protocol}"),"protocol":protocol,"models":permitted,"owner":if owner==access.actor.account_id{"personal"}else{"workspace"}}));
     }
-    authorize(&state, &headers).await?;
-    Ok(Json(
-        json!({"workspaceId":organization,"userId":access.actor.account_id,"connections":connections}),
-    ))
+    authorize(state, headers).await?;
+    Ok(json!({"workspaceId":organization,"userId":access.actor.account_id,"connections":connections}))
 }
 fn model_rows(provider: &str, value: &Value) -> Result<Vec<Value>, ApiError> {
     let rows = value["data"]
@@ -573,16 +566,7 @@ async fn infer_to(
         .ok_or_else(|| ApiError::bad_request("native_model_required"))?
         .to_owned();
     let binding = if let Some((_, claims)) = runtime {
-        let binding = control
-            .proxy_bindings(&access.actor.account_id, &access.owner_id)
-            .await?
-            .into_iter()
-            .find(|b| {
-                Some(b.id.as_str()) == claims["connection"].as_str()
-                    && Some(b.owner.as_str()) == claims["connectionOwner"].as_str()
-                    && Some(b.agent.as_str()) == claims["provider"].as_str()
-            })
-            .ok_or_else(|| ApiError::forbidden("model_proxy_connection_changed"))?;
+        let binding = control.resolve_bound_proxy(&access, &claims).await?;
         if !super::workspace_model_controls::model_allowed(
             &control.pool,
             &access.owner_id,
