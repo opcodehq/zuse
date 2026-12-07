@@ -1,6 +1,6 @@
 // Vite and release builds use the same control-icon mapping and palette as desktop.
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +11,10 @@ export function controlIcons() {
   const directory = solid ? resolve(repo, process.env.CARGO_TARGET_DIR ?? "target", "web-icons/solid") : resolve(repo, "crates/icons/assets/free");
   if (solid) execFileSync(process.execPath, [resolve(repo, "scripts/prepare-icons.mjs"), "--reuse", "--output", directory], { stdio: "inherit" });
   const names = readFileSync(resolve(repo, "crates/icons/mapping.tsv"), "utf8").trim().split("\n").map(row => row.split("\t")[0]);
-  return { style: solid ? "solid-rounded" : "free-rounded", icons: Object.fromEntries(names.map(name => [name, readFileSync(resolve(directory, `${name}.svg`), "utf8")])) };
+  // Zuse's own glyphs take precedence over the mapped fallback set, as on desktop.
+  const own = resolve(repo, "crates/icons/assets/zuse");
+  const icon = name => existsSync(resolve(own, `${name}.svg`)) ? resolve(own, `${name}.svg`) : resolve(directory, `${name}.svg`);
+  return { style: solid ? "solid-rounded" : "free-rounded", icons: Object.fromEntries(names.map(name => [name, readFileSync(icon(name), "utf8")])) };
 }
 
 export function nativeIconsPlugin() {

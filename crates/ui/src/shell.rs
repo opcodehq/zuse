@@ -19061,6 +19061,11 @@ impl Shell {
                 "a2",
                 "assistant",
                 vec![
+                    tool(
+                        "c1",
+                        serde_json::json!({"kind":"unknown","name":"Compact context"}),
+                        serde_json::json!({"output":"Context reduced from 182400 to 24100 tokens."}),
+                    ),
                     serde_json::json!({"kind":"reasoning","id":"r3","text":"Session expiry and cookie flags are independent. Two parallel audits will be faster than reading both paths myself."}),
                     tool(
                         "s1",

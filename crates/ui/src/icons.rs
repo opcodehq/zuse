@@ -1,6 +1,6 @@
-//! Embedded Hugeicons controls and provider brand assets.
-//! The shared icon crate selects licensed solid assets when configured and
-//! bundles the free set otherwise. File-identity glyphs keep their own theme.
+//! Embedded control icons and provider brand assets.
+//! Controls are Zuse's own solid set (`scripts/icons`), served by the shared
+//! icon crate; file-identity glyphs keep their own theme.
 
 use std::{
     borrow::Cow,
@@ -147,7 +147,7 @@ icon_assets![
     (FOLD_VERTICAL, "fold-vertical"),
     (SPLIT_COLUMNS, "split-columns"),
     (WRAP_TEXT, "wrap-text"),
-    // Review toolbar set: one stroke weight, open forms, no filled plates.
+    // Review toolbar set.
     (DIFF_STACKED, "diff-stacked"),
     (DIFF_SPLIT, "diff-split"),
     (DIFF_COLLAPSE_ALL, "diff-collapse-all"),
@@ -300,7 +300,7 @@ pub const CLOUD_ACTIVITY: &str = "icons/cloud-activity.svg";
 /// Serves both the compact control-icon set and the complete file-identity
 /// icon theme through the single asset source registered at app startup.
 
-// Automations (Hugeicons served by `zuse_icons`).
+// Automations (served by `zuse_icons`).
 pub const AUTOMATION_WEBHOOK: &str = "icons/automation-webhook.svg";
 pub const AUTOMATION_SECURITY: &str = "icons/automation-security.svg";
 pub const AUTOMATION_MANUAL: &str = "icons/automation-manual.svg";
@@ -398,82 +398,92 @@ pub fn brand_icon(path: &'static str, size: f32, color: Hsla) -> gpui::AnyElemen
     }
 }
 
-/// The Zuse Icons sidebar glyph (icons.zuse.sh "Sidebar" / "Right
-/// sidebar"): a rounded frame holding a panel whose width morphs 5.5 → 1.75
-/// as the sidebar closes. gpui SVGs are static, so it is drawn from quads in
-/// the source's 24-unit space, scaled to `size`. `open` is the morph progress
-/// (1 = open; drive it with [`crate::motion::state_t`]); `right` mirrors it.
+/// The sidebar toggle: a solid panel beside a dimmed content plate, split
+/// by a gap, in the source's 24-unit space scaled to `size`. gpui SVGs are
+/// static, so it is drawn from quads; the panel's width morphs 3.5 → 7.5 as
+/// the sidebar opens. `open` is the morph progress (1 = open; drive it with
+/// [`crate::motion::state_t`]); `right` mirrors it.
 pub fn sidebar_glyph(open: f32, right: bool, size: f32, color: Hsla) -> Div {
     let s = size / 24.0;
-    // `<rect x=3 y=4 w=18 h=16 rx=4 stroke-width=1.75>`: the centered stroke
-    // grows the box by half the stroke on each side.
-    let stroke = 1.75;
-    let frame = div()
-        .absolute()
-        .left(px((3.0 - stroke / 2.0) * s))
-        .top(px((4.0 - stroke / 2.0) * s))
-        .w(px((18.0 + stroke) * s))
-        .h(px((16.0 + stroke) * s))
-        .rounded(px((4.0 + stroke / 2.0) * s))
-        .border(px(stroke * s))
-        .border_color(color);
-    // `<rect class=zi-panel x=6.5 y=7.5 w=5.5 h=9 rx=.875>`; closed: w=1.75.
-    let inset = px(6.5 * s);
-    let panel = div()
-        .absolute()
-        .top(px(7.5 * s))
-        .w(px(crate::motion::lerp(1.75, 5.5, open.clamp(0.0, 1.0)) * s))
-        .h(px(9.0 * s))
-        .rounded(px(0.875 * s))
-        .bg(color);
-    let panel = if right {
-        panel.right(inset)
+    let panel_w = crate::motion::lerp(3.5, 7.5, open.clamp(0.0, 1.0));
+    let content_w = PLATE_W - panel_w - PLATE_GAP;
+    let panel = plate(panel_w, right, s).bg(color);
+    let content = plate(content_w, !right, s).bg(color.opacity(CONTENT_OPACITY));
+    let (panel, content) = if right {
+        (panel.right(px(PLATE_X * s)), content.left(px(PLATE_X * s)))
     } else {
-        panel.left(inset)
+        (panel.left(px(PLATE_X * s)), content.right(px(PLATE_X * s)))
     };
     div()
         .relative()
         .flex_none()
         .size(px(size))
-        .child(frame)
+        .child(content)
         .child(panel)
 }
 
-/// The frame every panel toggle shares (`<rect x=3 y=4 w=18 h=16 rx=4
-/// stroke-width=1.75>`), from quads so the strokes stay crisp at 16px.
-fn panel_frame(s: f32, color: Hsla) -> Div {
-    let stroke = 1.75;
-    div()
+/// The toggles' plate: x 2..22, y 4..20 of the 24-unit grid.
+const PLATE_X: f32 = 2.0;
+const PLATE_Y: f32 = 4.0;
+const PLATE_W: f32 = 20.0;
+const PLATE_H: f32 = 16.0;
+const PLATE_RADIUS: f32 = 3.5;
+const PLATE_GAP: f32 = 1.6;
+/// The dimmed half of a two-tone glyph: the average tone of the SVG set's
+/// dither (half lit cells, half at 22%), which quads this small can't draw.
+const CONTENT_OPACITY: f32 = 0.61;
+
+/// One part of a toggle's plate, `w` units wide. Its outer pair of corners
+/// (the right pair when `outer_right`) take the plate's radius; the inner
+/// pair stays nearly square where the parts meet across the gap.
+fn plate(w: f32, outer_right: bool, s: f32) -> Div {
+    let outer = px(PLATE_RADIUS * s);
+    let inner = px(0.8 * s);
+    let el = div()
         .absolute()
-        .left(px((3.0 - stroke / 2.0) * s))
-        .top(px((4.0 - stroke / 2.0) * s))
-        .w(px((18.0 + stroke) * s))
-        .h(px((16.0 + stroke) * s))
-        .rounded(px((4.0 + stroke / 2.0) * s))
-        .border(px(stroke * s))
-        .border_color(color)
+        .top(px(PLATE_Y * s))
+        .w(px(w * s))
+        .h(px(PLATE_H * s));
+    if !outer_right {
+        el.rounded_tl(outer)
+            .rounded_bl(outer)
+            .rounded_tr(inner)
+            .rounded_br(inner)
+    } else {
+        el.rounded_tl(inner)
+            .rounded_bl(inner)
+            .rounded_tr(outer)
+            .rounded_br(outer)
+    }
 }
 
-/// The session card toggle: [`sidebar_glyph`]'s frame with a panel in only
-/// its top-right corner, drawn from the same quads so the strokes match the
-/// sidebar toggles beside it.
+/// The session card toggle: [`sidebar_glyph`]'s dimmed plate with a solid
+/// card in its top-right corner.
 pub fn corner_card_glyph(size: f32, color: Hsla) -> Div {
     let s = size / 24.0;
-    let frame = panel_frame(s, color);
-    // The open sidebar panel's footprint (x 12..17.5 from the right inset),
-    // cut to its top half.
-    let panel = div()
+    let base = div()
         .absolute()
-        .top(px(7.5 * s))
-        .right(px(6.5 * s))
-        .w(px(5.5 * s))
-        .h(px(4.5 * s))
-        .rounded(px(0.875 * s))
+        .left(px(PLATE_X * s))
+        .top(px(PLATE_Y * s))
+        .w(px(PLATE_W * s))
+        .h(px(PLATE_H * s))
+        .rounded(px(PLATE_RADIUS * s))
+        .bg(color.opacity(CONTENT_OPACITY));
+    let card = div()
+        .absolute()
+        .top(px(PLATE_Y * s))
+        .right(px(PLATE_X * s))
+        .w(px(9.5 * s))
+        .h(px(8.0 * s))
+        .rounded_tr(px(PLATE_RADIUS * s))
+        .rounded_bl(px(2.0 * s))
+        .rounded_tl(px(0.8 * s))
+        .rounded_br(px(0.8 * s))
         .bg(color);
     div()
         .relative()
         .flex_none()
         .size(px(size))
-        .child(frame)
-        .child(panel)
+        .child(base)
+        .child(card)
 }

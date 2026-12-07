@@ -1220,6 +1220,9 @@ pub enum RowKind {
         /// [`Row::compact_fold`], not chips.
         compact_shell: bool,
     },
+    /// A context compaction: a divider between the history it folded and
+    /// what follows, never folded into a tool group.
+    Compaction(Compaction),
     /// A native workflow run: its own board row (phases × agent tiles),
     /// never folded into a tool group.
     WorkflowRun {
@@ -1248,6 +1251,53 @@ pub enum RowKind {
     PullRequestCard {
         opened: crate::pull_request_card::OpenedPullRequest,
     },
+}
+
+/// How a context compaction stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Compaction {
+    Running,
+    /// Settled, with the context's size before and after when reported.
+    Done {
+        tokens: Option<(u64, u64)>,
+    },
+    Failed,
+}
+
+/// The call harnesses report a context compaction as.
+const COMPACTION_TOOL: &str = "Compact context";
+
+/// A compaction call's state. A turn that ended before the compaction
+/// settled reads as failed rather than running forever.
+fn compaction(
+    call: &ToolCall,
+    resolved: bool,
+    is_error: bool,
+    streaming: bool,
+    output: Option<&str>,
+) -> Option<Compaction> {
+    if !is_compaction_call(call) {
+        return None;
+    }
+    Some(match (resolved, is_error) {
+        (false, _) if streaming => Compaction::Running,
+        (false, _) | (true, true) => Compaction::Failed,
+        (true, false) => Compaction::Done {
+            tokens: output.and_then(compaction_tokens),
+        },
+    })
+}
+
+fn is_compaction_call(call: &ToolCall) -> bool {
+    matches!(call, ToolCall::Unknown { name, input: None } if name == COMPACTION_TOOL)
+}
+
+/// "Context reduced from 182000 to 24000 tokens." → `(182000, 24000)`.
+fn compaction_tokens(output: &str) -> Option<(u64, u64)> {
+    let mut numbers = output
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|run| run.parse().ok());
+    Some((numbers.next()?, numbers.next()?))
 }
 
 fn generated_image_devices(owner: &str, fallback: &[String]) -> Vec<String> {
@@ -1788,6 +1838,29 @@ pub fn rows_for_entry(
                     });
                     continue;
                 }
+                if let Some(state) =
+                    compaction(call, *resolved, *is_error, streaming, output.as_deref())
+                {
+                    if !compact {
+                        flush_group(
+                            &mut rows,
+                            &mut pending_group,
+                            &mut group_ix,
+                            group_last_part_ix,
+                        );
+                    }
+                    rows.push(Row {
+                        id: format!("{}#{}", entry.id, item.part_id).into(),
+                        version: fnv1a(format!("{state:?}").as_bytes()),
+                        turn_start: false,
+                        kind: RowKind::Compaction(state),
+                        entry_id: entry_id.clone(),
+                        timestamp: None,
+                        copy_text: None,
+                        compact_fold: None,
+                    });
+                    continue;
+                }
                 if call.is_workflow_run() {
                     // A workflow run is its own board row, in both modes: a
                     // background run must stay visible while it works.
@@ -2248,9 +2321,12 @@ pub(crate) fn folds_turn(entry: &SessionMessageEntry, compact_mode: bool) -> boo
 
 fn is_compact_work_part(ix: usize, part: &MessagePart, reply_start: Option<usize>) -> bool {
     match part {
-        // Workflow runs keep their own board row outside the work fold.
+        // Workflow runs and compactions keep their own row outside the work
+        // fold.
         MessagePart::Tool { call, .. } => {
-            !call.is_workflow_run() && !image_generation::is_generation_call(call)
+            !call.is_workflow_run()
+                && !image_generation::is_generation_call(call)
+                && !is_compaction_call(call)
         }
         MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
         MessagePart::Text { text, .. } => {
@@ -9621,6 +9697,13 @@ impl Transcript {
                 ..
             } => self.render_tool_group(&row.id, tools, summary, *live, *compact_shell, &theme, cx),
             RowKind::WorkflowRun { tool } => self.render_workflow_run(&row.id, tool, &theme, cx),
+            RowKind::Compaction(state) => {
+                let shimmer = (*state == Compaction::Running && !cx.reduce_motion()).then(|| {
+                    motion::pulse_lease(cx.entity_id(), cx);
+                    tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
+                });
+                compaction_divider(*state, shimmer, &theme, cx)
+            }
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
             }
@@ -11554,6 +11637,65 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
 
 /// A quiet fork seam. The source gets its own constrained line so long
 /// titles cannot widen a narrow side-chat pane. No message metadata lane.
+/// A context compaction as a quiet labeled rule: "Compacting context…"
+/// shimmers while it runs, then settles to "Context compacted" with the
+/// before → after size when the harness reports it.
+fn compaction_divider(
+    state: Compaction,
+    shimmer_phase: Option<f32>,
+    theme: &Theme,
+    cx: &gpui::App,
+) -> AnyElement {
+    use zuse_i18n::messages::chat as msg;
+    let l10n = crate::localization::localizer(cx);
+    let label = match state {
+        Compaction::Running => msg::compaction_running(&l10n),
+        Compaction::Done { .. } => msg::compaction_done(&l10n),
+        Compaction::Failed => msg::compaction_failed(&l10n),
+    };
+    let tokens = match state {
+        Compaction::Done {
+            tokens: Some((before, after)),
+        } => Some(msg::compaction_tokens(
+            &l10n,
+            // Generated message functions take their variables by name order.
+            crate::context_usage::format_tokens(after).as_str(),
+            crate::context_usage::format_tokens(before).as_str(),
+        )),
+        _ => None,
+    };
+    let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.separator());
+    div()
+        .py(px(10.0))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(rule())
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .font_family(theme.font_sans_fixed.clone())
+                .text_size(px(TOOL_LABEL_SIZE))
+                .line_height(px(TOOL_LABEL_LINE_HEIGHT))
+                .text_color(theme.text_muted)
+                .child(shimmer_title(
+                    label.into(),
+                    shimmer_phase,
+                    theme.text_muted,
+                    theme.text_strong,
+                    theme,
+                ))
+                .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens))),
+        )
+        .child(rule())
+        .into_any_element()
+}
+
 fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
     let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.border_strong);
     div()
@@ -11673,12 +11815,12 @@ const TURN_PREVIEW_ICONS: usize = 5;
 
 fn tool_icon_path(call: &ToolCall) -> &'static str {
     match call {
-        ToolCall::Exec { .. } => crate::icons::DITHER_TERMINAL,
-        ToolCall::ReadFile { .. } => crate::icons::DITHER_NOTE,
+        ToolCall::Exec { .. } => crate::icons::TERMINAL,
+        ToolCall::ReadFile { .. } => crate::icons::DOCUMENT,
         ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::ApplyPatch { .. } => {
-            crate::icons::DITHER_PEN
+            crate::icons::PEN
         }
-        ToolCall::Search { .. } | ToolCall::Glob { .. } => crate::icons::DITHER_SEARCH,
+        ToolCall::Search { .. } | ToolCall::Glob { .. } => crate::icons::MAGNIFER,
         ToolCall::WebFetch { .. } | ToolCall::WebSearch { .. } => crate::icons::TOOL_WEB,
         ToolCall::Todo { .. } => crate::icons::TOOL_TODO,
         call if is_agent_call(call) => crate::icons::TOOL_AGENT,
@@ -13576,6 +13718,117 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
         }
+    }
+
+    fn compaction_part(id: &str, resolved: bool, output: Option<&str>) -> MessagePart {
+        let MessagePart::Tool {
+            id,
+            is_error,
+            output_ref,
+            output_bytes,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_status,
+            subagent_tail,
+            ..
+        } = tool_part(id, "")
+        else {
+            unreachable!()
+        };
+        MessagePart::Tool {
+            id,
+            call: ToolCall::Unknown {
+                name: COMPACTION_TOOL.into(),
+                input: None,
+            },
+            is_error,
+            resolved,
+            output: output.map(Into::into),
+            diff: None,
+            output_ref,
+            output_bytes,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_status,
+            subagent_tail,
+        }
+    }
+
+    fn compaction_rows(entry: &SessionMessageEntry, compact: bool) -> Vec<Row> {
+        rows_for_entry(entry, false, compact, &mut |_, _| {
+            unreachable!("no text parts")
+        })
+    }
+
+    fn compactions(rows: &[Row]) -> Vec<Compaction> {
+        rows.iter()
+            .filter_map(|row| match row.kind {
+                RowKind::Compaction(state) => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compaction_is_a_divider_outside_the_tool_fold() {
+        let parts = vec![
+            tool_part("t1", "ls"),
+            compaction_part(
+                "c1",
+                true,
+                Some("Context reduced from 182000 to 24000 tokens."),
+            ),
+            tool_part("t2", "pwd"),
+        ];
+        for (status, compact) in [
+            (MessageStatus::Streaming, false),
+            (MessageStatus::Complete, false),
+            (MessageStatus::Complete, true),
+        ] {
+            let entry = assistant("a", status, parts.clone());
+            let rows = compaction_rows(&entry, compact);
+            assert_eq!(
+                compactions(&rows),
+                [Compaction::Done {
+                    tokens: Some((182_000, 24_000))
+                }],
+                "{status:?} compact={compact}"
+            );
+            let folded = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::ToolGroup { tools, .. } => Some(tools.iter()),
+                    _ => None,
+                })
+                .flatten()
+                .any(|tool| is_compaction_call(&tool.call));
+            assert!(!folded, "{status:?} compact={compact}");
+        }
+    }
+
+    #[test]
+    fn compaction_runs_only_while_its_turn_streams() {
+        let running = assistant(
+            "a",
+            MessageStatus::Streaming,
+            vec![compaction_part("c1", false, None)],
+        );
+        assert_eq!(
+            compactions(&compaction_rows(&running, false)),
+            [Compaction::Running]
+        );
+        let stopped = assistant(
+            "a",
+            MessageStatus::Complete,
+            vec![compaction_part("c1", false, None)],
+        );
+        assert_eq!(
+            compactions(&compaction_rows(&stopped, true)),
+            [Compaction::Failed]
+        );
+        assert_eq!(compaction_tokens("Context compacted."), None);
     }
 
     // Exercise the real Transcript handlers with GPUI's Linux headless
