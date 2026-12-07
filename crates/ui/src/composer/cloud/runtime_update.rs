@@ -259,8 +259,18 @@ impl Composer {
         if !held && !self.cloud_queue_needs_update_computer(cx) {
             return;
         }
+        self.start_cloud_computer_update(cx);
+    }
+    /// Recreate this chat's computer onto the newest base and follow it to
+    /// ready, sending any held messages again then. Also what the computer
+    /// menu's Update computer runs, with nothing held. False when there is
+    /// no cloud task or an update is already running.
+    pub(crate) fn start_cloud_computer_update(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. })) {
+            return false;
+        }
         let Some(task) = self.cloud.native.as_ref() else {
-            return;
+            return false;
         };
         let target = task.target.clone();
         let since = cx.background_executor().now();
@@ -371,6 +381,7 @@ impl Composer {
             }
         }));
         cx.notify();
+        true
     }
     /// The computer is ready: send every held message again, in order.
     fn send_held_cloud_messages(&mut self, recreated: bool, cx: &mut Context<Self>) {

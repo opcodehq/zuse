@@ -379,9 +379,9 @@ impl CloudConversation {
             theme,
             cx,
         ));
-        if error.as_deref() == Some(UPDATE_REQUIRED)
-            && let Some(action) = self.update_computer_action()
-        {
+        if error.as_deref() == Some(UPDATE_REQUIRED) && self.update_computer_action().is_some() {
+            // Onto the newest base: recreating on the same one wouldn't
+            // bring the runtime hand off needs.
             let row = popover::menu_row(theme, false, "handoff-update")
                 .id("handoff-update")
                 .text_size(crate::typography::text_xs())
@@ -390,8 +390,9 @@ impl CloudConversation {
                         .size(px(14.))
                         .text_color(theme.text_muted),
                 )
+                .tip("Moves the computer to the latest version. Your files and chats are kept.")
                 .child("Update computer")
-                .on_click(cx.listener(move |this, _, _, cx| this.ask_computer_action(action, cx)));
+                .on_click(cx.listener(|this, _, _, cx| this.update_computer(cx)));
             out.push(
                 level
                     .item(super::open_menu::PLAIN_ROWS - 1, row, cx)
