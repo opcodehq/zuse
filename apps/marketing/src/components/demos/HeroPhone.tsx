@@ -61,7 +61,7 @@ export default function HeroPhone() {
 								<span className="zip-title-sub">
 									forkzero · review-current ·{" "}
 									<span className="zip-pr">
-										<AppIcon name="pullRequest" size={10} />
+										<AppIcon name="pullRequest" size={10} className="zip-pr-icon" />
 										#251
 									</span>
 								</span>

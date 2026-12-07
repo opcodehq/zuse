@@ -2,6 +2,7 @@
 import { type CollectionEntry, render } from "astro:content";
 import PostCard from "@/components/blog/PostCard.astro";
 import PostCover from "@/components/blog/PostCover.astro";
+import { getOgPath } from "@/lib/og/paths";
 import ProseTable from "@/components/blog/ProseTable.astro";
 import DownloadButton from "@/components/site/DownloadButton.astro";
 import Base from "@/layouts/Base.astro";
@@ -58,7 +59,7 @@ const { data } = post;
 const originalPath = `/blog/${post.id}`;
 const path = translated ? `/${locale}${originalPath}` : originalPath;
 // The share card renders Latin fonts only, so translations reuse the English card.
-const image = `${originalPath}/og.png`;
+const image = getOgPath(post.id);
 const category = translated ? shared.categories[data.category] : CATEGORY_LABELS[data.category];
 const date = translated
 	? data.date.toLocaleDateString(shared.dateLocale, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" })

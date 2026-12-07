@@ -1,22 +1,6 @@
 /* Shared Zuse app anatomy for every landing demo. Scoped under .ss-stage so
    nothing leaks into the page. */
 
-.ss-stage .zd-icon {
-	display: inline-flex;
-	flex: none;
-}
-
-.ss-stage .zd-dot {
-	display: block;
-	width: 7px;
-	height: 7px;
-	border-radius: 999px;
-	background: var(--ss-icon-faint);
-}
-.ss-stage .zd-dot[data-tone="ready"] {
-	background: var(--ss-success);
-}
-
 .ss-stage .zd-chip {
 	display: inline-flex;
 	align-items: center;
@@ -30,31 +14,6 @@
 	font-size: 11px;
 	white-space: nowrap;
 }
-.ss-stage .zd-chip .zd-icon {
-	color: var(--ss-icon);
-}
-
-/* Sidebar */
-.ss-stage .zd-sidebar {
-	display: flex;
-	flex-direction: column;
-	gap: 14px;
-	padding: 8px 10px 0;
-	height: 100%;
-}
-.ss-stage .zd-nav,
-.ss-stage .zd-threads {
-	display: grid;
-	gap: 2px;
-}
-.ss-stage .zd-nav-row,
-.ss-stage .zd-thread {
-	padding: 7px 8px;
-	border-radius: 7px;
-}
-.ss-stage .zd-nav-row .zd-icon {
-	color: var(--ss-icon);
-}
 .ss-stage .zd-section {
 	display: flex;
 	align-items: center;
@@ -63,37 +22,6 @@
 	color: var(--ss-text-faint);
 	font-size: 11px;
 	font-weight: 500;
-}
-.ss-stage .zd-thread-title {
-	color: var(--ss-text-strong);
-	font-size: 12.5px;
-}
-
-/* Thread pane */
-.ss-stage .zd-pane {
-	display: flex;
-	flex-direction: column;
-	height: 100%;
-	background: var(--ss-surface);
-}
-.ss-stage .zd-thread-body {
-	display: flex;
-	flex-direction: column;
-	gap: 14px;
-	width: 100%;
-	max-width: 620px;
-	margin: 0 auto;
-	padding: 24px 24px 0;
-}
-.ss-stage .zd-prompt {
-	align-self: flex-end;
-	max-width: 420px;
-	padding: 10px 14px;
-	border-radius: 14px;
-	background: var(--ss-ink-1);
-	color: var(--ss-text-strong);
-	font-size: 13px;
-	line-height: 1.45;
 }
 .ss-stage .zd-agent {
 	display: flex;
@@ -166,70 +94,6 @@
 	background: var(--ss-danger-soft);
 	color: var(--ss-text);
 }
-.ss-stage .zd-result {
-	padding-bottom: 8px;
-}
-
-/* Composer */
-.ss-stage .zd-composer {
-	width: 100%;
-	max-width: 620px;
-	margin: auto auto 0;
-	padding: 0 24px 20px;
-}
-.ss-stage .zd-composer-box {
-	display: grid;
-	gap: 14px;
-	padding: 12px 12px 10px 14px;
-	border-radius: 14px;
-	background: var(--ss-surface);
-	box-shadow:
-		0 0 0 1px var(--ss-line),
-		0 6px 18px -8px rgb(0 0 0 / 0.12);
-}
-.ss-stage .zd-composer-placeholder {
-	color: var(--ss-text-faint);
-	font-size: 13px;
-}
-.ss-stage .zd-composer-row {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-.ss-stage .zd-send {
-	display: grid;
-	place-items: center;
-	width: 26px;
-	height: 26px;
-	margin-left: auto;
-	border-radius: 999px;
-	background: var(--ss-text-strong);
-	color: var(--ss-surface);
-}
-
-/* Hero framing: a wide window inset top-left, off the right and bottom */
-.zd-hero .ss-stage {
-	overflow: hidden;
-}
-.zd-hero .zd-hero-win {
-	position: absolute;
-	left: 0;
-	top: 0;
-	width: 1100px;
-	height: 560px;
-	box-shadow: var(--ss-shadow-hero);
-}
-.zd-hero .ss-stage[data-layout="compact"] .zd-hero-win {
-	width: 358px;
-	height: 560px;
-}
-.zd-hero .ss-stage[data-layout="compact"] .zd-composer {
-	padding: 0 16px 16px;
-}
-.zd-hero .ss-stage[data-layout="compact"] .zd-thread-body {
-	padding: 18px 16px 0;
-}
-
 /* Feature scenes share one ground: the panel behind them */
 .zp .ss-stage,
 .zh .ss-stage,

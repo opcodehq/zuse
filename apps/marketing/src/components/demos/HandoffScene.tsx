@@ -1,8 +1,12 @@
 import type { Act } from "@/components/stageshow/kit/act";
 import { Badge } from "@/components/stageshow/kit/controls/Badge";
 import { Button } from "@/components/stageshow/kit/controls/Button";
-import { Collapse, Popover, States } from "@/components/stageshow/kit/motion";
-import { Check, Menu, Row } from "@/components/stageshow/kit/parts";
+import { Collapse } from "@/components/stageshow/kit/motion/Collapse";
+import { Popover } from "@/components/stageshow/kit/motion/Popover";
+import { States } from "@/components/stageshow/kit/motion/States";
+import { Check } from "@/components/stageshow/kit/parts/Check";
+import { Menu } from "@/components/stageshow/kit/parts/Menu";
+import { Row } from "@/components/stageshow/kit/parts/Row";
 import { Stage } from "@/components/stageshow/kit/stage";
 import { Text, Window } from "@/components/stageshow/kit/window";
 import {

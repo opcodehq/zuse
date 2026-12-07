@@ -1,5 +1,5 @@
-import { type CSSProperties, useEffect, useId, useState } from "react";
-import { APP_ICONS, type AppIconName } from "./app-icons";
+import { useEffect, useState } from "react";
+import { DesktopIcon } from "@/components/app-demo/demo-primitives";
 
 export type Provider = "claude" | "codex" | "gemini" | "opencode";
 
@@ -21,32 +21,8 @@ export const PROVIDERS: Record<
 	opencode: { label: "OpenCode", models: ["GLM-4.6", "Qwen3 Coder"] },
 };
 
-/** The desktop app's own pixel glyphs. */
-export function AppIcon({
-	name,
-	size = 14,
-	className,
-	style,
-}: {
-	name: AppIconName;
-	size?: number;
-	className?: string;
-	style?: CSSProperties;
-}) {
-	// Gradient ids inside the markup must be unique per instance: a copy of the
-	// same icon inside a hidden element would otherwise blank every other one.
-	const suffix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-	const html = APP_ICONS[name].replace(/id="([^"]+)"/g, `id="$1-${suffix}"`).replace(/url\(#([^)]+)\)/g, `url(#$1-${suffix})`);
-	return (
-		<span
-			aria-hidden
-			className={`zd-icon${className ? ` ${className}` : ""}`}
-			style={{ width: size, height: size, ...style }}
-			// Static, repository-owned SVG markup from the app's icon assets.
-			dangerouslySetInnerHTML={{ __html: html }}
-		/>
-	);
-}
+/** The desktop app's own glyphs, shared with the app demo. */
+export { DesktopIcon as AppIcon } from "@/components/app-demo/demo-primitives";
 
 export function ProviderLogo({
 	provider,
@@ -57,7 +33,7 @@ export function ProviderLogo({
 }) {
 	const color = PROVIDERS[provider].color;
 	return (
-		<AppIcon
+		<DesktopIcon
 			name={provider}
 			size={size}
 			style={{ color: color ?? "var(--ss-text-strong)" }}

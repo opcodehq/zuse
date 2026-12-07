@@ -19,26 +19,8 @@ export interface LandingCopy {
 	tabsTitle: string;
 	tabsBody: string;
 	tabs: { title: string; body: string }[];
-	tryTitle: string;
-	tryBody: string;
-	playground: {
-		agents: string;
-		task: string;
-		tasks: string[];
-		/** Button label for one agent. */
-		runOne: string;
-		/** Button label for several; `{n}` is the count. */
-		runMany: string;
-		stop: string;
-		again: string;
-		steps: string[];
-		waiting: string;
-		working: string;
-		worktree: string;
-	};
 	pillarsTitle: string;
 	pillarsBody: string;
-	star: string;
 	pillars: { title: string; body: string }[];
 	faqTitle: string;
 	faqMore: [before: string, docs: string, middle: string, after: string];
@@ -79,25 +61,8 @@ export const LANDING_EN: LandingCopy = {
 			body: "Run on your machine or move a thread to an isolated cloud computer, then follow along and get notified on your phone.",
 		},
 	],
-	tryTitle: "Give one task to several agents.",
-	tryBody:
-		"Pick your agents and a task, then press Run. Each one works on its own branch, so you keep the best result and drop the rest.",
-	playground: {
-		agents: "Agents",
-		task: "Task",
-		tasks: ["Fix the flaky upload test", "Add rate limiting to the API", "Migrate the settings page to React 19"],
-		runOne: "Run 1 agent",
-		runMany: "Run {n} agents",
-		stop: "Stop",
-		again: "Try another",
-		steps: ["Reading the codebase", "Writing the change", "Running tests", "Ready for review"],
-		waiting: "Waiting for a task",
-		working: "Working…",
-		worktree: "Own worktree",
-	},
 	pillarsTitle: "Yours, end to end.",
 	pillarsBody: "Your agents, your subscriptions, your code. Zuse is the open source layer that keeps them organized.",
-	star: "Star on GitHub",
 	pillars: [
 		{ title: "Open source", body: "AGPL-3.0 and built in the open. Read every line, run it yourself, send a patch." },
 		{

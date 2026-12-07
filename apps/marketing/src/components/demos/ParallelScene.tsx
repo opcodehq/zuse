@@ -1,7 +1,8 @@
 import type { Act } from "@/components/stageshow/kit/act";
 import { Badge } from "@/components/stageshow/kit/controls/Badge";
-import { States } from "@/components/stageshow/kit/motion";
-import { Check, Row } from "@/components/stageshow/kit/parts";
+import { States } from "@/components/stageshow/kit/motion/States";
+import { Check } from "@/components/stageshow/kit/parts/Check";
+import { Row } from "@/components/stageshow/kit/parts/Row";
 import { Stage } from "@/components/stageshow/kit/stage";
 import { Bar, Text, Window } from "@/components/stageshow/kit/window";
 import { AppIcon, ProviderLogo, STAGE_TOKENS, useSiteTheme } from "./zuse-ui";

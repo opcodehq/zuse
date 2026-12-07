@@ -1,8 +1,11 @@
 import type { Act } from "@/components/stageshow/kit/act";
 import { Badge } from "@/components/stageshow/kit/controls/Badge";
 import { Segmented } from "@/components/stageshow/kit/controls/Segmented";
-import { Collapse, States } from "@/components/stageshow/kit/motion";
-import { Check, Row, Spinner } from "@/components/stageshow/kit/parts";
+import { Collapse } from "@/components/stageshow/kit/motion/Collapse";
+import { States } from "@/components/stageshow/kit/motion/States";
+import { Check } from "@/components/stageshow/kit/parts/Check";
+import { Row } from "@/components/stageshow/kit/parts/Row";
+import { Spinner } from "@/components/stageshow/kit/parts/Spinner";
 import { LockScreen, Notification, Phone, WALLPAPER } from "@/components/stageshow/kit/phone";
 import { Stage } from "@/components/stageshow/kit/stage";
 import { Text, Window } from "@/components/stageshow/kit/window";

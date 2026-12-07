@@ -70,9 +70,6 @@
 	gap: 3px;
 	font-weight: 500;
 }
-.zip .zip-pr .zd-icon {
-	color: #299e4a;
-}
 .zip .zip-dots {
 	display: flex;
 	align-items: center;
@@ -290,4 +287,7 @@
 	top: 0;
 	left: 10px;
 	filter: drop-shadow(0 30px 40px rgb(30 40 20 / 0.28));
+}
+.zip .zip-pr-icon {
+	color: #299e4a;
 }
