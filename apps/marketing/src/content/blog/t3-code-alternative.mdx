@@ -1,0 +1,142 @@
+---
+title: "T3 Code alternative: honest options in 2026"
+description: "Looking for a T3 Code alternative? What T3 Code does well, where it stops, and how Zuse, Synara, Orca, Conductor, Capy and Paseo compare. Updated 3 Dec 2026."
+date: "2026-12-03"
+category: "Guide"
+related: ["synara-alternative", "conductor-alternative", "best-cloud-coding-agents"]
+timeToRead: "13 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "What is T3 Code?"
+    a: "T3 Code is a free, MIT-licensed app from T3 Tools, Inc. that drives coding agents you already have installed, such as Claude Code, Codex, Grok Build, OpenCode and Antigravity, from one interface on desktop, web, iPhone and Android. It is not a model or a harness; it needs at least one installed, signed-in agent."
+  - q: "Is T3 Code free?"
+    a: "Yes. T3 Code's FAQ says it costs nothing and you pay your own model or agent providers. T3 Connect, its remote-access relay, is free for up to 3 host machines; linking a paid T3 Chat account raises that to 10 (Pro) or 100 (Premier)."
+  - q: "Does T3 Code run agents in the cloud?"
+    a: "Not on machines T3 hosts. Agents run wherever the T3 Code server runs: your desktop, a server or a VPS you manage. The host has to stay awake while you work. If you want hosted machines that keep working after you close your laptop, look at Zuse Cloud, Capy, Conductor Cloud, Codex cloud or Claude Code cloud sessions."
+  - q: "What is the best open-source T3 Code alternative?"
+    a: "It depends on what you are missing. Synara (MIT, a T3 Code fork) adds a Kanban board and desktop workspace tools; Orca (MIT) runs agents in chat or raw terminal views with remote servers and SSH; Paseo (open source) works from desk or phone with no telemetry; Zuse (AGPL-3.0) adds optional hosted cloud computers. If you only need a fast local control plane, T3 Code itself is hard to beat."
+  - q: "Is Zuse affiliated with T3 Code?"
+    a: "No. Zuse is built by a different team. T3 Code is a trademark of T3 Tools, Inc."
+---
+
+**Short answer:** T3 Code is one of the best free, open-source control planes for coding agents, and for many people the right move is to keep using it. Look for an alternative when you need something T3 Code deliberately does not do: **hosted machines that keep working with your laptop closed** (Zuse Cloud, Capy, Conductor Cloud), **a Kanban or desktop-workspace style** (Synara, Orca), **a terminal-first view of every agent** (Orca, Emdash Classic), or **a team platform with shared seats, review and Slack** (Capy). [Zuse](/) is the closest fit if you want T3 Code's bring-your-own-agent model plus optional cloud computers that Zuse runs and bills, from $1 for the first week.
+
+We build Zuse, so treat this as a vendor's guide and check the links. You can find T3 Code's details at [t3.codes](https://t3.codes), in the [pingdotgg/t3code repository](https://github.com/pingdotgg/t3code), or in its [docs](https://github.com/pingdotgg/t3code/tree/main/docs). Updated 3 December 2026. T3 Code is a trademark of T3 Tools, Inc.; Zuse is not affiliated with it.
+
+## What T3 Code is
+
+T3 Code describes itself as "the open-source control plane for coding agents." It is made by T3 Tools, Inc., the team behind T3 Chat (linking a paid T3 Chat account [raises T3 Connect's machine limit](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md)). It is not a harness: its [FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md) says T3 Code "drives those harnesses through one fast interface; it does not work without at least one installed agent."
+
+What you get, per the [README](https://github.com/pingdotgg/t3code):
+
+- **Your subscriptions.** "T3 Code does not resell tokens." It drives Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any ACP agent.
+- **Desktop, web, and phone.** Desktop apps for macOS, Windows and Linux, a `t3` CLI, a hosted web client at app.t3.codes, and iOS and Android apps.
+- **Remote ready.** Run `t3 up` on any machine and connect over your LAN, Tailscale, SSH, or T3 Connect.
+- **Git built in.** Each thread can work in its own worktree, with diff review and one-button commit, push and pull request.
+- **Source control beyond GitHub.** The [source control docs](https://github.com/pingdotgg/t3code/blob/main/docs/user/source-control.md) list GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, Linear and Jira Cloud.
+- **MIT licensed** source code, with a separate [trademark policy](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md) for the name and logos.
+
+It is also very popular. The repository had about 87,000 stars and 15,000 forks on 3 December 2026, the latest stable release was [v0.1.13](https://github.com/pingdotgg/t3code/releases/tag/v0.1.13) (26 November 2026), and nightly builds ship several times a day.
+
+## Where T3 Code is genuinely strong
+
+Be honest with yourself before switching. T3 Code is free, fast, and covers a lot:
+
+- **Price.** "How much does T3 Code cost? Nothing." T3 Connect is free for up to 3 host machines per account.
+- **Breadth of agents and forges.** Ten named agents plus the ACP registry, and the widest list of git hosts of any tool in this guide.
+- **Remote access done well.** T3 Connect links a host to your other devices without port forwarding, over a Cloudflare tunnel, and T3's relay "coordinates the link without proxying your HTTP/WebSocket sessions" ([FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md)). It can also pick a host for new threads across several of your machines ([load balancing](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md)).
+- **Mobile.** Native iOS and Android apps on the App Store and Google Play.
+- **Forkable.** MIT source, so you can build your own version under your own branding.
+
+If those are the reasons you picked it, an alternative will mostly be a sideways move.
+
+## Why people look for a T3 Code alternative
+
+These are the documented limits that usually send people looking. None of them is a flaw; most are deliberate choices.
+
+1. **No hosted machines.** Agents "run wherever the T3 Code server runs (desktop, server, or VPS)," and "the host must stay awake and running while you work" ([remote access docs](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md)). The phone app "is a remote control—your host computer runs the agents and must stay on." If you do not want to rent and maintain a VPS, you need a product that runs the computer for you.
+2. **Built around one person's machines.** T3 Code connects your own hosts and accounts. Its docs do not describe shared team seats or org billing for agent compute.
+3. **Usage events are on by default.** The [FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md) says T3 Code sends basic product usage events (provider, model, token totals, no prompts or file contents) unless you set `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1`. That is a reasonable default, but some teams want opt-in.
+4. **Young version numbers.** The stable line is still 0.1.x with fast-moving nightlies. Some people prefer a slower cadence.
+5. **No local models.** The FAQ says T3 Code "focuses on frontier coding agents" and does not support local models.
+6. **Fork rules.** The source is MIT, but public forks must drop the T3 name and branding and say they are unofficial. That matters only if you plan to ship your own build.
+
+## The alternatives, briefly
+
+### Zuse: same bring-your-own-agent model, plus optional cloud computers
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs the coding agents you already use, twelve built-in integrations plus its own Zuse agent and any ACP agent, in parallel chats with Git worktrees, diffs, terminals and pull-request review. The desktop app ships for macOS (Apple silicon and Intel), Windows x64, and Linux x64 and ARM64 ([install docs](https://docs.zuse.sh/start/install)). Local use is free during the beta, and local chats, keys and history stay on your machine ([local-first by design](/blog/local-first-by-design)). A chat can run in its own [Git worktree](/blog/git-worktrees-for-every-chat), and you can [review the diff and checks](/blog/review-the-evidence) before you merge.
+
+The difference from T3 Code is **Zuse Cloud**. A cloud chat runs on a computer Zuse runs and bills, keeps working when your laptop is closed, and sleeps after about ten quiet minutes. [Pricing](/pricing): Cloud is $1 for the first week (8,400 machine minutes), then $20/month (33,600 minutes, about 140 hours on a Standard 4 vCPU / 16 GB computer); Cloud Max is $50/month (84,000 minutes, Large computers up to 8 vCPU / 32 GB). Zuse never charges for model tokens.
+
+Where Zuse is weaker than T3 Code, honestly:
+
+- **Cloud is narrower.** Cloud chats sign in with a Codex, Claude or Grok account only, and work on GitHub repositories you connect ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)). T3 Code drives more agents and more forges.
+- **Remote access is newer.** Zuse can pair devices over Wi-Fi or Tailscale, or link a computer to your account with `zuse link` so your signed-in devices reach it from any network ([account access](https://docs.zuse.sh/remote/hosted-access)). The in-app Zuse Relay route is still listed as coming soon ([remote access](https://docs.zuse.sh/remote)). T3 Connect is more mature.
+- **Mobile apps are earlier.** Zuse has iPhone and Android clients in its source, but the docs note that the GitHub desktop releases do not include them ([mobile docs](https://docs.zuse.sh/mobile)). T3 Code's apps are in both stores.
+- **License.** AGPL-3.0 is stricter than MIT if you plan to fork and host a modified version.
+- **Community.** T3 Code's community is far larger.
+
+### Synara: a T3 Code fork with more desktop tools
+
+[Synara](https://www.trysynara.com) is MIT-licensed and, by its own [comparison page](https://www.trysynara.com/compare/t3-code), "began as a fork of T3 Code." The same page says to choose Synara if you want "a Kanban board, Inbox and split views" or its Computer Use, Hubs, Studio or Debug modes, and that T3 Code may suit you better for web, iOS or Android. Synara runs ten agents, including Claude Code, Codex, Cursor, OpenCode, Antigravity, Grok Build and Devin CLI. Local use is free with no account; Synara Alto ($9.99/month or $79.99/year) adds remote access and an iPhone/iPad beta ([pricing](https://www.trysynara.com/pricing)). Pick it if you like T3 Code's model but want a richer desktop. It has no hosted machines either. See our [Synara alternative guide](/blog/synara-alternative).
+
+### Orca: chat or raw terminal, remote servers, SSH
+
+[Orca](https://orca.dev) is MIT-licensed ([repo](https://github.com/stablyai/orca)), "free and open source for macOS, Windows, and Linux," with iOS and Android companion apps. It runs Claude Code, Codex and other agents in a chat UI or a terminal, with coordinator agents that run workers, and its README says you can "pair a Remote Orca Server, work on any SSH host, or give a worktree its own cloud VM." Choose Orca if you want to see each agent's real terminal and drive your own servers.
+
+### Conductor: polished, Mac-only, now part of Meta
+
+[Conductor](https://www.conductor.build) runs Claude Code, Codex, Cursor and OpenCode in parallel workspaces. Its [install docs](https://www.conductor.build/docs/installation) say it "is not available for Windows or Linux yet." It [joined Meta on 4 November 2026](https://www.conductor.build/changelog/0.93.0-conductor-is-joining-meta), announced a cloud shutdown, then reversed it on 13 November ([0.94.2](https://www.conductor.build/changelog)). Conductor Cloud runs agents in Vercel sandboxes on Pro, Teams or Enterprise plans, GitHub only ([Cloud FAQ](https://www.conductor.build/docs/cloud/faq)). It is closed source. See our [Conductor alternative guide](/blog/conductor-alternative).
+
+### Capy: a team platform with hosted machines
+
+[Capy](https://capy.ai) is a closed-source platform for "agent swarms": long-lived Captain agents that orchestrate other agents, code review, integrations, and cloud microVMs ([compare page](https://capy.ai/compare)). It is free on your own computers; Capy Lite is $1 for the first week then $20/month, Pro $100/month, Max $200/month, with unlimited members on every plan ([pricing](https://capy.ai/pricing)). Choose Capy if you are a team that wants one shared subscription and built-in review. See our [Capy alternative guide](/blog/capy-alternative).
+
+### Paseo and Emdash Classic
+
+[Paseo](https://paseo.sh) is open source ([repo](https://github.com/getpaseo/paseo)) and runs many coding agents "on any machine," from your desk and your phone, with orchestration, code review and an end-to-end encrypted relay. Its site promises "no telemetry, tracking, or forced login." [Emdash Classic](https://github.com/generalaction/emdash) is Apache-2.0, runs on macOS, Windows and Linux, and runs agents in separate Git worktrees on your machine or over SSH. Both are good free picks if T3 Code's defaults are what bother you.
+
+### First-party apps
+
+If you only use one provider, its own app may be enough: the Codex app from OpenAI or Claude Code from Anthropic both run parallel work and have cloud options on paid plans. Check [OpenAI](https://developers.openai.com/codex) and [Anthropic](https://www.anthropic.com/claude-code) for current plans. You give up the multi-agent view.
+
+## Comparison table
+
+Updated 3 December 2026.
+
+| | T3 Code | Zuse | Synara | Orca | Conductor | Capy |
+| --- | --- | --- | --- | --- | --- | --- |
+| License | MIT | AGPL-3.0 | MIT | MIT | Proprietary | Proprietary |
+| Price | Free | Local free (beta); Cloud $1 first week, then $20/mo; Max $50/mo | Free; Alto $9.99/mo | Free | Free app; Cloud on paid plans | Free on your computers; Lite $20/mo; Pro $100; Max $200 |
+| Desktop | macOS, Windows, Linux | macOS, Windows x64, Linux x64/ARM64 | macOS, Windows, Linux | macOS, Windows, Linux | macOS only | macOS, Windows, Linux |
+| Phone | iOS, Android apps | iPhone, Android clients (not in desktop releases) | iPhone/iPad beta (Alto) | iOS, Android companion | iOS app | Web app |
+| Hosted machines | No, your own host | Yes, Zuse runs them | No | Cloud VM per worktree | Yes, Vercel sandboxes | Yes, microVMs |
+| Agents | 10 named + ACP | 12 built-in + Zuse agent + ACP; cloud: Codex, Claude, Grok | 10 named | Claude Code, Codex and any CLI agent | Claude Code, Codex, Cursor, OpenCode, Muse Code | Its own agents on many models |
+| Uses your subscriptions | Yes | Yes | Yes | Yes | Yes | Yes |
+
+Check each product's page before you rely on a row; these tools ship weekly.
+
+## Migrating from T3 Code to Zuse
+
+What carries over, and what does not:
+
+- **Your repositories, branches and worktrees** are plain Git. Open the same folder as a Zuse project. Branches T3 Code pushed are already on your remote.
+- **Your agent logins** carry over because both tools drive the same CLIs. Zuse checks what is installed in **Settings → Providers & accounts** ([provider setup](https://docs.zuse.sh/providers/setup)).
+- **Recent conversations:** Zuse's **Import chat** lists recent conversations from supported agent apps on the computer and continues them as Zuse chats ([first chat](https://docs.zuse.sh/start/first-chat)). It imports agent conversations, not T3 Code's own thread database; we have not tested T3 Code thread history specifically, so expect to start fresh threads.
+- **Remote setup:** if you drove a home server with `t3 up`, install Zuse there, run [`zuse serve`](https://docs.zuse.sh/serve), and either pair over Wi-Fi or Tailscale or link it to your account with `zuse link`.
+- **Cloud:** to stop depending on an always-on host, start a Cloud chat on a GitHub repository with a Codex, Claude or Grok account. The first week is $1.
+
+A sensible trial: keep T3 Code installed, run one real task in Zuse Cloud with the laptop closed, and compare the branch you get back. If you never close your laptop, you may not need to switch at all.
+
+## Bottom line
+
+- **Stay on T3 Code** if you want the most agents, the most forges, free remote access and polished mobile apps, and you have a machine that stays on.
+- **Pick Zuse** if you want the same bring-your-own-agent model with hosted cloud computers and a $1 first week, and GitHub plus Codex, Claude or Grok covers your cloud work.
+- **Pick Synara or Orca** for a different free desktop experience.
+- **Pick Capy or Conductor** for team features or a Mac-polished, closed-source product.
+
+For the wider field, see the [cloud coding agents directory](/cloud-coding-agents) and [the best cloud coding agents in 2026](/blog/best-cloud-coding-agents).

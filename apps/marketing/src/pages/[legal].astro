@@ -1,0 +1,83 @@
+---
+import type { ComponentType } from "react";
+import Base from "@/layouts/Base.astro";
+import { LEGAL_PAGES as LEGAL } from "@/lib/legal";
+import { getSEO, type SEOOptions } from "@/lib/seo";
+import "@/styles/prose.css";
+
+type LegalModule = { default: ComponentType; meta: SEOOptions & { title: string } };
+
+
+export function getStaticPaths() {
+	return LEGAL.map(({ slug }) => ({ params: { legal: slug } }));
+}
+
+const modules = import.meta.glob<LegalModule>("../components/legal/*.tsx", { eager: true });
+const { legal } = Astro.params;
+const mod = modules[`../components/legal/${legal}.tsx`];
+const Page = mod.default;
+const seo = getSEO(mod.meta);
+---
+
+<Base seo={seo}>
+	<main class="container-page grid gap-12 pt-16 pb-28 md:pt-24 lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-16">
+		<aside>
+			<nav aria-label="Legal pages" class="lg:sticky lg:top-24">
+				<p class="text-ink text-sm font-medium">Legal and trust</p>
+				<ul class="mt-4 flex flex-wrap gap-2 lg:grid lg:gap-0.5">
+					{
+						LEGAL.map((page) => (
+							<li>
+								<a
+									href={`/${page.slug}`}
+									aria-current={page.slug === legal ? "page" : undefined}
+									class="text-muted hover:text-ink aria-[current=page]:text-ink aria-[current=page]:bg-bg-subtle block rounded-lg px-3 py-1.5 text-sm transition-colors"
+								>
+									{page.label}
+								</a>
+							</li>
+						))
+					}
+				</ul>
+			</nav>
+		</aside>
+		<article class="prose-zuse legal min-w-0">
+			<Page />
+		</article>
+	</main>
+</Base>
+
+<style is:global>
+	/* The legal pages carry their own utility classes; tone them to the article style */
+	.legal h1 {
+		margin-top: 0 !important;
+		font-size: clamp(40px, 6vw, 60px) !important;
+		font-weight: 450 !important;
+	}
+	.legal h2 {
+		font-size: 28px !important;
+		font-weight: 450 !important;
+	}
+	.legal h3 {
+		font-size: 20px !important;
+		font-weight: 500 !important;
+	}
+	.legal :where(p, li) {
+		color: var(--ink-2);
+	}
+	.legal-nav {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px 18px;
+		padding: 14px 0;
+		border-block: 1px solid var(--line);
+		font-size: 14px;
+	}
+	.legal-nav a {
+		color: var(--muted) !important;
+		text-decoration: none !important;
+	}
+	.legal-nav a:hover {
+		color: var(--ink) !important;
+	}
+</style>

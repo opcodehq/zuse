@@ -1,0 +1,31 @@
+/* Release note bullets, shared by the changelog index and each release page. */
+.changelog-list li {
+	position: relative;
+	padding-left: 18px;
+	color: var(--ink-2);
+	font-size: 16px;
+	line-height: 1.7;
+}
+.changelog-list li::before {
+	content: "";
+	position: absolute;
+	top: 0.75em;
+	left: 2px;
+	width: 5px;
+	height: 5px;
+	border-radius: 999px;
+	background: var(--line-strong);
+}
+.changelog-list code {
+	padding: 0.1em 0.35em;
+	border-radius: 5px;
+	background: var(--bg-subtle);
+	color: var(--ink);
+	font-family: var(--font-mono);
+	font-size: 0.86em;
+}
+.changelog-list a {
+	color: var(--ink);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}

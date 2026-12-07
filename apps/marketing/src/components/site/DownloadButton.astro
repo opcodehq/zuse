@@ -1,0 +1,52 @@
+---
+import { catalog } from "@/i18n/catalog";
+import { isWebsiteLocale } from "@/i18n/registry";
+
+/**
+ * Download CTA. Renders a neutral label, then an inline script swaps in the
+ * visitor's OS so the server-rendered HTML stays identical for everyone.
+ * Labels come from the shared navigation catalog, so every locale has them.
+ */
+interface Props {
+	size?: "sm" | "md";
+	locale?: string;
+	class?: string;
+}
+const { size = "md", locale = "en", class: className } = Astro.props;
+const t = catalog(isWebsiteLocale(locale) ? locale : "en");
+const label = size === "sm" ? t["navigation:download"] : t["navigation:download_zuse"];
+---
+
+<a
+	href="/download"
+	data-download
+	data-size={size}
+	data-label-macos={t["navigation:download_for_macos"]}
+	data-label-windows={t["navigation:download_for_windows"]}
+	data-label-linux={t["navigation:download_for_linux"]}
+	class:list={["btn btn-primary", size === "sm" && "btn-sm", className]}
+>
+	<svg aria-hidden="true" viewBox="0 0 24 24" width={size === "sm" ? 14 : 16} height={size === "sm" ? 14 : 16} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
+	<span data-download-label>{label}</span>
+</a>
+
+<script>
+	const ua = navigator.userAgent;
+	const mobile = /android|iphone|ipad|ipod|mobile/i.test(ua);
+	const platform = mobile
+		? null
+		: /macintosh|mac os x/i.test(ua)
+			? "macos"
+			: /windows|win32|win64/i.test(ua)
+				? "windows"
+				: /linux|x11/i.test(ua)
+					? "linux"
+					: null;
+	for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-download]")) {
+		if (!platform) continue;
+		link.href = `/download?platform=${platform}`;
+		const label = link.querySelector("[data-download-label]");
+		const text = link.dataset[`label${platform[0].toUpperCase()}${platform.slice(1)}`];
+		if (label && text && link.dataset.size !== "sm") label.textContent = text;
+	}
+</script>

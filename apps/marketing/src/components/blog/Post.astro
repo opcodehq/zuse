@@ -1,0 +1,241 @@
+---
+import { type CollectionEntry, render } from "astro:content";
+import PostCard from "@/components/blog/PostCard.astro";
+import PostCover from "@/components/blog/PostCover.astro";
+import { getOgPath } from "@/lib/og/paths";
+import ProseTable from "@/components/blog/ProseTable.astro";
+import DownloadButton from "@/components/site/DownloadButton.astro";
+import Base from "@/layouts/Base.astro";
+import { blogCopy } from "@/lib/blog-copy";
+import { CATEGORY_LABELS, formatDate, type Post as EnglishPost, relatedPosts } from "@/lib/blog";
+import type { ChineseLocale } from "@/lib/chinese-locales";
+import { getSEO } from "@/lib/seo";
+import { createArticleStructuredData } from "@/lib/structured-data/article-structured-data";
+import { openGraphLocale } from "@/lib/website-localization";
+import "@/styles/prose.css";
+
+/** A Journal post: English at /blog/<id>, translations at /<locale>/blog/<id>. */
+type AnyPost = CollectionEntry<"blog" | "blogZhHans" | "blogZhHant">;
+
+interface Props {
+	post: AnyPost;
+	/** Every post in the same language, for "Keep reading". */
+	posts: AnyPost[];
+	locale?: "en" | ChineseLocale;
+}
+
+/** Strings this layout needs beyond the shared blog copy. */
+const LAYOUT_COPY = {
+	en: {
+		back: "Blog",
+		questions: "Questions",
+		ctaTitle: "Try it on your own repo.",
+		ctaBody: "Zuse is free and open source. Bring the agents and subscriptions you already have.",
+	},
+	"zh-Hans": {
+		back: "全部文章（英文）",
+		questions: "常见问题",
+		ctaTitle: "在你自己的仓库上试试。",
+		ctaBody: "Zuse 免费且开源。沿用你已有的智能体和订阅即可。",
+	},
+	"zh-Hant": {
+		back: "全部文章（英文）",
+		questions: "常見問題",
+		ctaTitle: "在你自己的儲存庫上試試。",
+		ctaBody: "Zuse 免費且開源。沿用你已有的代理和訂閱即可。",
+	},
+} as const;
+
+const { post, posts, locale = "en" } = Astro.props;
+const shared = blogCopy(locale);
+const t = { ...shared, ...LAYOUT_COPY[locale] };
+const translated = locale !== "en";
+const { Content, headings } = await render(post);
+const toc = headings.filter((h) => h.depth === 2);
+if (post.data.faq?.length) toc.push({ depth: 2, slug: "faq", text: t.questions });
+// Every collection shares one schema, so the English helpers apply as they are.
+const related = relatedPosts(post as EnglishPost, posts as EnglishPost[]);
+const { data } = post;
+const originalPath = `/blog/${post.id}`;
+const path = translated ? `/${locale}${originalPath}` : originalPath;
+// The share card renders Latin fonts only, so translations reuse the English card.
+const image = getOgPath(post.id);
+const category = translated ? shared.categories[data.category] : CATEGORY_LABELS[data.category];
+const date = translated
+	? data.date.toLocaleDateString(shared.dateLocale, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" })
+	: formatDate(data.date);
+const seo = getSEO({
+	title: data.seoTitle ?? data.title,
+	description: data.description,
+	path,
+	alternatesOf: originalPath,
+	image,
+	canonical: data.canonicalUrl,
+	ogType: "article",
+	...(translated ? { ogLocale: openGraphLocale(locale) } : {}),
+	article: {
+		publishedTime: data.date.toISOString(),
+		modifiedTime: (data.updated ?? data.date).toISOString(),
+		authors: [data.authorName],
+	},
+});
+const structuredData = [
+	createArticleStructuredData({
+		title: data.title,
+		description: data.description,
+		url: path,
+		canonicalUrl: data.canonicalUrl,
+		image,
+		date: data.date,
+		updated: data.updated,
+		author: data.authorName,
+		faq: data.faq,
+		...(translated ? { inLanguage: locale, journalName: shared.journal, translationOf: originalPath } : {}),
+	}),
+];
+---
+
+
+<Base seo={seo} lang={locale} structuredData={structuredData}>
+	<main>
+		<header class="container-page pt-14 md:pt-20">
+			<a
+				href="/blog"
+				hreflang={translated ? "en" : undefined}
+				class="text-muted hover:text-ink inline-flex items-center gap-1.5 text-sm transition-colors"
+			>
+				<span aria-hidden="true">←</span> {t.back}
+			</a>
+			<div class="mt-8 max-w-[860px]">
+				<p class="text-muted flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+					<span class="text-ink">{category}</span>
+					<span aria-hidden="true">·</span>
+					<time datetime={data.date.toISOString()}>{date}</time>
+					<span aria-hidden="true">·</span>
+					<span>{data.timeToRead}</span>
+				</p>
+				<h1 class="mt-5 text-[40px] md:text-[60px]">{data.title}</h1>
+				<p class="text-ink-2 mt-6 max-w-[62ch] text-lg md:text-xl">{data.description}</p>
+				<div class="mt-8 flex flex-wrap items-center gap-4">
+					<div class="flex items-center gap-3">
+						<img src={data.authorAvatar} alt="" width="36" height="36" class="size-9 rounded-lg" />
+						<div class="leading-tight">
+							<p class="text-ink text-sm font-medium">{data.authorName}</p>
+							<p class="text-muted text-xs">{data.authorRole}</p>
+						</div>
+					</div>
+					{
+						data.labels?.length ? (
+							<p class="text-muted border-line border-l pl-4 text-sm">{data.labels.map((label) => label.name).join(", ")}</p>
+						) : null
+					}
+				</div>
+				{
+					translated && (
+						<p class="text-muted mt-6 max-w-[62ch] text-sm">
+							{shared.translatedFrom}{" "}
+							<a href={originalPath} hreflang="en" class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">
+								{shared.originalLink}
+							</a>
+						</p>
+					)
+				}
+			</div>
+		</header>
+
+		<div class="container-page mt-12">
+			<PostCover post={{ id: post.id, category: data.category, labels: data.labels }} size="wide" />
+		</div>
+
+		<div class="container-page mt-12 grid gap-12 lg:grid-cols-[minmax(0,1fr)_220px] lg:gap-16">
+			<article class="prose-zuse min-w-0">
+				{
+					toc.length > 2 && (
+						<details class="toc-mobile border-line mb-10 rounded-xl border px-4 py-3 lg:hidden">
+							<summary class="text-ink cursor-pointer text-sm font-medium">{t.onThisPage}</summary>
+							<nav aria-label={t.articleContents} class="mt-3 grid gap-2">
+								{toc.map((h) => (
+									<a href={`#${h.slug}`} class="text-muted hover:text-ink text-sm">
+										{h.text}
+									</a>
+								))}
+							</nav>
+						</details>
+					)
+				}
+				<Content components={{ table: ProseTable }} />
+				{
+					data.faq?.length ? (
+						<section aria-labelledby="faq">
+							<h2 id="faq">{t.questions}</h2>
+							{data.faq.map((item) => (
+								<details class="faq-item">
+									<summary>{item.q}</summary>
+									<p>{item.a}</p>
+								</details>
+							))}
+						</section>
+					) : null
+				}
+			</article>
+
+			{
+				toc.length > 2 && (
+					<aside class="hidden lg:block">
+						<nav aria-label={t.articleContents} class="sticky top-24" data-toc>
+							<p class="text-ink text-sm font-medium">{t.onThisPage}</p>
+							<ol class="border-line mt-4 grid gap-0.5 border-l">
+								{toc.map((h) => (
+									<li>
+										<a
+											href={`#${h.slug}`}
+											data-slug={h.slug}
+											class="toc-link text-muted hover:text-ink -ml-px block border-l border-transparent py-1.5 pl-4 text-[13px] leading-snug transition-colors"
+										>
+											{h.text}
+										</a>
+									</li>
+								))}
+							</ol>
+						</nav>
+					</aside>
+				)
+			}
+		</div>
+
+		<section class="container-page pt-24">
+			<h2 class="text-3xl md:text-4xl">{t.keepReading}</h2>
+			<div class="mt-8 grid gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
+				{related.map((p) => <PostCard post={p} locale={locale} />)}
+			</div>
+		</section>
+
+		<section class="container-page pt-24 pb-8">
+			<div class="border-line flex flex-col gap-6 border-t pt-10 md:flex-row md:items-end md:justify-between">
+				<div>
+					<h2 class="text-3xl md:text-4xl">{t.ctaTitle}</h2>
+					<p class="text-ink-2 mt-3 max-w-[46ch] text-lg">{t.ctaBody}</p>
+				</div>
+				<DownloadButton locale={locale} />
+			</div>
+		</section>
+	</main>
+</Base>
+
+<script>
+	const links = document.querySelectorAll<HTMLAnchorElement>("[data-toc] [data-slug]");
+	if (links.length) {
+		const targets = [...links]
+			.map((link) => document.getElementById(link.dataset.slug ?? ""))
+			.filter((el): el is HTMLElement => el !== null);
+		const update = () => {
+			let current = targets[0]?.id;
+			for (const target of targets) {
+				if (target.getBoundingClientRect().top < 140) current = target.id;
+			}
+			for (const link of links) link.toggleAttribute("data-active", link.dataset.slug === current);
+		};
+		update();
+		window.addEventListener("scroll", update, { passive: true });
+	}
+</script>

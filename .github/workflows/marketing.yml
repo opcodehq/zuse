@@ -1,0 +1,42 @@
+name: Marketing
+
+# Checks, tests and builds the Astro marketing site (apps/marketing) for
+# Cloudflare Workers. Runs that touch nothing the site is built from are skipped.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/marketing/**
+      - .github/workflows/marketing.yml
+  pull_request:
+    paths:
+      - apps/marketing/**
+      - .github/workflows/marketing.yml
+  workflow_dispatch:
+
+concurrency:
+  group: marketing-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/marketing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
+      - run: bun run build

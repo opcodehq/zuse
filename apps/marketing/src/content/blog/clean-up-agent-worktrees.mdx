@@ -1,0 +1,111 @@
+---
+title: "Clean up coding agent worktrees after you merge"
+description: "Leftover agent worktrees filling your disk? A safe routine for reviewing, removing and pruning Git worktrees after merging agent work, with commands, squash-merge caveats, and how Zuse archives them for you."
+date: "2026-12-03"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "parallel-agents-without-collisions", "review-the-evidence"]
+timeToRead: "7 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Git", hex: "#84CC16" },
+    { name: "Workflow", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "How do I remove a Git worktree after merging?"
+    a: "From the main checkout, run git worktree remove <path> and then git branch -d <branch>. Git refuses to remove a worktree with uncommitted or untracked changes unless you add --force, and refuses to delete an unmerged branch with -d. Run git worktree prune afterwards to clear records for folders you already deleted by hand."
+  - q: "Why does git branch -d say my branch is not merged when the PR was merged?"
+    a: "Squash and rebase merges create new commits on main, so Git does not see your branch's commits as merged. Confirm the pull request is merged, then delete the branch with git branch -D."
+  - q: "Why do agent worktrees use so much disk space?"
+    a: "Every worktree shares the repository's Git objects, but each one has its own working files, dependency folders such as node_modules, and build output. Ten parallel tasks can mean ten copies of node_modules and .next or target. Remove worktrees for merged work and use a package manager with a shared cache."
+  - q: "Does Zuse clean up worktrees automatically?"
+    a: "When you archive a chat, Zuse removes the worktree it created for that chat if no other active chat uses it. It first saves a private checkpoint of the working files and copies ignored files such as .env, keeps the branch and the conversation, and can recreate the checkout if you unarchive. Dependency and build folders are not saved."
+---
+
+**Short answer:** after an agent's pull request merges, review what is left in the worktree, then remove it from the main checkout with `git worktree remove <path>`, delete the branch with `git branch -d <branch>` (or `-D` after a squash merge), and run `git worktree prune`. Do it per task, right after merging, and leftover worktrees never pile up. If you use [Zuse](/), archiving the chat does this for you and saves a checkpoint first.
+
+Git worktrees are the standard way to stop parallel agents from editing the same files ([why](/blog/git-worktrees-for-every-chat)). The cost is that every task leaves a folder, a branch and usually a copy of `node_modules` behind.
+
+## Before you delete anything: check what each agent left
+
+An agent saying "done" is not proof that everything is committed. For each worktree:
+
+```bash
+git worktree list                       # every checkout and its branch
+git -C ../my-fix status --short         # uncommitted or untracked files
+git -C ../my-fix log origin/main..HEAD --oneline   # commits not on main
+```
+
+If the PR merged and `status` is clean, it is safe to remove. If there are leftovers, decide whether they belong in a follow-up PR before you throw them away. Reviewing the full diff and checks before merging, rather than after, saves most of this ([review the evidence](/blog/review-the-evidence)).
+
+## The cleanup routine
+
+Run these from the main checkout, not from inside the worktree you are removing:
+
+```bash
+git fetch --prune origin        # update remote branches, drop deleted ones
+git worktree remove ../my-fix   # delete the folder and Git's record of it
+git branch -d my-fix            # delete the local branch (refuses if unmerged)
+git worktree prune              # clear records for folders already deleted by hand
+```
+
+Things that trip people up:
+
+- **Dirty worktrees.** `git worktree remove` refuses if there are modified or untracked files. `--force` overrides that; use it only after you have checked.
+- **Ignored files go silently.** Files your `.gitignore` covers, such as `.env` or local databases, don't count as untracked. Removing the worktree deletes them without warning. Copy anything you need first.
+- **Squash merges.** After a squash or rebase merge, `git branch -d` says the branch is not fully merged, because main has different commits. Confirm the PR merged, then use `git branch -D`.
+- **`rm -rf` instead of `remove`.** Deleting the folder leaves Git's record behind, and the branch stays "checked out" there. `git worktree prune` fixes it.
+- **Locked worktrees.** A worktree locked with `git worktree lock` won't be removed or pruned until you unlock it.
+
+### Bulk cleanup for merged branches
+
+If you merge with regular merge commits, this removes every worktree whose branch is merged into `origin/main`:
+
+```bash
+git fetch --prune origin
+for b in $(git branch --merged origin/main --format='%(refname:short)' | grep -v '^main$'); do
+  wt=$(git worktree list --porcelain | awk -v b="refs/heads/$b" '/^worktree /{p=$2} $0=="branch "b{print p}')
+  [ -n "$wt" ] && git worktree remove "$wt" && git branch -d "$b"
+done
+git worktree prune
+```
+
+It stops on any dirty worktree, which is what you want. For squash merges, list merged pull requests with your forge's CLI instead of `--merged`.
+
+## Why disk usage grows
+
+Worktrees share one object store, so history isn't duplicated. Working files are. Each active worktree has its own:
+
+- dependency folders (`node_modules`, `.venv`, `vendor`),
+- build output (`.next`, `dist`, `target`, `build`),
+- caches some tools keep per folder.
+
+Five parallel agents on a large JavaScript repo can mean five full `node_modules` trees. Package managers with a shared content-addressed store reduce that, and removing merged worktrees promptly keeps it bounded.
+
+## How Zuse handles it
+
+In Zuse, each chat owns one checkout. You pick **Worktree**, **Local** or **Cloud** before the first message, and conversation tabs in that chat share it ([chats and sessions](https://docs.zuse.sh/concepts/project-chat-session)). Cleanup follows the chat:
+
+- **Review first.** The chat's **Changes** view shows the working tree, the whole branch, or only the latest turn ([review changes](https://docs.zuse.sh/how-to/local-review-changes)). Once a pull request is open, its card follows checks, conflicts and merge state, and the Summary tab lists checks with failures first ([changes and pull requests](https://docs.zuse.sh/workspace/changes-pull-requests)).
+- **Archive when merged.** Archiving keeps the conversation and the branch. For a worktree Zuse created that no other active chat uses, Zuse ([worktree lifecycle](https://docs.zuse.sh/projects/worktrees)):
+  1. stops the chat's agents and terminals, and keeps the checkout if a terminal doesn't exit;
+  2. saves a checkpoint of tracked changes and non-ignored untracked files to a private Git ref, without moving your branch;
+  3. copies ignored files such as `.env` and chat attachments into private archive storage, but not dependency or build folders;
+  4. runs `git worktree remove`.
+- **Restore if you need it.** Unarchiving recreates the checkout and returns saved files as unstaged changes. Reinstall dependencies afterwards.
+- **What stays.** Your project folder, worktrees you created outside Zuse, and checkouts another active chat still uses are never removed.
+
+Archiving is not publishing. Push branches you want others to see before you archive.
+
+Zuse is open source ([AGPL-3.0](https://github.com/opcodehq/zuse)) and free locally during the beta, on macOS, Windows and Linux.
+
+## A habit that keeps it tidy
+
+- One task, one worktree, one branch.
+- Merge, then remove the worktree the same day.
+- Run `git worktree list` weekly. Anything you don't recognize gets checked, then removed.
+- Keep secrets out of worktrees, or copy them back from a single source with a setup script.
+
+For running several agents without collisions in the first place, see [parallel agents without collisions](/blog/parallel-agents-without-collisions).
