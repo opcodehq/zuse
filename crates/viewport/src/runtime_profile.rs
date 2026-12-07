@@ -347,11 +347,19 @@ mod tests {
             view.draft_journal_ready = true;
             view.project = Some(json!({"path":"/first-workspace"}));
             view.input.update(cx, |input, cx| input.set_value("Private first-workspace draft".into(), cx));
+            let first_watch = view.call(methods::WATCH_CHATS, json!({}));
+            view.receive(json!({"id":first_watch,"item":[{"id":"overlap","title":"First workspace"}]}), cx);
+            assert_eq!(view.chats[0]["title"], "First workspace");
             let call = view.call(methods::MUTATE, json!({"op":"createChat","chatId":"overlap"}));
             assert!(view.observe_runtime_profile(&json!({"profileId":"membership-b","profileBinding":"generation-b"}), cx));
             assert!(!view.pending.contains_key(&call));
             assert!(view.input.read(cx).value(cx).is_empty());
             assert!(view.project.is_none());
+            assert!(view.chats.is_empty());
+            let second_watch = view.call(methods::WATCH_CHATS, json!({}));
+            view.receive(json!({"id":second_watch,"item":[{"id":"overlap","title":"Second workspace"}]}), cx);
+            view.receive(json!({"id":first_watch,"item":[{"id":"overlap","title":"Stale first workspace"}]}), cx);
+            assert_eq!(view.chats[0]["title"], "Second workspace");
             let stale = json!({"browserDrafts":{"deviceId":view.device_id,"profileScope":"membership-a","journal":{"drafts":[{"key":"new:","text":"MUST NOT RESTORE","notSent":true}]}}});
             assert!(view.receive_draft_journal(&stale, cx));
             assert!(view.input.read(cx).value(cx).is_empty());
@@ -366,6 +374,11 @@ mod tests {
             view.observe_runtime_profile(&json!({"profileId":"membership-a","profileBinding":"generation-a-return"}), cx);
             assert_eq!(view.project.as_ref().unwrap()["path"],"/first-workspace");
             assert_eq!(view.runtime_profile_binding.as_deref(),Some("generation-a-return"));
+            assert!(view.chats.is_empty());
+            let return_watch = view.call(methods::WATCH_CHATS, json!({}));
+            view.receive(json!({"id":return_watch,"item":[{"id":"overlap","title":"First workspace again"}]}), cx);
+            view.receive(json!({"id":second_watch,"item":[{"id":"overlap","title":"Stale second workspace"}]}), cx);
+            assert_eq!(view.chats[0]["title"], "First workspace again");
         }).unwrap();
     }
     #[gpui::test]
