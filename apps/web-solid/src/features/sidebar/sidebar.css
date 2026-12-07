@@ -173,7 +173,8 @@
 /* Touch: the selected row swaps its time for the actions button, which holds Archive too. Other rows ignore taps. */
 @media (hover: none), (pointer: coarse) {
   .sb-row-archive { display: none; }
-  .sb-row[data-selected="true"] .sb-row-more { display: inline-flex; }
+  .sb-row[data-selected="true"] .sb-row-more { display: inline-flex; width: 44px; }
+  .sb-row[data-selected="true"] .sb-row-trail { min-width: 44px; }
   .sb-row[data-selected="true"] .sb-row-trail > :not(.sb-row-more) { visibility: hidden; }
 }
 .sb-diff { display: inline-flex; gap: 4px; white-space: nowrap; flex: none; }

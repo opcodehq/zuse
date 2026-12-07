@@ -20,7 +20,7 @@ import { diffFor } from "./diffs";
 import { dropHandlers, endDrag, startDrag } from "./drag";
 import { chatEntries, MenuEntries } from "./menus";
 import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type Item, type RowItem } from "./model";
-import { dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
+import { dialog, dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
 import { option } from "./prefs";
 import { compactCount, githubAvatar, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
 
@@ -195,9 +195,10 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
     return `${s ? spaceName(s) : "No project"} · ${deviceName(props.chat.deviceId) ?? "Unknown device"}`;
   };
   let row!: HTMLDivElement;
-  let keyboardMenu = false;
-  const openMenu = () => {
-    keyboardMenu = true;
+  // Where focus goes when the menu closes: the control that opened it, the row button for the keyboard keys.
+  let restoreFocus: HTMLElement | null = null;
+  const openMenu = (opener: HTMLElement | null = row.querySelector<HTMLElement>(".sb-row-open")) => {
+    restoreFocus = opener;
     const rect = row.getBoundingClientRect();
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rect.left + 24, clientY: rect.bottom - 4 }));
   };
@@ -333,7 +334,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                 title="Session actions"
                 onClick={(e) => {
                   e.stopPropagation();
-                  openMenu();
+                  openMenu(e.currentTarget);
                 }}
               >
                 <Icon name="more-horizontal" size={14} />
@@ -369,16 +370,16 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           class="menu"
           aria-label={`Actions for ${name()}`}
           onCloseAutoFocus={(e: Event) => {
-            // The trigger is not focusable: hand focus to the rename field, or back to the row when
-            // the menu came from the keyboard.
+            // The trigger is not focusable: hand focus to the rename field, or back to the control that
+            // opened the menu. A dialog opened by a menu item (Delete…) keeps the focus it took.
             e.preventDefault();
-            const fromKeyboard = keyboardMenu;
-            keyboardMenu = false;
+            const opener = restoreFocus;
+            restoreFocus = null;
             const field = renaming() === id() ? row.querySelector<HTMLInputElement>(".sb-rename") : null;
             if (field) {
               field.focus({ preventScroll: true });
               field.select();
-            } else if (fromKeyboard) row.querySelector<HTMLElement>(".sb-row-open")?.focus({ preventScroll: true });
+            } else if (opener && !dialog()) opener.focus({ preventScroll: true });
           }}
         >
           <MenuEntries entries={untrack(() => chatEntries(id()))} />
