@@ -15,6 +15,7 @@ use crate::{
     error::ApiError,
     routes::AppState,
 };
+use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{sync::Arc, time::Duration};
 
@@ -226,7 +227,9 @@ impl AccountDeletions {
             return Err(ApiError::bad_request("invalid_account"));
         }
         let mut tx = self.pool.begin().await?;
-        state.record_account_workspace_departures(&mut tx, account, now).await?;
+        state
+            .account_workspace_departures(&mut tx, account, now, true)
+            .await?;
         sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES($1,$2,$2) ON CONFLICT(account_id) DO NOTHING")
             .bind(account)
             .bind(now)
@@ -235,6 +238,19 @@ impl AccountDeletions {
         tx.commit().await?;
         self.wake.notify_one();
         Ok(())
+    }
+
+    pub async fn workspace_impacts(
+        &self,
+        state: &AppState,
+        account: &str,
+    ) -> Result<Vec<Value>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let impacts = state
+            .account_workspace_departures(&mut tx, account, now(), false)
+            .await?;
+        tx.commit().await?;
+        Ok(impacts)
     }
 
     /// Works through requests for as long as the API runs.

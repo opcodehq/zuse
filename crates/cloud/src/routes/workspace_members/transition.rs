@@ -560,14 +560,16 @@ impl crate::store::Store {
 }
 
 impl AppState {
-    pub(crate) async fn record_account_workspace_departures(
+    pub(crate) async fn account_workspace_departures(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         account: &str,
         now: i64,
-    ) -> Result<(), ApiError> {
+        record_departures: bool,
+    ) -> Result<Vec<serde_json::Value>, ApiError> {
+        let mut impacts = Vec::new();
         if !self.organizations_enabled {
-            return Ok(());
+            return Ok(impacts);
         }
         let api = directory(self)?;
         let mut memberships: Vec<crate::github::native::organizations::Member> = api
@@ -591,25 +593,42 @@ impl AppState {
                 .iter()
                 .find(|m| m.id == member.id && m.organization_id == *org)
             {
-                let closure_installed: bool = sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
-                    .fetch_one(&mut **tx).await?;
+                let closure_installed: bool = sqlx::query_scalar(
+                    "SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL",
+                )
+                .fetch_one(&mut **tx)
+                .await?;
                 let closing = closure_installed && sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS(SELECT FROM zuse_workspace_deletions WHERE organization_id=$1)",
                 ).bind(org).fetch_one(&mut **tx).await?;
                 if closing {
                     continue;
                 }
-                if let Err(error) = preserve_owner(tx, org, &roster, current, Change::Remove).await {
+                if let Err(error) = preserve_owner(tx, org, &roster, current, Change::Remove).await
+                {
                     if error.code != "workspace_last_owner" {
                         return Err(error);
                     }
-                    if !closure_installed || roster.iter().any(|other| other.organization_id == *org
-                        && other.user_id != account && other.status == "active")
-                    {
+                    let has_teammates = roster.iter().any(|other| {
+                        other.organization_id == *org
+                            && other.user_id != account
+                            && other.status == "active"
+                    });
+                    if !record_departures {
+                        impacts.push(serde_json::json!({
+                            "id": org,
+                            "blocksDeletion": has_teammates || !closure_installed,
+                            "canDeleteWorkspace": closure_installed && self.store.workspace_writer.is_some(),
+                        }));
+                        continue;
+                    }
+                    if has_teammates || !closure_installed {
                         return Err(ApiError::conflict("workspace_transfer_ownership_required"));
                     }
                     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68149))")
-                        .bind(format!("organization:{org}")).execute(&mut **tx).await?;
+                        .bind(format!("organization:{org}"))
+                        .execute(&mut **tx)
+                        .await?;
                     sqlx::query("INSERT INTO zuse_workspace_deletions(organization_id,request_key,actor_id,actor_membership_id,reason,created_at,updated_at)
                         VALUES($1,'account-deletion',$2,$3,'Sole member deleted their account',$4,$4)
                         ON CONFLICT DO NOTHING")
@@ -617,18 +636,20 @@ impl AppState {
                     continue;
                 }
             }
-            record(
-                tx,
-                org,
-                &member,
-                account,
-                WorkspaceRole::Owner,
-                Change::Remove,
-                now,
-            )
-            .await?;
+            if record_departures {
+                record(
+                    tx,
+                    org,
+                    &member,
+                    account,
+                    WorkspaceRole::Owner,
+                    Change::Remove,
+                    now,
+                )
+                .await?;
+            }
         }
-        Ok(())
+        Ok(impacts)
     }
 
     pub(crate) async fn finish_account_workspace_departures(
@@ -645,7 +666,8 @@ impl AppState {
         let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_member_changes WHERE target_user_id=$1 AND state<>'complete')")
             .bind(account).fetch_one(&self.store.pool).await?;
         let installed: bool = sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
-            .fetch_one(&self.store.pool).await?;
+            .fetch_one(&self.store.pool)
+            .await?;
         let closing = installed && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM zuse_workspace_deletions WHERE actor_id=$1 AND state<>'closed')",
         ).bind(account).fetch_one(&self.store.pool).await?;

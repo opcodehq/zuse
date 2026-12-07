@@ -182,9 +182,12 @@ INSERT INTO zuse_rust_github_users(actor_id,updated_at) VALUES('{account}',1);
 ")).await;
     }
     async fn delete(&self, token: &str) -> (StatusCode, serde_json::Value) {
+        self.account_request(Request::delete("/v1/account"), token).await
+    }
+    async fn account_request(&self, request: axum::http::request::Builder, token: &str) -> (StatusCode, serde_json::Value) {
         let response = crate::routes::router(self.state.clone(), vec![])
             .oneshot(
-                Request::delete("/v1/account")
+                request
                     .header("authorization", format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -355,6 +358,12 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
         origin.parse().unwrap(),
     )));
 
+    let (status, impact) = f.account_request(Request::get("/v1/account"), "alice").await;
+    assert_eq!(status, StatusCode::OK, "{impact}");
+    assert_eq!(impact["workspaces"][0]["id"], "team");
+    assert_eq!(impact["workspaces"][0]["blocksDeletion"], true);
+    let (_, teammate) = f.account_request(Request::get("/v1/account"), "bob").await;
+    assert_eq!(teammate["workspaces"], json!([]));
     let (status, body) = f.delete("alice").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(f.people.verify("alice").await.is_ok());
@@ -396,6 +405,11 @@ async fn deleting_the_only_members_account_queues_workspace_closure() {
     fixture.state.organization_ids = Arc::new(vec!["team".into()]);
     fixture.state.store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin)));
 
+    let (status, impact) = fixture.account_request(Request::get("/v1/account"), "alice").await;
+    assert_eq!(status, StatusCode::OK, "{impact}");
+    assert_eq!(impact["workspaces"][0]["id"], "team");
+    assert_eq!(impact["workspaces"][0]["blocksDeletion"], false);
+    assert_eq!(fixture.count("SELECT count(*) FROM zuse_workspace_deletions").await, 0);
     let (status, body) = fixture.delete("alice").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(

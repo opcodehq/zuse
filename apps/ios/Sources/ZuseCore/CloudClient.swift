@@ -76,7 +76,9 @@ public struct CloudClient: Sendable {
     }
     // Cloud routes act in the scope header's workspace (personal when absent); personal
     // computer and device routes refuse an organization scope.
-    if let organizationID, deviceToken == nil, url.path.hasPrefix("/v1/cloud/") {
+    if let organizationID, deviceToken == nil,
+      url.path.hasPrefix("/v1/cloud/") || url.path.hasPrefix("/v1/workspace/")
+    {
       request.setValue("organization:" + organizationID, forHTTPHeaderField: "x-zuse-workspace")
     }
     if let proof {
@@ -127,6 +129,14 @@ public struct CloudClient: Sendable {
   /// means the server accepted; clearing the account's computers carries on there.
   public func deleteAccount() async throws {
     _ = try await request("/v1/account", method: "DELETE")
+  }
+  public func accountDeletionWorkspaces() async throws -> [AccountDeletionWorkspace] {
+    let result = try await request("/v1/account")
+    return try JSONDecoder().decode(
+      [AccountDeletionWorkspace].self, from: JSONEncoder().encode(result["workspaces"]))
+  }
+  public func inWorkspace(_ id: String) -> CloudClient {
+    CloudClient(baseURL: baseURL, organizationID: id, session: session, token: token)
   }
   /// The account's cloud chats. `/v1/cloud/workspaces` rows only carry a `projectId`, so the
   /// projects list is fetched alongside to name each chat's repository; when that fails the
@@ -268,4 +278,10 @@ public struct CloudClient: Sendable {
       workspace = try await request("/v1/cloud/workspaces/\(id)")
     }
   }
+}
+
+public struct AccountDeletionWorkspace: Codable, Identifiable, Sendable {
+  public let id: String
+  public let blocksDeletion: Bool
+  public let canDeleteWorkspace: Bool
 }
