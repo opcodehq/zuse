@@ -330,7 +330,7 @@ impl CloudConversation {
             Remedy::KeepEditing => self.set_checkout_sync(false, cx),
             Remedy::UpdateComputer => {
                 if let Some(action) = self.update_computer_action() {
-                    self.confirm_computer_action(action, cx);
+                    self.ask_computer_action(action, cx);
                 }
             }
         }

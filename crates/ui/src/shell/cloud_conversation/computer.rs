@@ -13,7 +13,7 @@ pub(super) enum Action {
     Discard,
 }
 impl Action {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Restart => "Restart runtime",
             Self::Recreate => "Recreate computer",
@@ -24,7 +24,7 @@ impl Action {
             Self::Discard => "Discard unstarted messages",
         }
     }
-    fn detail(self) -> &'static str {
+    pub(super) fn detail(self) -> &'static str {
         match self {
             Self::Restart | Self::RetryRestart => {
                 "Restart the Zuse runtime, agents and terminals on this computer. Repository files stay on its disk. Interrupted commands will not be replayed automatically."
@@ -52,7 +52,7 @@ impl Action {
             Self::Delete => methods::CLOUD_DELETE,
         }
     }
-    fn summary(self) -> &'static str {
+    pub(super) fn summary(self) -> &'static str {
         if matches!(self, Self::Recreate | Self::RetryRecreate) {
             "computerRecreation"
         } else {
@@ -198,11 +198,14 @@ pub(super) struct State {
     pub(super) menu: popover::Popup<()>,
     pub metadata: Value,
     logs: Value,
-    confirm: Option<Action>,
+    /// The action waiting in its confirmation dialog (`computer_dialog`).
+    pub(super) dialog: Option<Action>,
+    /// The dialog's Check is reading its last request's state.
+    pub(super) checking: bool,
     pending: Option<Pending>,
     refresh: Option<Task<()>>,
     refresh_again: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     /// Local sync of this computer's repository: its last status, the poll
     /// that keeps it current while the menu is open, and a pending change.
     sync: Value,
@@ -326,7 +329,7 @@ fn active(row: &Value) -> bool {
                 .is_some_and(|state| state != "ready")
     })
 }
-fn allowed(row: &Value, action: Action) -> bool {
+pub(super) fn allowed(row: &Value, action: Action) -> bool {
     if !editable(row)
         || matches!(
             row["state"].as_str(),
@@ -473,7 +476,6 @@ impl CloudConversation {
     pub(super) fn close_computer(&mut self, cx: &mut Context<Self>) {
         self.computer.open = false;
         self.computer.page = Page::Summary;
-        self.computer.confirm = None;
         self.computer.submenus.close_all();
         self.computer.submenu_row = None;
         self.computer.confirm_delete = false;
@@ -494,6 +496,8 @@ impl CloudConversation {
             cx.emit(CloudConversationEvent::RefreshOpenTargets);
             #[cfg(feature = "appshots-fixture")]
             self.open_fixture_nested(cx);
+            #[cfg(feature = "appshots-fixture")]
+            self.open_fixture_dialog(cx);
             cx.notify();
         }
     }
@@ -594,17 +598,25 @@ impl CloudConversation {
                 params: params.clone(),
             });
         }
-        self.computer.confirm = None;
+        self.computer.checking = check;
         self.computer.error = None;
         let target = self.target.clone();
         self.operation = Some(cx.spawn(async move |this, cx| {
             let result = target.controller.client().call_scoped(action.method(), params).await;
             let _ = this.update(cx, |this, cx| {
                 this.operation = None;
+                this.computer.checking = false;
                 if !this.availability.owner() { return; }
                 match result {
                     Ok(value) if value["accountId"] == target.subject && value["organizationId"].as_str() == target.organization.as_deref() && (if action == Action::Delete { value["workspace"]["workspaceId"] == target.workspace } else { value["workspaceId"] == target.workspace }) => {
-                        if !check { this.computer.pending = None; }
+                        // Done: its dialog closes. A check leaves it open
+                        // with the request's state.
+                        if !check {
+                            this.computer.pending = None;
+                            if this.computer.dialog == Some(action) {
+                                this.computer.dialog = None;
+                            }
+                        }
                         if action == Action::Delete {
                             this.computer.metadata = value["workspace"].clone();
                             this.terminal = None;
@@ -924,23 +936,24 @@ impl CloudConversation {
         self.availability(cx).running()
     }
     /// The status line's Retry on a computer that needs attention: the
-    /// repair the server offers for it, confirmed in the computer menu.
+    /// repair the server offers for it, confirmed in its dialog.
     pub(super) fn retry_failed_computer(&mut self, cx: &mut Context<Self>) {
+        if let Some(action) = retry_action(&self.computer.metadata) {
+            self.ask_computer_action(action, cx);
+            return;
+        }
         self.open_computer(cx);
-        self.computer.confirm = retry_action(&self.computer.metadata);
         // A computer whose setup failed is put to sleep after a while; Retry
         // then wakes it, and waking re-runs the interrupted setup.
-        if self.computer.confirm.is_none() && self.availability(cx).sleeping() {
+        if self.availability(cx).sleeping() {
             self.toggle_sleep(cx);
         }
         cx.notify();
     }
-    /// The status line's Delete: confirmed in the computer menu, like Delete
-    /// computer there.
+    /// The status line's Delete: confirmed in its dialog, like Delete
+    /// computer in the menu.
     pub(super) fn delete_failed_computer(&mut self, cx: &mut Context<Self>) {
-        self.open_computer(cx);
-        self.computer.confirm = Some(Action::Delete);
-        cx.notify();
+        self.ask_computer_action(Action::Delete, cx);
     }
     pub(in crate::shell) fn open_computer(&mut self, cx: &mut Context<Self>) {
         if !self.computer.open {
@@ -960,10 +973,33 @@ impl CloudConversation {
             .into_iter()
             .find(|action| allowed(row, *action))
     }
-    /// Ask to confirm `action` in the menu, as its own row would.
-    pub(super) fn confirm_computer_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.computer.confirm = Some(action);
+    /// Ask to confirm `action` in its dialog. The computer menu closes; the
+    /// computer's record is read again so the dialog acts on fresh state.
+    pub(super) fn ask_computer_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.computer.open {
+            self.close_computer(cx);
+        }
+        self.computer.dialog = Some(action);
+        self.computer.error = None;
+        self.refresh_computer(cx);
         cx.notify();
+    }
+    /// Close the dialog. A request it started keeps running.
+    pub(super) fn cancel_computer_action(&mut self, cx: &mut Context<Self>) {
+        self.computer.dialog = None;
+        cx.notify();
+    }
+    /// The dialog's confirm: run its action.
+    pub(super) fn run_computer_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(action) = self.computer.dialog {
+            self.computer_action(action, false, cx);
+        }
+    }
+    /// The dialog's Check: read the state of the action's last request.
+    pub(super) fn check_computer_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(action) = self.computer.dialog {
+            self.computer_action(action, true, cx);
+        }
     }
     /// Whether SSH access is being set up.
     pub(super) fn ssh_busy(&self) -> bool {
@@ -1289,10 +1325,7 @@ impl CloudConversation {
                     )
                     .child(action.label())
                     .on_click(cx.listener(move |this, _, _, cx| match action {
-                        StatusAction::Restart => {
-                            this.computer.confirm = Some(Action::Restart);
-                            cx.notify();
-                        }
+                        StatusAction::Restart => this.ask_computer_action(Action::Restart, cx),
                         StatusAction::Wake => this.toggle_sleep(cx),
                     })),
             );
@@ -1547,10 +1580,9 @@ impl CloudConversation {
                             }),
                         )
                         .child(action.label())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.computer.confirm = Some(action);
-                            cx.notify();
-                        }))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.ask_computer_action(action, cx)),
+                        )
                         .into_any_element(),
                 );
             }
@@ -1573,11 +1605,11 @@ impl CloudConversation {
                                 .child(format!("Check {}", action.label().to_lowercase())),
                         )
                         .child(div().text_color(theme.text_muted).child(phase.to_owned()))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.computer_action(action, true, cx)
-                            }),
-                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // The check runs and reports in the action's dialog.
+                            this.ask_computer_action(action, cx);
+                            this.check_computer_dialog(cx);
+                        }))
                         .into_any_element(),
                 );
             }
@@ -1634,7 +1666,6 @@ impl CloudConversation {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.computer.page = Page::Summary;
-                            this.computer.confirm = None;
                             cx.notify();
                         })),
                 )
@@ -1659,39 +1690,6 @@ impl CloudConversation {
                     .py(px(4.))
                     .text_color(theme.danger)
                     .child(error.clone()),
-            );
-        }
-        if let Some(action) = self.computer.confirm {
-            menu = menu.child(
-                div().p(px(8.)).child(
-                    popover::dialog_card(&theme)
-                        .child(popover::dialog_title(
-                            &theme,
-                            &format!("{}?", action.label()),
-                        ))
-                        .child(popover::dialog_body(&theme, action.detail()))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .mt(px(12.))
-                                .child(
-                                    popover::btn_ghost(&theme, "Cancel", "computer-cancel")
-                                        .id("computer-cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.computer.confirm = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    popover::btn_danger(&theme, action.label())
-                                        .id("computer-confirm")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.computer_action(action, false, cx)
-                                        })),
-                                ),
-                        ),
-                ),
             );
         }
         if self.computer.logs.is_object() {
