@@ -249,7 +249,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
           }
         }
         .tag(ShellSection.pullRequests)
-        .task(id: workspace.pullRequests.connection) {
+        .task(id: workspace.pullRequests.connectionID) {
           await workspace.pullRequests.prepare()
           await workspace.pullRequests.refreshOpenCount(cached: true)
         }

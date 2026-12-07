@@ -628,6 +628,8 @@ private struct StepRow: View {
     }
     .background(alignment: .topLeading) { rail }
     .overlay(alignment: .topLeading) { glyph }
+    // A step that changed (an agent given more to do) is read again.
+    .onChange(of: summary.message.content) { detail = nil }
   }
   /// A hairline joining the glyphs, broken around each one. Rows touch, so it runs unbroken
   /// from the first step to the last.

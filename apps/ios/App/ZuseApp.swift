@@ -51,7 +51,6 @@ struct WorkspaceView: View {
   @State private var newChat: NewChatRoute?
   @State private var showProject = false
   @State private var showComputers = false
-  @State private var composerHeight: CGFloat = 80
   @State private var modelCatalog: [ModelProvider] = []
   @State private var branchName: String?
   #if os(iOS)
@@ -1183,8 +1182,10 @@ struct WorkspaceView: View {
     }
   }
   /// The conversation itself: transcript, pending sends, questions and the composer.
-  @ViewBuilder private func chatBody(_ session: SessionRow) -> some View {
-    VStack(spacing: 0) {
+  private func chatBody(_ session: SessionRow) -> some View {
+    ChatColumn {
+      composer
+    } conversation: { composerHeight in
       if let status = workspace.cloudStartupStatus {
         CloudStartupBanner(status: status)
           .transition(.move(edge: .top).combined(with: .opacity))
@@ -1208,7 +1209,7 @@ struct WorkspaceView: View {
         sessionID: session.id, rpc: workspace.rpc,
         running: workspace.transcript.activeTurnID != nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
-        bottomInset: composerHeight + 20,
+        bottomInset: composerHeight + 44,
         hasEarlier: workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
         loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
@@ -1270,26 +1271,6 @@ struct WorkspaceView: View {
         }
       }
     }
-    .background(AppTheme.surface)
-    .overlay(alignment: .bottom) {
-      composer.background {
-        GeometryReader { geometry in
-          LinearGradient(
-            stops: [
-              // Text fades out before it reaches the composer instead of showing through it.
-              .init(color: AppTheme.surface.opacity(0), location: 0),
-              .init(color: AppTheme.surface.opacity(0.75), location: 0.4),
-              .init(color: AppTheme.surface.opacity(0.95), location: 1),
-            ], startPoint: .top, endPoint: .bottom
-          )
-          .frame(height: geometry.size.height + 64)
-          .offset(y: -64)
-          .allowsHitTesting(false)
-          .preference(key: ComposerHeightKey.self, value: geometry.size.height)
-        }
-      }
-    }
-    .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
   }
   /// The Zapper whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Zapper? {

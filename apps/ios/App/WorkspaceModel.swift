@@ -132,6 +132,8 @@ struct CloudStartupStatus: Equatable {
   private var hydratedCatalog: String?
   private var draftTask: Task<Void, Never>?
   private var checkpointTask: Task<Void, Never>?
+  /// The checkpoint that owns `checkpointTask`; one that was cancelled no longer does.
+  private var checkpointID = UUID()
   private var checkpointRevision = UUID()
   private var heartbeatTask: Task<Void, Never>?
   /// Cloud workspaces whose runtime only takes server-admitted commands.
@@ -1451,14 +1453,23 @@ struct CloudStartupStatus: Equatable {
       attachments = []
       sent.append(pending)
       do { try await archive.enqueue(pending) } catch {
-        if generation == sessionGeneration {
-          sent.removeAll { $0.id == pending.id }
-          if draft.isEmpty { draft = originalDraft }
-          attachments = submittedAttachments + attachments
+        // Back in this chat's composer, ahead of anything typed since, even if another chat is
+        // open by now.
+        func restored(_ typed: String) -> String {
+          typed.isEmpty || typed == originalDraft ? originalDraft : originalDraft + "\n\n" + typed
         }
-        // Back in this chat's composer, even if another chat is open by now.
-        try? await archive.saveComposer(
-          originalDraft, attachments: submittedAttachments, sessionID: session.id)
+        if selectedSession?.id == session.id, self.archive === archive {
+          sent.removeAll { $0.id == pending.id }
+          draft = restored(draft)
+          attachments =
+            submittedAttachments + attachments.filter { !submittedAttachments.contains($0) }
+          try? await archive.saveComposer(draft, attachments: attachments, sessionID: session.id)
+        } else if let saved = try? await archive.load(session.id) {
+          let added = (saved.attachments ?? []).filter { !submittedAttachments.contains($0) }
+          try? await archive.saveComposer(
+            restored(saved.draft), attachments: submittedAttachments + added,
+            sessionID: session.id)
+        }
         throw error
       }
       guard generation == sessionGeneration else { return }
@@ -1526,7 +1537,10 @@ struct CloudStartupStatus: Equatable {
     do {
       try await archive.remove(message.id, sessionID: message.sessionID)
       let pending = try await archive.load(message.sessionID).pending
-      if generation == sessionGeneration { outbox = pending }
+      if generation == sessionGeneration {
+        sent.removeAll { $0.id == message.id }
+        outbox = pending
+      }
     } catch { self.error = error.localizedDescription }
   }
   func stop() async {
@@ -1902,8 +1916,10 @@ struct CloudStartupStatus: Equatable {
     checkpointRevision = UUID()
     guard checkpointTask == nil, let session = selectedSession, let archive else { return }
     let generation = sessionGeneration
+    let id = UUID()
+    checkpointID = id
     checkpointTask = Task {
-      defer { if generation == sessionGeneration { checkpointTask = nil } }
+      defer { if checkpointID == id { checkpointTask = nil } }
       do {
         while !Task.isCancelled, generation == sessionGeneration {
           // Each save writes the whole chat, so a reply being written is saved now and then

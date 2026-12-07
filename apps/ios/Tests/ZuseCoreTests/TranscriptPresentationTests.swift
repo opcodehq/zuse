@@ -59,15 +59,16 @@ private func users(_ items: [TimelineItem]) -> [TimelineUser] {
     legacy("call", "tool_use", item: "x"), legacy("out", "tool_result", item: "x"),
     legacy("b", "assistant", text: "Two."), legacy("c", "assistant", text: "Three."),
   ]
-  // The newest two messages are mid-turn; the window reaches back to that turn's question.
-  let start = ChatTimeline.windowStart(messages, keeping: 2)
+  // The newest messages are mid-turn; the page reaches back to that turn's question.
+  let start = ChatTimeline.pageStart(messages, before: messages.count, size: 150)
   #expect(start == 2)
   let windowed = ChatTimeline.project(Array(messages[start...]))
   let full = ChatTimeline.project(messages)
   #expect(windowed.map(\.id) == Array(full.map(\.id).suffix(windowed.count)))
   #expect(activity(windowed)?.steps.first?.result?.id == "out")
-  #expect(ChatTimeline.windowStart(messages, keeping: 99) == 0)
-  #expect(ChatTimeline.windowStart(messages, keeping: 5) == 2)
+  // The page before it, and everything when it all fits.
+  #expect(ChatTimeline.pageStart(messages, before: start, size: 150) == 0)
+  #expect(ChatTimeline.pageStart(messages, before: messages.count, size: 10_000) == 0)
 }
 
 @Test func legacyOutputScopedToAnotherParentStaysUnpaired() {
@@ -598,14 +599,12 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
   #expect(PendingMessage(sessionID: "session", text: "").preview == nil)
 }
 
-@Test func whatIsFetchedAheadWaitsAboveTheOldestMessageShown() {
-  let shown = [
-    legacy("work", "assistant", text: "Still the same turn"),
-    legacy("next", "user", role: "user", text: "Next"),
-  ]
-  let all = [legacy("ask", "user", role: "user", text: "First")] + shown
-  #expect(ChatTimeline.windowStart(all, keeping: 80, from: "work") == 1)
-  #expect(ChatTimeline.windowStart(all, keeping: 80) == 0)
-  // A message that is gone holds nothing back.
-  #expect(ChatTimeline.windowStart(all, keeping: 80, from: "gone") == 0)
+@Test func aVeryLongTurnIsShownInPages() {
+  let long = String(repeating: "word ", count: 40)
+  let messages =
+    [legacy("ask", "user", role: "user", text: "Go")]
+    + (0..<50).map { legacy("part-\($0)", "assistant", text: long) }
+  let start = ChatTimeline.pageStart(messages, before: messages.count, size: 900)
+  #expect(start > 0 && messages.count - start < 12)
+  #expect(ChatTimeline.pageStart(messages, before: start, size: 900) < start)
 }

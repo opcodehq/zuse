@@ -381,19 +381,29 @@ public enum ChatTimeline {
     }
   }
 
-  /// Where to start rendering so at least the newest `count` messages show. The start moves back
-  /// to the beginning of its turn: a turn cut in half would render half a reply (and tools
+  /// Where to start showing so that about `size` characters come before `end`. The start moves
+  /// back to the beginning of its turn: a turn cut in half would render half a reply (and tools
   /// without their results), and its rows would change identity once the rest of it is shown.
-  /// `oldest` instead starts at that message, wherever it is.
-  public static func windowStart(
-    _ messages: [ChatMessage], keeping count: Int, from oldest: String? = nil
-  ) -> Int {
-    if let oldest, let index = messages.firstIndex(where: { $0.id == oldest }) { return index }
-    var start = max(0, messages.count - count)
-    while start > 0, !(startsTurn(messages[start]) && !startsTurn(messages[start - 1])) {
+  /// Only a very long turn is cut.
+  public static func pageStart(_ messages: [ChatMessage], before end: Int, size: Int) -> Int {
+    var start = min(end, messages.count)
+    var shown = 0
+    while start > 0 {
+      let atTurn =
+        start < messages.count && startsTurn(messages[start]) && !startsTurn(messages[start - 1])
+      if start < end, shown >= size * 3 || (shown >= size && atTurn) { break }
       start -= 1
+      shown += weight(messages[start])
     }
     return start
+  }
+  /// Roughly the space a message takes, in characters. Tools and reasoning fold into a line.
+  private static func weight(_ message: ChatMessage) -> Int {
+    switch message.kind {
+    case "text", "user", "user_rich", "assistant": 100 + message.text.utf8.count
+    case "image": 400
+    default: 20
+    }
   }
 
   private static func startsTurn(_ message: ChatMessage) -> Bool {

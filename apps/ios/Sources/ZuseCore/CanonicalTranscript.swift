@@ -146,7 +146,7 @@ public struct CanonicalTranscript: Sendable {
         content["_createdAt"] = entry["createdAt"]
         if kind == "tool" {
           content.merge(Self.toolContent(part)) { $1 }
-          if stepsSummarized, part["resolved"].bool, part["subagentStatus"].string != "running" {
+          if stepsSummarized, Self.isSummary(part) {
             content["_summarized"] = .bool(true)
           }
         }
@@ -156,6 +156,14 @@ public struct CanonicalTranscript: Sendable {
           createdAt: stamp ?? "")
       }
     }
+  }
+
+  /// Nothing on this finished step but what names it. A host sends some in full all the same.
+  private static func isSummary(_ part: JSONValue) -> Bool {
+    let call = part["call"]
+    return part["resolved"].bool && part["subagentStatus"].string != "running"
+      && part["output"].string == nil && call["input"] == .null
+      && !call["items"].array.contains { $0["text"].string?.isEmpty == false }
   }
 
   /// A tool part as the timeline reads it.

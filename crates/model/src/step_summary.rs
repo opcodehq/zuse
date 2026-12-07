@@ -15,11 +15,12 @@ pub fn summarize_steps(entry: &SessionMessageEntry) -> SessionMessageEntry {
     entry
 }
 
-/// A finished call. One still working (or whose agent is) keeps everything, and so does a plan,
-/// which is read rather than looked up.
+/// A finished call. One still working (or whose agent is) keeps everything, and so do a plan,
+/// which is read rather than looked up, and the live checklist, which is never finished.
 fn is_finished_step(part: &MessagePart) -> bool {
-    matches!(part, MessagePart::Tool { resolved: true, subagent_status, call, .. }
-        if *subagent_status != Some(SubagentStatus::Running)
+    matches!(part, MessagePart::Tool { resolved: true, subagent_status, call, id, .. }
+        if id != zuse_protocol::LIVE_PLAN_TOOL_ID
+            && *subagent_status != Some(SubagentStatus::Running)
             && !crate::plan_review::is_plan_exit(call))
 }
 
@@ -128,6 +129,15 @@ mod tests {
             summarize_steps(&serde_json::from_value(value).unwrap()),
             short
         );
+    }
+
+    #[test]
+    fn the_live_checklist_is_sent_whole() {
+        let list = entry(serde_json::json!([{
+            "kind": "tool", "id": zuse_protocol::LIVE_PLAN_TOOL_ID, "resolved": true,
+            "call": {"kind": "todo", "items": [{"text": "Inspect", "done": true}]},
+        }]));
+        assert_eq!(summarize_steps(&list), list);
     }
 
     #[test]

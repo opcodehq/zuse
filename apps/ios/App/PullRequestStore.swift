@@ -45,8 +45,9 @@ struct PullRequestRepository: Hashable, Identifiable {
         self.connection += 1
       })
   }
-  /// Changes with each connection, for screens to `prepare` again.
-  private(set) var connection = 0
+  private var connection = 0
+  /// Changes with each connection and computer, for screens to `prepare` again.
+  var connectionID: [Int] { [ObjectIdentifier(self).hashValue, connection] }
   /// The connection the repositories were last found over.
   private var resolvedConnection = 0
   /// Finds the computer's repositories, once per connection. Asking costs a lookup per project,
