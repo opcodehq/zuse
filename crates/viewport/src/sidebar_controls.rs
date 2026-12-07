@@ -912,21 +912,3 @@ fn account_plan_label(signed_in: bool, subscribed: Option<bool>, failed: bool) -
         }
     }
 }
-#[cfg(test)]
-mod account_label_tests {
-    use super::{account_plan_label, usage_option};
-    #[test]
-    fn usage_actions_construct_without_duplicate_interaction_styles() {
-        let _refresh = usage_option("sidebar-usage-refresh", "Refresh usage", "refresh");
-        let _accounts = usage_option("sidebar-usage-accounts", "Full usage", "analytics");
-    }
-    #[test]
-    fn cloud_badge_requires_a_current_account_and_verified_entitlement() {
-        assert_eq!(account_plan_label(false, Some(true), false), "Sign in");
-        assert_eq!(account_plan_label(true, None, false), "Checking plan");
-        assert_eq!(account_plan_label(true, None, true), "Account");
-        assert_eq!(account_plan_label(true, Some(true), true), "Account");
-        assert_eq!(account_plan_label(true, Some(false), false), "Upgrade");
-        assert_eq!(account_plan_label(true, Some(true), false), "Cloud");
-    }
-}

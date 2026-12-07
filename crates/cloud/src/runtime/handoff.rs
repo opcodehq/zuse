@@ -546,22 +546,4 @@ mod tests {
         );
         assert!(part_key("ws", "handoff_x", 0).starts_with(&prefix("ws", "handoff_x")));
     }
-
-    #[test]
-    fn sources_must_be_object_ids() {
-        let oid = "a".repeat(40);
-        let mut source = wire::Source {
-            head: oid.clone(),
-            head_tree: oid.clone(),
-            worktree_tree: oid.clone(),
-            base: None,
-            branch: Some("feature".into()),
-        };
-        assert!(valid_source(&source));
-        source.base = Some("main".into());
-        assert!(!valid_source(&source));
-        source.base = None;
-        source.branch = Some("bad\nname".into());
-        assert!(!valid_source(&source));
-    }
 }

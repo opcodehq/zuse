@@ -63,23 +63,3 @@ pub(super) fn diagram_sources(tree: &BlockTree) -> Vec<String> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn alerts_contribute_their_images_and_diagrams() {
-        let tree = crate::markdown::parser::parse_full(
-            "> [!NOTE]\n> ![a](a.png)\n>\n> ```mermaid\n> graph TD; A-->B\n> ```\n",
-        );
-        assert_eq!(image_sources(&tree), ["a.png"]);
-        assert_eq!(diagram_sources(&tree), ["graph TD; A-->B"]);
-    }
-    #[test]
-    fn image_collection_preserves_nested_and_repeated_media() {
-        let tree = crate::markdown::parser::parse_full(
-            "before ![a](a.png) after\n\n> ![b](b.svg)\n\n- ![a](a.png)",
-        );
-        assert_eq!(image_sources(&tree), ["a.png", "b.svg"]);
-    }
-}

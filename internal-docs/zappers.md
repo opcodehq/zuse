@@ -269,10 +269,6 @@ queued or retrying reply. Comment drafts stay until the engine confirms them.
 
 Checks cover persistence/retry, stale revisions, atomic delegation/rollback,
 link validation, scoped worker writes, legacy records and report deduplication.
-`scripts/acceptance/zapper-issue-conversation.mjs` drives a deterministic
-coordinator and worker through a tied question, a top-level answer, an explicit
-reply, a retried command and an engine restart, and checks the worker received
-each answer once and its replies nested under them.
 The real-engine acceptance scenario uses a deterministic ACP coordinator and
 worker, exercises isolated checkout and scoped writes, and verifies clean visible
 kickoff text, hidden issue context, activity notices and explicit acceptance.

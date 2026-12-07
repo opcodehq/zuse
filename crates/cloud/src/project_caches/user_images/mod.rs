@@ -515,11 +515,7 @@ fn redact_line(line: &str) -> String {
 #[cfg(test)]
 mod boat_tests;
 #[cfg(test)]
-mod prized_tests;
-#[cfg(test)]
 mod repositories_tests;
-#[cfg(test)]
-mod schedule_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

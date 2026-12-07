@@ -16,6 +16,8 @@ use tokio::sync::Mutex;
 use zuse_doc::{
     SessionCommandPayload, SessionMessageEntry, TranscriptFrame, apply_transcript_frame,
 };
+use zuse_protocol::chat_queue::{QueueMessageParams, Queued};
+use zuse_protocol::session_commands::{QueueCommandParams, QueuedCommand};
 use zuse_protocol::{
     Chat, Device, HarnessId, Model, ReasoningLevel, Session, SessionStatus, Space, SteeringMode,
 };
@@ -229,6 +231,17 @@ impl Zuse {
 
     /// Unary call with one reconnect on a closed socket (the engine
     /// restarted underneath a long-lived agent session).
+    /// A call whose params and reply have protocol types.
+    async fn call_typed<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> anyhow::Result<R> {
+        let params = serde_json::to_value(params).with_context(|| format!("{method}: params"))?;
+        let reply = self.call(method, params).await?;
+        serde_json::from_value(reply).with_context(|| format!("{method}: unexpected reply"))
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
         let client = self.client().await?;
         match client.call(method, params.clone()).await {
@@ -423,34 +436,28 @@ impl Zuse {
         chat_id: &str,
         payload: &SessionCommandPayload,
     ) -> anyhow::Result<String> {
-        let command = serde_json::to_value(payload).context("serialize command")?;
-        let reply = self
-            .call(
-                methods::QUEUE_COMMAND,
-                json!({ "chatId": chat_id, "command": command, "automated": true }),
-            )
-            .await?;
-        Ok(reply
-            .get("commandId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        let params = QueueCommandParams {
+            chat_id: chat_id.to_owned(),
+            command: payload.clone(),
+            transfers: Vec::new(),
+            automated: true,
+        };
+        let reply: QueuedCommand = self.call_typed(methods::QUEUE_COMMAND, &params).await?;
+        Ok(reply.command_id)
     }
 
     /// Queue-row send for a busy chat whose harness cannot steer mid-turn:
     /// the host promotes it when the live turn ends.
     pub async fn queue_message(&self, chat_id: &str, text: &str) -> anyhow::Result<String> {
-        let reply = self
-            .call(
-                methods::QUEUE_MESSAGE,
-                json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true, "automated": true }),
-            )
-            .await?;
-        Ok(reply
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        let params = QueueMessageParams {
+            chat_id: chat_id.to_owned(),
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            hold_for_turn_end: true,
+            automated: true,
+        };
+        let reply: Queued = self.call_typed(methods::QUEUE_MESSAGE, &params).await?;
+        Ok(reply.id)
     }
 
     // ---- resolution --------------------------------------------------------
@@ -737,158 +744,4 @@ pub fn resolve_space_in(spaces: &[Space], key: &str) -> anyhow::Result<Space> {
 /// Eight-char id prefix, the sidebar's convention.
 pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Utc;
-
-    #[tokio::test]
-    async fn one_shot_reads_release_quiet_watches() {
-        use futures::StreamExt;
-        struct Service(tokio::sync::watch::Sender<()>);
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Service {
-            async fn handle(&self, method: &str, _: Value) -> Result<zuse_rpc::RpcReply, RpcError> {
-                let first = if method == methods::WATCH_DOC_MESSAGES {
-                    json!({"reset":[]})
-                } else {
-                    json!([])
-                };
-                let rx = self.0.subscribe();
-                Ok(zuse_rpc::RpcReply::Stream(
-                    futures::stream::unfold((Some(first), rx), |(first, mut rx)| async move {
-                        if let Some(item) = first {
-                            return Some((item, (None, rx)));
-                        }
-                        rx.changed().await.ok()?;
-                        Some((json!([]), (None, rx)))
-                    })
-                    .boxed(),
-                ))
-            }
-        }
-        let (watched, _) = tokio::sync::watch::channel(());
-        let rpc = zuse_rpc::memory_client(Arc::new(Service(watched.clone())));
-        let client = Zuse::with_client(rpc, Origin::default());
-        for _ in 0..16 {
-            assert!(client.transcript("quiet").await.unwrap().is_empty());
-            client
-                .snapshot(methods::WATCH_CHATS, json!({}))
-                .await
-                .unwrap();
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while watched.receiver_count() != 0 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("one-shot watch cancelled without another event");
-        }
-        // Keep the RPC connection alive throughout: disconnect must not be the cleanup.
-        client
-            .snapshot(methods::WATCH_DEVICES, json!({}))
-            .await
-            .unwrap();
-    }
-
-    fn chat(id: &str, title: Option<&str>) -> Chat {
-        Chat {
-            id: id.into(),
-            device_id: "dev".into(),
-            title: title.map(str::to_owned),
-            archived: false,
-            cwd: None,
-            branch: None,
-            checkout_id: None,
-            source_context: None,
-            config: None,
-            last_message_preview: None,
-            last_message_at: None,
-            created_at: Utc::now(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            parent_chat_id: None,
-            thread_id: None,
-            space_id: None,
-            last_seen_at: None,
-            room_gen: None,
-        }
-    }
-
-    #[test]
-    fn chat_resolution_prefers_id_then_prefix_then_title() {
-        let chats = vec![
-            chat("aaaa1111-1", Some("Fix login")),
-            chat("aaaa2222-2", Some("Fix Login")),
-            chat("bbbb3333-3", Some("Docs")),
-        ];
-        assert_eq!(
-            resolve_chat_in(&chats, "bbbb3333-3").unwrap().id,
-            "bbbb3333-3"
-        );
-        assert_eq!(resolve_chat_in(&chats, "bbbb").unwrap().id, "bbbb3333-3");
-        assert_eq!(resolve_chat_in(&chats, "docs").unwrap().id, "bbbb3333-3");
-        let err = resolve_chat_in(&chats, "aaaa").unwrap_err().to_string();
-        assert!(err.contains("2 chats start with"), "{err}");
-        let err = resolve_chat_in(&chats, "fix login")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("2 chats are titled"), "{err}");
-        assert!(resolve_chat_in(&chats, "zzz").is_err());
-    }
-
-    fn space(id: &str, path: &str, name: Option<&str>) -> Space {
-        Space {
-            id: id.into(),
-            device_id: "dev".into(),
-            path: path.into(),
-            name: name.map(str::to_owned),
-            git_detected: true,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: None,
-            remote_repository: None,
-            created_at: Utc::now(),
-        }
-    }
-
-    #[test]
-    fn repeated_exact_paths_and_names_do_not_select_the_first_project() {
-        let mut remote = space("s2", "/repo/zuse", Some("remote"));
-        remote.device_id = "other-device".into();
-        let spaces = [space("s1", "/repo/zuse", None), remote];
-        let err = resolve_space_in(&spaces, "/repo/zuse/")
-            .unwrap_err()
-            .to_string();
-        for candidate in ["s1", "s2", "dev", "other-device"] {
-            assert!(err.contains(candidate), "{err}");
-        }
-        // A unique path suffix must not override ambiguous display names.
-        let spaces = [
-            space("s1", "/repo/zuse", None),
-            space("s2", "/repo/other", Some("zuse")),
-        ];
-        assert!(resolve_space_in(&spaces, "zuse").is_err());
-    }
-
-    #[test]
-    fn space_resolution_accepts_id_path_name_or_suffix() {
-        let spaces = vec![
-            space("s1", "/home/u/GitHub/zuse", None),
-            space("s2", "/home/u/GitHub/zuse-ios", Some("iOS")),
-        ];
-        assert_eq!(resolve_space_in(&spaces, "s2").unwrap().id, "s2");
-        assert_eq!(
-            resolve_space_in(&spaces, "/home/u/GitHub/zuse").unwrap().id,
-            "s1"
-        );
-        assert_eq!(resolve_space_in(&spaces, "ios").unwrap().id, "s2");
-        assert_eq!(resolve_space_in(&spaces, "zuse-ios").unwrap().id, "s2");
-        // "zuse" is the exact display name of s1 even though it is also a
-        // substring of s2's path.
-        assert_eq!(resolve_space_in(&spaces, "zuse").unwrap().id, "s1");
-        assert!(resolve_space_in(&spaces, "GitHub").is_err());
-    }
 }

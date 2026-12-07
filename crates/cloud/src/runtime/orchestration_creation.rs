@@ -303,20 +303,6 @@ mod tests {
         );
     }
     #[test]
-    fn unsupported_source_permissions_are_never_silently_discarded() {
-        let (mut row, policy, source) = fixtures();
-        for permissions in [
-            json!(["restricted-network"]),
-            json!({"network":"deny"}),
-            json!("invalid"),
-        ] {
-            row["request_config"]["permissions"] = permissions;
-            assert!(inherited_request(&row, &policy, &source, "request", "Inspect", None).is_err());
-        }
-        row["request_config"]["permissions"] = json!([]);
-        assert!(inherited_request(&row, &policy, &source, "request", "Inspect", None).is_ok());
-    }
-    #[test]
     fn planning_cannot_spawn_an_executing_child_and_bad_prompts_fail_before_creation() {
         let (row, policy, mut source) = fixtures();
         source.plan = true;

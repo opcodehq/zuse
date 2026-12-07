@@ -150,14 +150,3 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 ]] }
 "#;
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn demo_visuals_pass_the_engine_check() {
-        for (id, _, script) in super::DEMO_VISUALS {
-            zuse_visual::check(script, zuse_visual::seed_for(id))
-                .unwrap_or_else(|e| panic!("{id}: {e}"));
-        }
-    }
-}

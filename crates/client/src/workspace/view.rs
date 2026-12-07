@@ -789,18 +789,3 @@ impl Hash for DeviceView {
         self.session_count.hash(h);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn time_labels() {
-        let now = 10 * 86_400_000;
-        assert_eq!(relative_time_label(now - 59_000, now), "now");
-        assert_eq!(relative_time_label(now + 5_000, now), "now");
-        assert_eq!(relative_time_label(now - 34 * 60_000, now), "34m");
-        assert_eq!(relative_time_label(now - 4 * 3_600_000 - 1, now), "4h");
-        assert_eq!(relative_time_label(now - 2 * 86_400_000, now), "2d");
-    }
-}

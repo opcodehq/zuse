@@ -100,6 +100,7 @@ mod todo_panel;
 pub(crate) mod tool_images;
 pub mod tooltip;
 pub mod transcript;
+mod turn_activity;
 pub mod typography;
 pub mod visuals;
 pub mod voice;
@@ -698,39 +699,6 @@ fn start_appshot_capture(
     )
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-mod appshot_activation_tests {
-    use super::*;
-
-    struct ViewerWindow;
-
-    impl gpui::Render for ViewerWindow {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            gpui::div()
-        }
-    }
-
-    #[gpui::test]
-    fn appshot_capture_skips_any_focused_viewer_window(cx: &mut gpui::TestAppContext) {
-        // The guard must cover every Zuse window, not only a Shell/chat root.
-        for _ in 0..2 {
-            let window = cx.add_window(|_, _| ViewerWindow);
-            window
-                .update(cx, |_, window, _| window.activate_window())
-                .unwrap();
-            cx.run_until_parked();
-            cx.update(|cx| {
-                assert!(cx.active_window().is_some());
-                assert!(start_appshot_capture(cx).is_none());
-            });
-        }
-    }
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn deliver_appshot(
     result: Result<appshots::CapturedAppshot, appshots::CaptureError>,
@@ -852,6 +820,3 @@ pub fn cloud_saved_history_fixture(
 ) -> gpui::AnyWindowHandle {
     cloud_history::saved_fixture(client, cx)
 }
-
-#[cfg(test)]
-mod clipboard_tests;

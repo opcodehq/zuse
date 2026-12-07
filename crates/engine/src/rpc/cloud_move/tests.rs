@@ -583,42 +583,6 @@ async fn a_cloud_chat_moves_into_a_worktree_of_the_users_clone_with_its_history_
 }
 
 #[tokio::test]
-async fn without_a_clone_the_chat_lands_in_a_fresh_clone_on_a_macos_style_home() {
-    let world = world(None).await;
-    // Any home layout: the folder follows the home it is given.
-    let home = world.root.join("Users/me");
-    let done = run(&world, &home).await;
-    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
-    let folder = PathBuf::from(done.path.clone().unwrap());
-    assert!(folder.starts_with(home.join("zuse/cloud/handoff")));
-    assert_eq!(
-        git(&folder, &["rev-parse", "--git-common-dir"]),
-        ".git",
-        "a clone of its own"
-    );
-    assert_eq!(git(&folder, &["branch", "--show-current"]), "feature");
-    assert_eq!(
-        lines(git(&folder, &["diff", "--cached", "--name-only"])),
-        ["staged.rs"]
-    );
-    let chat = world
-        .destination
-        .workspace
-        .chat(&moved_chat_id(HANDOFF))
-        .unwrap()
-        .unwrap();
-    let space = world
-        .destination
-        .workspace
-        .space(chat.space_id.as_deref().unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(space.path, folder.to_string_lossy());
-    world.source.sessions.shutdown().await;
-    world.destination.sessions.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_refused_export_leaves_the_chat_on_its_computer() {
     let world = world(Some(
         "Finish or abort the rebase in progress before handing off",

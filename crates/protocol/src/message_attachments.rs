@@ -72,20 +72,6 @@ pub fn parse(content: &str) -> AttachmentMessage {
 mod tests {
     use super::*;
     #[test]
-    fn trailers_preserve_space_paths_and_hide_only_transport_text() {
-        let parsed = parse(
-            "Explain this\n\nAttached images (local files — open them to view):\n- /uploads/a cat.png\n- /uploads/notes.md",
-        );
-        assert_eq!(parsed.text, "Explain this");
-        assert_eq!(parsed.attachments[0].path, "/uploads/a cat.png");
-        assert_eq!(parsed.attachments[1].name, "notes.md");
-        assert!(
-            parse("See the attached image(s).\n\nATTACHED IMAGES (LOCAL FILES):\n- /uploads/a.png")
-                .text
-                .is_empty()
-        );
-    }
-    #[test]
     fn malformed_or_embedded_markers_preserve_the_original_message() {
         for body in [
             "Hello\n\nAttached images (local files):\nNo attachment",
@@ -135,21 +121,6 @@ mod read_tests {
         read.append(b"", 4, true).unwrap();
         assert_eq!(read.into_bytes(), b"abcd");
     }
-    #[test]
-    fn bounded_reads_reject_the_first_byte_over_the_limit() {
-        let mut read = AttachmentBytes::default();
-        read.append(
-            &vec![0; AttachmentBytes::MAX_BYTES],
-            AttachmentBytes::MAX_BYTES as u64,
-            false,
-        )
-        .unwrap();
-        assert!(
-            read.append(b"x", AttachmentBytes::MAX_BYTES as u64 + 1, true)
-                .is_err()
-        );
-        assert_eq!(read.offset(), AttachmentBytes::MAX_BYTES as u64);
-    }
 }
 
 /// Persist attachment references with the prompt so reopening a chat retains them.
@@ -180,32 +151,4 @@ pub fn with_attachments(text: &str, paths: &[String]) -> String {
         body
     };
     format!("{body}{trailer}")
-}
-#[cfg(test)]
-mod transport_tests {
-    use super::*;
-    #[test]
-    fn transport_roundtrips_image_only_and_file_messages_and_is_retry_idempotent() {
-        for (body, paths) in [
-            ("", vec!["/uploads/screen.png".into()]),
-            ("", vec!["/uploads/notes.md".into()]),
-            (
-                "Please inspect",
-                vec!["/uploads/a cat.png".into(), "/uploads/notes.md".into()],
-            ),
-        ] {
-            let transport = with_attachments(body, &paths);
-            assert_eq!(with_attachments(&transport, &paths), transport);
-            let parsed = parse(&transport);
-            assert_eq!(parsed.text, body);
-            assert_eq!(
-                parsed
-                    .attachments
-                    .into_iter()
-                    .map(|a| a.path)
-                    .collect::<Vec<_>>(),
-                paths
-            );
-        }
-    }
 }

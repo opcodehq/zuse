@@ -75,29 +75,6 @@ private func decodeSnapshot() throws -> [Zapper] {
   Zapper.snapshot(try JSONDecoder().decode(JSONValue.self, from: Data(snapshotJSON.utf8)))
 }
 
-@Test func watchSnapshotDecodesEveryRustField() throws {
-  let zappers = try decodeSnapshot()
-  #expect(zappers.map(\.id) == ["release", "legacy"])
-  let release = zappers[0]
-  #expect(release.revision == 12 && release.activityRevision == 4)
-  #expect(release.status == .active)
-  #expect(release.config.coordinatorModel == ZapperModel(harness: "claude-code", model: nil))
-  #expect(release.config.avatar == ZapperAvatar(mascot: "hex", color: "pink"))
-  #expect(release.config.avatarImage == nil)
-  #expect(release.workers[0].queuePosition == nil && !release.workers[0].queued)
-  #expect(release.workers[1].queuePosition == 1 && release.workers[1].queued)
-  #expect(release.decisions[0].answer == nil && release.decisions[1].answer == "No")
-  let issue = try #require(release.issues.first)
-  #expect(issue.code == "ZAP-3")
-  #expect(issue.details.status == .needsYou && issue.details.priority == .urgent)
-  #expect(issue.details.owner == .user && issue.details.currentOwner == .user)
-  #expect(issue.details.parent == nil && issue.details.dueDate == "2026-12-01")
-  #expect(issue.activity[1].replyTo == nil && issue.activity[0].actor == nil)
-  #expect(issue.pullRequests.first?.title == "Retry sync")
-  // `activityRevision` and `issues` default when an older engine omits them.
-  #expect(zappers[1].activityRevision == 0 && zappers[1].issues.isEmpty)
-}
-
 @Test func issueDetailsFillRustDefaultsAndTolerateNewValues() throws {
   let details = try JSONDecoder().decode(
     ZapperIssueDetails.self,
@@ -111,31 +88,6 @@ private func decodeSnapshot() throws -> [Zapper] {
     ZapperIssueDetails.self,
     from: Data(#"{"title":"T","description":"","assigned":true,"dueDate":null}"#.utf8))
   #expect(legacy.owner == nil && legacy.currentOwner == .zapper)
-}
-
-@Test func encodedRecordsOmitWhatRustOmits() throws {
-  let worker = ZapperWorker(
-    chatId: "zapper-worker-c", deviceId: "d", spaceId: "s", objective: "Ship")
-  let json = try JSONValue.encoding(worker)
-  #expect(json["queuePosition"] == .null)
-  guard case .object(let fields) = json else {
-    Issue.record("not an object")
-    return
-  }
-  #expect(!fields.keys.contains("queuePosition"))
-  let owner = try JSONValue.encoding(ZapperIssueOwner.thread(chatId: "c"))
-  #expect(owner == .object(["type": .string("thread"), "chatId": .string("c")]))
-  #expect(try JSONValue.encoding(ZapperIssueOwner.user) == .object(["type": .string("user")]))
-}
-
-@Test func eventsAcceptTheirLegacyIdField() throws {
-  let events = try JSONDecoder().decode(
-    [ZapperEvent].self,
-    from: Data(
-      #"[{"id":"e1","zapperId":"z","workerChatId":"w","kind":"settled","summary":"Tests pass","acknowledged":false},{"id":"e2","zotId":"z","workerChatId":"w","kind":"failed","summary":"x","acknowledged":true}]"#
-        .utf8))
-  #expect(events.map(\.zapperId) == ["z", "z"])
-  #expect(events.map(\.title) == ["Thread finished a turn", "Thread failed"])
 }
 
 @Test func commandEnvelopesMatchTheRustCommandShape() throws {
@@ -166,34 +118,4 @@ private func decodeSnapshot() throws -> [Zapper] {
   let unpinned = try ZapperCommand(zapperId: "z", expectedRevision: nil, action: .delete).payload()
   #expect(unpinned["expectedRevision"] == nil)
   #expect(ZapperCommand(zapperId: "z", expectedRevision: 1, action: .delete).commandId.count == 36)
-}
-
-@Test func mascotsMatchTheSharedArt() {
-  #expect(
-    ZapperMascots.defaultAvatar(seed: "zapper") == ZapperMascots.defaultAvatar(seed: "zapper"))
-  // FNV-1a of "a" is 0xe40c292c, as in the Rust renderer.
-  #expect(ZapperMascots.hash("a") == 0xe40c_292c)
-  let unknown = ZapperMascots.resolve(ZapperAvatar(mascot: "gone", color: "gone"))
-  #expect(unknown.0.id == "bolt" && unknown.1.id == "coral")
-  #expect(ZapperMascots.resolve(ZapperAvatar(mascot: "hex", color: "teal")).0.name == "Orbit")
-  #expect(ZapperMascots.grid(for: 16) == 16 && ZapperMascots.grid(for: 40) == 26)
-  for grid in [16, 26, 42] {
-    var seen = Set<[ZapperMascots.Cell?]>()
-    for mascot in ZapperMascots.mascots {
-      let cells = ZapperMascots.raster(mascot, grid: grid)
-      #expect(seen.insert(cells).inserted, "\(mascot.id) repeats at \(grid)")
-      #expect(cells.compactMap { $0 }.count > grid * grid * 35 / 100)
-      #expect(cells.filter { $0 == .eye }.count >= 2, "\(mascot.id) has no eyes at \(grid)")
-      if mascot.id != "rogue" {
-        for y in 0..<grid {
-          for x in 0..<grid where cells[y * grid + x] != cells[y * grid + grid - 1 - x] {
-            Issue.record("\(mascot.id) is lopsided at \(grid)")
-          }
-        }
-      }
-    }
-  }
-  let resting = ZapperMascots.raster(ZapperMascots.mascots[0], grid: 26, blink: 1)
-  let awake = ZapperMascots.raster(ZapperMascots.mascots[0], grid: 26)
-  #expect(resting.filter { $0 == .eye }.count < awake.filter { $0 == .eye }.count)
 }

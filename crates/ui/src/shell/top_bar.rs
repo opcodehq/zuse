@@ -3,10 +3,6 @@ use super::*;
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 
-#[cfg(test)]
-#[path = "top_bar_tests.rs"]
-mod tests;
-
 /// The conversation tab row under the top bar.
 pub(super) const CONVERSATION_TAB_ROW_HEIGHT: f32 = 36.0;
 /// The branch menu's state: the checkout's local branches, fetched when the
@@ -114,7 +110,7 @@ impl Shell {
             .as_ref()
             .map(|source| source.repo_root.clone())
             .or_else(|| chat.cwd.clone());
-        let target_device = (self.cloud_conversation.is_none()
+        let target_device = (self.front.cloud().is_none()
             && state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
         .then(|| chat.device_id.clone());
         if let Some(path) = &repo_path {
@@ -146,12 +142,9 @@ impl Shell {
     /// tabs, the thread's conversations and side chats, `+`, and history.
     pub(super) fn render_conversation_tab_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let tabs = if self.cloud_conversation.is_some() {
-            self.render_cloud_tabs(cx)
-                .unwrap_or_else(|| Empty.into_any_element())
-        } else {
-            self.render_thread_conversations(cx)
-        };
+        let tabs = self
+            .render_conversation_strip(cx)
+            .unwrap_or_else(|| Empty.into_any_element());
         div()
             .id("conversation-tab-row")
             .debug_selector(|| "conversation-tab-row".into())

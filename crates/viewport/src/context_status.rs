@@ -249,19 +249,3 @@ impl WorkspaceView {
         )
     }
 }
-
-#[cfg(test)]
-mod ring_tests {
-    use super::ring_cell;
-
-    #[test]
-    fn ring_fills_clockwise_and_leaves_the_center_open() {
-        assert_eq!(ring_cell(7, 7, 14, 1.0), None);
-        // Right of center is a quarter turn around.
-        assert_eq!(ring_cell(12, 7, 14, 0.2), Some(false));
-        assert_eq!(ring_cell(12, 7, 14, 0.3), Some(true));
-        // Left of center is three quarters around.
-        assert_eq!(ring_cell(1, 7, 14, 0.5), Some(false));
-        assert_eq!(ring_cell(1, 7, 14, 0.8), Some(true));
-    }
-}

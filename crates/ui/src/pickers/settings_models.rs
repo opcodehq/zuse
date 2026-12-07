@@ -51,7 +51,7 @@ impl Pickers {
         }
     }
     pub(super) fn choose_default_model(&mut self, model: String, cx: &mut Context<Self>) {
-        let Some(provider) = self.effective_harness(cx) else {
+        let Some(provider) = self.selection(cx).harness else {
             return;
         };
         let label = self

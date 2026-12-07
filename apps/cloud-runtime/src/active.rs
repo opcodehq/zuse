@@ -283,9 +283,9 @@ impl RuntimeUpdates {
             if !self.activity.quiescent() {
                 return Ok(false);
             }
-            let parked = core.park_execution().await?;
+            let parked = core.chat_runtime.park().await?;
             if !self.activity.mailbox_quiescent() {
-                core.resume_execution(parked)?;
+                core.chat_runtime.resume(parked)?;
                 return Ok(false);
             }
             match self.updater.install(cancel).await {
@@ -294,7 +294,7 @@ impl RuntimeUpdates {
                     Ok(true)
                 }
                 None => {
-                    core.resume_execution(parked)?;
+                    core.chat_runtime.resume(parked)?;
                     Ok(false)
                 }
             }
@@ -346,7 +346,7 @@ struct EngineActivity {
 #[cfg(unix)]
 impl zuse_cloud_runtime::updates::Activity for EngineActivity {
     fn turn_active(&self) -> bool {
-        self.core.sessions.any_active()
+        self.core.chat_runtime.any_active()
     }
     fn mailbox_quiescent(&self) -> bool {
         zuse_cloud_runtime::updates::agent::mailbox_quiescent(&self.database)

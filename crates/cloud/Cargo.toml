@@ -59,6 +59,8 @@ zeroize = "1"
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
+# The chat queue's scenario suite, run against the Postgres store.
+zuse-protocol = { workspace = true, features = ["asset-cipher", "test-support"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 zuse-rpc.workspace = true
 zuse-doc.workspace = true

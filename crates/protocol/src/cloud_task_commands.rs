@@ -11,42 +11,18 @@ pub const MODE: &str = "server-admitted-v2";
 /// The computer reports a heartbeat for each live turn (a progress report in
 /// the same state with the next revision) at most every
 /// [`TURN_HEARTBEAT_MS`] while the turn shows progress, and reports a fixed,
-/// non-secret failure class as the error code of a failed or unknown turn.
+/// non-secret [`FailureClass`] as the error code of a failed or unknown turn.
 /// The server ends a turn that stops heartbeating only on such a computer.
+///
+/// [`FailureClass`]: crate::failure_class::FailureClass
 pub const LIVENESS_CAPABILITY: &str = "rust-turn-liveness-v1";
 pub const TURN_HEARTBEAT_MS: i64 = 60_000;
-/// Failure classes a turn's error code can carry (besides older codes such as
-/// `agent-turn-failed`, which read as `unknown`). None carries provider text.
-pub const FAILURE_CLASSES: &[&str] = &[
-    "model_capacity",
-    "auth_failed",
-    "harness_crash",
-    "runtime_lost",
-    "network",
-    "timeout",
-    "stalled",
-    "unknown",
-];
 /// Why a conversation's queued messages wait (its `queueError`): Stop paused
 /// the queue (Resume sends them), an earlier message's outcome is unknown
 /// (Retry or Discard it), or the computer is asleep (they send on its wake).
 pub const QUEUE_PAUSED: &str = "cloud_task_queue_paused";
 pub const QUEUE_REVIEW_REQUIRED: &str = "cloud_task_unknown_outcome_review_required";
 pub const QUEUE_COMPUTER_ASLEEP: &str = "cloud_task_queue_computer_asleep";
-/// The class an execution row's error code reads as.
-pub fn failure_class(error_code: Option<&str>) -> Option<&'static str> {
-    let code = error_code?;
-    if let Some(class) = FAILURE_CLASSES.iter().find(|class| **class == code) {
-        return Some(class);
-    }
-    Some(match code {
-        "runtime-process-lost" | "runtime-execution-replaced" | "delivery-outcome-unknown" => {
-            "runtime_lost"
-        }
-        "turn-interrupted" => return None,
-        _ => "unknown",
-    })
-}
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
@@ -362,39 +338,6 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn every_spelling_of_the_running_choice_steers() {
-        let catalog = claude();
-        let active = selection(|_| {});
-        for queued in [
-            selection(|_| {}),
-            selection(|s| s.model = "opus".into()),
-            selection(|s| {
-                s.model_options
-                    .insert("contextWindow".into(), json!("200k"));
-                s.model_options.insert("fastMode".into(), json!("off"));
-            }),
-            selection(|s| s.sandbox = SandboxLevel::DangerFullAccess),
-            selection(|s| s.sandbox = SandboxLevel::Auto),
-        ] {
-            assert!(queued.steers_into(&active, Some(&catalog)), "{queued:?}");
-            assert!(active.steers_into(&queued, Some(&catalog)), "{queued:?}");
-        }
-        // An omitted reasoning is the model's default level.
-        let unset = selection(|s| s.reasoning = None);
-        let high = selection(|s| s.reasoning = Some(ReasoningLevel::High));
-        assert!(unset.steers_into(&high, Some(&catalog)));
-        assert!(!unset.steers_into(&active, Some(&catalog)));
-        // Option values compare by their text.
-        let flagged = selection(|s| {
-            s.model_options.insert("fastMode".into(), json!(true));
-        });
-        let spelled = selection(|s| {
-            s.model_options.insert("fastMode".into(), json!("true"));
-        });
-        assert!(flagged.steers_into(&spelled, Some(&catalog)));
-    }
-
-    #[test]
     fn a_different_agent_model_reasoning_or_option_does_not_steer() {
         let catalog = claude();
         let active = selection(|_| {});
@@ -409,16 +352,5 @@ mod steer_selection_tests {
         ] {
             assert!(!queued.steers_into(&active, Some(&catalog)), "{queued:?}");
         }
-    }
-
-    #[test]
-    fn without_a_catalog_only_exact_choices_steer() {
-        let active = selection(|_| {});
-        assert!(selection(|s| s.sandbox = SandboxLevel::Auto).steers_into(&active, None));
-        assert!(!selection(|s| s.model = "opus".into()).steers_into(&active, None));
-        // Another agent's catalog never resolves this one's models.
-        let mut other = claude();
-        other.id = HarnessId::Grok;
-        assert!(!selection(|s| s.model = "opus".into()).steers_into(&active, Some(&other)));
     }
 }

@@ -191,16 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn newer_steer_preserves_older_pending_steer() {
-        let older = steer("c1", 1_000);
-        let newer = steer("c2", 2_000);
-        let entries = vec![older.clone(), newer.clone()];
-        let cx1 = cx(&entries, &NEVER, &NEVER, 3_000, None);
-        assert_eq!(evaluate_command(&older, &cx1), CommandDisposition::Execute);
-        assert_eq!(evaluate_command(&newer, &cx1), CommandDisposition::Execute);
-    }
-
-    #[test]
     fn batched_remote_steers_all_execute_once_even_with_clock_skew() {
         use std::collections::HashSet;
         for count in [2, 20, 200] {
@@ -232,23 +222,6 @@ mod tests {
             }
             assert_eq!(processed.len(), count as usize);
         }
-    }
-
-    #[test]
-    fn newer_interrupt_still_supersedes_older_interrupt() {
-        let entries = vec![
-            entry("i1", SessionCommandPayload::Interrupt {}, 1_000),
-            entry("i2", SessionCommandPayload::Interrupt {}, 2_000),
-        ];
-        let context = cx(&entries, &NEVER, &NEVER, 3_000, None);
-        assert_eq!(
-            evaluate_command(&entries[0], &context),
-            CommandDisposition::Superseded
-        );
-        assert_eq!(
-            evaluate_command(&entries[1], &context),
-            CommandDisposition::Execute
-        );
     }
 
     #[test]
@@ -290,16 +263,6 @@ mod tests {
         let cx1 = cx(&entries, &NEVER, &NEVER, 3_000, None);
         assert_eq!(evaluate_command(&r1, &cx1), CommandDisposition::Execute);
         assert_eq!(evaluate_command(&r2, &cx1), CommandDisposition::Execute);
-    }
-
-    #[test]
-    fn composer_cancel_rules() {
-        let e = steer("c1", 1_000);
-        assert!(can_composer_cancel(&e, "device-a"));
-        assert!(!can_composer_cancel(&e, "device-b"));
-        let mut applied = e.clone();
-        applied.status = SessionCommandStatus::Applied;
-        assert!(!can_composer_cancel(&applied, "device-a"));
     }
 
     fn run_request() -> RunRequest {

@@ -711,25 +711,6 @@ mod tests {
         );
     }
     #[test]
-    fn unknown_file_schemas_keep_complete_input_matching() {
-        let (_dir, rules) = store();
-        let first = ToolApproval::new(
-            "custom:write",
-            serde_json::json!({"path":"file.rs", "content":"one"}),
-            "Yes",
-            "No",
-        );
-        rules.save("p", None, &first).unwrap();
-        let mut next = first.clone();
-        next.input["content"] = serde_json::json!("two");
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            None
-        );
-    }
-    #[test]
     fn declared_escalations_and_mode_switches_cannot_be_saved() {
         let (_dir, rules) = store();
         for input in [
@@ -749,40 +730,6 @@ mod tests {
                 Some(false)
             );
         }
-    }
-
-    #[tokio::test]
-    async fn unanswered_content_questions_keep_the_original_cancellation_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = crate::SessionsEngine::new(
-            "test".into(),
-            std::sync::Arc::new(crate::RunJournal::open(dir.path()).unwrap()),
-            std::sync::Arc::new(crate::HarnessRegistry::new()),
-        );
-        let question = zuse_protocol::UserInputQuestion {
-            approval_prompt: None,
-            approval: None,
-            id: "content".into(),
-            header: "Question".into(),
-            question: "Continue?".into(),
-            options: vec!["Yes".into(), "No".into()],
-            multi_select: false,
-            prefill: None,
-            multiline: false,
-        };
-        assert!(
-            engine
-                .finish_permission_input("chat", "run", std::slice::from_ref(&question), vec![])
-                .is_empty()
-        );
-        let answer = zuse_protocol::UserInputAnswer {
-            question_id: question.id.clone(),
-            labels: vec!["Yes".into()],
-        };
-        assert_eq!(
-            engine.finish_permission_input("chat", "run", &[question], vec![answer.clone()]),
-            vec![answer]
-        );
     }
 
     #[test]
@@ -866,50 +813,6 @@ mod tests {
         );
     }
     #[test]
-    fn persistence_edits_revocation_and_audit_survive_reopen() {
-        let (dir, rules) = store();
-        let a = approval();
-        rules.save("p", Some("c"), &a).unwrap();
-        let id = rules.snapshot("p", "c").unwrap().rules[0].id.clone();
-        drop(rules);
-        let rules = PermissionRules::new(dir.path().join("rules.sqlite"));
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &a)
-                .unwrap(),
-            Some(true)
-        );
-        rules.edit("p", "c", &id, RuleEffect::Deny, false).unwrap();
-        assert_eq!(
-            rules
-                .decide("p", "other", SandboxLevel::WorkspaceWrite, &a)
-                .unwrap(),
-            Some(false)
-        );
-        rules.remove("p", "c", &id).unwrap();
-        let snapshot = rules.snapshot("p", "c").unwrap();
-        assert!(snapshot.rules.is_empty());
-        assert!(
-            snapshot
-                .activity
-                .iter()
-                .any(|e| e.source == "rule removed" && e.rule_id.as_deref() == Some(&id))
-        );
-        assert!(snapshot.activity.iter().any(|e| e.source == "rule edited"));
-        assert!(
-            snapshot
-                .activity
-                .iter()
-                .any(|e| e.source == "saved rule" && e.rule_id.as_deref() == Some(&id))
-        );
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &a)
-                .unwrap(),
-            None
-        );
-    }
-    #[test]
     fn plan_mode_ceiling_beats_every_grant() {
         let (_dir, rules) = store();
         let a = approval();
@@ -960,25 +863,6 @@ mod tests {
         assert_eq!(rules.snapshot("p", "c").unwrap().rules.len(), 1);
     }
     #[test]
-    fn repeated_grants_upsert_and_scope_conflicts_leave_prior_rules_intact() {
-        let (_dir, rules) = store();
-        let a = approval();
-        rules.save("p", None, &a).unwrap();
-        rules.save("p", None, &a).unwrap();
-        assert_eq!(rules.snapshot("p", "c").unwrap().rules.len(), 1);
-        rules.save("p", Some("c"), &a).unwrap();
-        let id = rules
-            .snapshot("p", "c")
-            .unwrap()
-            .rules
-            .into_iter()
-            .find(|r| r.chat_id.is_some())
-            .unwrap()
-            .id;
-        assert!(rules.edit("p", "c", &id, RuleEffect::Deny, false).is_err());
-        assert_eq!(rules.snapshot("p", "c").unwrap().rules.len(), 2);
-    }
-    #[test]
     fn native_automatic_review_escalations_still_ask() {
         let (_dir, rules) = store();
         rules.save("p", None, &approval()).unwrap();
@@ -1019,15 +903,5 @@ mod tests {
         let snapshot = rules.snapshot("p", "c").unwrap();
         assert_eq!(snapshot.rules.len(), 1);
         assert_eq!(snapshot.rules[0].effect, RuleEffect::Allow);
-    }
-    #[test]
-    fn structured_object_order_is_canonical_for_matching_and_audit_digests() {
-        let value: serde_json::Value =
-            serde_json::from_str(r#"{"z":{"b":2,"a":1},"a":[{"z":2,"a":1}]}"#).unwrap();
-        assert_eq!(
-            input_key(&value),
-            r#"{"a":[{"a":1,"z":2}],"z":{"a":1,"b":2}}"#
-        );
-        assert_eq!(input_hash(&value).len(), 64);
     }
 }

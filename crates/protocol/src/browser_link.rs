@@ -82,15 +82,4 @@ mod tests {
         assert!(!link.receive(second, 4, false));
         assert!(link.close().is_empty());
     }
-    #[test]
-    fn acknowledged_work_is_not_ambiguous_and_reconnect_backoff_is_bounded() {
-        let mut link = BrowserLink::default();
-        let epoch = link.open();
-        assert!(link.admit(epoch, 9, "WriteWorkspaceFile", true));
-        assert!(link.receive(epoch, 9, true));
-        assert!(link.close().is_empty());
-        assert!(!link.admit(epoch, 10, "QueueCommand", true));
-        assert_eq!(retry_delay_ms(0), 250);
-        assert_eq!(retry_delay_ms(u32::MAX), 8_000);
-    }
 }

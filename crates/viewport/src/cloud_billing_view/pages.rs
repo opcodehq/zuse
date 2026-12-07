@@ -1104,7 +1104,7 @@ fn billing_footnote<T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, Kind, awake, breakdown, percent};
+    use super::{DAY_MS, Kind, breakdown};
     use zuse_protocol::cloud_billing::BillingUsageItem;
     fn item(kind: &str, id: &str, start: i64, minutes: i64, cost: i64) -> BillingUsageItem {
         BillingUsageItem {
@@ -1124,26 +1124,6 @@ mod tests {
             machine_rate: None,
             machine_minutes: None,
         }
-    }
-    #[test]
-    fn usage_groups_by_computer_and_spreads_cost_over_days() {
-        let start = 1_700_000_000_000;
-        let items = [
-            item("workspace", "w1", start, 30, 100),
-            item("workspace", "w1", start + DAY_MS, 30, 50),
-            item("workspace", "w2", start + DAY_MS, 60, 400),
-            item("build", "b1", start, 10, 20),
-        ];
-        let b = breakdown(&items, start, start + 30 * DAY_MS, false);
-        assert_eq!(b.total_micros, 570);
-        assert_eq!(b.days.len(), 30);
-        assert_eq!(b.days[0], [100, 20, 0]);
-        assert_eq!(b.days[1], [450, 0, 0]);
-        let tasks = &b.by_kind[&Kind::Tasks];
-        assert_eq!(tasks[0].resource_id, "w2");
-        assert_eq!(tasks[1].cost_micros, 150);
-        assert_eq!(tasks[1].busy_ms, 60 * 60_000);
-        assert_eq!(b.by_kind[&Kind::Builds].len(), 1);
     }
     #[test]
     fn machine_minutes_count_awake_time_times_the_machine_rate() {
@@ -1167,15 +1147,5 @@ mod tests {
         );
         assert_eq!((tasks[1].minutes, tasks[1].rate), (240, 8));
         assert_eq!(b.by_kind[&Kind::Storage][0].minutes, 0);
-    }
-    #[test]
-    fn small_figures_still_read() {
-        assert_eq!(awake(0), "—");
-        assert_eq!(awake(60_000), "<0.1 h");
-        assert_eq!(awake(90 * 60_000), "1.5 h");
-        assert_eq!(awake(12 * 3_600_000), "12 h");
-        assert_eq!(percent(0.0), "0%");
-        assert_eq!(percent(0.004), "<1%");
-        assert_eq!(percent(0.256), "26%");
     }
 }

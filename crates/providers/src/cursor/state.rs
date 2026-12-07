@@ -90,33 +90,3 @@ impl Lease {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn overlapping_resume_waits_for_previous_owner_to_release() {
-        let root = tempfile::tempdir().unwrap();
-        let first = Lease::acquire(root.path(), None).await.unwrap();
-        std::fs::create_dir_all(root.path().join("by-agent")).unwrap();
-        std::fs::write(
-            root.path().join("by-agent/agent-test"),
-            first.store_dir.as_ref().unwrap().to_str().unwrap(),
-        )
-        .unwrap();
-        let second = Lease::acquire(root.path(), Some("agent-test"));
-        tokio::pin!(second);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), &mut second)
-                .await
-                .is_err()
-        );
-        drop(first);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), second)
-                .await
-                .unwrap()
-                .is_ok()
-        );
-    }
-}

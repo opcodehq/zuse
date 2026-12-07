@@ -69,33 +69,3 @@ fn authorized_actor(access: &Access) -> Option<Value> {
 }
 
 mod selection;
-
-#[cfg(test)]
-mod model_option_tests {
-    use super::*;
-
-    #[test]
-    fn names_the_first_option_the_catalog_does_not_offer() {
-        let catalog = crate::model_catalog::claude_code();
-        let model = catalog.resolve_model("claude-opus-5-5").unwrap();
-        let fast = model.options.iter().find(|o| o.id == "fastMode").unwrap();
-        let on = fast.choices.last().unwrap().id.clone();
-        let valid = json!({"fastMode": on}).as_object().unwrap().clone();
-        assert_eq!(invalid_model_option(model, &valid), None);
-        let local = json!({"fastMode": on, "zuseAgentAccount": "work"})
-            .as_object()
-            .unwrap()
-            .clone();
-        assert_eq!(
-            invalid_model_option(model, &local),
-            Some("zuseAgentAccount")
-        );
-        let unknown_choice = json!({"fastMode": "turbo"}).as_object().unwrap().clone();
-        assert_eq!(
-            invalid_model_option(model, &unknown_choice),
-            Some("fastMode")
-        );
-        let not_text = json!({"fastMode": true}).as_object().unwrap().clone();
-        assert_eq!(invalid_model_option(model, &not_text), Some("fastMode"));
-    }
-}

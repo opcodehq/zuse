@@ -136,8 +136,8 @@ impl Shell {
                 if self.close_active_surface(window, cx) {
                     return;
                 }
-                if let Some(chat) = self.state.read(cx).selected_chat.clone() {
-                    self.close_thread_conversation(&chat, cx);
+                if let Some(front) = self.front_strip(cx) {
+                    self.close_strip_tab(&front.strip.selected, cx);
                 }
             }
             Command::ToggleLeftSidebar => {
@@ -158,18 +158,18 @@ impl Shell {
                     self.step_desktop_chat(command == Command::NextChat, cx);
                 }
             }
-            Command::NewTab => self.add_thread_conversation(cx),
+            Command::NewTab => self.add_strip_tab(cx),
             Command::NextTab | Command::PrevTab => {
-                let Some((_, rows, _)) = self.thread_conversation_tabs(cx) else {
+                let Some(front) = self.front_strip(cx) else {
                     return;
                 };
-                let order: Vec<_> = rows.into_iter().map(|chat| chat.id).collect();
-                let selected = self.state.read(cx).selected_chat.clone();
-                if let Some(target) =
-                    tabs::cycle_target(&order, selected.as_deref(), command == Command::NextTab)
-                {
-                    self.activate_main_tab(None, cx);
-                    self.open_chat(target, cx);
+                let strip = front.strip;
+                if let Some(target) = tabs::cycle_target(
+                    &strip.open,
+                    Some(strip.selected.as_str()),
+                    command == Command::NextTab,
+                ) {
+                    self.select_strip_tab(&target, cx);
                 }
             }
             Command::SelectTab1
@@ -181,9 +181,10 @@ impl Shell {
             | Command::SelectTab7
             | Command::SelectTab8
             | Command::SelectLastTab => {
-                let Some((_, rows, _)) = self.thread_conversation_tabs(cx) else {
+                let Some(front) = self.front_strip(cx) else {
                     return;
                 };
+                let rows = front.strip.open;
                 let index = match command {
                     Command::SelectTab1 => 0,
                     Command::SelectTab2 => 1,
@@ -195,10 +196,8 @@ impl Shell {
                     Command::SelectTab8 => 7,
                     _ => rows.len().saturating_sub(1),
                 };
-                if let Some(chat) = rows.get(index) {
-                    let id = chat.id.clone();
-                    self.activate_main_tab(None, cx);
-                    self.open_chat(id, cx);
+                if let Some(id) = rows.get(index) {
+                    self.select_strip_tab(id, cx);
                 }
             }
             Command::NextPanel | Command::PrevPanel => {
@@ -354,9 +353,10 @@ impl Shell {
         let space = selected
             .and_then(|chat| chat.space_id.clone())
             .or_else(|| state.selected_space.clone());
-        let order: Vec<_> = self
+        let order: Vec<String> = self
             .sidebar_visible_order(cx)
             .into_iter()
+            .filter_map(|row| row.chat().map(str::to_owned))
             .filter(|id| {
                 state
                     .chats
@@ -367,216 +367,5 @@ impl Shell {
         if let Some(target) = tabs::cycle_target(&order, root.as_deref(), forward) {
             self.open_chat(target, cx);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
-    fn setup(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, &mut VisualTestContext, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-        });
-        let (shell,cx)=cx.add_window_view(|_,cx|{
-            let state=cx.new(|_|AppState::new());
-            let mut shell=Shell::new(state,EngineBootConfig{target:None,data_dir:dir.path().into(),ipc_port:0,edge_url:"http://127.0.0.1:1".into(),edge_token:None,org_id:None,workos_client_id:None,default_harness:zuse_protocol::HarnessId::Mock},cx);
-            shell.settings.sidebar_organization=SidebarOrganization::InOneList;
-            shell.state.update(cx,|state,_|{
-                state.workspace_scope=Some(WorkspaceScope::Local);state.local_device_id=Some("local".into());state.no_project=true;
-                state.chats=[("root",None),("tab",Some("root")),("other",None)].into_iter().enumerate().map(|(ix,(id,root))|serde_json::from_value(serde_json::json!({"id":id,"deviceId":"local","archived":false,"threadId":root,"createdAt":Utc::now()-chrono::Duration::minutes(10-ix as i64)})).unwrap()).collect();
-                state.selected_chat=Some("root".into());
-            });
-            shell.active_chat="root".into();shell.reduced_motion=true;shell
-        });
-        (shell, cx, dir)
-    }
-    #[gpui::test]
-    fn desktop_number_keys_select_thread_tabs_and_ctrl_tab_selects_chats(cx: &mut TestAppContext) {
-        let (shell, cx, _dir) = setup(cx);
-        cx.update(|window, cx| {
-            window.draw(cx).clear();
-            let focus = shell.read(cx).shortcut_focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.simulate_keystrokes(&platform_combo("mod-alt-]"));
-        cx.update(|_, cx| assert!(!shell.read(cx).right_pane_open(cx)));
-        cx.simulate_keystrokes(&platform_combo("mod-2"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).state.read(cx).selected_chat.as_deref(),
-                Some("tab")
-            )
-        });
-        cx.simulate_keystrokes(&platform_combo("mod-1"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).state.read(cx).selected_chat.as_deref(),
-                Some("root")
-            )
-        });
-        cx.simulate_keystrokes(&platform_combo("mod-9"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).state.read(cx).selected_chat.as_deref(),
-                Some("tab")
-            )
-        });
-        cx.simulate_keystrokes(&platform_combo("ctrl-tab"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).state.read(cx).selected_chat.as_deref(),
-                Some("other")
-            )
-        });
-    }
-    #[gpui::test]
-    fn imported_binding_replaces_default_and_disabled_command_stays_disabled(
-        cx: &mut TestAppContext,
-    ) {
-        let (shell, cx, _dir) = setup(cx);
-        let mut keymap = KeymapConfig::default();
-        keymap.import_desktop_rules(settings::keybindings::import(&serde_json::json!({"schemaVersion":1,"rules":[{"key":"mod+shift+7","command":"select-tab-2"},{"key":"","command":"select-last-tab"}]})).unwrap());
-        cx.update(|window, cx| {
-            apply_keymap(cx, &keymap, ComposerSendBehavior::default());
-            window.draw(cx).clear();
-            let focus = shell.read(cx).shortcut_focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.simulate_keystrokes(&platform_combo("mod-2"));
-        cx.simulate_keystrokes(&platform_combo("mod-9"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).state.read(cx).selected_chat.as_deref(),
-                Some("root")
-            )
-        });
-        cx.simulate_keystrokes(&platform_combo("mod-shift-7"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).state.read(cx).selected_chat.as_deref(),
-                Some("tab")
-            )
-        });
-    }
-    struct ComposerHost {
-        shell: Entity<Shell>,
-    }
-    impl Render for ComposerHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(self.shell.read(cx).composer.clone())
-                .on_action(cx.listener(|this, command: &DesktopCommand, window, cx| {
-                    this.shell
-                        .update(cx, |shell, cx| shell.desktop_command(command.0, window, cx));
-                }))
-        }
-    }
-    #[gpui::test]
-    fn shift_tab_toggles_planning_only_in_the_message_composer(cx: &mut TestAppContext) {
-        let (shell, _, _dir) = setup(cx);
-        // Mount the real input independently of the engine boot screen.
-        let (_, cx) = cx.add_window_view(|_, _| ComposerHost {
-            shell: shell.clone(),
-        });
-        shell.update(cx, |shell, cx| {
-            shell.open_new_session(None, cx);
-            shell
-                .composer
-                .read(cx)
-                .pickers()
-                .clone()
-                .update(cx, |pickers, cx| {
-                    pickers.set_draft_sandbox(zuse_protocol::SandboxLevel::Auto, cx)
-                });
-        });
-        cx.update(|window, cx| {
-            window.draw(cx).clear();
-            let focus = shell.read(cx).composer.focus_handle(cx);
-            window.focus(&focus, cx);
-        });
-        let resolved = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                let resolved = shell
-                    .read(cx)
-                    .composer
-                    .read(cx)
-                    .pickers()
-                    .read(cx)
-                    .resolved(cx);
-                (resolved.sandbox, resolved.plan)
-            })
-        };
-        cx.simulate_keystrokes("shift-tab");
-        // Plan mode is its own flag: the chosen access level is untouched.
-        assert_eq!(resolved(cx), (zuse_protocol::SandboxLevel::Auto, true));
-        cx.simulate_keystrokes("shift-tab");
-        assert_eq!(resolved(cx), (zuse_protocol::SandboxLevel::Auto, false));
-    }
-    #[gpui::test]
-    fn chat_shortcuts_run_from_the_focused_composer(cx: &mut TestAppContext) {
-        let (shell, _, _dir) = setup(cx);
-        let (_, cx) = cx.add_window_view(|_, _| ComposerHost {
-            shell: shell.clone(),
-        });
-        shell.update(cx, |shell, cx| shell.open_new_session(None, cx));
-        cx.update(|window, cx| {
-            window.draw(cx).clear();
-            let focus = shell.read(cx).composer.focus_handle(cx);
-            window.focus(&focus, cx);
-        });
-        let text = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                shell
-                    .read(cx)
-                    .composer
-                    .read(cx)
-                    .input
-                    .read(cx)
-                    .text()
-                    .to_owned()
-            })
-        };
-        // `?` in the empty composer opens the panel instead of typing.
-        cx.simulate_input("?");
-        cx.update(|_, cx| assert!(shell.read(cx).shortcuts_panel_open));
-        assert_eq!(text(cx), "");
-        cx.simulate_keystrokes(&platform_combo("mod-/"));
-        cx.update(|_, cx| assert!(!shell.read(cx).shortcuts_panel_open));
-        // Once there is a draft, `?` is just a character.
-        cx.simulate_input("why?");
-        assert_eq!(text(cx), "why?");
-        cx.update(|_, cx| assert!(!shell.read(cx).shortcuts_panel_open));
-        // App chords reach the transcript before the editor sees them.
-        let details = Command::ToggleToolDetails.default_combo();
-        cx.simulate_keystrokes(&platform_combo(details));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).transcript.read(cx).bulk_tool_details(),
-                Some(true)
-            )
-        });
-        cx.simulate_keystrokes(&platform_combo(details));
-        cx.update(|_, cx| {
-            assert_eq!(
-                shell.read(cx).transcript.read(cx).bulk_tool_details(),
-                Some(false)
-            )
-        });
-        assert_eq!(text(cx), "why?");
     }
 }

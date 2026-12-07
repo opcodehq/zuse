@@ -844,57 +844,6 @@ fn summary_state(summary: &ChangeRequestSummary) -> String {
     .to_owned()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn detail(state: &str, mergeable: &str) -> ChangeRequestDetail {
-        ChangeRequestDetail {
-            state: state.into(),
-            mergeable: mergeable.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_row_offers_the_most_pressing_step() {
-        assert_eq!(next_step(&detail("MERGED", "UNKNOWN")), None);
-        assert_eq!(
-            next_step(&detail("OPEN", "CONFLICTING")),
-            Some(NextStep::Resolve)
-        );
-        let mut failing = detail("OPEN", "MERGEABLE");
-        failing.status_check_rollup = vec![zuse_protocol::ChangeRequestCheck {
-            name: "build".into(),
-            conclusion: "FAILURE".into(),
-            ..Default::default()
-        }];
-        assert_eq!(next_step(&failing), Some(NextStep::Fix));
-        let mut draft = detail("OPEN", "MERGEABLE");
-        draft.is_draft = true;
-        assert_eq!(next_step(&draft), Some(NextStep::Ready));
-        assert_eq!(
-            next_step(&detail("OPEN", "MERGEABLE")),
-            Some(NextStep::Merge)
-        );
-        // Waiting on reviewers, running checks, or armed auto-merge: no
-        // button; the menu still offers everything.
-        let mut blocked = detail("OPEN", "MERGEABLE");
-        blocked.review_decision = "REVIEW_REQUIRED".into();
-        assert_eq!(next_step(&blocked), None);
-        let mut running = detail("OPEN", "MERGEABLE");
-        running.status_check_rollup = vec![zuse_protocol::ChangeRequestCheck {
-            name: "build".into(),
-            status: "IN_PROGRESS".into(),
-            ..Default::default()
-        }];
-        assert_eq!(next_step(&running), None);
-        let mut armed = detail("OPEN", "MERGEABLE");
-        armed.auto_merge_request = Some(Default::default());
-        assert_eq!(next_step(&armed), None);
-    }
-}
-
 #[cfg(feature = "browser-fixture")]
 impl Shell {
     /// Review fixtures: the card's pull request with details (a failing

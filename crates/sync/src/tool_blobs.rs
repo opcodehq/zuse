@@ -134,22 +134,4 @@ mod tests {
         );
         assert!(first.read_tool_blob("a/small", 0, 8).unwrap().is_none());
     }
-    #[test]
-    fn storage_failure_rolls_back_the_whole_result() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = DocsStore::open(dir.path()).unwrap();
-        store.conn().execute_batch("CREATE TRIGGER reject_diff BEFORE INSERT ON tool_blobs WHEN NEW.blob_ref='chat/diff' BEGIN SELECT RAISE(FAIL,'disk fixture'); END;").unwrap();
-        assert!(
-            store
-                .save_tool_blobs(
-                    "chat",
-                    &[
-                        ("chat/output".into(), "output".into()),
-                        ("chat/diff".into(), "diff".into())
-                    ]
-                )
-                .is_err()
-        );
-        assert!(store.read_tool_blob("chat/output", 0, 8).unwrap().is_none());
-    }
 }

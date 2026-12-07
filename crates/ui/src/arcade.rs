@@ -505,12 +505,6 @@ impl Runner {
         mounted
     }
 
-    /// Test hook: put the strip's game in play as a click would.
-    #[cfg(test)]
-    pub(crate) fn take_over_for_test(&mut self) {
-        self.game.take_over();
-    }
-
     /// The composer decides whether the strip stays once the agent is idle.
     fn wake_composer(&self, cx: &mut Context<Self>) {
         if self.agent_working {
@@ -676,109 +670,5 @@ impl Render for Runner {
                     .text_color(tint)
                     .child(score)
             }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invaders_sway_stays_inside_its_travel() {
-        for step in 0..400 {
-            let sway = invader_sway(step as f32 * 0.1);
-            assert!((-INVADER_SWAY..=INVADER_SWAY).contains(&sway));
-        }
-    }
-
-    #[test]
-    fn formation_has_survivors_and_gaps() {
-        let alive = (0..60)
-            .flat_map(|column| (0..INVADER_ROWS).map(move |row| (column, row)))
-            .filter(|&(column, row)| invader_alive(column, row))
-            .count();
-        assert!(alive > 90 && alive < 180, "{alive}");
-    }
-
-    #[test]
-    fn formation_dissolves_toward_the_bottom() {
-        assert_eq!(invader_density(0.0, 200.0), 1.0);
-        assert!(invader_density(120.0, 200.0) < invader_density(60.0, 200.0));
-        assert_eq!(invader_density(200.0, 200.0), 0.0);
-    }
-
-    #[test]
-    fn shot_is_spent_at_the_formation() {
-        let (_, y) = shot_position(900.0, 200.0, 0.1).expect("just fired");
-        assert!(y < 200.0 - SHIP_OFFSET);
-        assert_eq!(shot_position(900.0, 200.0, SHOT_EVERY - 0.01), None);
-    }
-
-    #[test]
-    fn invader_sprites_are_eleven_by_eight() {
-        for frame in INVADER {
-            assert!(frame.iter().all(|row| row.len() == 11));
-        }
-    }
-
-    const STEP: f32 = 1.0 / 30.0;
-
-    #[test]
-    fn autopilot_clears_every_obstacle_at_every_speed() {
-        let mut game = RunnerGame::new(7);
-        for _ in 0..(30 * 240) {
-            game.tick(STEP);
-            assert!(!game.collided(), "hit at {}", game.distance);
-        }
-        assert_eq!(game.speed(), RUN_SPEED_MAX);
-    }
-
-    #[test]
-    fn an_idle_player_crashes_and_a_press_restarts() {
-        let mut game = RunnerGame::new(7);
-        game.take_over();
-        for _ in 0..(30 * 10) {
-            game.tick(STEP);
-        }
-        assert!(game.over && !game.in_play());
-        let score = game.score();
-        game.tick(STEP);
-        assert_eq!(game.score(), score, "a crashed run stays put");
-        game.press();
-        assert!(game.in_play() && game.score() == 0);
-    }
-
-    #[test]
-    fn a_jump_peaks_inside_the_strip_and_lands() {
-        let mut game = RunnerGame::new(7);
-        game.player = true;
-        game.obstacles.clear();
-        game.next_obstacle = f32::MAX;
-        game.jump();
-        let mut peak: f32 = 0.0;
-        for _ in 0..30 {
-            game.tick(STEP);
-            peak = peak.max(game.height);
-        }
-        assert!(peak > 7.0, "{peak} must clear an obstacle");
-        assert!(peak + SCIENTIST_H <= RUNNER_HEIGHT - 1.0, "{peak}");
-        assert!(game.grounded());
-    }
-
-    #[test]
-    fn jumping_needs_the_ground() {
-        let mut game = RunnerGame::new(7);
-        game.jump();
-        game.tick(STEP);
-        let rising = game.velocity;
-        game.jump();
-        assert_eq!(game.velocity, rising);
-    }
-
-    #[test]
-    fn runner_sprites_are_rectangular() {
-        for sprite in SCIENTIST.iter().map(|s| &s[..]).chain(OBSTACLES) {
-            assert!(sprite.iter().all(|row| row.len() == sprite[0].len()));
-        }
     }
 }

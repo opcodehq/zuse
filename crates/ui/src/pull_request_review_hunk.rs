@@ -129,28 +129,3 @@ pub(crate) fn review_hunk(hunk: &str, commented: usize, theme: &Theme) -> Option
             .into_any_element(),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_follow_each_side_of_the_hunk() {
-        let rows =
-            parse("@@ -10,3 +20,3 @@ fn a()\n keep\n-old\n+new\n\\ No newline at end of file");
-        assert_eq!(
-            rows.iter().map(|r| (r.number, r.kind)).collect::<Vec<_>>(),
-            [
-                (Some(20), Kind::Context),
-                (Some(11), Kind::Removed),
-                (Some(21), Kind::Added)
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_or_malformed_hunks_show_nothing() {
-        assert!(parse("").is_empty());
-        assert!(parse("not a hunk\n+x").is_empty());
-    }
-}

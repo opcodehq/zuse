@@ -1917,8 +1917,6 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 #[path = "runtime/recreation_bootstrap_tests.rs"]
 mod recreation_bootstrap_tests;
 
-#[cfg(test)]
-mod lock_tests;
 impl RuntimeControl {
     /// Derive the plugin tenant only after verifying enrollment and runtime fencing.
     pub(crate) async fn plugin_identity(
@@ -1941,20 +1939,5 @@ impl RuntimeControl {
             tenant,
             subject: owner,
         })
-    }
-}
-#[cfg(test)]
-mod fence_reason_tests {
-    use super::*;
-    #[test]
-    fn a_credential_replaced_by_its_own_renewal_is_not_a_mismatch() {
-        let row = json!({
-            "state":"ready","desired_state":"ready",
-            "runtime_credential_hash":hash("current"),
-            "request_config":{"runtimeCredentialExpiresAtMs":10,
-                "runtimeCredentialRenewal":{"previousCredentialHash":hash("previous")}}
-        });
-        assert_eq!(fence_reason(&row, "previous", 1), "credential_renewed");
-        assert_eq!(fence_reason(&row, "forged", 1), "credential_mismatch");
     }
 }

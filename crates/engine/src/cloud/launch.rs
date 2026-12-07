@@ -35,7 +35,7 @@ pub async fn create(
             && auth.state().org_id() == organization.as_deref(),
         "The account changed. Select the cloud destination again."
     );
-    let transfers: Vec<crate::uploads::AttachmentTransfer> =
+    let transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer> =
         serde_json::from_value(params["attachmentTransfers"].clone())?;
     ensure!(
         !transfers.is_empty(),
@@ -113,7 +113,7 @@ impl CloudApi {
         organization: Option<&str>,
         uploads: crate::uploads::Uploads,
         mut request: zuse_protocol::cloud::CloudWorkspaceCreateRequest,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
     ) -> Result<Value> {
         let mut seen = std::collections::HashSet::new();
         for transfer in transfers {

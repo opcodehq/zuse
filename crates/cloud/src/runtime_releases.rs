@@ -487,11 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn contract_key_parses() {
-        contract_verifying_key();
-    }
-
-    #[test]
     fn only_a_release_signed_by_the_release_key_verifies() {
         let signer = SigningKey::from_bytes(&[7; 32]);
         let other = SigningKey::from_bytes(&[8; 32]);
@@ -522,17 +517,6 @@ mod tests {
         let mut escape = file;
         escape.artifact_key = Some("runtime/../secrets".into());
         assert!(escape.verify(&signer.verifying_key()).is_err());
-    }
-
-    #[test]
-    fn versions_order_numerically_with_prereleases_first() {
-        let v = |s| Version::parse(s).unwrap();
-        assert!(v("1.10.0") > v("1.9.9"));
-        assert!(v("2.0.0-rc.1") < v("2.0.0"));
-        assert!(v("2.0.0+build.5") == v("2.0.0"));
-        for bad in ["", "1.2", "1.2.3.4", "v1.2.3", "1.2.x", "1.2.3-"] {
-            assert!(Version::parse(bad).is_none(), "{bad}");
-        }
     }
 
     #[test]

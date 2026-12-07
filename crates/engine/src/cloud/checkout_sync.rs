@@ -394,69 +394,6 @@ pub(crate) fn synced_path(
     })
 }
 
-/// Make `path` a folder synced to a chat (tests of the connector's report).
-/// The returned closure moves it onto a branch, as a user would.
-#[cfg(test)]
-pub(crate) fn record_synced_for_test(
-    profile: &Path,
-    account: &str,
-    workspace: &str,
-    chat: &str,
-    path: &Path,
-) -> impl Fn() {
-    let run = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
-        for name in repo::REPOSITORY_VARIABLES {
-            command.env_remove(name);
-        }
-        assert!(
-            command
-                .arg("-C")
-                .arg(path)
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    run(&["init", "-q"]);
-    run(&["commit", "-q", "--allow-empty", "-m", "base"]);
-    run(&["checkout", "-q", "--detach"]);
-    let checkpoint = repo::head(path).unwrap();
-    let mut state = State::folder(
-        account,
-        workspace,
-        chat,
-        path.to_owned(),
-        "github.com/example/repo",
-        None,
-        None,
-    );
-    state.head = Some(checkpoint.clone());
-    state.checkpoint = Some(checkpoint);
-    write_state(&state_file(profile, path), &state).unwrap();
-    let path = path.to_owned();
-    move || {
-        let mut command = std::process::Command::new("git");
-        for name in repo::REPOSITORY_VARIABLES {
-            command.env_remove(name);
-        }
-        assert!(
-            command
-                .arg("-C")
-                .arg(&path)
-                .args(["switch", "-q", "-c", "elsewhere"])
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-}
-
 /// Who reports a chat's synced folder to the cloud (the computer connector).
 pub fn set_reporter(report: impl Fn(String, String, String) + Send + Sync + 'static) {
     if let Ok(api) = CloudApi::shared() {

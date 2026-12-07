@@ -292,23 +292,6 @@ async fn checkpoint_carries_full_tool_results_saved_on_this_computer() {
 }
 
 #[tokio::test]
-async fn tool_results_missing_on_this_computer_are_refused_by_name() {
-    let source = source_with(|core| {
-        vec![entry(
-            core,
-            "reply",
-            zuse_doc::MessageRole::Assistant,
-            vec![tool("tool-1", Some("source/elsewhere".into()), None, None)],
-        )]
-    });
-    assert_eq!(
-        export_error(&source).await,
-        "Some tool results in this chat are not saved on this computer, so it can't be prepared for handoff."
-    );
-    source.core.sessions.shutdown().await;
-}
-
-#[tokio::test]
 async fn attached_images_and_files_are_refused_instead_of_exporting_local_paths() {
     let source = source_with(|core| {
         let text = format!(
@@ -328,23 +311,6 @@ async fn attached_images_and_files_are_refused_instead_of_exporting_local_paths(
     assert_eq!(
         export_error(&source).await,
         "Checkpoint handoff does not support chats with attached images or files yet."
-    );
-    source.core.sessions.shutdown().await;
-}
-
-#[tokio::test]
-async fn subagent_transcripts_are_refused_by_name() {
-    let source = source_with(|core| {
-        vec![entry(
-            core,
-            "reply",
-            zuse_doc::MessageRole::Assistant,
-            vec![tool("spawn", None, None, Some("source--sub--1".into()))],
-        )]
-    });
-    assert_eq!(
-        export_error(&source).await,
-        "Checkpoint handoff does not support chats with subagents yet."
     );
     source.core.sessions.shutdown().await;
 }

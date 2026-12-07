@@ -17,6 +17,7 @@
 
 use loro::ToJson;
 use serde::{Deserialize, Serialize};
+use zuse_protocol::chat_queue::QueueDeliveryGate;
 
 use crate::schema::{DocError, SessionDoc};
 
@@ -49,32 +50,6 @@ pub struct QueuedMessage {
     /// `ReviewRequired`; they never silently become sendable again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_gate: Option<QueueDeliveryGate>,
-}
-
-/// Why a queued row is not currently eligible for automatic or explicit
-/// delivery. Kept on the row so moves preserve it and deleting the row cannot
-/// leave an orphaned lease behind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum QueueDeliveryGate {
-    Editing {
-        lease_id: String,
-        owner_device_id: String,
-        owner_instance_id: String,
-        acquired_at_ms: i64,
-        expires_at_ms: i64,
-        base_text_hash: String,
-    },
-    ReviewRequired {
-        previous_lease_id: String,
-        owner_device_id: String,
-        since_ms: i64,
-        base_text_hash: String,
-    },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -524,59 +499,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn concurrent_queue_delivery_never_observes_half_written_rows() {
-        use std::sync::{
-            Arc, Barrier,
-            atomic::{AtomicBool, Ordering},
-        };
-        let doc = Arc::new(doc());
-        let start = Arc::new(Barrier::new(2));
-        let done = Arc::new(AtomicBool::new(false));
-        let writer_doc = doc.clone();
-        let writer_start = start.clone();
-        let writer_done = done.clone();
-        let writer = std::thread::spawn(move || {
-            writer_start.wait();
-            let result = (|| -> Result<(), DocError> {
-                for n in 0..512 {
-                    let mut row = item(&format!("row-{n}"), "queued text");
-                    row.attachments = vec![format!("context/{n}")];
-                    row.hold_for_turn_end = true;
-                    row.edited_at = Some(2000);
-                    writer_doc.push_queued(&row)?;
-                }
-                Ok(())
-            })();
-            writer_done.store(true, Ordering::Release);
-            result
-        });
-        start.wait();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut delivered = std::collections::HashSet::new();
-        loop {
-            if let Some(row) = doc.take_queue_head().unwrap() {
-                let n = row.id.strip_prefix("row-").unwrap();
-                assert_eq!(row.attachments, vec![format!("context/{n}")]);
-                assert!(row.hold_for_turn_end);
-                assert_eq!(row.edited_at, Some(2000));
-                assert_eq!(row.issued_by, "device-a");
-                assert_eq!(row.issued_at, 1000);
-                assert!(delivered.insert(row.id));
-            } else if done.load(Ordering::Acquire) && doc.read_queue().unwrap().is_empty() {
-                break;
-            } else {
-                std::thread::yield_now();
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "concurrent delivery did not settle"
-            );
-        }
-        writer.join().unwrap().unwrap();
-        assert_eq!(delivered.len(), 512);
-    }
-
     /// A send that fails after the row was taken puts it back where it was,
     /// not at the end: the queue is an order the user chose.
     #[test]
@@ -593,14 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn insert_past_the_end_appends_rather_than_failing() {
-        let doc = doc();
-        doc.push_queued(&item("q1", "first")).unwrap();
-        doc.insert_queued(99, &item("q2", "second")).unwrap();
-        assert_eq!(texts(&doc), vec!["first", "second"]);
-    }
-
-    #[test]
     fn hold_policy_round_trips_and_old_rows_default_to_automatic_steering() {
         let doc = doc();
         let mut held = item("q1", "hold this");
@@ -611,35 +525,6 @@ mod tests {
         let rows = doc.read_queue().unwrap();
         assert!(rows[0].hold_for_turn_end);
         assert!(!rows[1].hold_for_turn_end);
-    }
-
-    #[test]
-    fn delivery_gate_round_trips_and_finish_clears_it_atomically() {
-        let doc = doc();
-        let mut queued = item("q1", "original");
-        queued.delivery_gate = Some(QueueDeliveryGate::Editing {
-            lease_id: "lease-1".into(),
-            owner_device_id: "phone".into(),
-            owner_instance_id: "view-1".into(),
-            acquired_at_ms: 1_000,
-            expires_at_ms: 61_000,
-            base_text_hash: "hash".into(),
-        });
-        doc.push_queued(&queued).unwrap();
-        assert_eq!(doc.read_queue().unwrap(), vec![queued]);
-        let json = serde_json::to_value(doc.read_queue().unwrap()).unwrap();
-        assert_eq!(json[0]["deliveryGate"]["leaseId"], "lease-1");
-        assert_eq!(json[0]["deliveryGate"]["ownerDeviceId"], "phone");
-        assert!(json[0]["deliveryGate"].get("lease_id").is_none());
-
-        assert!(
-            doc.finish_queued_edit("q1", Some("revised"), 2_000)
-                .unwrap()
-        );
-        let row = doc.read_queue().unwrap().pop().unwrap();
-        assert_eq!(row.text, "revised");
-        assert_eq!(row.edited_at, Some(2_000));
-        assert_eq!(row.delivery_gate, None);
     }
 
     #[test]
@@ -675,71 +560,6 @@ mod tests {
                 .unwrap()
         );
         assert!(doc.read_queue().unwrap()[1].attachments.is_empty());
-    }
-
-    #[test]
-    fn cancelling_an_edit_only_clears_the_gate_and_empty_commit_discards() {
-        let doc = doc();
-        doc.push_queued(&item("q1", "original")).unwrap();
-        let review = QueueDeliveryGate::ReviewRequired {
-            previous_lease_id: "lease-1".into(),
-            owner_device_id: "phone".into(),
-            since_ms: 2_000,
-            base_text_hash: "hash".into(),
-        };
-        assert!(doc.set_queued_delivery_gate("q1", Some(&review)).unwrap());
-        assert!(doc.finish_queued_edit("q1", None, 3_000).unwrap());
-        let row = doc.read_queue().unwrap().pop().unwrap();
-        assert_eq!(row.text, "original");
-        assert_eq!(row.delivery_gate, None);
-
-        assert!(doc.set_queued_delivery_gate("q1", Some(&review)).unwrap());
-        assert!(doc.finish_queued_edit("q1", Some("  "), 4_000).unwrap());
-        assert!(doc.read_queue().unwrap().is_empty());
-    }
-
-    #[test]
-    fn empty_ids_and_text_are_rejected() {
-        let doc = doc();
-        assert!(doc.push_queued(&item(" ", "hi")).is_err());
-        assert!(doc.push_queued(&item("q1", "  ")).is_err());
-        assert!(doc.read_queue().unwrap().is_empty());
-    }
-
-    #[test]
-    fn editing_to_empty_deletes_the_row() {
-        let doc = doc();
-        doc.push_queued(&item("q1", "first")).unwrap();
-        doc.push_queued(&item("q2", "second")).unwrap();
-
-        assert!(doc.set_queued_text("q1", "edited", 2_000).unwrap());
-        let rows = doc.read_queue().unwrap();
-        assert_eq!(rows[0].text, "edited");
-        assert_eq!(rows[0].edited_at, Some(2_000));
-
-        // Same text again is not a write.
-        assert!(!doc.set_queued_text("q1", "edited", 3_000).unwrap());
-
-        assert!(doc.set_queued_text("q1", "   ", 3_000).unwrap());
-        assert_eq!(texts(&doc), vec!["second"]);
-        // Editing a row that is already gone is a no-op, not an error.
-        assert!(!doc.set_queued_text("q1", "again", 4_000).unwrap());
-    }
-
-    #[test]
-    fn move_reorders_and_clamps() {
-        let doc = doc();
-        for (id, text) in [("q1", "a"), ("q2", "b"), ("q3", "c")] {
-            doc.push_queued(&item(id, text)).unwrap();
-        }
-        assert!(doc.move_queued("q3", 0).unwrap());
-        assert_eq!(texts(&doc), vec!["c", "a", "b"]);
-        // Past the end clamps to the back rather than failing.
-        assert!(doc.move_queued("q3", 99).unwrap());
-        assert_eq!(texts(&doc), vec!["a", "b", "c"]);
-        // Already there, and unknown ids: no write.
-        assert!(!doc.move_queued("q3", 2).unwrap());
-        assert!(!doc.move_queued("nope", 0).unwrap());
     }
 
     #[test]

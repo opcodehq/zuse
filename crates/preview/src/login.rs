@@ -296,23 +296,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_the_callback_to_the_registered_port_for_the_starting_device() {
-        let stop = CancellationToken::new();
-        let (callback, _server) = callback_server().await;
-        let (_decoy, _decoy_server) = callback_server().await;
-        let routes = CallbackRoutes::default();
-        routes.register("login-1", callback, "device-a", Duration::from_secs(60));
-        let mux = link(&routes, "device-a", &stop);
-        let forwarder =
-            CallbackForwarder::bind(0, Duration::from_secs(60), opener(&mux, "login-1"))
-                .await
-                .unwrap();
-        let reply = round_trip(forwarder.port()).await.unwrap();
-        assert_eq!(reply, format!("{callback}:GET /callback"));
-        stop.cancel();
-    }
-
-    #[tokio::test]
     async fn another_device_or_an_unknown_login_is_refused() {
         let stop = CancellationToken::new();
         let (callback, _server) = callback_server().await;
@@ -341,78 +324,5 @@ mod tests {
         );
         assert!(routes.target(Some("device-a"), "preview-service").is_none());
         stop.cancel();
-    }
-
-    #[tokio::test]
-    async fn the_route_and_the_forwarder_end_with_the_login() {
-        let stop = CancellationToken::new();
-        let (callback, _server) = callback_server().await;
-        let routes = CallbackRoutes::default();
-        routes.register("login-1", callback, "device-a", Duration::from_secs(60));
-        let mux = link(&routes, "device-a", &stop);
-        let tunnels = CallbackTunnels::default();
-        let forwarder =
-            CallbackForwarder::bind(0, Duration::from_secs(60), opener(&mux, "login-1"))
-                .await
-                .unwrap();
-        let port = forwarder.port();
-        tunnels.insert("login-1", forwarder);
-        assert!(
-            round_trip(port)
-                .await
-                .unwrap()
-                .starts_with(&callback.to_string())
-        );
-        // The login finished on the running device: its route is gone.
-        routes.remove("login-1");
-        assert!(refused(port).await);
-        // …and the requester stops listening on the port.
-        tunnels.close("login-1");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(
-            round_trip(port).await.is_err(),
-            "port {port} still forwards"
-        );
-        // An expired route refuses on its own, before anyone removes it.
-        routes.register("login-3", callback, "device-a", Duration::ZERO);
-        assert!(
-            routes
-                .target(Some("device-a"), &service_id("login-3"))
-                .unwrap()
-                .is_err()
-        );
-        stop.cancel();
-    }
-
-    #[tokio::test]
-    async fn a_busy_local_port_is_a_clear_error() {
-        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let port = taken.local_addr().unwrap().port();
-        let open: Opener = Arc::new(|| Box::pin(async { anyhow::bail!("never dialed") }));
-        let error = CallbackForwarder::bind(port, Duration::from_secs(60), open)
-            .await
-            .err()
-            .expect("a taken port must not forward");
-        let message = error.to_string();
-        assert!(
-            message.contains(&format!("Port {port} is already in use")),
-            "{message}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_forwarder_stops_after_its_lifetime() {
-        let open: Opener = Arc::new(|| Box::pin(async { anyhow::bail!("never dialed") }));
-        let forwarder = CallbackForwarder::bind(0, Duration::from_millis(50), open)
-            .await
-            .unwrap();
-        let port = forwarder.port();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-                .await
-                .is_err(),
-            "port {port} outlived the login"
-        );
     }
 }

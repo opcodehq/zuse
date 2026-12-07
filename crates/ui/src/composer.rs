@@ -59,10 +59,12 @@ use crate::theme::Theme;
 mod chip;
 pub(crate) mod cloud;
 pub(crate) mod computers;
+pub(crate) mod draft_store;
 mod editing;
 mod message_recall;
 pub use editing::StashedPrompt;
 mod project_creation;
+mod send_plan;
 pub(crate) mod tray;
 pub use chip::ChipKind;
 use chip::*;
@@ -70,6 +72,8 @@ pub(crate) use chip::{
     CHIP_PAD_FAMILY, ChipIcon, chip_icon, chip_label_style, chip_pad_ranges, chip_text, paint_chip,
     text_chip_label_offset,
 };
+use draft_store::{DraftStore, DraftTake};
+use send_plan::{Outgoing, Refusal, SendKind, Target};
 
 // ---------------------------------------------------------------------------
 // Constants + pure decision logic
@@ -439,19 +443,6 @@ pub enum SendButtonMode {
     Stop,
 }
 
-/// Per-chat bookkeeping for attachment chips. Numbers only grow within a draft,
-/// so a removed attachment never renumbers or retargets an earlier mention.
-#[derive(Default)]
-struct AttachmentDraft {
-    /// The highest number handed out so far.
-    next: u32,
-    /// References observed in the editor, for undo and deletion tracking.
-    referenced: HashSet<u32>,
-    /// Attachments whose last chip or tile was removed. Undo that brings their
-    /// chip back restages the attachment from here.
-    unstaged: Vec<StagedAttachment>,
-}
-
 /// A staged attachment offered by the `@` list.
 struct AttachmentRow {
     /// A connected plugin offered by `@`, rather than a staged attachment.
@@ -535,12 +526,6 @@ pub fn send_button_mode(run_live: bool, has_text: bool) -> SendButtonMode {
         (true, true) => SendButtonMode::Queue,
         (true, false) => SendButtonMode::Stop,
     }
-}
-
-/// Queue rows are represented by the queue panel until the host promotes them
-/// into the transcript. They must never publish (or refresh) a local echo.
-fn should_publish_optimistic_echo(queue: bool) -> bool {
-    !queue
 }
 
 fn begin_interrupt(pending: &mut HashSet<String>, chat_id: &str) -> bool {
@@ -1316,13 +1301,6 @@ fn web_links(
 impl TextProjection {
     fn new(raw: &str) -> Self {
         Self::project(raw, None, None, false, None, None)
-    }
-
-    /// `live` names the attachments the draft still holds; a chip outside it is
-    /// a dangling reference and shows as its plain label.
-    #[cfg(test)]
-    fn rich(raw: &str, active: Option<Range<usize>>, live: Option<&HashSet<u32>>) -> Self {
-        Self::project(raw, active, None, true, live, None)
     }
 
     /// [`Self::rich`] for the live editor: a web link the `caret` (selection)
@@ -2808,14 +2786,6 @@ impl ComposerInput {
 
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn chips_for_test(&self) -> Vec<String> {
-        self.projection
-            .atomic_mentions()
-            .map(|chip| self.content[chip.range.clone()].to_owned())
-            .collect()
     }
 
     /// Set (or clear) the inline completion preview. Only paints while the
@@ -6785,12 +6755,6 @@ pub struct Composer {
     parked_launch_run: bool,
     pub(crate) state: Entity<AppState>,
     pub(crate) input: Entity<ComposerInput>,
-    /// Draft displaced while a queued message occupies the composer.
-    pub(crate) queue_edit_draft: Option<(String, Vec<StagedAttachment>, Vec<CapturedAppshot>)>,
-    /// The displaced draft's chip numbering and undo stash. The queued
-    /// message gets its own while it is edited, so its chips can never name
-    /// the draft's attachments.
-    queue_edit_attachment_draft: Option<AttachmentDraft>,
     /// Composer actions row plus the new-session floating target tab
     /// ([`Pickers::render_new_thread_target_selectors`]).
     pickers: Entity<Pickers>,
@@ -6808,21 +6772,10 @@ pub struct Composer {
     permission_active: usize,
     permission_focus: FocusHandle,
     configuration_notice_seen: Option<(String, String)>,
-    /// Draft text per chat key ("" = new-chat canvas), surviving navigation.
-    drafts: HashMap<String, String>,
-    /// Staged-but-unsent attachments per chat key (use-attachments.ts `stash`):
-    /// navigating away and back restores them; memory-only, like the original.
-    pub(crate) attachments: HashMap<String, Vec<StagedAttachment>>,
-    attachment_drafts: HashMap<String, AttachmentDraft>,
-    /// The file name each staged image arrived with, by attachment id: the
-    /// upload is renamed `Image N`, but its chip shows the original.
-    attachment_original_names: HashMap<String, SharedString>,
+    /// Every chat's unsent draft (see [`draft_store`]); memory-only.
+    pub(crate) drafts: DraftStore,
     /// First-page PDF thumbnails, scoped to the currently visible draft.
     document_thumbnails: HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
-    /// Rich window captures keyed exactly like drafts and ordinary staged
-    /// attachments. Each owns one screenshot that joins the existing upload
-    /// path only at send time.
-    pub(crate) appshots: HashMap<String, Vec<CapturedAppshot>>,
     appshot_entrances: HashMap<String, Instant>,
     /// The staged attachment being viewed full-size (click a thumbnail).
     preview: Option<attachments::PreviewImage>,
@@ -7351,14 +7304,6 @@ impl Composer {
     pub(crate) fn send_for_test(&mut self, text: String, queue: bool, cx: &mut Context<Self>) {
         self.send(text, queue, false, false, cx);
     }
-    #[cfg(test)]
-    pub(crate) fn seed_pending_cloud_creation_for_test(&mut self, request: serde_json::Value) {
-        self.cloud.request = Some(request);
-    }
-    #[cfg(test)]
-    pub(crate) fn pending_cloud_creation_for_test(&self) -> Option<&serde_json::Value> {
-        self.cloud.request.as_ref()
-    }
     fn canvas_account_scope(&self, cx: &App) -> (Option<String>, Option<String>) {
         let state = self.state.read(cx);
         (
@@ -7398,19 +7343,8 @@ impl Composer {
         self.drop_revoked_canvas_scope(cx);
         if self.cloud_canvas_key.is_none() && self.state.read(cx).selected_chat.is_none() {
             let key = format!("cloud-canvas:{}", uuid::Uuid::new_v4());
-            let old = self.current_key.clone();
-            if let Some(value) = self.drafts.remove(&old) {
-                self.drafts.insert(key.clone(), value);
-            }
-            if let Some(value) = self.attachments.remove(&old) {
-                self.attachments.insert(key.clone(), value);
-            }
-            if let Some(value) = self.attachment_drafts.remove(&old) {
-                self.attachment_drafts.insert(key.clone(), value);
-            }
-            if let Some(value) = self.appshots.remove(&old) {
-                self.appshots.insert(key.clone(), value);
-            }
+            let from = self.current_key.clone();
+            self.rekey_draft(&from, &key, cx);
             self.known_cloud_canvas_keys.insert(key.clone());
             self.cloud_canvas_scope = Some(self.canvas_account_scope(cx));
             self.cloud_canvas_key = Some(key.clone());
@@ -7466,12 +7400,7 @@ impl Composer {
             if key.starts_with("cloud-canvas:") {
                 self.retired_cloud_canvas_keys.insert(key.clone());
             }
-            self.drafts.remove(key);
-            self.attachment_drafts.remove(key);
-            for attachment in self.attachments.remove(key).unwrap_or_default() {
-                self.attachment_original_names.remove(&attachment.id);
-            }
-            self.appshots.remove(key);
+            self.drafts.discard(key);
         }
         if active {
             self.cloud = Default::default();
@@ -7479,8 +7408,6 @@ impl Composer {
             self.failure = None;
             self.failure_key = None;
             self.preview = None;
-            self.queue_edit_draft = None;
-            self.queue_edit_attachment_draft = None;
             self.input.update(cx, |input, cx| input.set_text("", cx));
             self.current_key = self
                 .state
@@ -7739,8 +7666,6 @@ impl Composer {
         let mut composer = Self {
             state,
             input,
-            queue_edit_draft: None,
-            queue_edit_attachment_draft: None,
             pickers,
             add_menu_open: false,
             add_menu_active: 0,
@@ -7753,12 +7678,8 @@ impl Composer {
             permission_active: 0,
             permission_focus: cx.focus_handle(),
             configuration_notice_seen: None,
-            drafts: HashMap::new(),
-            attachments: HashMap::new(),
-            attachment_drafts: HashMap::new(),
-            attachment_original_names: HashMap::new(),
+            drafts: DraftStore::default(),
             document_thumbnails: HashMap::new(),
-            appshots: HashMap::new(),
             appshot_entrances: HashMap::new(),
             preview: None,
             file_preview: None,
@@ -7930,16 +7851,7 @@ impl Composer {
 
     /// Staged attachments for the chat the composer is showing.
     pub(crate) fn staged(&self) -> &[StagedAttachment] {
-        self.attachments
-            .get(&self.current_key)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
-    }
-
-    /// Staged attachments shown in the attachment tray.
-    #[cfg(test)]
-    fn tiled_attachments<'a>(&'a self, _cx: &App) -> Vec<&'a StagedAttachment> {
-        self.staged().iter().collect()
+        self.drafts.files(&self.current_key)
     }
 
     pub(crate) fn queue_preview_limit(&self) -> usize {
@@ -7978,10 +7890,7 @@ impl Composer {
     }
 
     pub(crate) fn staged_appshots(&self) -> &[CapturedAppshot] {
-        self.appshots
-            .get(&self.current_key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.drafts.captures(&self.current_key)
     }
 
     pub fn stage_appshot(&mut self, appshot: CapturedAppshot, cx: &mut Context<Self>) {
@@ -7997,25 +7906,7 @@ impl Composer {
         if self.retired_cloud_canvas_keys.contains(&key) {
             return false;
         }
-        let staged_bytes = self
-            .appshots
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .map(|shot| shot.screenshot.bytes().len() as u64)
-            .sum::<u64>();
-        let saved_bytes = self
-            .queue_edit_draft
-            .as_ref()
-            .filter(|_| key == self.current_key)
-            .map(|(_, _, shots)| {
-                shots
-                    .iter()
-                    .map(|shot| shot.screenshot.bytes().len() as u64)
-                    .sum::<u64>()
-            })
-            .unwrap_or_default();
-        let staged_bytes = staged_bytes.saturating_add(saved_bytes);
+        let staged_bytes = self.drafts.capture_bytes(&key);
         let incoming = appshot.screenshot.bytes().len() as u64;
         if incoming > attachments::MAX_ATTACHMENT_BYTES
             || staged_bytes.saturating_add(incoming) > appshots::MAX_STAGED_APPSHOT_BYTES
@@ -8035,15 +7926,8 @@ impl Composer {
         }
         // A capture completing while a queue edit is being saved belongs to
         // the displaced draft; it must not be lost or change the in-flight edit.
-        if self.queue_edit_finishing && key == self.current_key {
-            if let Some((_, _, saved_appshots)) = &mut self.queue_edit_draft {
-                saved_appshots.push(appshot);
-            } else {
-                self.appshots.entry(key).or_default().push(appshot);
-            }
-        } else {
-            self.appshots.entry(key).or_default().push(appshot);
-        }
+        self.drafts
+            .add_capture(&key, appshot, self.queue_edit_finishing);
         self.failure = None;
         self.failure_key = None;
         cx.notify();
@@ -8078,9 +7962,7 @@ impl Composer {
             return self.has_draft(cx);
         }
         let state = self.state.read(cx);
-        self.drafts.get(key).is_some_and(|text| !text.is_empty())
-            || self.attachments.get(key).is_some_and(|a| !a.is_empty())
-            || self.appshots.get(key).is_some_and(|a| !a.is_empty())
+        self.drafts.holds(key)
             || !state.review_comments(key).is_empty()
             || !state.context_items(key).is_empty()
     }
@@ -8089,17 +7971,13 @@ impl Composer {
         if let Some(chat) = self.answers_in_flight.values().next() {
             return Some(chat.clone());
         }
-        let borrowed = self.queue_edit_draft.is_some()
+        let borrowed = self.drafts.editor_borrowed()
             || self.queue_edit_saving.is_some()
             || self.staging_in_flight > 0
             || self.picker_task.is_some()
             || self.sending
             || self.wizard.as_ref().is_some_and(|wizard| {
-                wizard.holds_answers()
-                    || self
-                        .drafts
-                        .get(&self.current_key)
-                        .is_some_and(|draft| !draft.is_empty())
+                wizard.holds_answers() || !self.drafts.text(&self.current_key).is_empty()
             })
             || self
                 .private_input
@@ -8119,45 +7997,36 @@ impl Composer {
         }
         let state = self.state.read(cx);
         std::iter::once(self.current_key.as_str())
-            .chain(self.drafts.keys().map(String::as_str))
-            .chain(self.attachments.keys().map(String::as_str))
-            .chain(self.appshots.keys().map(String::as_str))
+            .chain(self.drafts.keys())
             .chain(state.draft_item_keys())
             .find(|key| self.key_has_draft(key, cx))
             .map(str::to_owned)
     }
 
     /// A Cloud key for the local new-chat draft (`""`), which moves to it:
-    /// text, files, screenshots. A chat still in front keeps its own draft.
+    /// text, files, screenshots, notes. A chat still in front keeps its own draft.
     pub(crate) fn adopt_new_chat_draft(&mut self, cx: &mut Context<Self>) -> String {
         if self.current_key.is_empty() {
             return self.ensure_cloud_canvas_key(cx);
         }
         let key = format!("cloud-canvas:{}", uuid::Uuid::new_v4());
-        if let Some(value) = self.drafts.remove("") {
-            self.drafts.insert(key.clone(), value);
-        }
-        if let Some(value) = self.attachments.remove("") {
-            self.attachments.insert(key.clone(), value);
-        }
-        if let Some(value) = self.attachment_drafts.remove("") {
-            self.attachment_drafts.insert(key.clone(), value);
-        }
-        if let Some(value) = self.appshots.remove("") {
-            self.appshots.insert(key.clone(), value);
-        }
+        self.rekey_draft("", &key, cx);
         key
+    }
+
+    /// Move a draft and its notes to another key.
+    fn rekey_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.drafts.rekey(from, to);
+        self.state.update(cx, |state, cx| {
+            state.rekey_draft_items(from, to);
+            cx.notify();
+        });
     }
 
     /// The key the new-chat canvas drafts under while Cloud is its
     /// destination (or was, this canvas); `None` drafts under `""`.
     pub(crate) fn cloud_canvas_key(&self) -> Option<&str> {
         self.cloud_canvas_key.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn failure(&self) -> Option<&SharedString> {
-        self.failure.as_ref()
     }
 
     /// The failure notice this draft renders. Chat-scoped failures render
@@ -8318,28 +8187,6 @@ impl Composer {
         }
     }
 
-    /// The next chip number for a draft: above everything it holds or
-    /// mentions, so a number is never reused.
-    fn next_attachment_index(&mut self, key: &str, text: &str) -> u32 {
-        let held = self
-            .attachments
-            .get(key)
-            .into_iter()
-            .flatten()
-            .filter_map(|att| att.mention)
-            .max();
-        let mentioned = zuse_protocol::attachment_mentions::attachment_mention_indices(text)
-            .into_iter()
-            .max();
-        let draft = self.attachment_drafts.entry(key.to_string()).or_default();
-        draft.next = draft
-            .next
-            .max(held.unwrap_or(0))
-            .max(mentioned.unwrap_or(0))
-            + 1;
-        draft.next
-    }
-
     /// Stage files without inserting an automatic reference into the prompt.
     /// The assigned numbers still allow the user to mention them with `@`.
     fn adopt_staged_attachments(
@@ -8352,7 +8199,7 @@ impl Composer {
             return;
         }
         if key != self.current_key {
-            self.attachments.entry(key).or_default().extend(staged);
+            self.drafts.stage(&key, staged, None);
             return;
         }
         // A cloud message takes so many files: the first that fit join the
@@ -8371,19 +8218,7 @@ impl Composer {
             return;
         }
         let text = self.input.read(cx).text().to_string();
-        for att in &mut staged {
-            let index = self.next_attachment_index(&key, &text);
-            if let Some(image) = att.image() {
-                self.attachment_original_names
-                    .insert(att.id.clone(), SharedString::from(att.name.clone()));
-                att.name = attachments::ensure_extension(
-                    &zuse_protocol::attachment_mentions::image_label(index),
-                    image.format,
-                );
-            }
-            att.mention = Some(index);
-        }
-        self.attachments.entry(key).or_default().extend(staged);
+        self.drafts.stage(&key, staged, Some(&text));
         self.sync_attachment_chips(cx);
         cx.notify();
     }
@@ -8394,10 +8229,7 @@ impl Composer {
             .staged()
             .iter()
             .filter_map(|att| {
-                let name = att
-                    .image()
-                    .and(self.attachment_original_names.get(&att.id))
-                    .cloned();
+                let name = att.image().and(self.drafts.original_name(&att.id)).cloned();
                 att.mention
                     .map(|index| (index, (att.image().cloned(), name)))
             })
@@ -8418,80 +8250,19 @@ impl Composer {
             let mentioned = zuse_protocol::attachment_mentions::attachment_mention_indices(
                 self.input.read(cx).text(),
             );
-            let key = self.current_key.clone();
-            let draft = self.attachment_drafts.entry(key.clone()).or_default();
-            draft.referenced.extend(mentioned.iter().copied());
-            let is_mentioned = |att: &StagedAttachment| {
-                att.mention.is_none_or(|index| {
-                    !draft.referenced.contains(&index) || mentioned.contains(&index)
-                })
-            };
-            let (restored, mut stash): (Vec<_>, Vec<_>) = std::mem::take(&mut draft.unstaged)
-                .into_iter()
-                .partition(|att| att.mention.is_some_and(|index| mentioned.contains(&index)));
-            let (mut kept, dropped): (Vec<_>, Vec<_>) = self
-                .attachments
-                .remove(&key)
-                .unwrap_or_default()
-                .into_iter()
-                .partition(is_mentioned);
-            let changed = !restored.is_empty() || !dropped.is_empty();
-            kept.extend(restored);
-            kept.sort_by_key(|att| att.mention.unwrap_or(0));
-            stash.extend(dropped);
-            draft.unstaged = stash;
-            if !kept.is_empty() {
-                self.attachments.insert(key, kept);
-            }
-            if changed {
+            if self.drafts.reconcile(&self.current_key, &mentioned) {
                 cx.notify();
             }
         }
         self.sync_attachment_chips(cx);
     }
 
-    /// Set the draft's chip numbering and undo stash aside while a queued
-    /// message occupies the composer.
-    pub(crate) fn displace_attachment_draft(&mut self) {
-        self.queue_edit_attachment_draft = Some(
-            self.attachment_drafts
-                .remove(&self.current_key)
-                .unwrap_or_default(),
-        );
-    }
-
-    /// Bring back what [`Self::displace_attachment_draft`] set aside; the
-    /// edit's own numbering and stash are dropped with it.
-    pub(crate) fn restore_attachment_draft(&mut self) {
-        if let Some(draft) = self.queue_edit_attachment_draft.take() {
-            self.attachment_drafts
-                .insert(self.current_key.clone(), draft);
-        }
-    }
-
     fn remove_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.queue_edit_finishing {
             return;
         }
-        let mut mention = None;
-        if let Some(list) = self.attachments.get_mut(&self.current_key) {
-            if let Some(at) = list.iter().position(|a| a.id == id) {
-                let removed = list.remove(at);
-                if let Some(index) = removed.mention {
-                    mention = Some(index);
-                    // Undo of the chip removal below restages this image.
-                    self.attachment_drafts
-                        .entry(self.current_key.clone())
-                        .or_default()
-                        .unstaged
-                        .push(removed);
-                }
-            }
-            if list.is_empty() {
-                self.attachments.remove(&self.current_key);
-            }
-        }
-        if let Some(index) = mention {
+        // Undo of the chip removal below restages the file.
+        if let Some(index) = self.drafts.remove_file(&self.current_key, id) {
             self.input
                 .update(cx, |input, cx| input.remove_attachment_chips(index, cx));
         }
@@ -8499,46 +8270,73 @@ impl Composer {
         cx.notify();
     }
 
-    fn restore_failed_appshots(
-        &mut self,
-        sent: &[CapturedAppshot],
-        failed_key: &str,
-        restore_key: &str,
-    ) {
-        if sent.is_empty() {
-            return;
-        }
-        let mut merged = sent.to_vec();
-        for key in [failed_key, restore_key] {
-            for shot in self.appshots.remove(key).unwrap_or_default() {
-                if !merged.iter().any(|existing| existing.id == shot.id) {
-                    merged.push(shot);
-                }
-            }
-        }
-        self.appshots.insert(restore_key.to_string(), merged);
-    }
-
     fn remove_appshot(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.queue_edit_finishing {
             return;
         }
-        if let Some(list) = self.appshots.get_mut(&self.current_key) {
-            list.retain(|appshot| appshot.id != id);
-            if list.is_empty() {
-                self.appshots.remove(&self.current_key);
-            }
-        }
+        self.drafts.remove_capture(&self.current_key, id);
         cx.notify();
+    }
+
+    /// Take the draft in front for a send: `text`, its files, captures and
+    /// context items, and with `comments` its review comments. A failed send
+    /// gives the take to [`Self::hand_back_draft`].
+    pub(crate) fn take_draft(
+        &mut self,
+        text: String,
+        comments: bool,
+        cx: &mut Context<Self>,
+    ) -> DraftTake {
+        let key = self.current_key.clone();
+        let mut take = self.drafts.take(&key, text);
+        self.state.update(cx, |state, cx| {
+            if comments {
+                take.comments = state.take_review_comments(&key);
+            }
+            take.contexts = state.take_context_items(&key);
+            if !take.comments.is_empty() || !take.contexts.is_empty() {
+                cx.notify();
+            }
+        });
+        self.sync_attachment_chips(cx);
+        take
+    }
+
+    /// Return a failed send's draft to `to` (see [`DraftStore::hand_back`]),
+    /// its notes included. Returns its text for the caller to place.
+    pub(crate) fn hand_back_draft(
+        &mut self,
+        mut take: DraftTake,
+        to: &str,
+        drain: &[&str],
+        cx: &mut Context<Self>,
+    ) -> String {
+        let comments = std::mem::take(&mut take.comments);
+        let contexts = std::mem::take(&mut take.contexts);
+        if !comments.is_empty() || !contexts.is_empty() {
+            self.state.update(cx, |state, cx| {
+                for comment in comments {
+                    state.add_review_comment(to, comment);
+                }
+                for context in contexts {
+                    // Staged again since from the same source: that one stays.
+                    let staged = state.context_items(to);
+                    if !staged.iter().any(|s| s.source_key == context.source_key) {
+                        state.add_context_item(to, context);
+                    }
+                }
+                cx.notify();
+            });
+        }
+        let text = self.drafts.hand_back(take, to, drain);
+        self.sync_attachment_chips(cx);
+        text
     }
 
     /// Drop a deleted chat's per-chat composer state — staged attachments hold
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        self.drafts.remove(chat_id);
-        self.attachments.remove(chat_id);
-        self.attachment_drafts.remove(chat_id);
-        self.appshots.remove(chat_id);
+        self.drafts.discard(chat_id);
         self.state.update(cx, |state, _| {
             state.purge_review_comments(chat_id);
         });
@@ -8549,10 +8347,6 @@ impl Composer {
         let vanished: Vec<String> = self
             .drafts
             .keys()
-            .chain(self.attachments.keys())
-            .chain(self.attachment_drafts.keys())
-            .chain(self.appshots.keys())
-            .map(String::as_str)
             .chain(state.draft_item_keys())
             .filter(|key| state.vanished_chats.contains(*key))
             .map(str::to_owned)
@@ -10274,32 +10068,9 @@ impl Composer {
             self.failure =
                 Some("The queued message was removed; your edit remains in the composer".into());
             // Recover both drafts when another device removes the reserved row.
-            if let Some((draft, mut attachments, mut appshots)) = self.queue_edit_draft.take() {
-                appshots.extend(self.appshots.remove(&self.current_key).unwrap_or_default());
-                self.appshots.insert(self.current_key.clone(), appshots);
-                // The edit's chip numbers would collide with the draft's: its
-                // chips become their labels and its attachments plain tiles.
-                let edited = zuse_protocol::attachment_mentions::attachment_mention_prompt(
-                    self.input.read(cx).text(),
-                );
-                let text = [draft, edited]
-                    .into_iter()
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
+            let edited = self.input.read(cx).text().to_owned();
+            if let Some(text) = self.drafts.merge_borrowed(&self.current_key, &edited) {
                 self.input.update(cx, |input, cx| input.set_text(text, cx));
-                attachments.extend(
-                    self.attachments
-                        .remove(&self.current_key)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|att| StagedAttachment {
-                            mention: None,
-                            ..att
-                        }),
-                );
-                self.attachments
-                    .insert(self.current_key.clone(), attachments);
             }
             self.clear_queue_edit(cx);
         }
@@ -10321,19 +10092,16 @@ impl Composer {
             self.launching_new_chat = false;
             // A question temporarily borrows the editor. Its answer must never
             // replace the ordinary chat draft saved when the panel opened.
-            if self.wizard.is_none() {
+            let draft = if self.wizard.is_none() {
                 let old_text = self
                     .recall
                     .unsent_draft()
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.input.read(cx).text().to_string());
-                if old_text.is_empty() {
-                    self.drafts.remove(&self.current_key);
-                } else {
-                    self.drafts.insert(self.current_key.clone(), old_text);
-                }
-            }
-            let draft = self.drafts.get(&key).cloned().unwrap_or_default();
+                self.drafts.swap(&self.current_key, old_text, &key)
+            } else {
+                self.drafts.text(&key).to_owned()
+            };
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
@@ -10399,7 +10167,7 @@ impl Composer {
                             .unsent_draft()
                             .map(str::to_owned)
                             .unwrap_or_else(|| self.input.read(cx).text().to_string());
-                        self.drafts.insert(self.current_key.clone(), draft);
+                        self.drafts.save_text(&self.current_key, draft);
                     }
                     self.recall.reset();
                     self.reset_mention(None, cx);
@@ -10437,11 +10205,7 @@ impl Composer {
                         self.wizard = None;
                         self.clear_private_input(cx);
                         self.advance_task = None;
-                        let draft = self
-                            .drafts
-                            .get(&self.current_key)
-                            .cloned()
-                            .unwrap_or_default();
+                        let draft = self.drafts.text(&self.current_key).to_owned();
                         self.input.update(cx, |input, cx| {
                             input.set_text(draft, cx);
                             input.set_placeholder("Do anything…", cx);
@@ -10457,20 +10221,31 @@ impl Composer {
         cx.notify();
     }
 
+    /// The selected chat's turn runs (or waits on the user): Stop shows and
+    /// new messages queue. The computer's stage never changes the turn.
     pub(crate) fn run_live(&self, cx: &App) -> bool {
-        // A cloud chat's turn: its conversation's one answer, which also
-        // knows the server's command record, not just a live session.
-        if self.cloud_turn_running() {
-            return true;
-        }
-        let s = self.state.read(cx);
-        let Some(chat_id) = s.selected_chat.as_deref() else {
-            return false;
+        self.turn_activity(false, cx).running()
+    }
+
+    /// The selected engine chat (or the new-chat canvas) as a send target.
+    fn engine_target(&self, engine: Option<&crate::state::EngineHandle>, cx: &App) -> Target {
+        let state = self.state.read(cx);
+        let chat = state.selected_chat.as_deref();
+        let queues = |capability: &str| {
+            chat.zip(engine).is_some_and(|(chat, engine)| {
+                engine.engine_info().supports(capability)
+                    && state.chat_host_supports(chat, capability)
+            })
         };
-        matches!(
-            s.indicator_for(chat_id, chrono::Utc::now()),
-            Indicator::Working | Indicator::AwaitingInput
-        )
+        Target::Engine {
+            new: chat.is_none(),
+            archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
+            access_unconfirmed: self.permission_blocked(cx),
+            references: self.reference_delivery_supported(cx),
+            connected: engine.is_some(),
+            queues: queues(capabilities::MESSAGE_QUEUE_V1),
+            queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
+        }
     }
 
     fn reference_delivery_supported(&self, cx: &App) -> bool {
@@ -10487,9 +10262,7 @@ impl Composer {
     /// Check before consuming drafts, attachments, or an edited queue row.
     pub(crate) fn check_reference_delivery(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         if references_require_update(text, self.reference_delivery_supported(cx)) {
-            self.failure = Some("Update the selected device’s Zuse to send file, command, or skill references. Your draft is preserved.".into());
-            self.failure_key = Some(self.current_key.clone());
-            cx.notify();
+            self.refuse(Refusal::ReferencesNeedUpdate, cx);
             return false;
         }
         true
@@ -10503,9 +10276,9 @@ impl Composer {
 
     /// Why a send is refused: `None` when it may go ahead, `Some(None)` for a
     /// momentary state that settles by itself (and is shown elsewhere), and
-    /// `Some(Some(reason))` for one the user must see. A submit refused for a
+    /// `Some(Some(refusal))` for one the user must see. A submit refused for a
     /// stated reason shows it inline instead of doing nothing.
-    pub(crate) fn send_block(&self, cx: &App) -> Option<Option<String>> {
+    pub(crate) fn send_block(&self, cx: &App) -> Option<Option<Refusal>> {
         if self.pickers.read(cx).importing_chat(cx) {
             return Some(None);
         }
@@ -10513,9 +10286,7 @@ impl Composer {
             return Some(None);
         }
         if self.cloud_launch_pending(cx) {
-            return Some(Some(
-                "This tab is still starting a cloud thread. Check or retry that request before sending another. Your draft is preserved.".into(),
-            ));
+            return Some(Some(Refusal::LaunchStarting));
         }
         if self.cached_cloud() {
             return None;
@@ -10554,33 +10325,24 @@ impl Composer {
                 return None;
             }
             // The tray stays quiet while models load; a refused send must not.
-            let reason = pickers
-                .cloud_model_notice(cx)
-                .map(|(notice, _)| notice)
-                .unwrap_or_else(|| "Cloud models are still loading for this repository. Try again in a moment; your draft is preserved.".into());
-            return Some(Some(reason));
+            let notice = pickers.cloud_model_notice(cx).map(|(notice, _)| notice);
+            return Some(Some(Refusal::CloudModelsUnavailable(notice)));
         }
         // New-chat canvas: needs a runnable agent. The
         // no-agents check only fires once the catalog is loaded — offline
         // and still-loading states must not block (the harness resolves from
         // the remembered default and the engine reports real failures).
-        self.pickers.read(cx).no_agents_available(cx).then(|| {
-            Some(
-                "No coding agent is available. Install or enable one in Settings → Coding agents."
-                    .into(),
-            )
-        })
+        self.pickers
+            .read(cx)
+            .no_agents_available(cx)
+            .then_some(Some(Refusal::NoAgents))
     }
 
     /// Show (and log) why a submit with content did not send.
     fn report_send_block(&mut self, cx: &mut Context<Self>) {
-        let Some(Some(reason)) = self.send_block(cx) else {
-            return;
-        };
-        tracing::warn!(%reason, "composer send refused");
-        self.failure = Some(reason.into());
-        self.failure_key = None;
-        cx.notify();
+        if let Some(Some(refusal)) = self.send_block(cx) {
+            self.refuse(refusal, cx);
+        }
     }
 
     fn button_mode(&self, cx: &App) -> SendButtonMode {
@@ -10895,34 +10657,25 @@ impl Composer {
         if cloud_handled {
             return true;
         }
-        if self
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .is_some_and(|chat| chat.archived)
-        {
-            self.failure = Some("Unarchive this thread before sending another message.".into());
-            self.failure_key = self.state.read(cx).selected_chat.clone();
-            cx.notify();
-            return false;
-        }
-        if self.permission_blocked(cx) {
-            self.failure = Some("Confirm this chat’s saved choices before sending. Open the access menu to refresh them.".into());
-            self.failure_key = self.state.read(cx).selected_chat.clone();
-            cx.notify();
-            return false;
-        }
-        if !self.check_reference_delivery(&text, cx) {
-            return false;
-        }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            // An offline computer's tray row already says so: the draft stays
-            // put without a second notice.
-            if !self.state.read(cx).computer_offline() {
-                self.failure = Some("Engine not connected".into());
-                self.failure_key = None; // global — meaningful on every chat
+        let engine = self.state.read(cx).engine().cloned();
+        let target = self.engine_target(engine.as_ref(), cx);
+        let outgoing = Outgoing {
+            text: &text,
+            busy: queue,
+            steer,
+            files: self.staged().len(),
+            file_bytes: self.staged().iter().map(|file| file.bytes().len()).sum(),
+            captures: self.staged_appshots().len(),
+        };
+        let kind = match send_plan::plan(&target, &outgoing) {
+            Ok(kind) => kind,
+            Err(refusal) => {
+                self.refuse(refusal, cx);
+                return false;
             }
-            cx.notify();
+        };
+        // The plan refuses a send without an engine.
+        let Some(engine) = engine else {
             return false;
         };
         // Chat id: existing selection, or client-minted for the new-chat canvas
@@ -11002,91 +10755,38 @@ impl Composer {
             }
             state.unsaved_side_chat_create(&chat_id)
         });
-        if queue && !is_new {
-            let capability = if self.staged().is_empty() && self.staged_appshots().is_empty() {
-                capabilities::MESSAGE_QUEUE_V1
-            } else {
-                capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1
-            };
-            if !engine.engine_info().supports(capability)
-                || !self.state.read(cx).chat_host_supports(&chat_id, capability)
-            {
-                self.failure =
-                    Some("Update the chat's engine to queue messages during a response.".into());
-                cx.notify();
-                return false;
-            }
-        }
-        // Snapshot-and-clear NOW (use-attachments.ts takeAttachments): the
-        // strip empties the instant you hit send; a failure hands the files
-        // back into the chat's stash.
-        let (mut ordinary_staged, staged_appshots) = if keep_draft {
-            (Vec::new(), Vec::new())
+        // Take the draft NOW (use-attachments.ts takeAttachments): the strip
+        // empties the instant you hit send; a failure hands it back. The take
+        // keeps the user's own words: restoring the folded prompt would paste
+        // the comment block into the input as literal text.
+        let take = if keep_draft {
+            DraftTake::detached(text.clone(), Vec::new())
         } else {
-            self.attachment_drafts.remove(&self.current_key);
-            (
-                self.attachments
-                    .remove(&self.current_key)
-                    .unwrap_or_default(),
-                self.appshots.remove(&self.current_key).unwrap_or_default(),
-            )
+            self.take_draft(text.clone(), true, cx)
         };
-        if is_new {
-            if let Some((number, markdown)) = self.pickers.read(cx).source_issue(cx) {
-                ordinary_staged.push(StagedAttachment::from_file(
-                    &format!("issue-{number}.md"),
-                    markdown.into_bytes(),
-                ));
-            }
-        }
-        let mut staged = ordinary_staged.clone();
+        let take = take.with_issue(
+            is_new
+                .then(|| self.pickers.read(cx).source_issue(cx))
+                .flatten(),
+        );
+        let staged_appshots = take.captures().to_vec();
+        let mut staged = take.files().to_vec();
         staged.extend(
             staged_appshots
                 .iter()
                 .map(|appshot| appshot.screenshot.clone()),
         );
-        // `typed` keeps the user's own words for the failure hand-back below:
-        // restoring the folded prompt would paste the comment block into the
-        // input as literal text.
-        let key = self.current_key.clone();
-        let comments = self.state.update(cx, |state, cx| {
-            if keep_draft {
-                return Vec::new();
-            }
-            let taken = state.take_review_comments(&key);
-            if !taken.is_empty() {
-                cx.notify();
-            }
-            taken
-        });
-        let contexts = self.state.update(cx, |state, cx| {
-            if keep_draft {
-                return Vec::new();
-            }
-            let taken = state.take_context_items(&key);
-            if !taken.is_empty() {
-                cx.notify();
-            }
-            taken
-        });
-        let typed = text.clone();
         // A chip for an attachment that is no longer staged must not leave as a link.
-        let attached: Vec<u32> = ordinary_staged
-            .iter()
-            .filter_map(|att| att.mention)
-            .collect();
+        let attached: Vec<u32> = take.files().iter().filter_map(|att| att.mention).collect();
         let text = zuse_protocol::attachment_mentions::demote_unattached_mentions(&text, &attached);
-        let text = crate::comments::with_comments(&text, &comments);
-        let text = crate::context_items::with_contexts(&text, &contexts);
+        let text = crate::comments::with_comments(&text, &take.comments);
+        let text = crate::context_items::with_contexts(&text, &take.contexts);
         self.preview = None;
         let message_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
-        // Existing busy chats always queue; compatibility was checked before
-        // taking the draft, attachments, or review comments.
-        let queue = queue && !is_new;
-        // Attachment rows can only be delivered by interrupting the turn, so
-        // a direct steer never applies to them; they stay queued.
-        let steer = steer && queue && staged.is_empty();
+        // A steer is queued and then taken into the running turn.
+        let queue = kind != SendKind::Run;
+        let steer = kind == SendKind::Steer;
         let clean_queue_attachment_text = staged.is_empty()
             || (engine
                 .engine_info()
@@ -11197,19 +10897,10 @@ impl Composer {
 
         // Optimistic echo (client-minted id doubles as the persisted message id,
         // so the doc frame dedups it away).
-        let echo = SessionMessageEntry {
-            id: message_id.clone(),
-            role: zuse_doc::MessageRole::User,
-            parts: vec![MessagePart::Text {
-                id: "t0".into(),
-                text: echo_text.clone(),
-            }],
-            created_at,
-            device_id: "local".into(),
-            status: None,
-            continuation_of: None,
-            duration_ms: None,
-        };
+        let echo =
+            self.state
+                .read(cx)
+                .user_echo(&message_id, "t0".into(), echo_text.clone(), created_at);
         self.launching_new_chat = is_new;
         if is_new {
             cx.emit(ComposerEvent::NewThreadTransitionStarted);
@@ -11220,7 +10911,7 @@ impl Composer {
             if is_new {
                 s.select_chat(Some(chat_id.clone()), cx);
             }
-            if should_publish_optimistic_echo(queue) {
+            if !queue {
                 s.push_echo(&chat_id, echo);
                 // Working overlay until the host executes the queued command —
                 // without it a remote send flashed Completed (and could ring
@@ -11232,7 +10923,6 @@ impl Composer {
 
         if !keep_draft {
             self.input.update(cx, |input, cx| input.set_text("", cx));
-            self.drafts.remove(&self.current_key);
         }
         self.recall.reset();
         self.escape_presses.reset();
@@ -11241,7 +10931,7 @@ impl Composer {
         // A queued row is represented by the queue panel, not the transcript.
         // Claiming an own-turn anchor for it here would replace the live
         // turn's runway with an id that has no transcript row yet.
-        if should_publish_optimistic_echo(queue) {
+        if !queue {
             cx.emit(ComposerEvent::Sent {
                 chat_id: chat_id.clone(),
                 message_id: message_id.clone(),
@@ -11249,7 +10939,6 @@ impl Composer {
         }
         cx.notify();
 
-        let restore_text = typed;
         let err_chat_id = chat_id.clone();
         let err_message_id = message_id.clone();
         self.send_task = Some(cx.spawn(async move |this, cx| {
@@ -11367,23 +11056,13 @@ impl Composer {
                     // in place with the uploaded refs so its thumbnails never
                     // flicker. A queued message has no transcript echo at all;
                     // its queue row is the only representation until dispatch.
-                    if should_publish_optimistic_echo(queue) {
-                        let refreshed = SessionMessageEntry {
-                            id: message_id.clone(),
-                            role: zuse_doc::MessageRole::User,
-                            parts: vec![MessagePart::Text {
-                                id: "t0".into(),
-                                text: content.clone(),
-                            }],
-                            created_at,
-                            device_id: "local".into(),
-                            status: None,
-                            continuation_of: None,
-                            duration_ms: None,
-                        };
+                    if !queue {
                         let echo_chat_id = chat_id.clone();
+                        let text = content.clone();
                         this.update(cx, |composer, cx| {
                             composer.state.update(cx, |s, cx| {
+                                let refreshed =
+                                    s.user_echo(&message_id, "t0".into(), text, created_at);
                                 s.remove_echo(&echo_chat_id, &message_id);
                                 s.push_echo(&echo_chat_id, refreshed);
                                 cx.notify();
@@ -11758,58 +11437,33 @@ impl Composer {
                     } else {
                         err_chat_id.clone()
                     };
-                    composer.failure = Some(message.into());
-                    composer.failure_key = Some(restore_key.clone());
                     composer.state.update(cx, |s, cx| {
                         s.remove_echo(&err_chat_id, &err_message_id);
                         s.end_pending_send(&err_chat_id, &err_message_id);
                         if is_new && s.selected_chat.as_deref() == Some(err_chat_id.as_str()) {
                             // Back to the canvas; the navigation draft-swap
-                            // loads the restored draft below.
+                            // loads the restored draft.
                             s.select_chat(None, cx);
-                        }
-                        for comment in &comments {
-                            s.add_review_comment(&restore_key, comment.clone());
-                        }
-                        for context in &contexts {
-                            s.add_context_item(&restore_key, context.clone());
                         }
                         cx.notify();
                     });
                     if keep_draft {
                         // The draft was never taken; the failure banner says
                         // the reply did not go out.
-                    } else if is_new && composer.current_key != restore_key {
-                        // A re-key swap to the canvas is pending (the
-                        // select_chat(None) above); it loads this draft into
-                        // the input on flush — setting the input directly
-                        // here would be clobbered by that same swap.
-                        composer.drafts.insert(restore_key.clone(), restore_text.clone());
+                        composer.failure = Some(message.into());
+                        composer.failure_key = Some(restore_key);
                     } else {
-                        // Already keyed to the restore target (either an
-                        // existing chat, or the deleted row's watch event
-                        // re-keyed to the canvas before this handler ran —
-                        // no further swap will fire). Set the input directly.
-                        composer.input.update(cx, |input, cx| input.set_text(restore_text, cx));
+                        // Files staged while the send was in flight survive
+                        // the hand-back, the minted chat's too when the
+                        // restore target is the canvas.
+                        composer.return_draft(
+                            take,
+                            &restore_key,
+                            &[err_chat_id.as_str()],
+                            Some(message.into()),
+                            cx,
+                        );
                     }
-                    if !ordinary_staged.is_empty() {
-                        // Merge by id (stashAttachments): files the user staged
-                        // while the send was in flight survive the hand-back —
-                        // draining the minted chat's slot too when the restore
-                        // target is the canvas.
-                        let mut merged = ordinary_staged.clone();
-                        for key in [err_chat_id.clone(), restore_key.clone()] {
-                            if let Some(slot) = composer.attachments.get_mut(&key) {
-                                let fresh: Vec<_> = slot
-                                    .drain(..)
-                                    .filter(|e| !merged.iter().any(|f| f.id == e.id))
-                                    .collect();
-                                merged.extend(fresh);
-                            }
-                        }
-                        composer.attachments.insert(restore_key.clone(), merged);
-                    }
-                    composer.restore_failed_appshots(&staged_appshots, &err_chat_id, &restore_key);
                 }
                 cx.notify();
             })
@@ -11973,10 +11627,8 @@ impl Composer {
             self.input.update(cx, |input, cx| input.set_text(text, cx));
             self.on_state_changed(cx);
             cx.notify();
-        } else if self.current_key != key
-            && self.drafts.get(key).is_none_or(|draft| draft.is_empty())
-        {
-            self.drafts.insert(key.to_owned(), text);
+        } else if self.current_key != key && self.drafts.text(key).is_empty() {
+            self.drafts.save_text(key, text);
             cx.notify();
         }
     }
@@ -13060,11 +12712,7 @@ impl Composer {
         };
         self.advance_task = None;
         self.answered_requests.insert(wizard.request_id.clone());
-        let draft = self
-            .drafts
-            .get(&self.current_key)
-            .cloned()
-            .unwrap_or_default();
+        let draft = self.drafts.text(&self.current_key).to_owned();
         self.input.update(cx, |input, cx| {
             input.set_text(draft, cx);
             // The panel borrowed the composer input; hand back its identity.
@@ -14883,12 +14531,6 @@ impl Render for Composer {
 }
 
 #[cfg(test)]
-mod modal_selection_tests;
-
-#[cfg(test)]
-mod attachment_chip_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -14919,60 +14561,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_typed_secret_answer_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer.state.update(cx, |state, cx| {
-                    state.transcript = vec![SessionMessageEntry {
-                        duration_ms: None,
-                        id: "secret-question".into(),
-                        role: MessageRole::Assistant,
-                        created_at: 0,
-                        device_id: "host".into(),
-                        status: None,
-                        continuation_of: None,
-                        parts: vec![MessagePart::Input {
-                            id: "input".into(),
-                            request_id: "request".into(),
-                            resolved: false,
-                            questions: vec![UserInputQuestion {
-                                approval_prompt: None,
-                                approval: None,
-                                id: "private-secret:token".into(),
-                                header: "Token".into(),
-                                question: "Paste the token".into(),
-                                options: Vec::new(),
-                                multi_select: false,
-                                prefill: None,
-                                multiline: false,
-                            }],
-                        }],
-                    }];
-                    cx.notify();
-                })
-            })
-            .unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        handle
-            .update(cx, |composer, _, cx| {
-                assert_eq!(composer.unsent_input_key(cx), None);
-                let (_, secret) = composer.private_input.clone().expect("secret field");
-                secret.update(cx, |secret, cx| secret.set_value("hunter2".into(), cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        handle
-            .update(cx, |composer, _, cx| {
-                assert!(!composer.has_draft(cx));
-                assert!(composer.unsent_input_key(cx).is_some());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn an_open_file_picker_and_a_send_in_flight_count_as_unsent_input(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -14992,479 +14580,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_draft_set_aside_by_history_search_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, window, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("Draft", cx));
-                composer.on_search_history(&SearchHistory, window, cx);
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("", cx));
-                assert!(!composer.has_draft(cx));
-                assert!(composer.unsent_input_key(cx).is_some());
-                composer.close_list(true, cx);
-                assert_eq!(composer.input.read(cx).text(), "Draft");
-            })
-            .unwrap();
-    }
-
-    fn with_composer_input(
-        cx: &mut gpui::TestAppContext,
-        test: impl FnOnce(&mut ComposerInput, &mut Window, &mut Context<ComposerInput>),
-    ) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, window, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| test(input, window, cx));
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn shift_backspace_deletes_text_and_selection_in_all_input_contexts(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            init(cx, ComposerSendBehavior::default());
-        });
-        for context in [
-            GENERIC_COMPOSER_CONTEXT,
-            MESSAGE_COMPOSER_CONTEXT,
-            PALETTE_SEARCH_CONTEXT,
-        ] {
-            let handle = cx.add_window(|window, cx| {
-                let mut input = ComposerInput::with_context("", context, cx);
-                input.set_text("café", cx);
-                window.focus(&input.focus_handle, cx);
-                input
-            });
-            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
-                .unwrap();
-            cx.simulate_keystrokes(handle.into(), "shift-backspace");
-            handle
-                .update(cx, |input, _, cx| {
-                    assert_eq!(input.text(), "caf", "{context}");
-                    input.set_text("hello world", cx);
-                    input.move_to(6, cx);
-                    input.extend_selection(11, cx);
-                })
-                .unwrap();
-            cx.simulate_keystrokes(handle.into(), "shift-backspace");
-            handle
-                .update(cx, |input, _, cx| {
-                    assert_eq!(input.text(), "hello ", "{context}");
-                    input.set_text("", cx);
-                })
-                .unwrap();
-            cx.simulate_keystrokes(handle.into(), "shift-backspace");
-            assert_eq!(
-                handle
-                    .read_with(cx, |input, _| input.text().to_owned())
-                    .unwrap(),
-                ""
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn dock_morph_keeps_the_two_row_card_with_a_continuous_editor_origin(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = composer_focus_window(cx);
-        let input = handle
-            .read_with(cx, |composer, _| composer.input.clone())
-            .unwrap();
-        // The trigger stays beside Send whichever picker the chip opens.
-        for compact_picker in [false, true] {
-            cx.update(|cx| {
-                crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
-                    settings.compact_model_picker = compact_picker;
-                });
-            });
-            for thread_width in [436.0, 592.0, 768.0, 1232.0] {
-                for docked in [true, false] {
-                    let amounts = if docked {
-                        [0.0, 0.2, 0.6, 0.98, 1.0]
-                    } else {
-                        [1.0, 0.98, 0.6, 0.2, 0.0]
-                    };
-                    for amount in amounts {
-                        let outer_width = motion::lerp(COMPOSER_MAX_WIDTH, thread_width, amount);
-                        cx.update(|cx| {
-                        handle
-                            .update(cx, |composer, window, cx| {
-                                window.resize(size(px(outer_width), px(800.0)));
-                                composer.set_available_width(outer_width, cx);
-                                composer.state.update(cx, |state, _| {
-                                    state.selected_chat = docked.then(|| "chat".into());
-                                });
-                                composer.on_state_changed(cx);
-                                composer
-                                    .input
-                                    .update(cx, |input, cx| input.set_text("Hi", cx));
-                                let mut frame = crate::composer_dock::DockFrame::settled(docked);
-                                frame.amount = amount;
-                                frame.active = amount != if docked { 1.0 } else { 0.0 };
-                                composer.set_dock_frame(frame, cx);
-                            })
-                            .unwrap();
-                        cx.update_window(handle.into(), |_, window, cx| {
-                            window.refresh();
-                            window.draw(cx).clear();
-                        })
-                        .unwrap();
-                        // Inspect the first painted frame before TestAppContext
-                        // flushes effects and automatically draws dirty views.
-                        handle.read_with(cx, |composer, cx| {
-                        assert_eq!(composer.input, input);
-                        let surface = composer.surface_bounds.get().unwrap();
-                        assert!((f32::from(surface.size.width) - (outer_width - 2.0 * COMPOSER_OUTER_PAD)).abs() <= 1.0,
-                            "surface width clipped: docked={docked}, amount={amount}, outer={outer_width}, surface={surface:?}");
-                        // The editor stays at the card's top inset on both
-                        // routes: one hairline plus `pt-4`.
-                        let origin = input.read(cx).last_bounds.unwrap().origin;
-                        assert!((f32::from(origin.y - surface.top()) - (1.0 + TEXT_TOP_PAD)).abs() <= 1.0,
-                            "editor jumped: docked={docked}, amount={amount}, origin={origin:?}, surface={surface:?}");
-                        let model = composer.model_bounds.get().unwrap();
-                        let expected_right = surface.right() - px(1.0 + ACTION_INSET + 56.0 + 2.0 * ACTION_PRIMARY_GAP);
-                        assert!((f32::from(model.right() - expected_right)).abs() <= 1.0,
-                            "model must stay right aligned: compact_picker={compact_picker}, docked={docked}, amount={amount}, actual={model:?}, expected={expected_right:?}");
-                        // Only the empty editor floor changes between routes;
-                        // the toolbar row is present throughout.
-                        let content = input.read(cx).measured_content_height();
-                        let thread = thread_composer_height(content);
-                        let expected = if docked { thread } else { COMPOSER_MIN_HEIGHT };
-                        assert!(thread > COMPACT_TOTAL_HEIGHT + ACTIONS_ROW_HEIGHT / 2.0);
-                        assert!((composer.last_rendered_height + composer.dock_clearance_correction - expected).abs() < 0.1);
-                        assert!((composer.last_rendered_height - motion::lerp(COMPOSER_MIN_HEIGHT, thread, amount)).abs() < 0.1);
-                            }).unwrap();
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    /// Staged image thumbnails sit in the card above the editor. A width
-    /// change that rewraps them onto another row mid-glide must not jump the
-    /// card, and the transcript clearance must still reserve the strip.
-    #[gpui::test]
-    fn staged_images_keep_clearance_during_dock_reflow(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD,
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII=").unwrap();
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("chat".into()));
-                composer.on_state_changed(cx);
-                composer.attachments.insert(
-                    composer.current_key.clone(),
-                    (0..10)
-                        .map(|i| {
-                            attachments::stage_png_bytes(format!("image-{i}.png"), png.clone())
-                        })
-                        .collect(),
-                );
-                composer.set_available_width(698.0, cx);
-                composer.set_dock_frame(crate::composer_dock::DockFrame::settled(true), cx);
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("Hi", cx));
-            })
-            .unwrap();
-        let mut frame = crate::composer_dock::DockFrame::settled(true);
-        frame.active = true;
-        frame.amount = 0.4;
-        handle
-            .update(cx, |composer, _, cx| composer.set_dock_frame(frame, cx))
-            .unwrap();
-        let before = handle
-            .read_with(cx, |composer, _| composer.last_rendered_height)
-            .unwrap();
-        // A width change during a dock transition keeps the card continuous
-        // and reserves room for the attachment strip.
-        cx.update(|cx| {
-            handle
-                .update(cx, |composer, _, cx| {
-                    composer.set_available_width(697.0, cx)
-                })
-                .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            })
-            .unwrap();
-            handle
-                .read_with(cx, |composer, cx| {
-                    assert_eq!(composer.staged().len(), 10);
-                    let surface = composer.surface_bounds.get().unwrap();
-                    assert!(
-                        (f32::from(surface.size.height) - before).abs() <= 1.0,
-                        "attachment reflow jumped from {before} to {:?}",
-                        surface.size.height
-                    );
-                    assert!(composer.height_morph.is_none());
-                    let thread =
-                        thread_composer_height(composer.input.read(cx).measured_content_height());
-                    let strip_width = 697.0 - 2.0 * COMPOSER_OUTER_PAD - 2.0;
-                    let strip = attachment_strip_height(composer.staged().len(), strip_width);
-                    assert!(
-                        (composer.last_rendered_height + composer.dock_clearance_correction
-                            - thread
-                            - strip)
-                            .abs()
-                            < 0.1,
-                        "transcript clearance includes the attachment strip"
-                    );
-                    assert_eq!(composer.input.read(cx).text(), "Hi");
-                })
-                .unwrap();
-        });
-    }
-
-    #[gpui::test]
-    fn dock_reflow_keeps_text_growth_and_model_controls_continuous(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("chat".into()));
-                composer.on_state_changed(cx);
-                composer.set_available_width(592.0, cx);
-                composer.set_dock_frame(crate::composer_dock::DockFrame::settled(true), cx);
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("Hi", cx));
-            })
-            .unwrap();
-        let mut frame = crate::composer_dock::DockFrame::settled(true);
-        frame.active = true;
-        frame.amount = 0.7;
-        handle
-            .update(cx, |composer, _, cx| composer.set_dock_frame(frame, cx))
-            .unwrap();
-        let (before, model_before) = handle
-            .read_with(cx, |composer, _| {
-                (
-                    composer.last_rendered_height,
-                    composer.model_bounds.get().unwrap().left(),
-                )
-            })
-            .unwrap();
-        cx.update(|cx| {
-            handle
-                .update(cx, |composer, _, cx| {
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text("One\nTwo\nThree\nFour", cx));
-                })
-                .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            })
-            .unwrap();
-            handle
-                .read_with(cx, |composer, _| {
-                    assert!(composer.dock_reflow.active());
-                    assert!(composer.flip_morph.is_none());
-                    assert!(
-                        (composer.last_rendered_height - before).abs() <= 1.0,
-                        "text growth jumped from {before} to {}",
-                        composer.last_rendered_height
-                    );
-                    assert!(
-                        (f32::from(composer.model_bounds.get().unwrap().left() - model_before))
-                            .abs()
-                            <= 1.0,
-                        "model selector jumped while the draft grew"
-                    );
-                })
-                .unwrap();
-        });
-    }
-
-    #[gpui::test]
-    fn conversation_resize_reflows_the_live_draft_in_the_two_row_card(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = composer_focus_window(cx);
-        let draft = "A draft that wraps once the column narrows. ".repeat(2);
-        handle
-            .update(cx, |composer, window, cx| {
-                composer
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("chat".into()));
-                composer.on_state_changed(cx);
-                composer.route_snap_until = None;
-                composer.set_dock_frame(crate::composer_dock::DockFrame::settled(true), cx);
-                composer.set_available_width(1232.0, cx);
-                window.resize(size(px(1232.0), px(800.0)));
-            })
-            .unwrap();
-        let draw = |cx: &mut gpui::TestAppContext| {
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.draw(cx).clear();
-            })
-            .unwrap();
-        };
-        for _ in 0..3 {
-            draw(cx);
-        }
-        handle
-            .update(cx, |composer, _, cx| {
-                composer.input.update(cx, |input, cx| {
-                    input.set_text(draft.clone(), cx);
-                    input.selected_range = 2..8;
-                });
-            })
-            .unwrap();
-        for _ in 0..3 {
-            draw(cx);
-        }
-        // Every width keeps the toolbar row under the editor, Send and the
-        // model selector on the right, and the same live input and caret.
-        let check = |cx: &mut gpui::TestAppContext, width: f32| -> f32 {
-            handle
-                .read_with(cx, |composer, cx| {
-                    let surface = composer.surface_bounds.get().unwrap();
-                    let model = composer.model_bounds.get().unwrap();
-                    let right =
-                        surface.right() - px(1.0 + ACTION_INSET + 56.0 + 2.0 * ACTION_PRIMARY_GAP);
-                    assert!(
-                        (f32::from(model.right() - right)).abs() <= 1.0,
-                        "controls must remain on the right at {width}px"
-                    );
-                    let editor = composer.input.read(cx).last_bounds.unwrap();
-                    assert!(
-                        editor.bottom() <= model.top() + px(1.0),
-                        "the editor must sit above the toolbar row at {width}px"
-                    );
-                    assert!(
-                        composer.flip_morph.is_none(),
-                        "a resize never morphs the layout"
-                    );
-                    assert!(composer.last_target_height >= thread_composer_height(0.0));
-                    assert_eq!(composer.input.read(cx).text(), draft);
-                    assert_eq!(composer.input.read(cx).selected_range, 2..8);
-                    composer.last_target_height
-                })
-                .unwrap()
-        };
-        let wide = check(cx, 1232.0);
-        handle
-            .update(cx, |composer, window, cx| {
-                composer.set_available_width(436.0, cx);
-                window.resize(size(px(436.0), px(800.0)));
-            })
-            .unwrap();
-        for _ in 0..3 {
-            draw(cx);
-        }
-        let narrow = check(cx, 436.0);
-        assert!(narrow > wide, "the narrowed draft wraps onto more lines");
-        handle
-            .update(cx, |composer, window, cx| {
-                composer.set_available_width(1232.0, cx);
-                window.resize(size(px(1232.0), px(800.0)));
-            })
-            .unwrap();
-        for _ in 0..3 {
-            draw(cx);
-        }
-        assert_eq!(check(cx, 1232.0), wide);
-    }
-
-    #[gpui::test]
-    fn composer_padding_and_file_prompt_restore_focus(cx: &mut gpui::TestAppContext) {
-        let (dir, handle) = composer_focus_window(cx);
-        let image_path = dir.path().join("attachment.png");
-        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD,
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII=").unwrap();
-        std::fs::write(&image_path, png).unwrap();
-        let input = handle
-            .read_with(cx, |composer, _| composer.input.clone())
-            .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.blur();
-            window.draw(cx).clear();
-            let bounds = input.read(cx).last_bounds.unwrap();
-            // Click padding immediately left of the actual editor.
-            let position = point(bounds.left() - px(4.0), bounds.center().y);
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            assert!(input.read(cx).focus_handle.is_focused(window));
-            window.dispatch_event(
-                gpui::PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-        for accepted in [false, true] {
-            handle
-                .update(cx, |composer, window, cx| {
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text("Keep this draft", cx));
-                    window.blur();
-                    composer.open_file_picker(cx);
-                })
-                .unwrap();
-            assert!(cx.did_prompt_for_paths());
-            let path = image_path.clone();
-            cx.simulate_path_prompt_response(move |_| accepted.then(|| vec![path]));
-            cx.run_until_parked();
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.draw(cx).clear();
-                assert!(input.read(cx).focus_handle.is_focused(window));
-                // Attaching an image leaves the draft text untouched.
-                assert_eq!(input.read(cx).text(), "Keep this draft");
-            })
-            .unwrap();
-            assert_eq!(
-                handle
-                    .read_with(cx, |composer, _| composer.staged().len())
-                    .unwrap(),
-                usize::from(accepted)
-            );
-        }
-        // The same staging path handles external file drops.
-        handle
-            .update(cx, |composer, window, cx| {
-                window.blur();
-                composer.add_paths(vec![image_path], cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.draw(cx).clear();
-            assert!(input.read(cx).focus_handle.is_focused(window));
-        })
-        .unwrap();
-    }
-
-    #[gpui::test]
     fn staged_files_land_in_the_draft_they_were_added_to(cx: &mut gpui::TestAppContext) {
         let (dir, handle) = composer_focus_window(cx);
         let bmp = dir.path().join("shot.bmp");
@@ -15476,18 +14591,20 @@ mod tests {
                 // Staging runs in the background; navigating meanwhile must
                 // not move the attachment into the other chat's draft.
                 composer.current_key = "chat-b".into();
-                assert!(composer.attachments.is_empty());
+                assert!(composer.drafts.stages_nothing());
             })
             .unwrap();
         cx.run_until_parked();
         handle
             .read_with(cx, |composer, _| {
-                let names: Vec<_> = composer.attachments["chat-a"]
+                let names: Vec<_> = composer
+                    .drafts
+                    .files("chat-a")
                     .iter()
                     .map(|att| att.name.as_str())
                     .collect();
                 assert_eq!(names, ["shot.png"]);
-                assert!(!composer.attachments.contains_key("chat-b"));
+                assert!(composer.drafts.files("chat-b").is_empty());
             })
             .unwrap();
     }
@@ -15506,29 +14623,6 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
         }
-    }
-
-    #[test]
-    fn recalled_messages_drop_attachment_trailers_and_image_only_sends() {
-        let mut agent = user_entry("a", "ignored");
-        agent.role = zuse_doc::MessageRole::Assistant;
-        let transcript = vec![
-            user_entry("1", "first"),
-            agent,
-            user_entry(
-                "2",
-                &attachments::with_attachments("look at this", &["/tmp/shot.png".to_string()]),
-            ),
-            user_entry(
-                "3",
-                &attachments::with_attachments("", &["/tmp/only.png".to_string()]),
-            ),
-        ];
-        let texts: Vec<_> = sent_message_entries(&transcript)
-            .into_iter()
-            .map(|entry| entry.text)
-            .collect();
-        assert_eq!(texts, ["first", "look at this"]);
     }
 
     /// The message composer with the full app keymap bound, its input
@@ -15588,41 +14682,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn up_and_down_at_the_text_edges_recall_sent_messages_around_the_draft(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = recall_window(cx, &["first", "second"]);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("my draft", cx))
-            })
-            .unwrap();
-        cx.run_until_parked();
-        // Mid-text, Up is ordinary caret motion.
-        cx.simulate_keystrokes(handle.into(), "up");
-        set_caret(cx, handle, true);
-        cx.simulate_keystrokes(handle.into(), "up");
-        // The caret was not at the very start: nothing was recalled.
-        assert_eq!(composer_text(cx, handle), "my draft");
-        set_caret(cx, handle, false);
-        cx.simulate_keystrokes(handle.into(), "up");
-        assert_eq!(composer_text(cx, handle), "second");
-        cx.simulate_keystrokes(handle.into(), "up");
-        assert_eq!(composer_text(cx, handle), "first");
-        // Down only recalls from the very end.
-        cx.simulate_keystrokes(handle.into(), "down");
-        assert_eq!(composer_text(cx, handle), "first");
-        set_caret(cx, handle, true);
-        cx.simulate_keystrokes(handle.into(), "down");
-        assert_eq!(composer_text(cx, handle), "second");
-        set_caret(cx, handle, true);
-        cx.simulate_keystrokes(handle.into(), "down");
-        assert_eq!(composer_text(cx, handle), "my draft");
-    }
-
-    #[gpui::test]
     fn an_edited_recall_becomes_the_draft_and_leaving_keeps_the_unsent_one(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -15649,10 +14708,7 @@ mod tests {
         cx.run_until_parked();
         handle
             .read_with(cx, |composer, _| {
-                assert_eq!(
-                    composer.drafts.get("chat").map(String::as_str),
-                    Some("unsent")
-                );
+                assert_eq!(composer.drafts.text("chat"), "unsent");
                 assert!(!composer.recall.browsing());
             })
             .unwrap();
@@ -15671,34 +14727,6 @@ mod tests {
         assert_eq!(composer_text(cx, handle), "sent!");
     }
 
-    #[gpui::test]
-    fn recall_waits_for_attachments_still_staging(cx: &mut gpui::TestAppContext) {
-        let (dir, handle) = recall_window(cx, &["sent"]);
-        let bmp = dir.path().join("shot.bmp");
-        image::RgbImage::new(1, 1).save(&bmp).unwrap();
-        handle
-            .update(cx, |composer, _, cx| composer.add_paths(vec![bmp], cx))
-            .unwrap();
-        // The keystroke lands while staging is still in flight.
-        handle
-            .update(cx, |composer, _, cx| {
-                assert_eq!(composer.staging_in_flight, 1);
-                assert!(!composer.recall_message(-1, cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        // Staged attachments belong to the draft; recall leaves them alone.
-        set_caret(cx, handle, false);
-        cx.simulate_keystrokes(handle.into(), "up");
-        assert!(!composer_text(cx, handle).contains("sent"));
-    }
-
-    fn combo(command: crate::settings::keybindings::Command) -> String {
-        crate::settings::platform_combo(
-            crate::settings::ShortcutId::Desktop(command).default_combo(),
-        )
-    }
-
     fn release_escape(cx: &mut gpui::TestAppContext, handle: gpui::WindowHandle<Composer>) {
         cx.update_window(handle.into(), |_, window, cx| {
             window.dispatch_event(
@@ -15709,229 +14737,6 @@ mod tests {
             );
         })
         .unwrap();
-    }
-
-    #[gpui::test]
-    fn word_deletes_feed_the_kill_ring_and_yank_pop_cycles(cx: &mut gpui::TestAppContext) {
-        use crate::settings::keybindings::Command;
-        let (_dir, handle) = recall_window(cx, &[]);
-        cx.simulate_input(handle.into(), "one two");
-        let delete_word = combo(Command::ComposerDeleteWord);
-        cx.simulate_keystrokes(handle.into(), &delete_word);
-        assert_eq!(composer_text(cx, handle), "one ");
-        cx.simulate_keystrokes(handle.into(), &delete_word);
-        assert_eq!(composer_text(cx, handle), "");
-        cx.simulate_keystrokes(handle.into(), &combo(Command::ComposerYank));
-        assert_eq!(composer_text(cx, handle), "one ");
-        cx.simulate_keystrokes(handle.into(), &combo(Command::ComposerYankPop));
-        assert_eq!(composer_text(cx, handle), "two");
-        cx.simulate_keystrokes(handle.into(), &combo(Command::ComposerYankPop));
-        assert_eq!(composer_text(cx, handle), "one ");
-    }
-
-    #[gpui::test]
-    fn typing_rules_rewrite_as_their_own_undo_step(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = recall_window(cx, &[]);
-        let undo = crate::settings::platform_combo("mod-z");
-        cx.simulate_input(handle.into(), "Hi  ");
-        assert_eq!(composer_text(cx, handle), "Hi. ");
-        cx.simulate_keystrokes(handle.into(), &undo);
-        assert_eq!(composer_text(cx, handle), "Hi  ");
-
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("", cx))
-            })
-            .unwrap();
-        cx.simulate_input(handle.into(), "love :heart:");
-        assert_eq!(composer_text(cx, handle), "love ❤️");
-        cx.simulate_keystrokes(handle.into(), &undo);
-        assert_eq!(composer_text(cx, handle), "love :heart:");
-    }
-
-    #[gpui::test]
-    fn shortcode_suggestions_open_and_enter_takes_the_first(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = recall_window(cx, &[]);
-        cx.simulate_input(handle.into(), "so :hear");
-        handle
-            .read_with(cx, |composer, _| {
-                let popup = composer.emoji.as_ref().expect("suggestions open");
-                assert_eq!(popup.rows[0].name, "heart");
-            })
-            .unwrap();
-        cx.simulate_keystrokes(handle.into(), "enter");
-        // Completing a suggestion leaves a separator for the next word.
-        assert_eq!(composer_text(cx, handle), "so ❤️ ");
-        handle
-            .read_with(cx, |composer, _| assert!(composer.emoji.is_none()))
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn stash_sets_the_draft_aside_and_the_empty_composer_lists_it(cx: &mut gpui::TestAppContext) {
-        use crate::settings::keybindings::Command;
-        let (_dir, handle) = recall_window(cx, &[]);
-        let stash = combo(Command::ComposerStash);
-        cx.simulate_input(handle.into(), "parked idea");
-        cx.simulate_keystrokes(handle.into(), &stash);
-        assert_eq!(composer_text(cx, handle), "");
-        handle
-            .read_with(cx, |composer, cx| {
-                assert!(composer.flash.is_some());
-                let stashed = Composer::stashed_prompts(cx);
-                assert_eq!(stashed.len(), 1);
-                assert_eq!(stashed[0].text, "parked idea");
-            })
-            .unwrap();
-        cx.simulate_keystrokes(handle.into(), &stash);
-        handle
-            .read_with(cx, |composer, _| {
-                assert!(matches!(composer.list, Some(ComposerList::Stash { .. })))
-            })
-            .unwrap();
-        cx.simulate_keystrokes(handle.into(), "enter");
-        assert_eq!(composer_text(cx, handle), "parked idea");
-        handle
-            .read_with(cx, |composer, cx| {
-                assert!(composer.list.is_none());
-                assert!(Composer::stashed_prompts(cx).is_empty());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn stash_button_opens_saved_drafts_without_stashing_current_text(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = recall_window(cx, &[]);
-        cx.simulate_input(handle.into(), "current draft");
-        handle
-            .update(cx, |composer, _, cx| composer.toggle_stash_list(cx))
-            .unwrap();
-        assert_eq!(composer_text(cx, handle), "current draft");
-        handle
-            .update(cx, |composer, _, cx| composer.on_state_changed(cx))
-            .unwrap();
-        handle
-            .read_with(cx, |composer, cx| {
-                assert!(matches!(composer.list, Some(ComposerList::Stash { .. })));
-                assert!(Composer::stashed_prompts(cx).is_empty());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn clicking_stash_delete_keeps_the_current_draft_and_other_saved_prompts(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = recall_window(cx, &[]);
-        handle
-            .update(cx, |composer, _, cx| {
-                crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
-                    settings.prompt_stash = ["remove this", "keep this"]
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, text)| StashedPrompt {
-                            id: ix.to_string(),
-                            text: (*text).into(),
-                            created_at: 0,
-                        })
-                        .collect();
-                });
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("current draft", cx));
-                composer.toggle_stash_list(cx);
-            })
-            .unwrap();
-        // Mount at the bottom of the window, as the chat shell does, so the
-        // popover above it is inside the window's pointer hit-test bounds.
-        struct BottomComposer(Entity<Composer>);
-        impl Render for BottomComposer {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .child(self.0.clone())
-            }
-        }
-        let entity = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.replace_root(cx, |_, _| BottomComposer(entity.clone()));
-            window.draw(cx).clear();
-        })
-        .unwrap();
-        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-        let delete = visual
-            .debug_bounds("delete-stashed-prompt-0")
-            .expect("pointer delete control");
-        visual.simulate_mouse_move(delete.center(), None, gpui::Modifiers::default());
-        visual.simulate_click(delete.center(), gpui::Modifiers::default());
-        entity.read_with(&visual, |composer, cx| {
-            assert_eq!(composer.input.read(cx).text(), "current draft");
-            assert!(matches!(composer.list, Some(ComposerList::Stash { .. })));
-            let saved = Composer::stashed_prompts(cx);
-            assert_eq!(saved.len(), 1);
-            assert_eq!(saved[0].text, "keep this");
-        });
-        visual.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
-        entity.read_with(&visual, |composer, cx| {
-            assert!(composer.list.is_none(), "outside click dismisses the list");
-            assert_eq!(composer.input.read(cx).text(), "current draft");
-        });
-    }
-
-    #[gpui::test]
-    fn history_search_takes_a_match_or_restores_the_draft(cx: &mut gpui::TestAppContext) {
-        use crate::settings::keybindings::Command;
-        let (_dir, handle) = recall_window(cx, &["fix the login", "write notes"]);
-        let search = combo(Command::ComposerSearchHistory);
-        cx.simulate_input(handle.into(), "draft");
-        cx.simulate_keystrokes(handle.into(), &search);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("", cx))
-            })
-            .unwrap();
-        cx.simulate_input(handle.into(), "login");
-        handle
-            .read_with(cx, |composer, _| {
-                let found: Vec<_> = composer
-                    .history_matches()
-                    .into_iter()
-                    .map(|entry| entry.text)
-                    .collect();
-                assert_eq!(found, ["fix the login"]);
-            })
-            .unwrap();
-        // With no match, Enter must not send the query.
-        cx.simulate_input(handle.into(), "zzz");
-        cx.simulate_keystrokes(handle.into(), "enter");
-        assert_eq!(composer_text(cx, handle), "loginzzz");
-        cx.simulate_keystrokes(handle.into(), "escape");
-        assert_eq!(composer_text(cx, handle), "draft");
-
-        cx.simulate_keystrokes(handle.into(), &search);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("", cx))
-            })
-            .unwrap();
-        // Pressing search again steps to the next (older) match.
-        cx.simulate_keystrokes(handle.into(), &search);
-        cx.simulate_keystrokes(handle.into(), "enter");
-        assert_eq!(composer_text(cx, handle), "fix the login");
-        handle
-            .read_with(cx, |composer, _| assert!(composer.list.is_none()))
-            .unwrap();
     }
 
     #[gpui::test]
@@ -15967,22 +14772,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_programmatic_clear_like_sending_is_not_undoable(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = recall_window(cx, &[]);
-        cx.simulate_input(handle.into(), "keep");
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("", cx))
-            })
-            .unwrap();
-        cx.simulate_keystrokes(handle.into(), &crate::settings::platform_combo("mod-z"));
-        // A programmatic clear (as after sending) is not undoable.
-        assert_eq!(composer_text(cx, handle), "");
-    }
-
-    #[gpui::test]
     fn new_chat_drafts_survive_project_switches(cx: &mut gpui::TestAppContext) {
         let (_dir, handle) = composer_focus_window(cx);
         handle
@@ -15990,8 +14779,8 @@ mod tests {
                 composer
                     .input
                     .update(cx, |input, cx| input.set_text("plan the release", cx));
-                composer.attachments.insert(
-                    String::new(),
+                composer.drafts.insert_files(
+                    "",
                     vec![attachments::stage_png_bytes("draft.png".into(), Vec::new())],
                 );
                 composer.state.update(cx, |state, cx| {
@@ -16058,377 +14847,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn composer_picker_dismissal_returns_focus_when_nothing_else_takes_it(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = composer_focus_window(cx);
-        let input = handle
-            .read_with(cx, |composer, _| composer.input.clone())
-            .unwrap();
-        for escape in [true, false] {
-            handle
-                .update(cx, |composer, window, cx| {
-                    composer
-                        .pickers
-                        .update(cx, |pickers, cx| pickers.open_model_menu(window, cx));
-                })
-                .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.draw(cx).clear();
-                assert!(!input.read(cx).focus_handle.is_focused(window));
-            })
-            .unwrap();
-            if escape {
-                cx.simulate_keystrokes(handle.into(), "escape");
-            } else {
-                cx.update_window(handle.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseDown(MouseDownEvent {
-                            button: MouseButton::Left,
-                            position: point(px(5.0), window.viewport_size().height - px(1.0)),
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-            }
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.draw(cx).clear();
-                // Dismissing the menu hands focus back to the composer whether by
-                // Escape or by clicking empty space: nothing else claimed it.
-                assert!(input.read(cx).focus_handle.is_focused(window));
-            })
-            .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn inputs_release_focus_on_click_away(cx: &mut gpui::TestAppContext) {
-        struct Inputs(Vec<Entity<ComposerInput>>);
-        impl Render for Inputs {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().flex().flex_col().children(
-                    self.0
-                        .iter()
-                        .map(|input| div().w(px(200.0)).child(input.clone())),
-                )
-            }
-        }
-        cx.update(|cx| cx.set_global(Theme::dark()));
-        let host = cx.add_window(|_, cx| {
-            Inputs(vec![
-                cx.new(|cx| ComposerInput::new("Composer", cx)),
-                cx.new(|cx| ComposerInput::new("URL", cx).with_single_line()),
-            ])
-        });
-        cx.run_until_parked();
-        cx.update_window(host.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        let inputs = host.read_with(cx, |host, _| host.0.clone()).unwrap();
-        // Visit both fields and return to the first: click-away capture must
-        // never clear focus acquired by the clicked input during bubbling.
-        for index in [0, 1, 0] {
-            let position =
-                inputs[index].read_with(cx, |input, _| input.last_bounds.unwrap().center());
-            cx.update_window(host.into(), |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                assert!(inputs[index].read(cx).focus_handle.is_focused(window));
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-        }
-        cx.update_window(host.into(), |_, window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: point(px(400.0), px(300.0)),
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            assert!(window.focused(cx).is_none());
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn workspace_commands_preserve_native_commands_and_avoid_collisions() {
-        let native = invocation_candidates(
-            vec![
-                SlashCommand {
-                    name: "model".into(),
-                    description: "Native model command".into(),
-                    input_hint: Some("model id".into()),
-                },
-                SlashCommand {
-                    name: "zuse:model".into(),
-                    description: "Plugin command".into(),
-                    input_hint: None,
-                },
-            ],
-            vec![],
-        );
-        let rows = with_workspace_commands(native, true);
-        assert_eq!(rows.len(), 14);
-        assert!(rows[0].workspace_command.is_none());
-        assert_eq!(rows[0].input_hint.as_deref(), Some("model id"));
-        assert_eq!(workspace_command_for_text("/model", &rows), None);
-        assert_eq!(workspace_command_for_text("/zuse:model", &rows), None);
-        assert_eq!(
-            workspace_command_for_text("/zuse:zuse:model", &rows),
-            Some(WorkspaceCommand::Model)
-        );
-        // Saved permission rules belong to an existing chat.
-        assert_eq!(
-            workspace_command_for_text("/permissions", &rows),
-            Some(WorkspaceCommand::Permissions)
-        );
-        assert_eq!(with_workspace_commands(rows, true).len(), 14);
-        let draft_rows = with_workspace_commands(vec![], false);
-        assert_eq!(draft_rows.len(), 6);
-        assert_eq!(workspace_command_for_text("/diff", &draft_rows), None);
-        assert_eq!(
-            workspace_command_for_text("/skills", &[]),
-            Some(WorkspaceCommand::Skills)
-        );
-        assert_eq!(
-            workspace_command_for_text("/permissions", &draft_rows),
-            None
-        );
-        // A provider's own `/permissions` never shadows the saved-rules
-        // inspector in a chat, and stays available in a new conversation.
-        let provider = || {
-            invocation_candidates(
-                vec![SlashCommand {
-                    name: "permissions".into(),
-                    description: "Provider permissions".into(),
-                    input_hint: None,
-                }],
-                vec![],
-            )
-        };
-        let in_chat = with_workspace_commands(provider(), true);
-        assert_eq!(
-            workspace_command_for_text("/permissions", &in_chat),
-            Some(WorkspaceCommand::Permissions)
-        );
-        assert!(!in_chat.iter().any(|row| row.name == "zuse:permissions"));
-        let draft = with_workspace_commands(provider(), false);
-        assert!(
-            draft
-                .iter()
-                .any(|row| row.name == "permissions" && row.workspace_command.is_none())
-        );
-        assert_eq!(
-            workspace_command_for_text("/model  ", &draft_rows),
-            Some(WorkspaceCommand::Model)
-        );
-        for literal in [
-            "    /model",
-            "`/model`",
-            "```\n/model\n```",
-            "please /model",
-            "/model extra",
-            "/model/path",
-        ] {
-            assert_eq!(
-                workspace_command_for_text(literal, &draft_rows),
-                None,
-                "{literal:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn zuse_mcp_replaces_the_provider_command_of_the_same_name() {
-        let native = invocation_candidates(
-            vec![
-                SlashCommand {
-                    name: "mcp".into(),
-                    description: "Manage MCP servers".into(),
-                    input_hint: None,
-                },
-                SlashCommand {
-                    name: "compact".into(),
-                    description: "Compact the conversation".into(),
-                    input_hint: None,
-                },
-            ],
-            vec![],
-        );
-        let rows = with_workspace_commands(native, true);
-        let mcp: Vec<_> = rows.iter().filter(|row| row.name.contains("mcp")).collect();
-        assert_eq!(mcp.len(), 1, "one /mcp, and no zuse:mcp alias");
-        assert_eq!(mcp[0].workspace_command, Some(WorkspaceCommand::Mcp));
-        assert_eq!(
-            workspace_command_for_text("/mcp", &rows),
-            Some(WorkspaceCommand::Mcp)
-        );
-        assert!(rows.iter().any(|row| row.name == "compact"));
-    }
-
-    #[gpui::test]
-    fn mcp_without_a_chat_to_answer_in_opens_plugins(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let captured = actions.clone();
-        let _subscription = cx.update(|cx| {
-            cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
-                if let ComposerEvent::WorkspaceCommand(command) = event {
-                    captured.borrow_mut().push(*command);
-                }
-            })
-        });
-        composer.update(cx, |composer, cx| {
-            composer
-                .input
-                .update(cx, |input, cx| input.set_text("/mcp", cx));
-            composer.update_slash("/mcp", 4, cx);
-            composer.on_submit(cx);
-            assert!(composer.input.read(cx).text().is_empty());
-            assert!(composer.failure.is_none());
-        });
-        assert_eq!(&*actions.borrow(), &[WorkspaceCommand::Plugins]);
-    }
-
-    #[gpui::test]
-    fn workspace_command_submission_is_local_and_preserves_drafts(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let captured = actions.clone();
-        let _subscription = cx.update(|cx| {
-            cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
-                if let ComposerEvent::WorkspaceCommand(command) = event {
-                    captured.borrow_mut().push(*command);
-                }
-            })
-        });
-        composer.update(cx, |composer, cx| {
-            composer
-                .input
-                .update(cx, |input, cx| input.set_text("/model", cx));
-            composer.update_slash("/model", 6, cx);
-            composer.on_submit(cx);
-            assert!(composer.input.read(cx).text().is_empty());
-            assert!(
-                composer.failure.is_none(),
-                "must not require an engine or create a run"
-            );
-        });
-        assert_eq!(&*actions.borrow(), &[WorkspaceCommand::Model]);
-        composer.update(cx, |composer, cx| {
-            composer
-                .input
-                .update(cx, |input, cx| input.set_text("/model keep this draft", cx));
-            composer.update_slash("/model keep this draft", 6, cx);
-            composer.accept_slash(cx);
-            assert_eq!(composer.input.read(cx).text(), "keep this draft");
-            assert!(composer.failure.is_none());
-        });
-        assert_eq!(actions.borrow().len(), 2);
-    }
-
-    #[gpui::test]
-    fn inline_slash_completion_distinguishes_actions_from_references(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, window, cx| {
-                let attachment = attachments::stage_png_bytes("draft.png".into(), Vec::new());
-                let attachment_id = attachment.id.clone();
-                composer
-                    .attachments
-                    .insert(composer.current_key.clone(), vec![attachment]);
-                composer.editing_queued = Some("queued-draft".into());
-                for draft in [
-                    "café /model keep this",
-                    "first\n/model\nlast",
-                    "(/model) text",
-                ] {
-                    let cursor = draft.find("/model").unwrap() + 6;
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text(draft, cx));
-                    composer.update_slash(draft, cursor, cx);
-                    assert!(composer.slash.token.is_some());
-                    composer.accept_slash(cx);
-                    let expected = draft.replace("/model ", "").replace("/model", "");
-                    assert_eq!(composer.input.read(cx).text(), expected);
-                    assert!(composer.failure.is_none());
-                    assert_eq!(composer.staged()[0].id, attachment_id);
-                    assert_eq!(composer.editing_queued.as_deref(), Some("queued-draft"));
-                    composer.input.update(cx, |input, cx| {
-                        input.undo(&Undo, window, cx);
-                        assert_eq!(input.text(), draft, "action removal is undoable");
-                    });
-                }
-                let skill = zuse_protocol::invocation::Invocation::Skill {
-                    name: "review".into(),
-                    path: "/repo/SKILL.md".into(),
-                    command: None,
-                };
-                for invocation in [
-                    zuse_protocol::invocation::Invocation::Command {
-                        name: "review".into(),
-                    },
-                    skill,
-                ] {
-                    let draft = "café /rev after";
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text(draft, cx));
-                    composer.update_slash(draft, "café /rev".len(), cx);
-                    composer.slash_cache.insert(
-                        composer.slash.context.clone(),
-                        vec![InvocationCandidate {
-                            name: "review".into(),
-                            description: String::new(),
-                            input_hint: None,
-                            workspace_command: None,
-                            invocation: invocation.clone(),
-                        }],
-                    );
-                    composer.refilter_slash(cx);
-                    composer.accept_slash(cx);
-                    assert_eq!(
-                        composer.input.read(cx).text(),
-                        format!(
-                            "café {} after",
-                            match &invocation {
-                                zuse_protocol::invocation::Invocation::Command { .. } =>
-                                    "/review".to_string(),
-                                _ => invocation.link(),
-                            }
-                        )
-                    );
-                    assert!(composer.failure.is_none());
-                }
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn projectless_composer_allows_send_and_enter_submission(cx: &mut gpui::TestAppContext) {
         let state = cx.new(|_| AppState::new());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
@@ -16454,92 +14872,6 @@ mod tests {
                 "Pending edits must still block submission"
             );
         });
-    }
-
-    #[gpui::test]
-    fn submission_preserves_literal_command_and_skill_indentation(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let skill = zuse_protocol::invocation::Invocation::Skill {
-            name: "review".into(),
-            path: "/skills/review/SKILL.md".into(),
-            command: None,
-        }
-        .link();
-        for editing_queue in [false, true] {
-            for raw in [
-                "    /review".to_string(),
-                "\t/compact".into(),
-                "\u{a0}/review".into(),
-                format!("    {skill}"),
-                "Keep this hard break  ".into(),
-                " \t\n ".into(),
-            ] {
-                let (out, mut requests) = tokio::sync::mpsc::channel::<String>(64);
-                let (_replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
-                let state = cx.new(|_| AppState::new());
-                state.update(cx, |state, _| {
-                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                        zuse_rpc::RpcClient::new(out, inbound),
-                    ));
-                    state.chats = vec![
-                        serde_json::from_value(serde_json::json!({
-                            "id": "literal-draft", "deviceId": "local", "cwd": "/tmp/literal",
-                            "archived": false, "createdAt": chrono::Utc::now(),
-                            "config": { "harness": "codex", "sandbox": "workspace-write" },
-                        }))
-                        .unwrap(),
-                    ];
-                    state.selected_chat = Some("literal-draft".into());
-                    state.confirm_selected_chat_configuration_for_test();
-                });
-                let composer = cx.new(|cx| Composer::new(state, cx));
-                composer.update(cx, |composer, cx| {
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text(&raw, cx));
-                    if editing_queue {
-                        composer.editing_queued = Some("queued-row".into());
-                        composer.queue_edit_lease_id = Some("lease".into());
-                        composer.queue_edit_chat_id = Some("literal-draft".into());
-                        composer.queue_edit_host_device_id = Some("host".into());
-                    }
-                    composer.on_submit(cx);
-                });
-                cx.run_until_parked();
-                let mut submitted = None;
-                let mut discarded = false;
-                while let Ok(frame) = requests.try_recv() {
-                    let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-                    if frame.method.as_deref() == Some(methods::FINISH_QUEUED_MESSAGE_EDIT) {
-                        discarded = frame.params["action"] == "discard";
-                        submitted = frame.params["text"].as_str().map(str::to_owned);
-                    }
-                    if frame.method.as_deref() == Some(methods::QUEUE_COMMAND) {
-                        submitted = Some(
-                            frame.params["command"]["request"]["prompt"]
-                                .as_str()
-                                .unwrap()
-                                .to_owned(),
-                        );
-                    }
-                }
-                if raw.trim().is_empty() {
-                    assert!(submitted.is_none(), "whitespace alone must not submit");
-                    assert_eq!(discarded, editing_queue);
-                } else {
-                    let submitted = submitted.unwrap_or_else(|| {
-                        panic!("{raw:?} (editing queue: {editing_queue}) must reach the engine RPC")
-                    });
-                    assert_eq!(submitted, raw);
-                    assert!(zuse_protocol::invocation::leading_command(&submitted).is_none());
-                    assert!(zuse_protocol::invocation::invocation_links(&submitted).is_empty());
-                }
-            }
-        }
     }
 
     /// Issue #406: Enter submits — it must never stop a run. Stop mode only
@@ -16575,518 +14907,6 @@ mod tests {
         // written its frame into the channel by the time the executor parks.
         cx.run_until_parked();
         assert!(server_in.try_recv().is_err());
-    }
-
-    /// A run that goes stale purely by the clock (no state frame) drops its
-    /// pending interrupt at the staleness cutoff, not at some later
-    /// unrelated state change.
-    #[gpui::test]
-    fn interrupt_drops_when_its_run_goes_stale_by_clock_alone(cx: &mut gpui::TestAppContext) {
-        use chrono::TimeDelta;
-        let now = chrono::DateTime::parse_from_rfc3339("2026-07-19T12:00:00Z")
-            .unwrap()
-            .to_utc();
-        let clock = crate::state::TestClock::start(now);
-        let updated = now - TimeDelta::seconds(10);
-        let state = cx.new(|cx| {
-            let mut state = AppState::new();
-            state.sessions = vec![zuse_protocol::Session {
-                last_completed_turn_automatic: false,
-                last_completed_turn_at: None,
-                last_urgent_at: None,
-                last_completed_turn: None,
-                chat_id: "c".into(),
-                device_id: "remote".into(),
-                status: zuse_protocol::SessionStatus::Working,
-                started_at: Some(updated),
-                updated_at: updated,
-                running_subagents: 0,
-                awaiting_input: None,
-                background_tasks: Vec::new(),
-                notice: None,
-            }];
-            state.selected_chat = Some("c".into());
-            state.watch_clock_transitions(cx);
-            state
-        });
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, _| {
-            assert!(begin_interrupt(&mut composer.interrupting, "c"));
-        });
-        let cutoff = updated + TimeDelta::milliseconds(crate::state::SESSION_STALE_MS + 1);
-        let before = cutoff - TimeDelta::milliseconds(1);
-        clock.set(before);
-        cx.executor()
-            .advance_clock((before - now).to_std().unwrap());
-        assert!(composer.read_with(cx, |composer, _| composer.is_interrupting("c")));
-        clock.set(cutoff);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(1));
-        assert!(!composer.read_with(cx, |composer, _| composer.is_interrupting("c")));
-    }
-
-    #[gpui::test]
-    fn inline_reference_text_preserves_selection_and_ime(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        let raw = format!(
-            "{} {} {}",
-            local_file_link("src/main.rs", false),
-            zuse_protocol::invocation::Invocation::Skill {
-                command: None,
-                name: "review".into(),
-                path: "/repo/SKILL.md".into(),
-            }
-            .link(),
-            zuse_protocol::invocation::Invocation::Command {
-                name: "help".into()
-            }
-            .link(),
-        );
-        let input = handle
-            .read_with(cx, |composer, _| composer.input.clone())
-            .unwrap();
-        input.update(cx, |input, cx| input.set_text(&raw, cx));
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        input.update(cx, |input, _| {
-            assert_eq!(input.projection.mentions.len(), 3);
-            for (mention, display) in &input.projection.mentions {
-                let label = &input.projection.display[display.clone()];
-                let _ = mention;
-                assert!(label.starts_with(&format!("{MENTION_SIDE_PAD}{CHIP_ICON_SLOT}")));
-                assert!(label.ends_with(CHIP_TRAILING_PAD));
-                let shell = input.bounds_for_display_range(display.clone());
-                assert_eq!(shell.len(), 1);
-                assert!(shell[0].size.width > px(0.0));
-                let start = display.start + MENTION_SIDE_PAD.len();
-                assert_eq!(input.projection.display_to_raw(start), mention.range.start);
-                assert_eq!(
-                    input
-                        .projection
-                        .normalize_range(mention.range.start + 1..mention.range.end - 1),
-                    mention.range,
-                );
-            }
-            let display = input.projection.display.clone();
-            input.marked_range = Some(raw.len()..raw.len());
-            input.refresh_projection();
-            assert_eq!(
-                input.projection.display, display,
-                "IME must retain reference text"
-            );
-            assert_eq!(input.text(), raw);
-        });
-    }
-
-    #[gpui::test]
-    fn inline_chips_wrap_as_units(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle.update(cx, |composer, window, cx| {
-            let file = local_file_link("src/composer.rs", false);
-            let skill = zuse_protocol::invocation::Invocation::Skill { name: "review-changes".into(), path: "/repo/SKILL.md".into(), command: None }.link();
-            let raw = format!("Review {file} with {skill} and enough trailing prose to need more than one additional row of wrapping.");
-            composer.input.update(cx, |input, cx| {
-                input.set_text(&raw, cx);
-                for width in [240., 300., 360.] {
-                    input.layout_text(px(width), &window.text_style(), window, cx);
-                    for (_, display) in &input.projection.mentions {
-                        assert_eq!(input.bounds_for_display_range(display.clone()).len(), 1, "chip split at {width}");
-
-                    }
-                }
-                assert_eq!(input.text(), raw);
-            });
-        }).unwrap();
-    }
-
-    #[gpui::test]
-    fn crlf_navigation_deletion_and_newlines_keep_the_pair_intact(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            for (first, continued) in [
-                ("plain café", ""),
-                ("- item", "- "),
-                ("- [x] item", "- [ ] "),
-            ] {
-                let raw = format!("{first}\r\nnext");
-                input.set_text(&raw, cx);
-                input.move_to(0, cx);
-                input.end(&End, window, cx);
-                assert_eq!(input.cursor_offset(), first.len());
-                input.layout_text(px(600.0), &window.text_style(), window, cx);
-                assert_eq!(
-                    input.caret_for_point(point(px(590.0), px(1.0))).0,
-                    first.len()
-                );
-                assert_eq!(
-                    input.selection_unit(PressIntent::Line, 0),
-                    0..first.len() + 2
-                );
-                input.move_to(0, cx);
-                input.select_end(&SelectEnd, window, cx);
-                assert_eq!(input.selected_range, 0..first.len());
-                input.move_to(0, cx);
-                input.end(&End, window, cx);
-                input.backspace(&Backspace, window, cx);
-                let previous = first.grapheme_indices(true).last().unwrap().0;
-                assert_eq!(input.text(), format!("{}\r\nnext", &first[..previous]));
-                input.undo(&Undo, window, cx);
-                input.move_to(first.len(), cx);
-                input.delete(&Delete, window, cx);
-                assert_eq!(input.text(), format!("{first}next"));
-                input.undo(&Undo, window, cx);
-                input.move_to(first.len() + 2, cx);
-                input.backspace(&Backspace, window, cx);
-                assert_eq!(input.text(), format!("{first}next"));
-                input.undo(&Undo, window, cx);
-                input.move_to(0, cx);
-                input.end(&End, window, cx);
-                input.newline(&Newline, window, cx);
-                assert_eq!(input.text(), format!("{first}\r\n{continued}\r\nnext"));
-                input.undo(&Undo, window, cx);
-                input.move_to(2, cx);
-                input.delete_to_line_end(&DeleteToLineEnd, window, cx);
-                assert_eq!(input.text(), format!("{}\r\nnext", &first[..2]));
-                input.undo(&Undo, window, cx);
-                assert_eq!(input.text(), raw);
-            }
-            input.set_text("\r\nnext", cx);
-            input.move_to(0, cx);
-            input.end(&End, window, cx);
-            assert_eq!(input.cursor_offset(), 0);
-            input.backspace(&Backspace, window, cx);
-            assert_eq!(input.text(), "\r\nnext");
-            input.delete(&Delete, window, cx);
-            assert_eq!(input.text(), "next");
-        });
-    }
-
-    #[gpui::test]
-    fn soft_wrap_carets_preserve_pointer_keyboard_and_ime_affinity(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle.update(cx, |composer, window, cx| {
-            composer.input.update(cx, |input, cx| {
-                input.set_text("Café and emoji 🦀 wrap across several visual rows with enough text to keep moving downward.", cx);
-                input.layout_text(px(140.0), &window.text_style(), window, cx);
-                let line = &input.last_lines[0];
-                assert!(line.wrap_boundaries().len() >= 2);
-                let boundary = line.wrap_boundaries()[0];
-                let offset = line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index;
-                let upstream = input.point_for_display_index_with_affinity(offset, CaretAffinity::Upstream).unwrap();
-                let downstream = input.point_for_display_index(offset).unwrap();
-                assert_eq!(upstream.y, px(0.0));
-                assert_eq!(downstream, point(px(0.0), input.line_height));
-                assert!(upstream.x > downstream.x);
-                let raw_offset = input.projection.display_to_raw(offset);
-                assert_eq!(input.caret_for_point(upstream + point(px(20.0), px(1.0))), (raw_offset, CaretAffinity::Upstream));
-                assert_eq!(input.caret_for_point(downstream + point(px(0.0), px(1.0))), (raw_offset, CaretAffinity::Downstream));
-                let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(140.0), px(200.0)));
-                input.last_bounds = Some(bounds);
-                for (local, affinity) in [(upstream, CaretAffinity::Upstream), (downstream, CaretAffinity::Downstream)] {
-                    input.on_mouse_down(&MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: bounds.origin + local + point(px(0.0), px(1.0)),
-                        click_count: 1,
-                        ..Default::default()
-                    }, window, cx);
-                    assert_eq!(input.cursor_offset(), raw_offset);
-                    assert_eq!(input.caret_affinity, affinity);
-                    assert_eq!(input.cursor_point(), Some(local));
-                    let utf16 = input.offset_to_utf16(raw_offset);
-                    let ime = input.bounds_for_range(utf16..utf16, bounds, window, cx).unwrap();
-                    assert_eq!(ime.origin, bounds.origin + local);
-                    input.replace_text_in_range(None, "x", window, cx);
-                    input.undo(&Undo, window, cx);
-                    input.layout_text(px(140.0), &window.text_style(), window, cx);
-                    assert_eq!(input.cursor_offset(), raw_offset);
-                    assert_eq!(input.caret_affinity, affinity);
-                    assert_eq!(input.cursor_point(), Some(local));
-                }
-                input.move_to(0, cx);
-                input.down(&Down, window, cx);
-                assert_eq!(input.cursor_point(), Some(downstream));
-                input.down(&Down, window, cx);
-                assert_eq!(input.cursor_point().unwrap().y, input.line_height * 2);
-                input.up(&Up, window, cx);
-                assert_eq!(input.cursor_point(), Some(downstream));
-                input.up(&Up, window, cx);
-                assert_eq!(input.cursor_offset(), 0);
-                input.select_down(&SelectDown, window, cx);
-                assert_eq!(input.selected_range, 0..raw_offset);
-                assert_eq!(input.cursor_point(), Some(downstream));
-                input.select_up(&SelectUp, window, cx);
-                assert_eq!(input.selected_range, 0..0);
-            });
-        }).unwrap();
-    }
-
-    #[gpui::test]
-    fn vertical_navigation_retains_column_across_short_and_wrapped_rows(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_composer_input(cx, |input, window, cx| {
-            let long = "abcdefghijklmnopqrstuvwx";
-            let raw = format!("{long}\nx\n{long}");
-            let last_start = long.len() + 3;
-            for width in [1000.0, 140.0] {
-                input.set_text(&raw, cx);
-                input.layout_text(px(width), &window.text_style(), window, cx);
-                input.move_to(7, cx);
-                let start = input.cursor_point().unwrap();
-                let target = input.point_for_index(last_start + 7).unwrap();
-                let rows =
-                    (f32::from(target.y - start.y) / f32::from(input.line_height)).round() as usize;
-                assert!(rows >= 2);
-                for _ in 0..rows {
-                    input.down(&Down, window, cx);
-                }
-                assert_eq!(
-                    input.cursor_offset(),
-                    last_start + 7,
-                    "column lost at width {width}"
-                );
-                assert_eq!(input.preferred_column, Some(start.x));
-                for _ in 0..rows {
-                    input.up(&Up, window, cx);
-                }
-                assert_eq!(input.cursor_offset(), 7);
-                for _ in 0..rows {
-                    input.select_down(&SelectDown, window, cx);
-                }
-                assert_eq!(input.selected_range, 7..last_start + 7);
-                for _ in 0..rows {
-                    input.select_up(&SelectUp, window, cx);
-                }
-                assert_eq!(input.selected_range, 7..7);
-                input.right(&Right, window, cx);
-                assert_eq!(input.preferred_column, None);
-                input.down(&Down, window, cx);
-                assert!(input.preferred_column.is_some());
-                input.replace_text_in_range(None, "é", window, cx);
-                assert_eq!(input.preferred_column, None);
-                input.undo(&Undo, window, cx);
-                assert_eq!(input.text(), raw);
-            }
-        });
-    }
-
-    #[gpui::test]
-    fn wrapped_rich_lines_keep_caret_and_range_geometry_aligned(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle.update(cx, |composer, window, cx| {
-            composer.input.update(cx, |input, cx| {
-                let file = local_file_link("src/composer.rs", false);
-                let raw = format!("- First **bold** item with café and enough words to wrap over several visual rows\n- Second item with {file} and more trailing content to wrap\n\nDone");
-                input.set_text(&raw, cx);
-                input.layout_text(px(190.0), &window.text_style(), window, cx);
-                let mut y_offset = px(0.0);
-                let mut checked = 0;
-                for (line_ix, line) in input.last_lines.iter().enumerate() {
-                    let line_start = input.line_starts[line_ix];
-                    for (row, boundary) in line.wrap_boundaries().iter().enumerate() {
-                        let local_offset = line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index;
-                        let display_offset = line_start + local_offset;
-                        let raw_offset = input.projection.display_to_raw(display_offset);
-                        let downstream = input.point_for_display_index(display_offset).unwrap();
-                        assert_eq!(downstream.y, y_offset + input.line_height * (row + 1));
-                        assert_eq!(downstream.x, input.line_indents[line_ix]);
-                        assert_eq!(input.caret_for_point(downstream + point(px(0.0), px(1.0))), (raw_offset, CaretAffinity::Downstream));
-                        let upstream = input.point_for_display_index_with_affinity(display_offset, CaretAffinity::Upstream).unwrap();
-                        assert_eq!(upstream.y + input.line_height, downstream.y);
-                        assert_eq!(input.caret_for_point(upstream + point(px(20.0), px(1.0))), (raw_offset, CaretAffinity::Upstream));
-                        let end = line_start + line.text[local_offset..].char_indices().nth(1).map_or(line.len(), |(offset, _)| local_offset + offset);
-                        let boxes = input.bounds_for_display_range(display_offset..end);
-                        assert!(!boxes.is_empty());
-                        assert_eq!(boxes[0].origin, downstream);
-                        checked += 1;
-                    }
-                    y_offset += line.size(input.line_height).height;
-                }
-                assert!(checked >= 3);
-                assert_eq!(input.text(), raw);
-            });
-        }).unwrap();
-    }
-
-    #[test]
-    fn hidden_markdown_hit_testing_targets_visible_text() {
-        let raw = "***café***\nactive";
-        let projection = TextProjection::rich(raw, Some(12..raw.len()), None);
-        assert_eq!(projection.display_to_raw(0), 3);
-        assert_eq!(
-            &raw[projection.display_to_raw(0)..projection.display_to_raw(1)],
-            "c"
-        );
-        for (display, _) in projection.display.char_indices() {
-            assert!(raw.is_char_boundary(projection.display_to_raw(display)));
-        }
-    }
-
-    #[test]
-    fn long_chip_labels_keep_graphemes_and_full_source_identity() {
-        let label = "ä".repeat(48) + ".rs";
-        let shown = compact_chip_label(&label);
-        assert_eq!(shown.graphemes(true).count(), 31);
-        assert!(shown.ends_with(".rs"));
-        let raw = local_file_link(&format!("src/{label}"), false);
-        let projected = TextProjection::rich(&raw, Some(0..raw.len()), None);
-        assert_eq!(projected.mentions[0].0.range, 0..raw.len());
-        assert!(projected.mentions[0].0.path.ends_with(&label));
-        assert!(projected.display.contains('…'));
-        assert_eq!(projected.normalize_range(1..raw.len() - 1), 0..raw.len());
-    }
-
-    #[test]
-    fn chip_labels_stay_compact_for_repeats_and_distinct_after_truncation() {
-        let path = "src/components/field.rs";
-        let raw = format!(
-            "{} {}",
-            local_file_link(path, false),
-            local_file_link(path, false)
-        );
-        assert_eq!(
-            mention_display_labels(&file_mention_links(&raw)),
-            ["field.rs", "field.rs"]
-        );
-        let left = format!("{}alpha{}", "x".repeat(20), "tail".repeat(8));
-        let right = format!("{}bravo{}", "x".repeat(20), "tail".repeat(8));
-        assert_eq!(compact_chip_label(&left), compact_chip_label(&right));
-        let shown = compact_chip_labels(&[left.clone(), right, left]);
-        assert_ne!(shown[0], shown[1]);
-        assert_eq!(shown[0], shown[2]);
-    }
-
-    #[test]
-    fn pasted_references_only_recognize_complete_prose_tokens() {
-        let text = "Use @README.md, ($framer) and /review. café@example.com $12.50 /usr/bin x/review `@code.rs` \\@escaped.rs [@label](url) https://host/@remote";
-        let tokens = pasted_reference_tokens(text, 0..text.len());
-        assert_eq!(
-            tokens
-                .iter()
-                .map(|(prefix, token)| (*prefix, token.query.as_str()))
-                .collect::<Vec<_>>(),
-            vec![('@', "README.md"), ('$', "framer"), ('/', "review")]
-        );
-        for text in [
-            "```\n@README.md\n```",
-            "    @README.md",
-            "<user@example.com>",
-            "$HOME/bin",
-            "[x](https://host/@file)",
-        ] {
-            assert!(
-                pasted_reference_tokens(text, 0..text.len()).is_empty(),
-                "{text}"
-            );
-        }
-        let text = "prefix@README.md suffix";
-        assert!(pasted_reference_tokens(text, 6..15).is_empty());
-        let text = "@README.md";
-        assert!(
-            pasted_reference_tokens(text, 0..5).is_empty(),
-            "partial pasted token"
-        );
-        // Invalid candidates consume the same work budget as accepted ones.
-        // Do not repeatedly parse a large pasted block of literal examples.
-        let text = format!("```\n{}\n```\n$review", "@example ".repeat(4_000));
-        assert!(pasted_reference_tokens(&text, 0..text.len()).is_empty());
-    }
-
-    #[gpui::test]
-    fn projectless_paste_discovers_invocations_and_rejects_changed_targets(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let directory = tempfile::tempdir().unwrap();
-        crate::settings::composer::ComposerDefaults {
-            harness: Some(HarnessId::Codex),
-            ..Default::default()
-        }
-        .save(directory.path())
-        .unwrap();
-        cx.update(|cx| crate::settings::init(Default::default(), directory.path(), cx));
-        for change_target in [false, true] {
-            let (out, mut requests) = tokio::sync::mpsc::channel(64);
-            let (replies, inbound) = tokio::sync::mpsc::channel(64);
-            let state = cx.new(|_| AppState::new());
-            state.update(cx, |state, _| {
-                state.data_dir = Some(directory.path().to_path_buf());
-                state.selected_device = Some("peer".into());
-                state.devices = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": "peer", "name": "Peer", "platform": "linux",
-                        "capabilities": [capabilities::COMPOSER_REFERENCES_V1]
-                    }))
-                    .unwrap(),
-                ];
-                state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                    zuse_rpc::RpcClient::new(out, inbound),
-                ));
-            });
-            let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-            let raw = "$review /compact @README.md";
-            composer.update(cx, |composer, cx| {
-                assert!(composer.file_search_params("", cx).is_none());
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text(raw, cx));
-                let revision = composer.input.read(cx).edit_revision;
-                composer.resolve_pasted_references(0..raw.len(), revision, cx);
-            });
-            cx.run_until_parked();
-            if change_target {
-                state.update(cx, |state, _| state.selected_device = Some("other".into()));
-            }
-            let mut methods = Vec::new();
-            while let Ok(frame) = requests.try_recv() {
-                let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-                // The `@` token also lists connected plugins, which watches the
-                // cloud account. That stream is not a workspace request.
-                if frame.method.as_deref() == Some(methods::CLOUD_ACCOUNT_STATUS) {
-                    continue;
-                }
-                assert_eq!(frame.params["targetDeviceId"], "peer");
-                assert!(frame.params.get("cwd").is_none());
-                let value = match frame.method.as_deref() {
-                    Some(methods::LIST_COMMANDS) => {
-                        serde_json::json!([{"name":"compact", "description":"Compact"}])
-                    }
-                    Some(methods::LIST_SKILLS) => {
-                        serde_json::json!([{"name":"review", "path":"/skills/SKILL.md", "description":"Review", "enabled":true}])
-                    }
-                    method => panic!("unexpected projectless request: {method:?}"),
-                };
-                methods.push(frame.method.unwrap());
-                replies
-                    .try_send(
-                        serde_json::to_string(&zuse_rpc::ServerFrame {
-                            id: frame.id,
-                            ok: Some(value),
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .unwrap();
-            }
-            methods.sort();
-            let mut expected = vec![methods::LIST_COMMANDS, methods::LIST_SKILLS];
-            expected.sort();
-            assert_eq!(methods, expected);
-            runtime.block_on(async { tokio::task::yield_now().await });
-            cx.run_until_parked();
-            composer.read_with(cx, |composer, cx| {
-                let text = composer.input.read(cx).text();
-                if change_target {
-                    assert_eq!(text, raw);
-                } else {
-                    assert_eq!(zuse_protocol::invocation::invocation_links(text).len(), 2);
-                    assert!(text.ends_with(" @README.md"));
-                }
-            });
-        }
     }
 
     /// A hand-started side chat discovers commands, skills and files through
@@ -17309,1216 +15129,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pasted_reference_resolution_is_one_undo_step_and_rejects_stale_results(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_composer_input(cx, |input, window, cx| {
-            input.set_text("Before ", cx);
-            cx.write_to_clipboard(ClipboardItem::new_string("@README.md".into()));
-            input.paste(&Paste, window, cx);
-            let original = input.text().to_owned();
-            let revision = input.edit_revision;
-            input.layout_text(px(400.0), &window.text_style(), window, cx);
-            assert_eq!(
-                input.edit_revision, revision,
-                "layout must not invalidate discovery"
-            );
-            let replacement = vec![(7..original.len(), local_file_link("README.md", false))];
-            input.apply_pasted_references(
-                &original,
-                original.len(),
-                revision,
-                replacement.clone(),
-                cx,
-            );
-            assert_eq!(input.projection.mentions.len(), 1);
-            let canonical = input.text().to_owned();
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "Before ");
-            input.redo(&Redo, window, cx);
-            assert_eq!(input.text(), canonical);
-            input.set_text(&original, cx);
-            input.apply_pasted_references(&original, original.len(), revision, replacement, cx);
-            assert_eq!(
-                input.text(),
-                original,
-                "stale discovery cannot change a restored draft"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn message_composer_still_copies_transcript_selection(cx: &mut gpui::TestAppContext) {
-        let _selection = crate::markdown::selection::test_state_lock();
-        with_composer_input(cx, |input, window, cx| {
-            let key = "message-composer-copy-test";
-            let text = "Selected transcript text";
-            input.set_text("Unselected draft", cx);
-            assert_eq!(input.key_context, MESSAGE_COMPOSER_CONTEXT);
-            assert!(input.selected_range.is_empty());
-            crate::markdown::selection::begin_with_span(key, text, 0..text.len());
-            crate::markdown::selection::end_active_drag();
-            input.copy(&Copy, window, cx);
-            let copied = cx.read_from_clipboard().and_then(|item| item.text());
-            // The question wizard borrows this input under the generic
-            // context; it is still the message composer.
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-            input.set_key_context(message_input_context(true), cx);
-            input.copy(&Copy, window, cx);
-            let copied_in_wizard = cx.read_from_clipboard().and_then(|item| item.text());
-            input.set_key_context(MESSAGE_COMPOSER_CONTEXT, cx);
-            crate::markdown::selection::clear_if_owner(key);
-            assert_eq!(copied.as_deref(), Some(text));
-            assert_eq!(copied_in_wizard.as_deref(), Some(text));
-        });
-    }
-
-    #[gpui::test]
-    fn clipboard_is_readable_outside_zuse_and_lossless_inside(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            let raw = format!(
-                "**Check** {} with {}",
-                local_file_link("src/café.rs", false),
-                zuse_protocol::invocation::Invocation::Skill {
-                    name: "review".into(),
-                    path: "/repo/SKILL.md".into(),
-                    command: None
-                }
-                .link()
-            );
-            input.set_text(&raw, cx);
-            input.select_all(&SelectAll, window, cx);
-            input.copy(&Copy, window, cx);
-            let copied = cx.read_from_clipboard().unwrap().text().unwrap();
-            assert_eq!(
-                copied,
-                "**Check** [café.rs](src/caf%C3%A9.rs) with [$review](/repo/SKILL.md)"
-            );
-            input.set_text("", cx);
-            input.paste(&Paste, window, cx);
-            assert_eq!(input.text(), raw);
-            assert_eq!(input.projection.mentions.len(), 2);
-            input.set_text("x", cx);
-            cx.write_to_clipboard(ClipboardItem::new_string("a".into()));
-            input.paste(&Paste, window, cx);
-            input.replace_text_in_range(None, "b", window, cx);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "xa");
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "x");
-        });
-    }
-
-    #[gpui::test]
-    fn dense_rich_draft_keeps_offsets_and_reuses_unchanged_layout(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            let raw = "- **café** _text_\n".repeat(1000) + "active";
-            input.set_text(&raw, cx);
-            input.layout_text(px(320.), &window.text_style(), window, cx);
-            assert!(input.projection.display.starts_with("• café text\n"));
-            assert_eq!(input.last_lines.len(), 1001);
-            let mut previous = 0;
-            for (offset, _) in raw.char_indices() {
-                let display = input.projection.raw_to_display(offset);
-                assert!(display >= previous && display <= input.projection.display.len());
-                assert!(input.projection.display.is_char_boundary(display));
-                previous = display;
-            }
-            for (offset, _) in input.projection.display.char_indices() {
-                assert!(raw.is_char_boundary(input.projection.display_to_raw(offset)));
-            }
-            let rebuilt = input.layout_rebuilds;
-            input.layout_text(px(320.), &window.text_style(), window, cx);
-            assert_eq!(input.layout_rebuilds, rebuilt);
-        });
-    }
-
-    #[gpui::test]
-    fn rich_edit_state_is_current_before_the_next_layout(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            let draft = "**first**\n_second_\nlast";
-            input.set_text(draft, cx);
-            assert_eq!(input.projection.display, "first\nsecond\nlast");
-            input.replace_text_in_range(None, "\n**next**", window, cx);
-            assert_eq!(input.projection.display, "first\nsecond\nlast\n**next**");
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.projection.display, "first\nsecond\nlast");
-            input.redo(&Redo, window, cx);
-            assert_eq!(input.projection.display, "first\nsecond\nlast\n**next**");
-        });
-    }
-
-    #[gpui::test]
-    fn ime_uses_replacement_relative_utf16_and_restores_markdown_on_unmark(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_composer_input(cx, |input, window, cx| {
-            let before = "**bold**\n😀x";
-            input.set_text(before, cx);
-            let start = before.len() - 1;
-            input.selected_range = start..before.len();
-            input.selection_reversed = true;
-            input.replace_and_mark_text_in_range(None, "あいう", Some(1..2), window, cx);
-            assert_eq!(input.selected_range, start + 3..start + 6);
-            assert!(!input.selection_reversed);
-            assert_eq!(&input.text()[input.selected_range.clone()], "い");
-            assert!(
-                input.projection.display.starts_with("bold\n"),
-                "composition must not reveal unrelated syntax"
-            );
-            input.layout_text(px(320.), &window.text_style(), window, cx);
-            assert!(!input.needs_measure);
-            input.unmark_text(window, cx);
-            assert!(input.needs_measure);
-            assert!(input.projection.display.starts_with("bold\n"));
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), before);
-            assert_eq!(input.selected_range, start..before.len());
-            assert!(input.selection_reversed);
-        });
-    }
-
-    #[gpui::test]
-    fn bulk_edits_and_following_typing_are_separate_undo_steps(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            input.set_text("", cx);
-            input.replace_text_in_range(None, "paste", window, cx);
-            input.replace_text_in_range(None, "d", window, cx);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "paste");
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "");
-            input.set_text("@a", cx);
-            input.replace_mention(0..2, "src/a.rs", false, cx);
-            let chip = input.text().to_owned();
-            input.replace_text_in_range(None, "x", window, cx);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), chip);
-        });
-    }
-
-    #[gpui::test]
-    fn inserting_references_preserves_surrounding_markdown_and_punctuation(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_composer_input(cx, |input, window, cx| {
-            for raw in [
-                "**see @src**",
-                "_see @src_",
-                "~~see @src~~",
-                "See (@src)",
-                "- @src\r\nnext",
-            ] {
-                let start = raw.find("@src").unwrap();
-                let token = mention_token(raw, start + 4).unwrap();
-                input.set_text(raw, cx);
-                let file = local_file_link("src/main.rs", false);
-                input.replace_mention(token.range, "src/main.rs", false, cx);
-                assert_eq!(input.text(), raw.replacen("@src", &file, 1));
-                assert_eq!(input.projection.mentions.len(), 1);
-                input.undo(&Undo, window, cx);
-                assert_eq!(input.text(), raw);
-                let source = raw.replace("@src", "$review");
-                input.set_text(&source, cx);
-                let skill = zuse_protocol::invocation::Invocation::Skill {
-                    name: "review".into(),
-                    path: "/repo/SKILL.md".into(),
-                    command: None,
-                }
-                .link();
-                let token = invocation_token(&source, start + 7, '$').unwrap();
-                input.replace_plain_token(token.range, &skill, cx);
-                assert_eq!(input.text(), source.replacen("$review", &skill, 1));
-                assert_eq!(input.projection.mentions.len(), 1);
-            }
-            input.set_text("**selected**", cx);
-            input.selected_range = 2..10;
-            for outside in ["/tmp/file.rs", "../file.rs"] {
-                assert!(!input.insert_dropped_mention(outside, false, cx));
-            }
-            assert!(input.insert_dropped_mention("src/main.rs", false, cx));
-            assert_eq!(
-                input.text(),
-                format!("**{}**", local_file_link("src/main.rs", false))
-            );
-            assert!(
-                composer_markdown::faces(input.text())
-                    .iter()
-                    .any(|(_, face)| *face == composer_markdown::Face::Bold)
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn completion_rejects_paths_that_cannot_round_trip_as_chips(cx: &mut gpui::TestAppContext) {
-        let input = cx.new(|cx| ComposerInput::new("Draft", cx));
-        input.update(cx, |input, cx| {
-            input.enable_mentions();
-            input.set_text("See @src", cx);
-            for path in [
-                "src/a\nb.rs",
-                "src/a\rb.rs",
-                "src/a\tb.rs",
-                "",
-                "../secret",
-                "https://example.com",
-            ] {
-                input.replace_mention(4..8, path, false, cx);
-                assert_eq!(input.text(), "See @src", "{path:?}");
-                assert!(input.undo_stack.is_empty());
-            }
-            input.replace_mention(4..8, "src/café [draft].rs", false, cx);
-            assert_eq!(input.projection.mentions.len(), 1);
-            assert_eq!(input.projection.mentions[0].0.path, "src/café [draft].rs");
-        });
-    }
-
-    #[gpui::test]
-    fn quoted_list_indentation_preserves_containers_and_selection(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            for original in ["> - café\n> - [x] done", "> > - café\r\n> > - [x] done"] {
-                input.set_text(original, cx);
-                input.selected_range = 0..original.len();
-                input.selection_reversed = true;
-                input.refresh_projection();
-                assert!(input.indent_list(false, window, cx));
-                let indented = original.replace("- ", "  - ");
-                assert_eq!(input.text(), indented);
-                assert_eq!(input.selected_range, 0..indented.len());
-                assert!(input.selection_reversed);
-                assert!(input.indent_list(true, window, cx));
-                assert_eq!(input.text(), original);
-                assert_eq!(input.selected_range, 0..original.len());
-                assert!(input.selection_reversed);
-                input.undo(&Undo, window, cx);
-                assert_eq!(input.text(), indented);
-                input.undo(&Undo, window, cx);
-                assert_eq!(input.text(), original);
-            }
-            input.set_text("> ```\n> - literal\n> ```", cx);
-            input.move_to(input.text().find("literal").unwrap(), cx);
-            assert!(!input.indent_list(false, window, cx));
-            input.set_text(
-                ">     - literal code that wraps over several rows\n\nactive",
-                cx,
-            );
-            input.layout_text(px(160.), &window.text_style(), window, cx);
-            assert_eq!(input.line_indents[0], px(0.));
-            assert!(input.projection.display.starts_with(">     - literal"));
-        });
-    }
-
-    #[gpui::test]
-    fn dropped_chip_replacement_rebuilds_same_length_layout(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            input.set_text(local_file_link("src/a.rs", false), cx);
-            input.layout_text(px(320.), &window.text_style(), window, cx);
-            let rebuilds = input.layout_rebuilds;
-            input.selected_range = 0..input.content.len();
-            assert!(input.insert_dropped_mention("src/b.rs", false, cx));
-            assert!(input.needs_measure);
-            input.layout_text(px(320.), &window.text_style(), window, cx);
-            assert_eq!(input.layout_rebuilds, rebuilds + 1);
-            assert!(input.projection.display.contains("b.rs"));
-            input.set_text("    - code\n\nactive", cx);
-            input.layout_text(px(160.), &window.text_style(), window, cx);
-            assert_eq!(input.line_indents[0], px(0.));
-            input.move_to(7, cx);
-            assert!(!input.indent_list(false, window, cx));
-            assert_eq!(input.text(), "    - code\n\nactive");
-        });
-    }
-
-    #[gpui::test]
-    fn multiline_selection_exposes_all_selected_markdown_source(cx: &mut gpui::TestAppContext) {
-        let input = cx.new(|cx| ComposerInput::new("Draft", cx));
-        input.update(cx, |input, cx| {
-            input.enable_mentions();
-            input.set_text("**first**\n_second_\nactive", cx);
-            input.selected_range = 2..18;
-            input.refresh_projection();
-            assert!(input.projection.display.starts_with("**first**\n_second_"));
-            input.selection_reversed = true;
-            input.refresh_projection();
-            assert!(input.projection.display.starts_with("**first**\n_second_"));
-            input.selected_range = input.content.len()..input.content.len();
-            input.refresh_projection();
-            assert!(input.projection.display.starts_with("first\nsecond"));
-        });
-    }
-
-    #[test]
-    fn rich_projection_keeps_unicode_offsets_and_atomic_invocations() {
-        let invocation = zuse_protocol::invocation::Invocation::Skill {
-            command: None,
-            name: "bla-bla:bla-bla".into(),
-            path: "/repo/SKILL.md".into(),
-        };
-        let raw = format!("**café** {} end\nactive", invocation.link());
-        let active = raw.rfind('\n').unwrap() + 1..raw.len();
-        let projection = TextProjection::rich(&raw, Some(active), None);
-        assert!(projection.display.starts_with("café"));
-        assert!(projection.display.contains("bla-bla:bla-bla"));
-        assert!(!projection.display.contains('$'));
-        assert_eq!(projection.mentions.len(), 1);
-        let (link, display) = &projection.mentions[0];
-        assert_eq!(projection.raw_to_display(link.range.start), display.start);
-        assert_eq!(projection.display_to_raw(display.end), link.range.end);
-        assert_eq!(
-            projection.normalize_range(link.range.start + 1..link.range.end - 1),
-            link.range
-        );
-        assert_eq!(
-            projection.previous_boundary(link.range.end),
-            Some(link.range.start)
-        );
-        let (sent, _) = sent_mention_display(&raw).unwrap();
-        assert!(sent.contains("bla-bla:bla-bla"));
-        assert!(!sent.contains('$'));
-        assert!(sent.starts_with("**café**"));
-    }
-
-    #[test]
-    fn invocation_completion_rejects_code_paths_currency_and_escapes() {
-        for text in [
-            "cost $100",
-            "word$review",
-            "\\$review",
-            "`$review",
-            "```\n$review",
-            "path/$review",
-        ] {
-            assert!(invocation_token(text, text.len(), '$').is_none(), "{text}");
-        }
-        for text in [
-            "use $review",
-            "- $review",
-            "($review",
-            "first\n$review",
-            "hello\u{00a0}$review",
-        ] {
-            assert_eq!(
-                invocation_token(text, text.len(), '$').unwrap().query,
-                "review"
-            );
-        }
-        assert!(slash_token("try /usr/bin", 12).is_none());
-        assert!(mention_token("`@file", 6).is_none());
-    }
-
-    #[gpui::test]
-    fn rich_editor_selection_lists_and_undo(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            input.set_text("hello café world\n- item", cx);
-            assert_eq!(input.selection_unit(PressIntent::Word, 8), 6..11);
-            input.drag_unit = Some((PressIntent::Word, 6..11));
-            input.drag_select_to(2, cx);
-            assert_eq!(input.selected_range, 0..11);
-            assert!(input.selection_reversed);
-            input.drag_select_to(14, cx);
-            assert_eq!(input.selected_range, 6..17);
-            input.move_to(input.content.len(), cx);
-            input.newline(&Newline, window, cx);
-            assert!(input.content.ends_with("\n- "));
-            input.undo(&Undo, window, cx);
-            assert!(input.content.ends_with("\n- item"));
-            input.redo(&Redo, window, cx);
-            input.newline(&Newline, window, cx);
-            assert!(input.content.ends_with("item\n"));
-        });
-    }
-
-    #[gpui::test]
-    fn rendered_word_selection_uses_pointer_hit_testing(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        let input = handle
-            .read_with(cx, |composer, _| composer.input.clone())
-            .unwrap();
-        input.update(cx, |input, cx| input.set_text("hello café world", cx));
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.draw(cx).clear();
-            let position = {
-                let editor = input.read(cx);
-                let local = editor.point_for_index(8).unwrap();
-                editor.last_bounds.unwrap().origin + local + point(px(1.0), px(5.0))
-            };
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    click_count: 2,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            assert_eq!(input.read(cx).selected_range, 6..11);
-            window.dispatch_event(
-                gpui::PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    click_count: 3,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            assert_eq!(input.read(cx).selected_range, 0..17);
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn multi_click_selects_words_and_lines() {
-        assert_eq!(press_intent(1, false), PressIntent::PlaceCaret);
-        assert_eq!(press_intent(1, true), PressIntent::ExtendSelection);
-        assert_eq!(press_intent(2, false), PressIntent::Word);
-        assert_eq!(press_intent(3, false), PressIntent::Line);
-        assert_eq!(word_range("hello café world", 8), 6..11);
-        assert_eq!(word_range("hello world", 3), 0..5);
-    }
-
-    #[test]
-    fn stable_outer_width_only_schedules_reflow_on_real_changes() {
-        assert!(composer_width_changed(None, 400.0));
-        assert!(!composer_width_changed(Some(400.0), 400.0));
-        assert!(!composer_width_changed(Some(400.0), 400.5));
-        assert!(composer_width_changed(Some(400.0), 400.51));
-    }
-
-    #[test]
-    fn web_link_chips_show_until_the_caret_enters_them() {
-        let raw = "see https://github.com/a/b/pull/7 now";
-        let url = 4..raw.find(" now").unwrap();
-        let projection = TextProjection::project(raw, None, None, true, None, None);
-        assert_eq!(projection.mentions.len(), 1);
-        let (link, display) = &projection.mentions[0];
-        assert_eq!(
-            (link.kind, link.range.clone()),
-            (ChipKind::Link, url.clone())
-        );
-        assert_eq!(link.path, &raw[url.clone()]);
-        assert_eq!(
-            &projection.display[display.clone()],
-            format!("{MENTION_SIDE_PAD}{CHIP_ICON_SLOT}a/b#7")
-        );
-        // Not atomic: the caret may step into a link.
-        assert_eq!(projection.normalize_range(10..10), 10..10);
-        assert_eq!(projection.previous_boundary(url.end), None);
-        assert_eq!(projection.next_boundary(url.start), None);
-        // A caret strictly inside shows the raw URL; one at its edge does not.
-        let editing = TextProjection::project(raw, None, Some(10..10), true, None, None);
-        assert!(editing.mentions.is_empty());
-        assert_eq!(editing.display, raw);
-        let edge = TextProjection::project(raw, None, Some(url.end..url.end), true, None, None);
-        assert_eq!(edge.mentions.len(), 1);
-        // Code spans and Markdown destinations stay text.
-        assert!(
-            TextProjection::new("`https://a.dev` and [x](https://a.dev)")
-                .mentions
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn sent_link_chips_preserve_spacing_and_copy_back_as_urls() {
-        let url = "https://github.com/opcodehq/zuse";
-        for suffix in [", please", ".", " please", ""] {
-            let raw = format!("Review {url}{suffix}");
-            let (display, spans) = sent_mention_display(&raw).expect("links project");
-            let [span] = spans.as_slice() else {
-                panic!("expected one link chip");
-            };
-            assert_eq!(span.kind, ChipKind::Link);
-            assert_eq!(
-                &display[span.range.start..],
-                format!("{MENTION_SIDE_PAD}{CHIP_ICON_SLOT}opcodehq/zuse{suffix}")
-            );
-            assert_eq!(display_with_link_urls(&display, &spans), raw);
-        }
-    }
-
-    fn tooltip_target(range: Range<usize>, path: &str) -> MentionTooltipTarget {
-        MentionTooltipTarget {
-            range,
-            path: path.into(),
-            attachment: None,
-            open: None,
-        }
-    }
-
-    #[test]
-    fn mention_tooltip_wait_survives_pointer_jitter_and_promotes_once() {
-        let target = tooltip_target(3..20, "src/composer.rs");
-        let waiting = MentionTooltipPhase::Waiting {
-            target: target.clone(),
-            generation: 1,
-        };
-        let restarted = mention_tooltip_reduce(waiting.clone(), Some(target.clone()), false, 2);
-        assert_eq!(restarted, waiting);
-        assert!(matches!(
-            restarted,
-            MentionTooltipPhase::Waiting { generation: 1, .. }
-        ));
-        assert_eq!(
-            mention_tooltip_promote(restarted.clone(), 2, true),
-            restarted,
-            "a stale timer must not reveal the tooltip"
-        );
-        let visible = mention_tooltip_promote(restarted, 1, true);
-        assert!(matches!(
-            visible,
-            MentionTooltipPhase::Visible { generation: 1, .. }
-        ));
-        assert_eq!(
-            mention_tooltip_reduce(visible.clone(), Some(target), false, 3),
-            visible,
-            "one visible activation keeps its presentation generation stable"
-        );
-    }
-
-    #[test]
-    fn mention_tooltip_changes_target_and_cancels_disappeared_target() {
-        let first = tooltip_target(0..10, "src/a.rs");
-        let second = tooltip_target(20..30, "src/a.rs");
-        let visible = MentionTooltipPhase::Visible {
-            target: first,
-            generation: 4,
-        };
-        assert!(matches!(
-            mention_tooltip_reduce(visible, Some(second), false, 5),
-            MentionTooltipPhase::Waiting { generation: 5, .. }
-        ));
-        assert_eq!(
-            mention_tooltip_promote(
-                MentionTooltipPhase::Waiting {
-                    target: tooltip_target(20..30, "src/a.rs"),
-                    generation: 5,
-                },
-                5,
-                false,
-            ),
-            MentionTooltipPhase::Hidden
-        );
-    }
-
-    #[test]
-    fn mention_wash_moves_wholly_to_the_next_visual_row_at_a_wrap() {
-        assert_eq!(
-            display_row_segments(12..24, [12, 40]),
-            vec![(1, 12, 12..24)]
-        );
-        assert_eq!(
-            display_row_segments(8..24, [12, 40]),
-            vec![(0, 0, 8..12), (1, 12, 12..24)]
-        );
-    }
-
-    #[test]
-    fn mention_token_requires_a_token_boundary_and_tracks_full_token() {
-        assert_eq!(
-            mention_token("Fix @src/com", 12),
-            Some(MentionToken {
-                range: 4..12,
-                query: "src/com".into(),
-            })
-        );
-        assert!(mention_token("mail@example.com", 16).is_none());
-        assert!(mention_token("word@file", 9).is_none());
-        assert!(mention_token("path/@file", 10).is_none());
-        assert_eq!(
-            mention_token("See (@lib", 9).map(|token| token.range),
-            Some(5..9)
-        );
-    }
-
-    #[gpui::test]
-    fn delayed_catalogs_cannot_replace_current_harness_or_preferences(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _runtime = runtime.enter();
-        let directory = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            crate::settings::init(crate::settings::UiSettings::default(), directory.path(), cx);
-        });
-        let (out, mut requests) = tokio::sync::mpsc::channel(64);
-        let (replies, inbound) = tokio::sync::mpsc::channel(64);
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, _| {
-            state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                zuse_rpc::RpcClient::new(out, inbound),
-            ));
-            state.chats = crate::settings::SKILL_COMPLETION_HARNESSES
-                .iter()
-                .enumerate()
-                .map(|(index, (harness, _))| {
-                    serde_json::from_value(serde_json::json!({
-                        "id": format!("chat-{index}"), "deviceId": "host", "archived": false,
-                        "cwd": format!("/worktree-{index}"), "createdAt": chrono::Utc::now(),
-                        "config": { "harness": harness, "sandbox": "workspace-write" }
-                    }))
-                    .unwrap()
-                })
-                .collect();
-        });
-        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-        let mut delayed = Vec::new();
-        for (index, (harness, _)) in crate::settings::SKILL_COMPLETION_HARNESSES
-            .iter()
-            .enumerate()
-        {
-            state.update(cx, |state, cx| {
-                state.selected_chat = Some(format!("chat-{index}"));
-                cx.notify();
-            });
-            cx.run_until_parked();
-            composer.update(cx, |composer, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("/", cx));
-            });
-            cx.run_until_parked();
-            let mut batch = Vec::new();
-            while let Ok(frame) = requests.try_recv() {
-                let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-                if matches!(
-                    frame.method.as_deref(),
-                    Some(methods::LIST_COMMANDS | methods::LIST_SKILLS)
-                ) {
-                    assert_eq!(
-                        frame.params["harness"],
-                        serde_json::to_value(harness).unwrap()
-                    );
-                    assert_eq!(frame.params["cwd"], format!("/worktree-{index}"));
-                    batch.push(frame);
-                }
-            }
-            assert_eq!(batch.len(), 2, "catalog requests for {harness:?}");
-            delayed.extend(batch);
-        }
-        // Change the active checkout and slash separation while its original
-        // catalog is still in flight. The token itself remains unchanged.
-        state.update(cx, |state, cx| {
-            state.chats.last_mut().unwrap().cwd = Some("/current-checkout".into());
-            cx.notify();
-        });
-        cx.update(|cx| {
-            crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
-                settings.skill_completion_by_harness.insert(
-                    HarnessId::Opencode,
-                    crate::settings::SkillCompletionSettings {
-                        dollar: true,
-                        separate_from_slash: true,
-                        provider_commands: true,
-                    },
-                );
-            });
-        });
-        cx.run_until_parked();
-        let mut current = Vec::new();
-        while let Ok(frame) = requests.try_recv() {
-            let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-            if matches!(
-                frame.method.as_deref(),
-                Some(methods::LIST_COMMANDS | methods::LIST_SKILLS)
-            ) {
-                assert_eq!(frame.params["cwd"], "/current-checkout");
-                current.push(frame);
-            }
-        }
-        assert_eq!(current.len(), 2);
-        let respond = |frames: Vec<zuse_rpc::ClientFrame>, name: &str| {
-            for frame in frames {
-                let value = if frame.method.as_deref() == Some(methods::LIST_COMMANDS) {
-                    serde_json::json!([{ "name": name, "description": "Provider command" }])
-                } else {
-                    serde_json::json!([{ "name": format!("{name}-skill"), "path": "/skills/SKILL.md", "description": "Skill", "enabled": true }])
-                };
-                replies
-                    .try_send(
-                        serde_json::to_string(&zuse_rpc::ServerFrame {
-                            id: frame.id,
-                            ok: Some(value),
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .unwrap();
-            }
-            runtime.block_on(async { tokio::task::yield_now().await });
-        };
-        respond(current, "current-command");
-        cx.run_until_parked();
-        let visible_names = |composer: &Composer| {
-            let rows = composer.slash_cache.get(&composer.slash.context).unwrap();
-            composer
-                .slash
-                .filtered
-                .iter()
-                .map(|&index| rows[index].name.clone())
-                .collect::<Vec<_>>()
-        };
-        let current_names = composer.read_with(cx, |composer, _| {
-            assert!(!composer.slash.loading);
-            let names = visible_names(composer);
-            assert!(names.iter().any(|name| name == "current-command"));
-            assert!(
-                !names.iter().any(|name| name.ends_with("-skill")),
-                "separated slash menu must exclude skills"
-            );
-            names
-        });
-        // Every abandoned harness now replies after the visible current result.
-        delayed.reverse();
-        respond(delayed, "stale-command");
-        cx.run_until_parked();
-        composer.read_with(cx, |composer, _| {
-            assert_eq!(visible_names(composer), current_names);
-            assert_eq!(composer.slash.harness, Some(HarnessId::Opencode));
-        });
-
-        // Acceptance, ordinary prose and changing trigger characters must all
-        // retain catalogs scoped to this same device/harness/checkout.
-        composer.update(cx, |composer, cx| composer.update_slash("$", 1, cx));
-        cx.run_until_parked();
-        let mut skill_requests = Vec::new();
-        while let Ok(frame) = requests.try_recv() {
-            let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-            if matches!(
-                frame.method.as_deref(),
-                Some(methods::LIST_COMMANDS | methods::LIST_SKILLS)
-            ) {
-                assert_eq!(frame.method.as_deref(), Some(methods::LIST_SKILLS));
-                skill_requests.push(frame);
-            }
-        }
-        assert_eq!(skill_requests.len(), 1);
-        respond(skill_requests, "current");
-        cx.run_until_parked();
-        let mut names = ["current-skill".to_string(), "current-command".to_string()];
-        for (index, token) in ["$", "/", "$", "/"].into_iter().enumerate() {
-            let kind = usize::from(token == "/");
-            composer.update(cx, |composer, cx| {
-                composer.reset_slash(None, cx);
-                composer.update_slash("ordinary prose ", 15, cx);
-                composer.update_slash(token, token.len(), cx);
-                assert!(composer.slash.loading, "each open refreshes the catalog");
-                assert!(
-                    visible_names(composer).contains(&names[kind]),
-                    "warm rows stay visible"
-                );
-                let query = format!("{token}refreshed");
-                composer.update_slash(&query, query.len(), cx);
-            });
-            cx.run_until_parked();
-            let mut refresh = Vec::new();
-            while let Ok(frame) = requests.try_recv() {
-                let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-                if matches!(
-                    frame.method.as_deref(),
-                    Some(methods::LIST_COMMANDS | methods::LIST_SKILLS)
-                ) {
-                    refresh.push(frame);
-                }
-            }
-            assert_eq!(
-                refresh.len(),
-                if token == "$" { 1 } else { 2 },
-                "typing shares the open's request"
-            );
-            let fresh = format!("refreshed-{index}");
-            respond(refresh, &fresh);
-            cx.run_until_parked();
-            let expected = if token == "$" {
-                format!("{fresh}-skill")
-            } else {
-                fresh
-            };
-            composer.read_with(cx, |composer, _| {
-                assert!(!composer.slash.loading);
-                assert_eq!(visible_names(composer), [expected.clone()]);
-                assert!(
-                    !composer.slash_cache[&composer.slash.context]
-                        .iter()
-                        .any(|row| row.name == names[kind]),
-                    "removed catalog entries must disappear"
-                );
-            });
-            names[kind] = expected;
-        }
-    }
-
-    #[gpui::test]
-    fn reconnect_reconsiders_unchanged_completion_tokens(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _runtime = runtime.enter();
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("/model", cx));
-                composer.on_input_edited(cx);
-                let old_context = composer.slash.context.clone();
-                let old_request = composer.slash.request;
-                composer.state.update(cx, |state, _| {
-                    state.connection = crate::state::ConnectionStatus::Ready
-                });
-                composer.on_state_changed(cx);
-                assert_ne!(composer.slash.context, old_context);
-                assert!(composer.slash.request > old_request);
-                assert!(composer.slash.token.is_some());
-                let context = composer.completion_connection_context(cx);
-                let (out, _server) = tokio::sync::mpsc::channel(4);
-                let (_incoming, inbound) = tokio::sync::mpsc::channel(4);
-                composer.state.update(cx, |state, _| {
-                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                        zuse_rpc::RpcClient::new(out, inbound),
-                    ))
-                });
-                assert_ne!(composer.completion_connection_context(cx), context);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn explicit_navigation_breaks_undo_runs_but_backspace_remains_coalesced(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_composer_input(cx, |input, window, cx| {
-            input.set_text("", cx);
-            input.replace_text_in_range(None, "a", window, cx);
-            input.move_to(0, cx);
-            input.move_to(1, cx);
-            input.replace_text_in_range(None, "b", window, cx);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "a");
-            input.set_text("abcd", cx);
-            input.backspace(&Backspace, window, cx);
-            input.backspace(&Backspace, window, cx);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), "abcd");
-        });
-    }
-
-    #[gpui::test]
-    fn unmarking_ime_reopens_completion_without_another_keystroke(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, window, cx| {
-                composer.input.update(cx, |input, cx| {
-                    input.set_text("", cx);
-                    input.replace_and_mark_text_in_range(None, "/model", None, window, cx);
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        handle
-            .update(cx, |composer, window, cx| {
-                assert!(composer.slash.token.is_none());
-                composer
-                    .input
-                    .update(cx, |input, cx| input.unmark_text(window, cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        handle
-            .read_with(cx, |composer, _| assert!(composer.slash.token.is_some()))
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn copying_part_of_a_literal_example_preserves_its_source(cx: &mut gpui::TestAppContext) {
-        let input = cx.new(|cx| ComposerInput::new("Draft", cx));
-        input.update(cx, |input, cx| {
-            input.enable_mentions();
-            for reference in [
-                local_file_link("src/a.rs", false),
-                zuse_protocol::invocation::Invocation::Command {
-                    name: "review".into(),
-                }
-                .link(),
-            ] {
-                for document in [
-                    format!("`{reference}`"),
-                    format!("```\n{reference}\n```"),
-                    format!("![example {reference}](image.png)"),
-                ] {
-                    input.set_text(&document, cx);
-                    let start = document.find(&reference).unwrap();
-                    input.selected_range = start..start + reference.len();
-                    assert_eq!(
-                        input.clipboard_selection(),
-                        Some((reference.clone(), reference.clone()))
-                    );
-                }
-            }
-        });
-    }
-
-    #[gpui::test]
-    fn changing_slash_skill_preference_invalidates_open_completion(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("/review", cx));
-                composer.on_input_edited(cx);
-                composer
-                    .slash_cache
-                    .insert(composer.slash.context.clone(), vec![]);
-            })
-            .unwrap();
-        let (context, request) = handle
-            .read_with(cx, |composer, _| {
-                (composer.slash.context.clone(), composer.slash.request)
-            })
-            .unwrap();
-        cx.update(|cx| {
-            crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |s| {
-                s.skills_in_slash_menu = true
-            });
-        });
-        cx.run_until_parked();
-        handle
-            .read_with(cx, |composer, _| {
-                assert_ne!(composer.slash.context, context);
-                assert!(
-                    composer.slash.request > request,
-                    "late responses must be rejected"
-                );
-                assert!(!composer.slash_cache.contains_key(&context));
-                assert!(
-                    composer
-                        .slash_cache
-                        .values()
-                        .flatten()
-                        .all(|row| row.workspace_command.is_some())
-                );
-                assert_eq!(composer.slash.token.as_ref().unwrap().query, "review");
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn unchanged_mention_refreshes_when_its_workspace_changes(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("@src", cx));
-                composer.on_input_edited(cx);
-                composer.mention.context = "departing-worktree".into();
-                composer.mention.token = mention_token("@src", 4);
-                let old_request = composer.mention.request;
-                composer.on_input_edited(cx);
-                assert_ne!(composer.mention.context, "departing-worktree");
-                assert!(composer.mention.request > old_request);
-                assert!(!mention_response_is_current(&composer.mention, old_request));
-                let context = composer.mention.context.clone();
-                composer.reset_mention(Some((0..4, "@src".into())), cx);
-                assert_eq!(composer.mention.context, context);
-                composer.on_input_edited(cx);
-                assert!(
-                    composer.mention.token.is_none(),
-                    "Escape must stay dismissed in the same workspace"
-                );
-            })
-            .unwrap();
-    }
-
-    fn completion_token(text: &str, cursor: usize, prefix: char) -> Option<MentionToken> {
-        if prefix == '@' {
-            mention_token(text, cursor)
-        } else {
-            invocation_token(text, cursor, prefix)
-        }
-    }
-
-    #[test]
-    fn completion_respects_markdown_containers_and_destinations() {
-        for prefix in ['@', '$', '/'] {
-            let token = |text: &str, cursor| completion_token(text, cursor, prefix);
-            for container in [">", ">>", "> >", "- >", "> first\n>"] {
-                let text = format!("{container}{prefix}review");
-                let found = token(&text, text.len()).unwrap();
-                assert_eq!(found.range, container.len()..text.len(), "{text:?}");
-            }
-            for literal in ["comparison >", "> comparison >", "    >", "\\>"] {
-                let text = format!("{literal}{prefix}review");
-                assert!(token(&text, text.len()).is_none(), "{text:?}");
-            }
-            for link in [
-                format!("[label]({prefix}review)"),
-                format!("[label]({prefix}review"),
-                format!("![label]({prefix}review)"),
-                format!("[{prefix}review](https://example.com)"),
-            ] {
-                let cursor = link.find("review").unwrap() + "review".len();
-                assert!(token(&link, cursor).is_none(), "{link:?}");
-            }
-            let after_link = format!("[label](url) ({prefix}review");
-            assert!(token(&after_link, after_link.len()).is_some());
-        }
-        let canonical = zuse_protocol::invocation::Invocation::Command {
-            name: "review".into(),
-        }
-        .link();
-        assert!(slash_token(&canonical, canonical.find("review").unwrap() + 6).is_none());
-    }
-
-    #[test]
-    fn completion_keeps_multiline_and_reference_destinations_literal() {
-        for prefix in ['@', '$', '/'] {
-            let token = |text: &str, cursor| completion_token(text, cursor, prefix);
-            for source in [
-                format!("[label](\n{prefix}review"),
-                format!("[label](foo\n {prefix}review"),
-                format!("[label](url \"title\n {prefix}review"),
-                format!("[id]: {prefix}review"),
-                format!("[id]:\n  {prefix}review"),
-                format!("> [id]: {prefix}review"),
-                format!("[id]: url\n[id]: {prefix}review"),
-                format!("[id]: url\n[id]:\n  {prefix}review"),
-                format!("[outer]([inner\\]({prefix}review"),
-                format!("<!-- {prefix}review -->"),
-            ] {
-                let cursor = source.find("review").unwrap() + "review".len();
-                assert!(token(&source, cursor).is_none(), "{source:?}");
-            }
-            for source in [
-                format!("[label](unfinished\n\n{prefix}review"),
-                format!("[label](unfinished\n- {prefix}review"),
-                format!("[id]: url\n\n{prefix}review"),
-                format!("[label\\]({prefix}review"),
-                format!("[label](url)\n{prefix}review"),
-                format!("- first\n- {prefix}review"),
-                format!("- first\n\n- {prefix}review"),
-                format!("- first\n  - {prefix}review"),
-                format!("> - {prefix}review"),
-                prefix.to_string(),
-            ] {
-                assert!(token(&source, source.len()).is_some(), "{source:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn completion_closes_at_parsed_emphasis_delimiters() {
-        for prefix in ['@', '$', '/'] {
-            let token = |text: &str, cursor| completion_token(text, cursor, prefix);
-            for delimiter in ["_", "**", "***", "~~"] {
-                let source = format!("{delimiter}see {prefix}review{delimiter}");
-                let closing = source.len() - delimiter.len();
-                assert_eq!(token(&source, closing).unwrap().range.end, closing);
-                for cursor in closing + 1..=source.len() {
-                    assert!(token(&source, cursor).is_none(), "{source:?}@{cursor}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn invocation_tokens_preserve_unicode_graphemes() {
-        for name in ["réview", "re\u{301}view", "確認", "レビュー"] {
-            for prefix in ['$', '/'] {
-                let text = format!("please {prefix}{name}");
-                let token = invocation_token(&text, text.len(), prefix).unwrap();
-                assert_eq!(token.query, name);
-                assert_eq!(&text[token.range], format!("{prefix}{name}"));
-            }
-        }
-        let text = "$re\u{301}view";
-        let token = invocation_token(text, 3, '$').unwrap();
-        assert_eq!(token.query, "re");
-        assert_eq!(token.range, 0..text.len());
-        for text in ["$🧑", "$٣", "$12", "$re/view", "$\u{301}"] {
-            assert!(
-                invocation_token(text, text.len(), '$').is_none(),
-                "{text:?}"
-            );
-        }
-        assert!(invocation_token("$é", 2, '$').is_none());
-    }
-
-    #[test]
-    fn file_completion_retains_parsed_emphasis_closing_delimiters() {
-        for (text, suffix) in [
-            ("**see @src**", "**"),
-            ("_see @src_", "_"),
-            ("~~see @src~~", "~~"),
-            ("***see @src***", "***"),
-        ] {
-            let cursor = text.find("@src").unwrap() + 4;
-            let token = mention_token(text, cursor).unwrap();
-            assert_eq!(&text[token.range.end..], suffix, "{text:?}");
-            assert_eq!(&text[token.range], "@src");
-        }
-        assert_eq!(
-            mention_token("@file*name.rs", 13).unwrap().query,
-            "file*name.rs"
-        );
-    }
-
-    #[test]
-    fn file_completion_preserves_surrounding_delimiters() {
-        for (text, end) in [("(@src)", 5), ("[@src]", 5), ("{@src}", 5)] {
-            let token = mention_token(text, end).unwrap();
-            assert_eq!(token.range, 1..end);
-            assert_eq!(token.query, "src");
-            assert!(mention_token(text, text.len()).is_none());
-        }
-        assert_eq!(mention_token("@src/(draft).rs", 15).unwrap().range, 0..15);
-        assert!(mention_token("\\@src", 5).is_none());
-    }
-
-    #[test]
-    fn legacy_host_commands_remain_literal_and_saved_references_need_an_update() {
-        use zuse_protocol::invocation::Invocation;
-        let command = Invocation::Command {
-            name: "compact".into(),
-        };
-        assert_eq!(invocation_insertion(&command, false), "/compact");
-        assert_eq!(invocation_insertion(&command, true), command.link());
-        let skill = Invocation::Skill {
-            name: "review".into(),
-            path: "/repo/SKILL.md".into(),
-            command: None,
-        };
-        for reference in [
-            command.link(),
-            skill.link(),
-            local_file_link("src/lib.rs", false),
-        ] {
-            assert!(references_require_update(&reference, false));
-            assert!(!references_require_update(&reference, true));
-            for literal in [
-                format!("`{reference}`"),
-                format!("    {reference}"),
-                format!("\\{reference}"),
-            ] {
-                assert!(!references_require_update(&literal, false));
-            }
-        }
-        assert!(!references_require_update("/compact", false));
-    }
-
-    #[gpui::test]
     fn unsupported_host_preserves_reference_drafts_and_queue_edits(cx: &mut gpui::TestAppContext) {
         let (_dir, handle) = composer_focus_window(cx);
         handle
@@ -18533,8 +15143,8 @@ mod tests {
                 let attachment = attachments::stage_png_bytes("draft.png".into(), Vec::new());
                 let attachment_id = attachment.id.clone();
                 composer
-                    .attachments
-                    .insert(composer.current_key.clone(), vec![attachment]);
+                    .drafts
+                    .insert_files(&composer.current_key, vec![attachment]);
                 composer.state.update(cx, |state, _| {
                     state.selected_device = Some("peer".into());
                     state.devices =
@@ -18569,640 +15179,6 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn partial_discovery_keeps_commands_and_skills_independently() {
-        let command = SlashCommand {
-            name: "review".into(),
-            description: String::new(),
-            input_hint: None,
-        };
-        let skill = zuse_protocol::invocation::Skill {
-            command: None,
-            name: "review".into(),
-            path: "/repo/SKILL.md".into(),
-            description: String::new(),
-            enabled: true,
-        };
-        let (rows, supported, warning) = merge_invocation_results(
-            Ok(vec![command]),
-            Err(RpcError::UnknownMethod("ListSkills".into())),
-            false,
-        )
-        .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].invocation.prefix(), '/');
-        assert!(supported && warning.is_some());
-        assert_eq!(invocation_insertion(&rows[0].invocation, false), "/review");
-        let (rows, _, warning) = merge_invocation_results(
-            Err(RpcError::Failed("commands unavailable".into())),
-            Ok(Some(vec![skill])),
-            false,
-        )
-        .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].invocation.prefix(), '$');
-        assert!(warning.is_some());
-        assert!(merge_invocation_results(Ok(vec![]), Err(RpcError::Closed), true).is_err());
-        let (rows, supported, warning) =
-            merge_invocation_results(Ok(vec![]), Ok(None), true).unwrap();
-        assert!(rows.is_empty() && !supported && warning.is_none());
-    }
-
-    #[gpui::test]
-    fn commands_complete_inline_and_partial_discovery_retries(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                for text in [
-                    "https://example/review",
-                    "/repo/review/",
-                    "`/review",
-                    "```\n/review",
-                ] {
-                    composer.update_slash(text, text.len(), cx);
-                    assert!(composer.slash.token.is_none(), "{text}");
-                }
-                for text in [
-                    "/review",
-                    "  /review",
-                    "please $review",
-                    "please /review",
-                    "(/review",
-                    "first\n/review",
-                ] {
-                    composer.update_slash(text, text.len(), cx);
-                    assert!(composer.slash.token.is_some(), "{text}");
-                }
-                composer
-                    .slash_cache
-                    .insert(composer.slash.context.clone(), vec![]);
-                composer.slash.error = Some("Skills unavailable".into());
-                composer.reset_slash(None, cx);
-                assert!(composer.slash_cache.is_empty());
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn every_harness_respects_both_skill_completion_toggles() {
-        use crate::settings::SkillCompletionSettings;
-        for (harness, _) in crate::settings::SKILL_COMPLETION_HARNESSES {
-            for dollar in [false, true] {
-                for separate_from_slash in [false, true] {
-                    let preferences = SkillCompletionSettings {
-                        dollar,
-                        separate_from_slash,
-                        provider_commands: true,
-                    };
-                    let (token, skill, include, _) = completion_trigger("$review", 7, preferences);
-                    assert_eq!(token.is_some(), dollar, "{harness:?}");
-                    assert_eq!(skill, dollar);
-                    assert_eq!(include, dollar || !separate_from_slash);
-                    let (token, skill, include, commands) =
-                        completion_trigger("/review", 7, preferences);
-                    assert!(token.is_some() && !skill && commands);
-                    assert_eq!(include, !separate_from_slash);
-                    let (token, _, _, commands) =
-                        completion_trigger("please /review", 14, preferences);
-                    assert!(token.is_some() && commands);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn provider_command_switch_only_gates_the_agent_catalog() {
-        use crate::settings::SkillCompletionSettings;
-        for (harness, _) in crate::settings::SKILL_COMPLETION_HARNESSES {
-            for provider_commands in [false, true] {
-                let preferences = SkillCompletionSettings {
-                    dollar: true,
-                    separate_from_slash: true,
-                    provider_commands,
-                };
-                // Zuse's own rows answer `/` either way.
-                let (token, skill, _, commands) = completion_trigger("/model", 6, preferences);
-                assert!(token.is_some() && !skill && commands, "{harness:?}");
-                assert_eq!(
-                    provider_commands_requested(preferences, skill, commands),
-                    provider_commands,
-                    "{harness:?}"
-                );
-                // A `$` skill token never asks for the agent's commands.
-                let (_, skill, _, commands) = completion_trigger("$review", 7, preferences);
-                assert!(skill && !commands);
-                assert!(!provider_commands_requested(preferences, skill, commands));
-            }
-        }
-    }
-
-    #[test]
-    fn empty_slash_menu_names_the_chat_agent() {
-        use crate::settings::SkillCompletionSettings;
-        let on = SkillCompletionSettings {
-            dollar: true,
-            separate_from_slash: true,
-            provider_commands: true,
-        };
-        // The reported codex case: a matched-nothing `/goal` must say whose
-        // catalog was searched instead of looking like a Zuse bug.
-        assert_eq!(
-            empty_slash_message(false, true, on, Some("Codex"), false),
-            "No matching commands. This chat runs Codex."
-        );
-        assert_eq!(
-            empty_slash_message(false, true, on, Some("Codex"), true),
-            "Codex exposes no slash commands"
-        );
-        assert_eq!(
-            empty_slash_message(
-                false,
-                true,
-                SkillCompletionSettings {
-                    provider_commands: false,
-                    ..on
-                },
-                Some("Codex"),
-                false
-            ),
-            "No matching commands. Provider commands are off for this agent."
-        );
-        // Combined menu: naming the agent would misattribute a missing skill.
-        assert_eq!(
-            empty_slash_message(
-                false,
-                true,
-                SkillCompletionSettings {
-                    separate_from_slash: false,
-                    ..on
-                },
-                Some("Codex"),
-                false
-            ),
-            "No matching commands or skills"
-        );
-        assert_eq!(
-            empty_slash_message(false, true, on, None, true),
-            "No slash commands available in this integration"
-        );
-        assert_eq!(
-            empty_slash_message(false, true, on, None, false),
-            "No matching commands"
-        );
-        assert_eq!(
-            empty_slash_message(true, false, on, Some("Codex"), true),
-            "This agent does not advertise skills"
-        );
-        assert_eq!(
-            empty_slash_message(true, true, on, Some("Codex"), false),
-            "No matching skills"
-        );
-    }
-
-    #[test]
-    fn provider_duplicate_commands_collapse_to_one_row() {
-        use zuse_protocol::SlashCommand;
-        let rows = invocation_candidates(
-            vec![
-                SlashCommand {
-                    name: "goal".into(),
-                    description: "first".into(),
-                    input_hint: None,
-                },
-                SlashCommand {
-                    name: "goal".into(),
-                    description: "second".into(),
-                    input_hint: None,
-                },
-                SlashCommand {
-                    name: "init".into(),
-                    description: "init".into(),
-                    input_hint: None,
-                },
-            ],
-            vec![],
-        );
-        let goals: Vec<_> = rows.iter().filter(|row| row.name == "goal").collect();
-        assert_eq!(goals.len(), 1);
-        assert_eq!(goals[0].description, "first");
-        assert_eq!(rows.len(), 2);
-    }
-
-    #[test]
-    fn every_harness_catalog_only_offers_round_trippable_references() {
-        use zuse_protocol::invocation::{Skill, SkillCommand, invocation_links};
-        for (harness, _) in crate::settings::SKILL_COMPLETION_HARNESSES {
-            let commands = ["review", "bad\ncommand", "two words"]
-                .into_iter()
-                .map(|name| SlashCommand {
-                    name: name.into(),
-                    description: String::new(),
-                    input_hint: None,
-                })
-                .collect();
-            let skills = [
-                ("审查-é", "/repo/skill dir/SKILL.md", None),
-                ("bad name", "/repo/SKILL.md", None),
-                ("review", "/repo/bad\npath/SKILL.md", Some("review")),
-                ("broken-native", "harness-skill:probe", Some("bad command")),
-            ]
-            .into_iter()
-            .map(|(name, path, command)| Skill {
-                name: name.into(),
-                path: path.into(),
-                description: String::new(),
-                enabled: true,
-                command: command.map(|name| SkillCommand {
-                    name: name.into(),
-                    harness,
-                }),
-            })
-            .collect();
-            let rows = invocation_candidates(commands, skills);
-            assert_eq!(
-                rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
-                ["review", "审查-é"],
-                "{harness:?}"
-            );
-            for row in rows {
-                assert_eq!(
-                    invocation_links(&row.invocation.link())[0].1,
-                    row.invocation
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn separated_native_skills_are_not_left_in_the_command_catalog() {
-        use zuse_protocol::invocation::{Skill, SkillCommand};
-        for (harness, _) in crate::settings::SKILL_COMPLETION_HARNESSES {
-            let commands = vec![
-                SlashCommand {
-                    name: "review".into(),
-                    description: String::new(),
-                    input_hint: None,
-                },
-                SlashCommand {
-                    name: "compact".into(),
-                    description: String::new(),
-                    input_hint: None,
-                },
-            ];
-            let skills = vec![Skill {
-                name: "review".into(),
-                path: "/repo/SKILL.md".into(),
-                description: String::new(),
-                enabled: true,
-                command: Some(SkillCommand {
-                    name: "review".into(),
-                    harness,
-                }),
-            }];
-            let rows = invocation_candidates(commands, skills);
-            assert_eq!(rows.len(), 2);
-            assert_eq!(
-                rows.iter()
-                    .filter(|row| row.invocation.prefix() == '/')
-                    .map(|row| row.name.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["compact"]
-            );
-            assert_eq!(rows[1].invocation.prefix(), '$');
-        }
-    }
-
-    #[test]
-    fn combined_invocations_preserve_skill_identity_and_command_collisions() {
-        use zuse_protocol::invocation::{Invocation, Skill};
-        let commands = vec![SlashCommand {
-            name: "review".into(),
-            description: "Command".into(),
-            input_hint: None,
-        }];
-        let skills = vec![
-            Skill {
-                command: None,
-                name: "review".into(),
-                path: "/a/SKILL.md".into(),
-                description: "A".into(),
-                enabled: true,
-            },
-            Skill {
-                command: None,
-                name: "review".into(),
-                path: "/b/SKILL.md".into(),
-                description: "B".into(),
-                enabled: true,
-            },
-            Skill {
-                command: None,
-                name: "hidden".into(),
-                path: "/c/SKILL.md".into(),
-                description: String::new(),
-                enabled: false,
-            },
-        ];
-        assert_eq!(invocation_candidates(commands.clone(), vec![]).len(), 1);
-        let dollar = invocation_candidates(vec![], skills.clone());
-        assert_eq!(dollar.len(), 2);
-        let slash = invocation_candidates(commands, skills);
-        assert_eq!(slash.len(), 3);
-        assert!(matches!(slash[0].invocation, Invocation::Command { .. }));
-        for candidate in &slash[1..] {
-            assert!(matches!(candidate.invocation, Invocation::Skill { .. }));
-            assert!(candidate.invocation.prompt_text().contains("SKILL.md"));
-        }
-        assert_ne!(slash[1].invocation, slash[2].invocation);
-    }
-
-    #[test]
-    fn slash_token_opens_at_prose_boundaries() {
-        assert_eq!(
-            slash_token("/comp", 5),
-            Some(MentionToken {
-                range: 0..5,
-                query: "comp".into(),
-            })
-        );
-        // Token range spans the whole command word even mid-cursor.
-        assert_eq!(
-            slash_token("/compact now", 3),
-            Some(MentionToken {
-                range: 0..8,
-                query: "co".into(),
-            })
-        );
-        // Not at offset 0 → prose, not a command.
-        assert_eq!(slash_token("run /compact", 12).unwrap().range, 4..12);
-        // Cursor past the command word (typing the argument) → closed.
-        assert!(slash_token("/goal ship it", 10).is_none());
-        // A typed absolute path is not a command.
-        assert!(slash_token("/usr/bin", 8).is_none());
-        // Bare "/" with cursor at 0 → closed; cursor after it → open-all.
-        assert!(slash_token("/", 0).is_none());
-        assert_eq!(slash_token("/", 1).map(|t| t.query), Some(String::new()));
-    }
-
-    #[test]
-    fn dismissed_mentions_reject_stale_responses() {
-        let mut state = FileMentionState {
-            token: mention_token("@src", 4),
-            request: 7,
-            ..FileMentionState::default()
-        };
-        assert!(mention_response_is_current(&state, 7));
-        state.request += 1;
-        state.token = None;
-        assert!(!mention_response_is_current(&state, 7));
-        assert!(!mention_response_is_current(&state, 8));
-    }
-
-    #[test]
-    fn file_mentions_serialize_to_strict_local_markdown() {
-        let raw = local_file_link("src/a file#[x].rs", false);
-        assert_eq!(
-            raw,
-            "[a file#\\[x\\].rs](zuse-file:src/a%20file%23%5Bx%5D.rs)"
-        );
-        let links = file_mention_links(&raw);
-        assert_eq!(links.len(), 1);
-        assert_eq!(links[0].path, "src/a file#[x].rs");
-        assert_eq!(links[0].basename, "a file#[x].rs");
-        assert!(!links[0].is_dir());
-
-        let folder = local_file_link("src/components", true);
-        assert_eq!(folder, "[components](zuse-file:src/components/)");
-        let links = file_mention_links(&folder);
-        assert_eq!(links[0].path, "src/components");
-        assert!(links[0].is_dir());
-    }
-
-    #[test]
-    fn dropped_mentions_are_separated_from_surrounding_text() {
-        let link = local_file_link("src/lib.rs", false);
-        let (inserted, cursor_advance) =
-            dropped_reference("fixnow", 3..3, &link).expect("valid drop");
-        assert_eq!(inserted, " [lib.rs](zuse-file:src/lib.rs) ");
-        assert_eq!(cursor_advance, inserted.len());
-
-        let link = local_file_link("src/components", true);
-        let (inserted, cursor_advance) =
-            dropped_reference("fix now", 3..3, &link).expect("valid drop");
-        assert_eq!(inserted, " [components](zuse-file:src/components/)");
-        assert_eq!(cursor_advance, inserted.len() + 1);
-    }
-
-    #[test]
-    fn file_mentions_reject_external_or_noncanonical_markdown() {
-        assert!(file_mention_links("[site](https://example.com/a)").is_empty());
-        assert!(file_mention_links("[a.rs](../a.rs)").is_empty());
-        assert!(file_mention_links("[a.rs](src/a file.rs)").is_empty());
-        assert!(file_mention_links("[other](src/a.rs)").is_empty());
-        assert!(file_mention_links("[a.rs](src/a.rs)").is_empty());
-        assert!(file_mention_links("[a.rs](src%5Cfake%5Ca.rs)").is_empty());
-        assert!(file_mention_links("[a.rs](src/a%0A.rs)").is_empty());
-    }
-
-    #[test]
-    fn duplicate_mention_basenames_use_unique_suffixes() {
-        let raw = format!(
-            "{} {}",
-            local_file_link("src/one/mod.rs", false),
-            local_file_link("src/two/mod.rs", false)
-        );
-        let projection = TextProjection::new(&raw);
-        assert!(projection.display.contains("one/mod.rs"));
-        assert!(projection.display.contains("two/mod.rs"));
-    }
-
-    #[test]
-    fn mention_suffixes_compare_path_components() {
-        let links = vec![
-            FileMentionLink {
-                range: 0..0,
-                basename: "mod.rs".into(),
-                path: "foo/mod.rs".into(),
-                kind: ChipKind::File,
-                attachment: None,
-            },
-            FileMentionLink {
-                range: 0..0,
-                basename: "oomod.rs".into(),
-                path: "bar/oomod.rs".into(),
-                kind: ChipKind::File,
-                attachment: None,
-            },
-        ];
-        assert_eq!(
-            mention_display_labels(&links),
-            vec!["mod.rs".to_string(), "oomod.rs".to_string()]
-        );
-    }
-
-    #[test]
-    fn projection_maps_and_expands_atomic_chip_ranges() {
-        let raw = format!("open {} now", local_file_link("src/composer.rs", false));
-        let projection = TextProjection::new(&raw);
-        let (link, chip) = &projection.mentions[0];
-        assert_eq!(
-            &projection.display[chip.clone()],
-            format!("{MENTION_SIDE_PAD}{CHIP_ICON_SLOT}composer.rs{CHIP_TRAILING_PAD}")
-        );
-        assert_eq!(projection.display_to_raw(chip.start + 1), link.range.start);
-        assert_eq!(projection.display_to_raw(chip.end - 1), link.range.end);
-        assert_eq!(
-            projection.previous_boundary(link.range.end),
-            Some(link.range.start)
-        );
-        assert_eq!(
-            projection.next_boundary(link.range.start),
-            Some(link.range.end)
-        );
-        assert_eq!(
-            projection.normalize_range(link.range.start + 2..link.range.end - 2),
-            link.range
-        );
-    }
-
-    #[test]
-    fn sent_mention_display_projects_chips_for_the_transcript() {
-        let raw = format!(
-            "check {} and {}",
-            local_file_link("src/composer.rs", false),
-            local_file_link("src/components", true)
-        );
-        let (display, spans) = sent_mention_display(&raw).expect("mentions project");
-        assert!(!display.contains(FILE_MENTION_SCHEME));
-        assert!(display.contains("composer.rs"));
-        assert!(display.contains("components"));
-        assert_eq!(spans.len(), 2);
-        assert_eq!(
-            &display[spans[0].range.clone()],
-            format!("{MENTION_SIDE_PAD}{CHIP_ICON_SLOT}composer.rs{CHIP_TRAILING_PAD}")
-        );
-        assert_eq!(spans[0].kind, ChipKind::File);
-        assert_eq!(spans[1].kind, ChipKind::Directory);
-        assert_eq!(spans[0].path.as_ref(), "src/composer.rs");
-        assert_eq!(spans[1].path.as_ref(), "src/components/");
-    }
-
-    /// The padding pinned to Geist is exactly the chip's NBSP padding, so the
-    /// label keeps the interface font and the insets don't follow it.
-    #[test]
-    fn chip_pad_ranges_cover_only_the_padding() {
-        let raw = format!(
-            "open {} now",
-            zuse_protocol::attachment_mentions::attachment_mention_link(1, None)
-        );
-        let (display, spans) = sent_mention_display(&raw).expect("image chip projects");
-        let [lead, trail] = chip_pad_ranges(&spans[0].range, spans[0].kind);
-        assert_eq!(
-            &display[lead.clone()],
-            format!("{MENTION_SIDE_PAD}{CHIP_ICON_SLOT}")
-        );
-        assert_eq!(&display[trail.clone()], CHIP_TRAILING_PAD);
-        assert_eq!(&display[lead.end..trail.start], "Image\u{a0}1");
-    }
-
-    /// The composer shapes a chip's padding in Geist and everything else,
-    /// the chip's label included, in the interface font.
-    #[gpui::test]
-    fn composer_chip_padding_is_shaped_in_geist(cx: &mut gpui::TestAppContext) {
-        with_composer_input(cx, |input, window, cx| {
-            let raw = format!("open {} now", local_file_link("src/composer.rs", false));
-            input.set_text(&raw, cx);
-            let mut style = window.text_style();
-            style.font_family = "Geist Mono".into();
-            input.layout_text(px(600.0), &style, window, cx);
-            let (link, chip) = &input.projection.mentions[0];
-            let pads = chip_pad_ranges(chip, link.kind);
-            let mut at = 0;
-            let mut pinned = 0;
-            for run in &input.last_runs {
-                let range = at..at + run.len;
-                at = range.end;
-                if pads.iter().any(|pad| pad.contains(&range.start)) {
-                    assert_eq!(run.font.family.as_ref(), CHIP_PAD_FAMILY, "{range:?}");
-                    assert!(pads.iter().any(|pad| pad.end >= range.end), "{range:?}");
-                    pinned += run.len;
-                } else {
-                    assert_eq!(run.font.family.as_ref(), "Geist Mono", "{range:?}");
-                }
-            }
-            assert_eq!(pinned, pads.iter().map(|pad| pad.len()).sum::<usize>());
-        });
-    }
-
-    /// A chip centers on its label's cap height: the row's middle for Geist,
-    /// and a nudge toward the label for faces whose caps sit higher or lower.
-    #[test]
-    fn chip_centering_follows_the_label_face() {
-        // A 14 px label on a 22 px row whose top is at y = 100, at 1x.
-        let center = |ascent: f32, descent: f32, cap: f32| {
-            let em = |units: f32| units / 1000.0 * 14.0;
-            label_center_offset(100.0, 22.0, em(ascent), em(descent), em(cap), 1.0)
-        };
-        // Geist, alone or as the padding beside a Geist Mono label.
-        assert_eq!(center(1005.0, 295.0, 710.0), 0.0);
-        // A label with much shorter caps sits lower, so the pill follows.
-        assert_eq!(center(1005.0, 295.0, 560.0), 1.0);
-        // A tall face lowers the baseline past the next pixel.
-        assert_eq!(center(1200.0, 295.0, 710.0), 1.0);
-        // Without a cap height there is nothing to center on.
-        assert_eq!(center(1005.0, 295.0, 0.0), 0.0);
-        // The baseline snaps to a pixel where the row lands, so the same
-        // face can need the pill a pixel lower on a row a little further down.
-        assert_eq!(
-            label_center_offset(100.0, 22.0, 14.966, 4.13, 10.0, 1.0),
-            0.0
-        );
-        assert_eq!(
-            label_center_offset(100.2, 22.0, 14.966, 4.13, 10.0, 1.0),
-            1.0
-        );
-    }
-
-    /// Ordinary prompts must stay on the zero-cost path, including ones that
-    /// merely *talk about* the scheme without containing a valid mention.
-    #[test]
-    fn chat_mentions_show_as_chat_chips_with_their_title() {
-        let link =
-            zuse_protocol::chat_mentions::chat_mention_link("0fd51606", "Brief Hello").unwrap();
-        let raw = format!("compare {link} and {link}");
-        let (display, spans) = sent_mention_display(&raw).expect("chat chips");
-        assert_eq!(spans.len(), 2);
-        for span in &spans {
-            assert_eq!(span.kind, ChipKind::Chat);
-            assert_eq!(span.path.as_ref(), "0fd51606");
-            assert!(display[span.range.clone()].contains("Brief\u{00A0}Hello"));
-        }
-        // Two chats with one title keep their titles, never their ids.
-        let other = zuse_protocol::chat_mentions::chat_mention_link("a2c4", "Brief Hello").unwrap();
-        let (display, spans) = sent_mention_display(&format!("{link} {other}")).unwrap();
-        assert!(
-            spans
-                .iter()
-                .all(|span| display[span.range.clone()].contains("Brief"))
-        );
-        assert!(!display.contains("a2c4"));
-    }
-
-    #[test]
-    fn sent_mention_display_leaves_plain_prompts_untouched() {
-        assert_eq!(sent_mention_display("fix the composer"), None);
-        assert_eq!(
-            sent_mention_display("what is a zuse-file: link?"),
-            None,
-            "scheme substring without a valid mention link"
-        );
-        assert_eq!(
-            sent_mention_display("[a.rs](zuse-file:../a.rs)"),
-            None,
-            "a hostile path never becomes a chip in the transcript either"
-        );
-    }
-
     fn question(id: &str, options: &[&str], multi: bool) -> UserInputQuestion {
         UserInputQuestion {
             approval_prompt: None,
@@ -19218,710 +15194,10 @@ mod tests {
     }
 
     #[test]
-    fn every_route_uses_the_two_row_card() {
-        // Landing and conversation cards use the same editor floor and toolbar.
-        assert_eq!(composer_total_height(0.0), COMPOSER_MIN_HEIGHT);
-        assert_eq!(thread_composer_height(0.0), COMPOSER_MIN_HEIGHT);
-        assert!(thread_composer_height(0.0) > COMPACT_TOTAL_HEIGHT + ACTIONS_ROW_HEIGHT / 2.0);
-        // One line of text never collapses the toolbar row into the editor.
-        let one_line = INPUT_LINE_HEIGHT;
-        assert!(thread_composer_height(one_line) >= one_line + TEXTAREA_PAD_V + ACTIONS_ROW_HEIGHT);
-        // Growth matches between routes once the draft clears both floors,
-        // and both stop at the same content cap.
-        assert_eq!(composer_total_height(120.0), thread_composer_height(120.0));
-        assert_eq!(composer_total_height(1000.0), COMPOSER_MAX_HEIGHT);
-        assert_eq!(thread_composer_height(1000.0), COMPOSER_MAX_HEIGHT);
-    }
-
-    #[test]
-    fn caret_blink_phase() {
-        // Solid through the first half-period (typing burst never blinks).
-        assert!(caret_visible(0));
-        assert!(caret_visible(CARET_BLINK_MS - 1));
-        // Off for the second half-period, back on for the third.
-        assert!(!caret_visible(CARET_BLINK_MS));
-        assert!(!caret_visible(2 * CARET_BLINK_MS - 1));
-        assert!(caret_visible(2 * CARET_BLINK_MS));
-    }
-
-    #[test]
-    fn auto_grow_math() {
-        // One line remains at the shared empty-editor floor.
-        assert_eq!(
-            composer_total_height(input_content_height(1)),
-            COMPOSER_MIN_HEIGHT
-        );
-        // Content beyond the floor grows until the editor cap.
-        let h4 = composer_total_height(input_content_height(4));
-        assert_eq!(
-            h4,
-            4.0 * INPUT_LINE_HEIGHT + TEXTAREA_PAD_V + ACTIONS_ROW_HEIGHT + PILL_BORDER_V
-        );
-        // Caps at a 260px textarea box (zuse max-h-[260px] / the JS clamp).
-        assert_eq!(
-            composer_total_height(input_content_height(100)),
-            COMPOSER_MAX_HEIGHT
-        );
-        // Zero lines still measures one.
-        assert_eq!(input_content_height(0), INPUT_LINE_HEIGHT);
-    }
-
-    #[test]
-    fn appshot_images_share_height_and_adapt_width_without_losing_aspect_ratio() {
-        let landscape = appshot_contained_size(Some((1600, 900)), 320.0);
-        assert!((landscape.0 - 234.66667).abs() < 0.01);
-        assert_eq!(landscape.1, APPSHOT_IMAGE_MAX_HEIGHT);
-        let portrait = appshot_contained_size(Some((900, 1600)), 320.0);
-        assert!((portrait.0 - 74.25).abs() < 0.01);
-        assert_eq!(portrait.1, landscape.1);
-        assert_eq!(
-            appshot_contained_size(Some((1000, 1000)), 320.0),
-            (132.0, 132.0)
-        );
-        // Narrow side-by-side layouts and panoramas fit without distortion.
-        let narrow = appshot_contained_size(Some((1600, 900)), 160.0);
-        assert_eq!(narrow, (160.0, 90.0));
-        assert_eq!(
-            appshot_contained_size(Some((4000, 1000)), 900.0),
-            (320.0, 80.0)
-        );
-        let fallback = appshot_contained_size(None, 320.0);
-        assert!((fallback.0 - 211.2).abs() < 0.01);
-        assert_eq!(fallback.1, 132.0);
-    }
-
-    #[test]
-    fn input_wheel_scroll_uses_gpui_direction_and_clamps() {
-        // Positive wheel delta moves toward the start; negative moves down.
-        assert_eq!(input_scroll_offset(40.0, 20.0, 200.0, 100.0), 20.0);
-        assert_eq!(input_scroll_offset(40.0, -30.0, 200.0, 100.0), 70.0);
-        // Neither edge can be overscrolled.
-        assert_eq!(input_scroll_offset(10.0, 50.0, 200.0, 100.0), 0.0);
-        assert_eq!(input_scroll_offset(90.0, -50.0, 200.0, 100.0), 100.0);
-        // Short content has no internal scroll range.
-        assert_eq!(input_scroll_offset(20.0, -50.0, 80.0, 100.0), 0.0);
-    }
-
-    #[test]
-    fn input_scroll_reveals_only_when_caret_leaves_viewport() {
-        // A visible caret preserves the user's viewport.
-        assert_eq!(
-            input_scroll_offset_for_cursor(40.0, 60.0, 20.0, 300.0, 100.0, None),
-            40.0
-        );
-        // Moving above or below reveals the row with the smallest adjustment.
-        assert_eq!(
-            input_scroll_offset_for_cursor(80.0, 30.0, 20.0, 300.0, 100.0, None),
-            30.0
-        );
-        assert_eq!(
-            input_scroll_offset_for_cursor(20.0, 130.0, 20.0, 300.0, 100.0, None),
-            50.0
-        );
-        // Revealing the final row clamps exactly to the content end.
-        assert_eq!(
-            input_scroll_offset_for_cursor(0.0, 290.0, 20.0, 300.0, 100.0, None),
-            200.0
-        );
-    }
-
-    #[test]
-    fn input_drag_autoscroll_is_edge_proportional_and_capped() {
-        let top = 100.0;
-        let bottom = 300.0;
-        let line = INPUT_LINE_HEIGHT;
-        assert_eq!(input_drag_scroll_delta(200.0, top, bottom, line), 0.0);
-        assert_eq!(input_drag_scroll_delta(90.0, top, bottom, line), -2.0);
-        assert_eq!(input_drag_scroll_delta(315.0, top, bottom, line), 3.0);
-        assert_eq!(input_drag_scroll_delta(-100.0, top, bottom, line), -line);
-        assert_eq!(input_drag_scroll_delta(500.0, top, bottom, line), line);
-    }
-
-    /// One frame short of the full morph timeline (never rounds up to done).
-    const ALMOST: f32 = 179.0;
-
-    #[test]
-    fn flip_morph_starts_once_per_committed_flip() {
-        // No committed flip → no morph.
-        assert_eq!(flip_morph_step(None, false, 49.0, 0.0, false, false), None);
-        // A committed flip starts one, from the last rendered height…
-        let m = flip_morph_step(None, true, 49.0, 100.0, false, false).unwrap();
-        assert_eq!(m.from, 49.0);
-        assert_eq!(m.start_ms, 100.0);
-        // …and same-mode renders keep it UNCHANGED (no restart at the
-        // boundary, whatever the heights are doing).
-        assert_eq!(
-            flip_morph_step(Some(m), false, 80.0, 150.0, false, false),
-            Some(m)
-        );
-        // A finished morph clears on the next same-mode render.
-        assert_eq!(
-            flip_morph_step(Some(m), false, 124.0, 100.0 + ALMOST, false, false),
-            Some(m)
-        );
-        assert_eq!(
-            flip_morph_step(Some(m), false, 124.0, 300.0, false, false),
-            None
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolved_layout_does_not_keep_notifying_on_repaint() {
-        use std::cell::Cell;
-        gpui_platform::headless().run(|cx| {
-            cx.set_global(Theme::dark());
-            let handle = cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-                cx.new(|cx| {
-                    let mut input = ComposerInput::new("Draft", cx);
-                    input.set_text("A long line whose wrapping differs between provisional and resolved widths.\n".repeat(100), cx);
-                    input
-                })
-            }).unwrap();
-            let changes = Rc::new(Cell::new(0));
-            let observed = changes.clone();
-            let subscription = cx.subscribe(&handle.entity(cx).unwrap(), move |_, event, _| {
-                if matches!(event, ComposerInputEvent::ViewportChanged) {
-                    observed.set(observed.get() + 1);
-                }
-            });
-            cx.spawn(async move |cx| {
-                let _subscription = subscription;
-                cx.update(|cx| {
-                    handle.update(cx, |input, _, _| input.last_notified_layout = None).unwrap();
-                    cx.update_window(handle.into(), |_, window, cx| { window.refresh(); let _ = window.draw(cx); }).unwrap();
-                });
-                let settled = changes.get();
-                assert!(settled > 0, "the first resolved layout must be published");
-                for _ in 0..30 {
-                    cx.update(|cx| {
-                        cx.update_window(handle.into(), |_, window, cx| { window.refresh(); let _ = window.draw(cx); }).unwrap();
-                    });
-                }
-                assert_eq!(changes.get(), settled, "unchanged draws must not schedule more layout");
-                cx.update(|cx| cx.quit());
-            }).detach();
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn single_line_address_reveals_caret_and_maps_scrolled_pointer() {
-        gpui_platform::headless().run(|cx| {
-            cx.set_global(Theme::dark());
-            let handle = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| {
-                    cx.new(|cx| {
-                        ComposerInput::new("Address", cx)
-                            .with_single_line()
-                            .with_text_metrics(crate::typography::TEXT_XS, 16.0)
-                    })
-                })
-                .unwrap();
-            handle
-                .update(cx, |input, window, cx| {
-                    let style = window.text_style();
-                    input.set_text(
-                        "http://device.a-very-long-project-name.localhost:7331/path",
-                        cx,
-                    );
-                    input.layout_text(px(100.0), &style, window, cx);
-                    assert_eq!(input.content_height, 16.0, "long hostnames must not wrap");
-                    input.clamp_scroll(16.0);
-                    assert!(input.scroll_left > 0.0);
-                    let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(100.0), px(16.0)));
-                    input.last_bounds = Some(bounds);
-                    let caret = input
-                        .bounds_for_range(
-                            input.content.len()..input.content.len(),
-                            bounds,
-                            window,
-                            cx,
-                        )
-                        .unwrap();
-                    assert!(caret.left() >= bounds.left() && caret.right() <= bounds.right());
-                    assert_eq!(
-                        input.index_for_mouse_position(caret.origin),
-                        input.content.len()
-                    );
-                    input.selected_range = 0..0;
-                    input.clamp_scroll(16.0);
-                    assert_eq!(input.scroll_left, 0.0, "Home must reveal the URL start");
-                    input.replace_text_in_range(None, "one\r\ntwo", window, cx);
-                    assert!(!input.content.contains(['\r', '\n']));
-                    input.set_text("short", cx);
-                    input.layout_text(px(100.0), &style, window, cx);
-                    input.clamp_scroll(16.0);
-                    assert_eq!(
-                        input.scroll_left, 0.0,
-                        "short replacement must reset scrolling"
-                    );
-                })
-                .unwrap();
-            cx.spawn(async move |cx| {
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn layout_cache_reuses_resize_frames_and_invalidates_text_inputs() {
-        gpui_platform::headless().run(|cx| {
-            cx.set_global(Theme::dark());
-            let handle = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| {
-                    cx.new(|cx| ComposerInput::new("Draft", cx))
-                })
-                .unwrap();
-            handle
-                .update(cx, |input, window, cx| {
-                    input.layout_rebuilds = 0; // Exclude the window's initial placeholder paint.
-                    let mut style = window.text_style();
-                    style.font_size = px(INPUT_TEXT_SIZE).into();
-                    input.set_text(
-                        "A wrapped draft with enough text to measure.\n".repeat(100),
-                        cx,
-                    );
-                    input.layout_text(px(400.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 1);
-                    let height = input.content_height;
-                    for frame in 0..120 {
-                        input.viewport_height = Some(40.0 + frame as f32);
-                        input.scroll_top = frame as f32;
-                        input.selected_range = 2..8;
-                        assert_eq!(input.layout_text(px(400.0), &style, window, cx), height);
-                    }
-                    assert_eq!(
-                        input.layout_rebuilds, 1,
-                        "resize/scroll/selection must reuse shaping"
-                    );
-                    input.set_text("Edited draft", cx);
-                    input.layout_text(px(400.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 2);
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 3, "width changes must rewrap");
-                    style.font_size = px(18.0).into();
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 4);
-                    input.marked_range = Some(0..2);
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(
-                        input.layout_rebuilds, 5,
-                        "IME marking must repaint decoration"
-                    );
-                    input.unmark_text(window, cx);
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 6, "IME unmark must also invalidate");
-                    input.set_text("", cx);
-                    input.layout_text(px(200.0), &style, window, cx);
-                    input.set_placeholder("New placeholder", cx);
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 8);
-                    style.color = gpui::rgb(0xff0000).into();
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 9);
-                    input.enable_mentions();
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 10);
-                    cx.set_global(Theme::light());
-                    input.layout_text(px(200.0), &style, window, cx);
-                    assert_eq!(input.layout_rebuilds, 11, "mention colors follow the theme");
-                })
-                .unwrap();
-            cx.spawn(async move |cx| {
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-    }
-
-    #[test]
-    fn resize_reveals_only_complete_rows() {
-        for visible in [0.0, 5.0, 22.0, 22.75, 30.0, 45.5, 70.0, 150.0] {
-            let height = input_reveal_height(visible, 0.0, INPUT_LINE_HEIGHT, true);
-            assert!(height <= visible);
-            assert_eq!(height % INPUT_LINE_HEIGHT, 0.0);
-        }
-        // The row grid moves with scrolling; the clip still ends between rows.
-        assert_eq!(input_reveal_height(39.0, 7.0, 20.0, true), 33.0);
-        // Normal overflow scrolling keeps its full viewport and existing fades.
-        assert_eq!(input_reveal_height(39.0, 7.0, 20.0, false), 39.0);
-        assert_eq!(input_reveal_height(100.0, 0.0, 20.0, true), 100.0);
-    }
-
-    #[test]
-    fn resize_keeps_text_anchored_to_the_input_origin() {
-        // A fitting draft grows from one row to seven. Caret-follow must
-        // never temporarily scroll earlier lines through the top clip.
-        for visible in [0.0, 22.75, 60.0, 110.0, 159.25] {
-            assert_eq!(
-                input_scroll_offset_for_cursor(0.0, 136.5, 22.75, 159.25, visible, Some(159.25),),
-                0.0
-            );
-        }
-        // A genuinely overflowing draft keeps the same caret-follow offset
-        // through every frame of the reveal, rather than chasing its height.
-        for visible in [30.0, 100.0, 180.0, 240.0] {
-            assert_eq!(
-                input_scroll_offset_for_cursor(160.0, 377.25, 22.75, 400.0, visible, Some(240.0),),
-                160.0
-            );
-        }
-        // Deleting back to a fitting draft resets scroll immediately, even
-        // while the old, larger viewport is still shrinking.
-        assert_eq!(
-            input_scroll_offset_for_cursor(160.0, 77.25, 22.75, 100.0, 240.0, Some(100.0),),
-            0.0
-        );
-    }
-
-    #[test]
-    fn scroll_fade_ignores_temporary_resize_overflow() {
-        for visible_height in [0.0, 20.0, 60.0, 100.0, 160.0] {
-            let scroll = input_max_scroll(160.0, visible_height);
-            assert_eq!(
-                input_overflow_edges(160.0, 160.0, visible_height, scroll),
-                (false, false)
-            );
-        }
-        // Deleting a capped draft disables fading immediately, even while
-        // its scroll position and outer height are still settling.
-        assert_eq!(
-            input_overflow_edges(100.0, 100.0, 240.0, 80.0),
-            (false, false)
-        );
-    }
-
-    #[test]
-    fn scroll_fade_tracks_real_overflow_edges() {
-        for (scroll, top, bottom) in [(0.0, false, true), (80.0, true, true), (160.0, true, false)]
-        {
-            assert_eq!(
-                input_overflow_edges(400.0, 240.0, 240.0, scroll),
-                (top, bottom)
-            );
-        }
-    }
-
-    #[test]
-    fn content_resize_retargets_from_visible_height_and_settles() {
-        let start = composer_total_height(input_content_height(3));
-        let target = composer_total_height(input_content_height(6));
-        let grow = flip_morph_step(None, true, start, 0.0, false, false).unwrap();
-        let visible = grow.height(target, 60.0);
-        assert!(visible > start && visible < target);
-        // A delete during growth reverses from what is on screen, with no snap.
-        let shrink = flip_morph_step(Some(grow), true, visible, 60.0, false, false).unwrap();
-        assert_eq!(shrink.height(start, 60.0), visible);
-        assert!(shrink.height(start, 120.0) < visible);
-        assert_eq!(shrink.height(start, 240.0), start);
-        assert_eq!(
-            flip_morph_step(Some(shrink), false, start, 240.0, false, false),
-            None
-        );
-        // Toggling reduced motion also cancels an already running resize.
-        assert_eq!(
-            flip_morph_step(Some(grow), false, visible, 60.0, true, false),
-            None
-        );
-    }
-
-    #[test]
-    fn flip_morph_height_ramps_monotonically_to_target() {
-        let m = FlipMorph {
-            from: 49.0,
-            start_ms: 0.0,
-            spec: motion::COLLAPSE,
-        };
-        // Starts exactly at the committed height…
-        let mut prev = m.height(124.0, 0.0);
-        assert_eq!(prev, 49.0);
-        // …ramps without ever moving backwards…
-        for step in 1..=18 {
-            let h = m.height(124.0, step as f32 * 10.0);
-            assert!(h >= prev, "height regressed at {step}: {h} < {prev}");
-            prev = h;
-        }
-        // …and lands exactly on the target when done (and stays there).
-        assert_eq!(m.height(124.0, 180.0), 124.0);
-        assert!(m.done(180.0));
-        assert_eq!(m.height(124.0, 500.0), 124.0);
-        // Collapse runs the same ramp downward.
-        assert!(m.height(124.0, 90.0) > 49.0);
-        let down = FlipMorph {
-            from: 124.0,
-            start_ms: 0.0,
-            spec: motion::COLLAPSE,
-        };
-        assert!(down.height(49.0, 90.0) < 124.0);
-        assert!(down.height(49.0, 90.0) > 49.0);
-    }
-
-    #[test]
-    fn flip_morph_reverse_hands_off_from_current_height() {
-        let m = FlipMorph {
-            from: 49.0,
-            start_ms: 0.0,
-            spec: motion::COLLAPSE,
-        };
-        let mid = m.height(124.0, 90.0);
-        assert!(mid > 49.0 && mid < 124.0);
-        // A reverse flip mid-flight commits a new morph FROM the animated
-        // height — continuous at the handoff, no pop to an endpoint.
-        let rev = flip_morph_step(Some(m), true, mid, 90.0, false, false).unwrap();
-        assert_eq!(rev.from, mid);
-        assert_eq!(rev.height(49.0, 90.0), mid);
-    }
-
-    #[test]
-    fn flip_morph_snaps_for_reduced_motion_and_first_paint() {
-        // Reduced motion never creates a morph (the flip just snaps)…
-        assert_eq!(flip_morph_step(None, true, 49.0, 0.0, true, false), None);
-        // …and neither does a flip before anything was ever rendered.
-        assert_eq!(flip_morph_step(None, true, 0.0, 0.0, false, false), None);
-    }
-
-    #[test]
-    fn route_change_never_arms_the_morph() {
-        // A flip committed inside the route-snap window must NOT animate —
-        // switching sessions (chat↔chat or chat↔new-session) snaps the
-        // composer straight to the target mode, like the header (round 6).
-        assert_eq!(flip_morph_step(None, true, 49.0, 0.0, false, true), None);
-        // The route change also kills anything already in flight…
-        let m = FlipMorph {
-            from: 49.0,
-            start_ms: 0.0,
-            spec: motion::COLLAPSE,
-        };
-        assert_eq!(
-            flip_morph_step(Some(m), false, 80.0, 50.0, false, true),
-            None
-        );
-        assert_eq!(
-            flip_morph_step(Some(m), true, 80.0, 50.0, false, true),
-            None
-        );
-        // …while outside the window the same flip animates as usual.
-        let armed = flip_morph_step(None, true, 49.0, 300.0, false, false).unwrap();
-        assert_eq!(armed.from, 49.0);
-    }
-
-    #[test]
-    fn flip_morph_tracks_live_target_and_drives_fade() {
-        let m = FlipMorph {
-            from: 49.0,
-            start_ms: 0.0,
-            spec: motion::COLLAPSE,
-        };
-        // Auto-grow can move the target mid-morph: evaluation tracks the
-        // live value instead of finishing on a stale height.
-        assert!(m.height(159.0, 90.0) > m.height(124.0, 90.0));
-        // The eased progress is the actions-row fade: 0 at commit, 1 at rest.
-        assert_eq!(m.progress(0.0), 0.0);
-        assert_eq!(m.progress(180.0), 1.0);
-        let mid = m.progress(90.0);
-        assert!(mid > 0.0 && mid < 1.0);
-    }
-
-    #[test]
-    fn new_thread_route_changes_use_the_coordinated_timeline() {
-        let m = FlipMorph::new_thread_transition(124.0, 0.0);
-        assert_eq!(m.spec, motion::NEW_THREAD_TRANSITION);
-        let end = motion::NEW_THREAD_TRANSITION.duration_ms as f32;
-        let mid = end * 0.6;
-        assert_eq!(m.height(49.0, 0.0), 124.0);
-        assert!(m.height(49.0, mid) < 124.0);
-        assert!(m.height(49.0, mid) > 49.0);
-        assert_eq!(m.height(49.0, end), 49.0);
-        let reverse = FlipMorph::new_thread_transition(49.0, 0.0);
-        assert_eq!(reverse.height(124.0, 0.0), 49.0);
-        assert_eq!(reverse.height(124.0, end), 124.0);
-    }
-
-    #[test]
-    fn route_chrome_crossfade_never_duplicates_picker_controls() {
-        assert_eq!(route_chrome_opacities(1.0), (1.0, 0.0));
-        assert_eq!(route_chrome_opacities(0.5), (0.0, 0.0));
-        assert_eq!(route_chrome_opacities(0.0), (0.0, 1.0));
-        for step in 0..=20 {
-            let (new_thread, session) = route_chrome_opacities(step as f32 / 20.0);
-            assert!(new_thread == 0.0 || session == 0.0);
-        }
-    }
-
-    #[test]
-    fn a_comment_only_stage_queues_during_a_live_run() {
-        let live = true;
-        let comment_only = composer_has_content("", 0, 2);
-        assert_eq!(
-            send_button_mode(live, comment_only),
-            SendButtonMode::Queue,
-            "comment-only submit must queue without interrupting the run"
-        );
-        // Nothing staged at all is still the stop square.
-        assert_eq!(
-            send_button_mode(live, composer_has_content("", 0, 0)),
-            SendButtonMode::Stop
-        );
-    }
-
-    #[test]
     fn interrupt_payload_keeps_the_captured_chat() {
         let params = interrupt_params("chat-a");
         assert_eq!(params["chatId"], "chat-a");
         assert_eq!(params["command"]["kind"], "interrupt");
-    }
-
-    #[test]
-    fn wizard_single_select_auto_advances_and_completes() {
-        let mut w = Wizard::new(
-            "req".into(),
-            vec![
-                question("q1", &["a", "b"], false),
-                question("q2", &["x"], false),
-            ],
-        );
-        assert_eq!(w.counter(), "1/2");
-        assert_eq!(w.select(1), WizardStep::AutoAdvance);
-        assert!(w.is_picked(1));
-        assert_eq!(w.advance(), WizardStep::Stay);
-        assert_eq!(w.counter(), "2/2");
-        assert_eq!(w.select(0), WizardStep::AutoAdvance);
-        let WizardStep::Done(answers) = w.advance() else {
-            panic!("expected Done")
-        };
-        assert_eq!(answers.len(), 2);
-        assert_eq!(answers[0].labels, vec!["b"]);
-        assert_eq!(answers[1].labels, vec!["x"]);
-    }
-
-    #[test]
-    fn wizard_multi_select_toggles_and_stays() {
-        let mut w = Wizard::new("req".into(), vec![question("q", &["a", "b", "c"], true)]);
-        assert_eq!(w.select(0), WizardStep::Stay);
-        assert_eq!(w.select(2), WizardStep::Stay);
-        assert!(w.is_picked(0) && w.is_picked(2));
-        // Toggle off.
-        assert_eq!(w.select(0), WizardStep::Stay);
-        assert!(!w.is_picked(0));
-        let WizardStep::Done(answers) = w.advance() else {
-            panic!()
-        };
-        assert_eq!(answers[0].labels, vec!["c"]);
-    }
-
-    #[test]
-    fn wizard_editor_preserves_prefill_whitespace_and_empty_edits() {
-        let mut q = question("editor", &[], false);
-        q.multiline = true;
-        q.prefill = Some("  first\nsecond\n".into());
-        let mut w = Wizard::new("req".into(), vec![q]);
-        assert_eq!(w.answers()[0].labels, vec!["  first\nsecond\n"]);
-        w.set_typed(String::new());
-        assert_eq!(w.answers()[0].labels, vec![""]);
-    }
-
-    #[test]
-    fn wizard_number_keys_and_bounds() {
-        let mut w = Wizard::new("req".into(), vec![question("q", &["a", "b"], false)]);
-        assert_eq!(w.press_number(9), WizardStep::Stay, "out of range ignored");
-        assert_eq!(w.press_number(0), WizardStep::Stay);
-        assert_eq!(w.press_number(2), WizardStep::AutoAdvance);
-        assert!(w.is_picked(1));
-        assert_eq!(w.select(5), WizardStep::Stay, "bad option ix ignored");
-    }
-
-    #[test]
-    fn wizard_typed_answer_overrides_and_back_pages() {
-        let mut w = Wizard::new(
-            "req".into(),
-            vec![
-                question("q1", &["a"], false),
-                question("q2", &["x", "y"], false),
-            ],
-        );
-        w.select(0);
-        w.advance();
-        assert_eq!(w.page, 1);
-        assert!(w.back());
-        assert_eq!(w.page, 0);
-        assert!(!w.back(), "already at first page");
-        w.advance();
-        w.set_typed("  custom answer  ".into());
-        let WizardStep::Done(answers) = w.advance() else {
-            panic!()
-        };
-        assert_eq!(answers[0].labels, vec!["a"]);
-        assert_eq!(
-            answers[1].labels,
-            vec!["custom answer"],
-            "typed overrides picked, trimmed"
-        );
-    }
-
-    #[gpui::test]
-    fn composition_drops_and_atomic_chip_edits_preserve_rich_draft_history(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        fn assert_ranges(input: &ComposerInput) {
-            for range in std::iter::once(&input.selected_range).chain(input.marked_range.iter()) {
-                assert!(range.start <= range.end && range.end <= input.content.len());
-                assert!(input.content.is_char_boundary(range.start));
-                assert!(input.content.is_char_boundary(range.end));
-            }
-            for (chip, display) in &input.projection.mentions {
-                assert!(input.content.get(chip.range.clone()).is_some());
-                assert!(input.projection.display.get(display.clone()).is_some());
-            }
-        }
-        with_composer_input(cx, |input, window, cx| {
-            let chip = local_file_link("src/café.rs", false);
-            let raw = format!("**bold** e\u{301} 👨‍👩‍👧‍👦 {chip}\n`{chip}`\nactive ");
-            input.set_text(&raw, cx);
-            assert_eq!(input.projection.mentions.len(), 1);
-            input.replace_and_mark_text_in_range(None, "かな", Some(0..1), window, cx);
-            let composed = input.text().to_owned();
-            let selection = input.selected_range.clone();
-            let marked = input.marked_range.clone();
-            let history = input.undo_stack.len();
-            assert!(!input.insert_dropped_mention("src/dropped.rs", false, cx));
-            assert_eq!(input.text(), composed);
-            assert_eq!(input.selected_range, selection);
-            assert_eq!(input.marked_range, marked);
-            assert_eq!(input.undo_stack.len(), history);
-            assert_ranges(input);
-            input.replace_and_mark_text_in_range(None, "かんじ", Some(1..2), window, cx);
-            assert_eq!(&input.content[input.selected_range.clone()], "ん");
-            assert_ranges(input);
-            input.replace_text_in_range(None, "漢字", window, cx);
-            let committed = format!("{raw}漢字");
-            assert_eq!(input.text(), committed);
-            assert!(input.marked_range.is_none());
-            assert_ranges(input);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), raw);
-            input.redo(&Redo, window, cx);
-            assert_eq!(input.text(), committed);
-            assert_ranges(input);
-            let link = input.projection.mentions[0].0.range.clone();
-            let partial = input.range_to_utf16(&(link.start + 1..link.end - 1));
-            input.replace_text_in_range(Some(partial), "🦀", window, cx);
-            assert!(input.projection.mentions.is_empty());
-            assert!(input.text().contains(&format!("`{chip}`")));
-            assert_ranges(input);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), committed);
-            assert_eq!(input.projection.mentions.len(), 1);
-            input.move_to(input.content.len(), cx);
-            assert!(input.insert_dropped_mention("src/dropped.rs", false, cx));
-            assert_eq!(input.projection.mentions.len(), 2);
-            assert_ranges(input);
-            input.undo(&Undo, window, cx);
-            assert_eq!(input.text(), committed);
-            assert_ranges(input);
-        });
     }
 
     #[gpui::test]
@@ -19989,117 +15265,8 @@ mod tests {
             c.on_state_changed(cx);
             assert!(c.wizard.is_none());
             assert_eq!(c.input.read(cx).text(), "ordinary draft a");
-            assert_eq!(
-                c.drafts.get("b").map(String::as_str),
-                Some("ordinary draft b")
-            );
+            assert_eq!(c.drafts.text("b"), "ordinary draft b");
         });
-    }
-
-    #[test]
-    fn pending_input_detection() {
-        use zuse_doc::MessageStatus;
-        let input_part = MessagePart::Input {
-            id: "in-r1".into(),
-            request_id: "r1".into(),
-            questions: vec![question("q", &["a"], false)],
-            resolved: false,
-        };
-        let entry = |status: Option<MessageStatus>, parts: Vec<MessagePart>| SessionMessageEntry {
-            id: "m".into(),
-            role: MessageRole::Assistant,
-            parts,
-            created_at: 0,
-            device_id: "d".into(),
-            status,
-            continuation_of: None,
-            duration_ms: None,
-        };
-        // Streaming entry with unresolved input → panel.
-        let t = vec![entry(
-            Some(MessageStatus::Streaming),
-            vec![input_part.clone()],
-        )];
-        assert_eq!(
-            pending_input_request(&t).map(|(id, _)| id),
-            Some("r1".into())
-        );
-        // DEAD entry with an unresolved input STILL gets the panel: the
-        // question stays answerable until answered (the engine delivers the
-        // answer as a resumed turn), so a run reaped under its question —
-        // engine restart — must not orphan it (user report).
-        let t = vec![entry(
-            Some(MessageStatus::Aborted),
-            vec![input_part.clone()],
-        )];
-        assert_eq!(
-            pending_input_request(&t).map(|(id, _)| id),
-            Some("r1".into())
-        );
-        // A NEWER assistant entry supersedes an unanswered question.
-        let t = vec![
-            entry(Some(MessageStatus::Aborted), vec![input_part.clone()]),
-            SessionMessageEntry {
-                id: "m2".into(),
-                role: MessageRole::Assistant,
-                parts: vec![MessagePart::Text {
-                    id: "t2".into(),
-                    text: "moved on".into(),
-                }],
-                created_at: 2,
-                device_id: "d".into(),
-                status: Some(MessageStatus::Complete),
-                continuation_of: None,
-                duration_ms: None,
-            },
-        ];
-        assert!(pending_input_request(&t).is_none());
-        // Resolved part → no panel.
-        let resolved = MessagePart::Input {
-            id: "in-r1".into(),
-            request_id: "r1".into(),
-            questions: vec![],
-            resolved: true,
-        };
-        let t = vec![entry(
-            Some(MessageStatus::Streaming),
-            vec![resolved.clone()],
-        )];
-        assert!(pending_input_request(&t).is_none());
-        assert!(pending_input_request(&[]).is_none());
-
-        // Regression (user forensics): a steer prompt appends a USER entry
-        // AFTER the streaming assistant entry — the question must still be
-        // found (a last-entry-only read vanished the panel exactly when the
-        // user typed, bricking the answer flow).
-        let user_echo = SessionMessageEntry {
-            id: "u2".into(),
-            role: MessageRole::User,
-            parts: vec![MessagePart::Text {
-                id: "t".into(),
-                text: "I answered".into(),
-            }],
-            created_at: 1,
-            device_id: "d".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        };
-        let t = vec![
-            entry(Some(MessageStatus::Streaming), vec![input_part.clone()]),
-            user_echo,
-        ];
-        assert_eq!(
-            pending_input_request(&t).map(|(id, _)| id),
-            Some("r1".into()),
-            "question survives entries appended behind the streaming entry"
-        );
-
-        // Latch release: only an explicitly resolved matching part releases.
-        assert!(!input_request_resolved(&t, "r1"));
-        let t = vec![entry(Some(MessageStatus::Streaming), vec![resolved])];
-        assert!(input_request_resolved(&t, "r1"));
-        assert!(!input_request_resolved(&t, "other"));
     }
 }
 
@@ -20109,53 +15276,6 @@ mod appshot_rebase_tests {
     use gpui::{AppContext, TestAppContext};
 
     #[gpui::test]
-    fn appshot_only_draft_counts_as_content_and_removal_clears_it(cx: &mut TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            let shot = appshots::tests::shot();
-            composer.stage_appshot(shot.clone(), cx);
-            assert!(composer_has_content(
-                "",
-                composer.staged().len() + composer.staged_appshots().len(),
-                0
-            ));
-            composer.remove_appshot(&shot.id, cx);
-            assert!(composer.staged_appshots().is_empty());
-            assert!(!composer_has_content(
-                "",
-                composer.staged().len() + composer.staged_appshots().len(),
-                0
-            ));
-        });
-    }
-
-    #[gpui::test]
-    fn failed_send_restores_complete_appshots_without_duplicates(cx: &mut TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            let original = appshots::tests::shot();
-            let mut fresh = original.clone();
-            fresh.id = "fresh".into();
-            composer.stage_appshot_for("minted".into(), original.clone(), cx);
-            composer.stage_appshot(fresh, cx);
-            composer.restore_failed_appshots(&[original.clone()], "minted", "");
-            assert_eq!(composer.staged_appshots().len(), 2);
-            assert_eq!(
-                composer.staged_appshots()[0].accessibility,
-                original.accessibility
-            );
-            assert_eq!(
-                composer.staged_appshots()[0].screenshot.id,
-                original.screenshot.id
-            );
-            assert_eq!(composer.staged_appshots()[1].id, "fresh");
-            assert!(!composer.appshots.contains_key("minted"));
-        });
-    }
-
-    #[gpui::test]
     fn remote_queue_removal_recovers_both_appshot_drafts(cx: &mut TestAppContext) {
         let state = cx.new(|_| AppState::new());
         let composer = cx.new(|cx| Composer::new(state, cx));
@@ -20163,12 +15283,12 @@ mod appshot_rebase_tests {
             let original = appshots::tests::shot();
             let mut edited = original.clone();
             edited.id = "edited".into();
-            composer.stage_appshot(edited, cx);
-            composer.queue_edit_draft = Some(("original".into(), vec![], vec![original]));
-            composer.editing_queued = Some("removed-row".into());
             composer
                 .input
-                .update(cx, |input, cx| input.set_text("edited", cx));
+                .update(cx, |input, cx| input.set_text("original", cx));
+            composer.stage_appshot(original, cx);
+            composer.swap_in_queued_draft("edited".into(), vec![], vec![edited], cx);
+            composer.editing_queued = Some("removed-row".into());
             composer.on_state_changed(cx);
             assert!(composer.editing_queued.is_none());
             assert_eq!(composer.staged_appshots().len(), 2);
@@ -20180,7 +15300,18 @@ mod appshot_rebase_tests {
 #[cfg(feature = "appshots-fixture")]
 impl Composer {
     pub fn fixture_clear_appshots(&mut self, cx: &mut Context<Self>) {
-        self.appshots.clear();
+        let keys: Vec<String> = self.drafts.keys().map(str::to_owned).collect();
+        for key in keys {
+            let ids: Vec<String> = self
+                .drafts
+                .captures(&key)
+                .iter()
+                .map(|capture| capture.id.clone())
+                .collect();
+            for id in ids {
+                self.drafts.remove_capture(&key, &id);
+            }
+        }
         cx.notify();
     }
 }
@@ -20209,15 +15340,15 @@ mod cloud_canvas_tests {
             });
             let destination = c.attachment_destination(cx);
             assert!(destination.key.starts_with("cloud-canvas:"));
-            c.attachments.insert(
-                destination.key.clone(),
+            c.drafts.insert_files(
+                &destination.key,
                 vec![StagedAttachment::from_file(
                     "private.txt",
                     b"private".to_vec(),
                 )],
             );
-            c.appshots
-                .insert(destination.key, vec![crate::appshots::tests::shot()]);
+            c.drafts
+                .insert_captures(&destination.key, vec![crate::appshots::tests::shot()]);
         });
         state.update(cx, |state, _| {
             state.apply_cloud_account(serde_json::json!({"user":{"id":"other"},"orgId":null}));
@@ -20225,8 +15356,7 @@ mod cloud_canvas_tests {
         composer.update(cx, |c, cx| {
             c.on_state_changed(cx);
             assert!(c.input.read(cx).text().is_empty());
-            assert!(c.attachments.is_empty());
-            assert!(c.appshots.is_empty());
+            assert!(c.drafts.stages_nothing());
             assert!(c.known_cloud_canvas_keys.is_empty());
         });
     }
@@ -20262,10 +15392,10 @@ mod cloud_canvas_tests {
         composer.read_with(cx, |c, _| {
             assert_eq!(c.current_key, "cloud-canvas:chooser-b");
             assert_eq!(
-                c.attachments["cloud-canvas:chooser-a"][0].name,
+                c.drafts.files("cloud-canvas:chooser-a")[0].name,
                 "original.txt"
             );
-            assert!(!c.attachments.contains_key("cloud-canvas:chooser-b"));
+            assert!(c.drafts.files("cloud-canvas:chooser-b").is_empty());
         });
         drop(completion);
         let (tx, rx) = futures::channel::oneshot::channel::<Vec<PathBuf>>();
@@ -20298,8 +15428,7 @@ mod cloud_canvas_tests {
         tx.send(vec![file]).unwrap();
         cx.run_until_parked();
         composer.read_with(cx, |c, _| {
-            assert!(c.attachments.is_empty());
-            assert!(c.appshots.is_empty());
+            assert!(c.drafts.stages_nothing());
         });
         drop(completion);
     }
@@ -20329,7 +15458,7 @@ mod cloud_canvas_tests {
                 ))],
                 cx,
             );
-            assert!(c.attachments.is_empty());
+            assert!(c.drafts.stages_nothing());
         });
     }
     #[gpui::test]
@@ -20343,9 +15472,9 @@ mod cloud_canvas_tests {
             let mut file = StagedAttachment::from_file("a.txt", b"A file".to_vec());
             file.mention = Some(7);
             let aid = file.id.clone();
-            c.attachments.insert(c.current_key.clone(), vec![file]);
-            c.appshots
-                .insert(c.current_key.clone(), vec![crate::appshots::tests::shot()]);
+            c.drafts.insert_files(&c.current_key, vec![file]);
+            c.drafts
+                .insert_captures(&c.current_key, vec![crate::appshots::tests::shot()]);
             let a_text = format!(
                 "A draft {}",
                 zuse_protocol::attachment_mentions::attachment_mention_link(7, Some("a.txt"))
@@ -20357,8 +15486,8 @@ mod cloud_canvas_tests {
             assert_eq!(c.input.read(cx).text(), "");
             assert!(c.staged().is_empty());
             assert!(c.staged_appshots().is_empty());
-            c.attachments.insert(
-                c.current_key.clone(),
+            c.drafts.insert_files(
+                &c.current_key,
                 vec![StagedAttachment::from_file("b.txt", b"B file".to_vec())],
             );
             c.input
@@ -20374,10 +15503,11 @@ mod cloud_canvas_tests {
             assert!(c.staged_appshots().is_empty());
             c.discard_cloud_canvas_keys(&["cloud-canvas:a".into(), "cloud-canvas:b".into()], cx);
             assert!(c.input.read(cx).text().is_empty());
-            assert!(c.attachments.is_empty());
-            assert!(c.appshots.is_empty());
-            assert!(c.attachment_drafts.is_empty());
-            assert!(c.drafts.is_empty());
+            assert_eq!(
+                c.drafts.keys().count(),
+                0,
+                "nothing is kept for closed tabs"
+            );
         });
     }
     /// A pending cloud chat creation belongs to its tab: navigating away
@@ -20426,33 +15556,6 @@ mod cloud_canvas_tests {
             assert!(c.cloud_launch_summaries().is_empty());
         });
     }
-    /// The new chat's status line: a spinner and a short stage while it is
-    /// created; the server's reason (with Retry and Delete) once it failed.
-    #[gpui::test]
-    fn cloud_launch_status_line_spins_then_shows_failure(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| crate::state::AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |c, cx| {
-            c.set_cloud_canvas_key(Some("cloud-canvas:a".into()), cx);
-            c.cloud.request = Some(serde_json::json!({"firstMessage":"Fix it","projectId":"p"}));
-            c.cloud.task = Some(gpui::Task::ready(()));
-            c.cloud.message = Some("Preparing cloud computer…".into());
-            assert_eq!(
-                c.cloud_creation_activity(cx),
-                Some(("Preparing computer…".into(), true))
-            );
-            c.cloud_failure("Computer start needs attention".into(), cx);
-            assert_eq!(
-                c.cloud_creation_activity(cx),
-                Some(("Computer start needs attention".into(), false))
-            );
-            assert!(
-                c.cloud_launch_pending(cx),
-                "the failed chat stays with Retry and Delete"
-            );
-            assert_eq!(c.failure_key.as_deref(), Some("cloud-canvas:a"));
-        });
-    }
     /// Delete on a failed launch never loses the message: with a newer draft
     /// in the box it waits behind "Restore previous draft".
     #[gpui::test]
@@ -20465,122 +15568,20 @@ mod cloud_canvas_tests {
             c.set_cloud_canvas_key(Some("cloud-canvas:a".into()), cx);
             c.cloud.request =
                 Some(serde_json::json!({"firstMessage":"Original task","projectId":"p"}));
-            c.cloud.staged = vec![crate::attachments::StagedAttachment::from_file(
-                "notes.txt",
-                b"notes".to_vec(),
-            )];
+            c.cloud.launch_take = Some(DraftTake::detached(
+                "Original task".into(),
+                vec![crate::attachments::StagedAttachment::from_file(
+                    "notes.txt",
+                    b"notes".to_vec(),
+                )],
+            ));
             c.input
                 .update(cx, |input, cx| input.set_text("Newer draft", cx));
             c.discard_cloud_launch(cx);
             assert_eq!(c.input.read(cx).text(), "Newer draft");
             assert_eq!(c.cloud.rejected_drafts.len(), 1);
-            assert_eq!(c.cloud.rejected_drafts[0].0, "Original task");
-            assert_eq!(c.cloud.rejected_drafts[0].1[0].name, "notes.txt");
-        });
-    }
-    /// Closing a tab whose create is still in flight leaves no computer
-    /// behind: the create is replayed under its key and what it returns is
-    /// archived.
-    #[gpui::test]
-    fn closing_a_tab_with_a_pending_create_archives_its_computer(cx: &mut gpui::TestAppContext) {
-        #[derive(Default)]
-        struct Controller {
-            calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
-        }
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Controller {
-            async fn handle(
-                &self,
-                method: &str,
-                params: serde_json::Value,
-            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push((method.into(), params.clone()));
-                match method {
-                    zuse_rpc::methods::CLOUD_CREATE => {
-                        zuse_rpc::RpcReply::value(&serde_json::json!({
-                            "workspace":{"workspaceId":"orphan","initialSessionId":"session"}
-                        }))
-                    }
-                    _ => zuse_rpc::RpcReply::value(&serde_json::json!({})),
-                }
-            }
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
-        let controller = std::sync::Arc::new(Controller::default());
-        let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
-            controller.clone(),
-        ));
-        let state = cx.new(|_| crate::state::AppState::new());
-        state.update(cx, |state, _| state.set_test_engine(engine));
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |c, cx| {
-            c.set_cloud_canvas_key(Some("cloud-canvas:a".into()), cx);
-            c.cloud.request = Some(serde_json::json!({"idempotencyKey":"original-key",
-                "firstMessage":"In flight","projectId":"p","expectedAccountId":"owner"}));
-            c.cloud.task = Some(gpui::Task::ready(()));
-            c.set_cloud_canvas_key(Some("cloud-canvas:b".into()), cx);
-            c.discard_cloud_canvas_keys(&["cloud-canvas:a".into()], cx);
-            assert!(c.cloud_launch_summaries().is_empty());
-        });
-        for _ in 0..200 {
-            cx.run_until_parked();
-            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
-            if controller
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(method, _)| method == zuse_rpc::methods::CLOUD_ARCHIVE)
-            {
-                break;
-            }
-        }
-        let calls = controller.calls.lock().unwrap();
-        let create = calls
-            .iter()
-            .find(|(method, _)| method == zuse_rpc::methods::CLOUD_CREATE)
-            .expect("the in-flight create is looked up");
-        assert_eq!(create.1["idempotencyKey"], "original-key");
-        let archive = calls
-            .iter()
-            .find(|(method, _)| method == zuse_rpc::methods::CLOUD_ARCHIVE)
-            .expect("its computer is archived");
-        assert_eq!(archive.1["workspaceId"], "orphan");
-    }
-    /// A launch update arriving while its tab is in the background lands on
-    /// that tab, never on the one in front.
-    #[gpui::test]
-    fn background_launch_updates_land_on_their_own_tab(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| crate::state::AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |c, cx| {
-            c.set_cloud_canvas_key(Some("cloud-canvas:a".into()), cx);
-            c.cloud.request = Some(serde_json::json!({"firstMessage":"In A","projectId":"p"}));
-            c.set_cloud_canvas_key(Some("cloud-canvas:b".into()), cx);
-            c.input
-                .update(cx, |input, cx| input.set_text("B's draft", cx));
-            c.on_launch("cloud-canvas:a", cx, |this, cx| {
-                this.cloud_failure("Cloud startup failed".into(), cx)
-            });
-            assert!(
-                c.visible_failure().is_none(),
-                "B shows nothing of A's failure"
-            );
-            assert_eq!(c.input.read(cx).text(), "B's draft");
-            assert!(c.cloud.request.is_none());
-            let a = c.cloud_launch_summary("cloud-canvas:a").unwrap();
-            assert!(a.failed);
-            c.set_cloud_canvas_key(Some("cloud-canvas:a".into()), cx);
-            assert_eq!(c.visible_failure().as_deref(), Some("Cloud startup failed"));
-            assert!(c.cloud_launch_pending(cx));
+            assert_eq!(c.cloud.rejected_drafts[0].text(), "Original task");
+            assert_eq!(c.cloud.rejected_drafts[0].files()[0].name, "notes.txt");
         });
     }
 }

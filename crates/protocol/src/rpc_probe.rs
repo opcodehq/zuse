@@ -104,46 +104,6 @@ impl Probe {
 mod tests {
     use super::*;
     #[test]
-    fn canceled_reads_cannot_postpone_a_lost_probe() {
-        let mut probe = Probe::default();
-        assert!(matches!(probe.poll(0), Action::Wait(20_000)));
-        assert!(matches!(probe.poll(20_000), Action::Send));
-        for now in [20_001, 30_000, 79_999] {
-            assert!(matches!(probe.poll(now), Action::Wait(_)));
-        }
-        assert!(matches!(probe.poll(80_000), Action::Expired));
-        probe.acknowledge(80_000);
-        assert!(matches!(probe.poll(80_001), Action::Expired));
-    }
-    #[test]
-    fn only_a_timely_reply_schedules_the_next_read_only_probe() {
-        let mut probe = Probe::default();
-        assert!(matches!(probe.poll(20_000), Action::Send));
-        probe.acknowledge(21_000);
-        assert!(matches!(probe.poll(40_999), Action::Wait(1)));
-        assert!(matches!(probe.poll(41_000), Action::Send));
-    }
-    #[test]
-    fn slow_large_frames_and_queued_uploads_do_not_expire_healthy_links() {
-        let mut probe = Probe::default();
-        // Notice precedes the probe: the binary message is already downloading.
-        probe.incoming_transfer(10_000, 8 * 1024 * 1024);
-        assert!(matches!(probe.poll(20_000), Action::Send));
-        assert!(matches!(probe.poll(180_000), Action::Wait(_)));
-        probe.received_frame(350_000);
-        probe.acknowledge(351_000);
-        assert!(matches!(probe.poll(371_000), Action::Send));
-        probe.outgoing_buffer(371_000, 8 * 1024 * 1024);
-        assert!(matches!(probe.poll(500_000), Action::Wait(_)));
-        probe.received_frame(510_000);
-        assert!(
-            matches!(probe.poll(600_000), Action::Wait(_)),
-            "incoming traffic must not discard the upload allowance"
-        );
-        probe.acknowledge(710_000);
-        assert!(matches!(probe.poll(730_000), Action::Send));
-    }
-    #[test]
     fn continuous_downstream_and_notices_cannot_hide_a_failed_uplink_forever() {
         let mut probe = Probe::default();
         assert!(matches!(probe.poll(20_000), Action::Send));

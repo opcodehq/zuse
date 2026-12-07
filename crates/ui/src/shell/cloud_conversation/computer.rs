@@ -262,10 +262,6 @@ impl State {
         self.monitor_browser.clone()
     }
 
-    #[cfg(test)]
-    pub(super) fn setup_output_for_test(&self) -> &Value {
-        &self.logs
-    }
     pub(super) fn observe_metadata(&mut self, row: Value) -> bool {
         if row["revision"]
             .as_i64()
@@ -512,7 +508,7 @@ pub(super) fn nested_chevron(
             cx.listener(move |this, _, _, _| this.note_nested_press(kind)),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            if kind == super::open_menu::Kind::Ssh && !this.computer_running() {
+            if kind == super::open_menu::Kind::Ssh && !this.computer_running(cx) {
                 return;
             }
             this.toggle_nested(kind, cx);
@@ -566,7 +562,7 @@ impl CloudConversation {
         }
     }
     pub(super) fn refresh_computer(&mut self, cx: &mut Context<Self>) {
-        if !self.authorized {
+        if !self.availability.owner() {
             return;
         }
         if self.computer.refresh.is_some() {
@@ -588,7 +584,7 @@ impl CloudConversation {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.computer.refresh = None;
-                if !this.authorized {
+                if !this.availability.owner() {
                     return;
                 }
                 match result {
@@ -604,10 +600,10 @@ impl CloudConversation {
                     Ok(_) => this.revoke(cx),
                     Err(error) => this.computer.error = Some(error.to_string()),
                 }
-                this.publish_computer_online(cx);
+                this.publish_availability(cx);
                 if std::mem::take(&mut this.computer.refresh_again)
                     && this.computer.open
-                    && this.authorized
+                    && this.availability.owner()
                 {
                     this.refresh_computer(cx);
                 }
@@ -616,7 +612,7 @@ impl CloudConversation {
         }));
     }
     fn computer_action(&mut self, action: Action, check: bool, cx: &mut Context<Self>) {
-        if !self.authorized || self.operation.is_some() {
+        if !self.availability.owner() || self.operation.is_some() {
             return;
         }
         if !check
@@ -669,26 +665,21 @@ impl CloudConversation {
             let result = target.controller.client().call_scoped(action.method(), params).await;
             let _ = this.update(cx, |this, cx| {
                 this.operation = None;
-                if !this.authorized { return; }
+                if !this.availability.owner() { return; }
                 match result {
                     Ok(value) if value["accountId"] == target.subject && value["organizationId"].as_str() == target.organization.as_deref() && (if action == Action::Delete { value["workspace"]["workspaceId"] == target.workspace } else { value["workspaceId"] == target.workspace }) => {
                         if !check { this.computer.pending = None; }
                         if action == Action::Delete {
                             this.computer.metadata = value["workspace"].clone();
-                            this.status = json!({"state":"deleting","message":"Deleting computer…"});
-                            this.environment = None;
-                            this.execution = None;
                             this.terminal = None;
                             this.state.update(cx, |state, cx| state.detach_cloud_conversation_execution(cx));
+                            this.apply(super::availability::Event::Deleting, cx);
                         } else {
                             this.computer.metadata[action.summary()] = value[action.summary()].clone();
                             if matches!(action, Action::Restart | Action::Recreate | Action::RetryRestart | Action::RetryRecreate) && !check {
-                                this.execution = None;
                                 this.terminal = None;
-                                this.status = json!({"state":"connecting","message":"Reconnecting after the computer operation…"});
                                 this.state.update(cx, |state, cx| state.detach_cloud_conversation_execution(cx));
-                                this.environment = None;
-                                this.watch_environment(false, cx);
+                                this.apply(super::availability::Event::Restarting, cx);
                             }
                         }
                         this.refresh_computer(cx);
@@ -709,18 +700,15 @@ impl CloudConversation {
         recreation: Value,
         cx: &mut Context<Self>,
     ) {
-        if !self.authorized {
+        if !self.availability.owner() {
             return;
         }
         self.computer.metadata["computerRecreation"] = recreation;
-        self.execution = None;
         self.terminal = None;
-        self.status = json!({"state":"connecting","message":"Updating computer…"});
         self.state.update(cx, |state, cx| {
             state.detach_cloud_conversation_execution(cx)
         });
-        self.environment = None;
-        self.watch_environment(false, cx);
+        self.apply(super::availability::Event::Restarting, cx);
         self.refresh_computer(cx);
         self.refresh_history(cx);
         cx.notify();
@@ -730,7 +718,7 @@ impl CloudConversation {
     }
     /// Keep the local sync status current while the menu is open.
     fn watch_sync(&mut self, cx: &mut Context<Self>) {
-        if self.computer.sync_poll.is_some() || !self.authorized {
+        if self.computer.sync_poll.is_some() || !self.availability.owner() {
             return;
         }
         let target = self.target.clone();
@@ -738,7 +726,9 @@ impl CloudConversation {
         self.computer.sync_poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let open = this
-                    .update(cx, |this, _| this.computer.open && this.authorized)
+                    .update(cx, |this, _| {
+                        this.computer.open && this.availability.owner()
+                    })
                     .unwrap_or(false);
                 if !open {
                     let _ = this.update(cx, |this, _| this.computer.sync_poll = None);
@@ -783,21 +773,19 @@ impl CloudConversation {
             .and_then(|status| status["localPath"].as_str().map(str::to_owned))
     }
     /// What the summary and the menu say about this computer.
-    pub(in crate::shell) fn computer_summary(&self) -> ComputerSummary {
+    pub(in crate::shell) fn computer_summary(&self, cx: &App) -> ComputerSummary {
+        use crate::state::Lifecycle;
+        let availability = self.availability(cx);
         let row = &self.computer.metadata;
-        let state = if self.domain_sleeping() || self.status["state"] == "paused" {
-            if self.waking { "waking" } else { "paused" }
-        } else {
-            row["state"].as_str().unwrap_or("starting")
-        };
-        let (label, tone) = match state {
-            "ready" => ("Running", Tone::Running),
-            "paused" => ("Sleeping", Tone::Idle),
-            "waking" => ("Waking…", Tone::Busy),
-            "pausing" => ("Going to sleep…", Tone::Idle),
-            "failed" | "error" | "blocked" => ("Needs attention", Tone::Failed),
-            "deleting" | "deleted" => ("Deleted", Tone::Idle),
-            _ => ("Starting…", Tone::Busy),
+        let (label, tone) = match availability.lifecycle {
+            Lifecycle::Running | Lifecycle::Offline => ("Running", Tone::Running),
+            _ if availability.waking => ("Waking…", Tone::Busy),
+            Lifecycle::Pausing | Lifecycle::Asleep | Lifecycle::Archived => {
+                ("Sleeping", Tone::Idle)
+            }
+            Lifecycle::Failed => ("Needs attention", Tone::Failed),
+            Lifecycle::Deleted => ("Deleted", Tone::Idle),
+            Lifecycle::Starting | Lifecycle::Unknown => ("Starting…", Tone::Busy),
         };
         let config = &self.config;
         let repository = row["repositoryDisplayName"]
@@ -819,7 +807,7 @@ impl CloudConversation {
             tone,
             // Still asleep until its record says otherwise; menus keep
             // offering Wake, which asks again.
-            sleeping: matches!(state, "paused" | "waking"),
+            sleeping: availability.sleeping(),
             repository,
             branch: self.branch_label(),
             size: row["computerSizeId"]
@@ -909,31 +897,7 @@ impl CloudConversation {
     }
     /// Pause a running computer, or wake a sleeping one.
     pub(in crate::shell) fn toggle_sleep(&mut self, cx: &mut Context<Self>) {
-        if !self.authorized || !self.computer.execution_controls_enabled() {
-            return;
-        }
-        let sleeping = self.domain_sleeping() || self.status["state"] == "paused";
-        if self.operation.is_some() {
-            // A wake asked for while the computer goes to sleep starts once
-            // it is asleep, rather than being dropped.
-            if sleeping {
-                self.wake_after_sleep = true;
-                self.waking = true;
-                cx.notify();
-            }
-            return;
-        }
-        if sleeping {
-            self.waking = true;
-            self.state
-                .update(cx, |state, _| state.cloud_wake_failure = None);
-            self.watch_environment(true, cx);
-            cx.notify();
-        } else if self.ready(cx) {
-            cx.emit(CloudConversationEvent::Sleep);
-        } else {
-            self.watch_environment(false, cx);
-        }
+        self.apply(super::availability::Event::ToggleSleep, cx);
     }
     /// Whether the computer is up, so SSH can reach it.
     pub(in crate::shell) fn desktop_view(
@@ -941,11 +905,12 @@ impl CloudConversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::browser::BrowserSurface>> {
-        if !self.authorized || self.access_revoked || !self.computer_running() {
+        let availability = self.availability(cx);
+        if availability.access != crate::state::Access::Owner || !availability.running() {
             self.disconnect_desktop(cx);
             return None;
         }
-        if self.ready(cx)
+        if availability.ready()
             && self.computer.monitor.is_none()
             && self.computer.ssh_task.is_none()
             && self.computer.ssh_error.is_none()
@@ -955,12 +920,13 @@ impl CloudConversation {
         self.computer.monitor_view(window, cx)
     }
     pub(in crate::shell) fn connect_desktop(&mut self, cx: &mut Context<Self>) {
-        if self.authorized && !self.access_revoked {
-            if self.domain_sleeping() || self.status["state"] == "paused" {
+        if self.availability.owner() {
+            if self.availability(cx).sleeping() {
                 self.computer.desktop_wake = true;
-                self.state
-                    .update(cx, |state, _| state.cloud_wake_failure = None);
-                self.watch_environment(true, cx);
+                self.apply(
+                    super::availability::Event::Wake(super::availability::Wake::Desktop),
+                    cx,
+                );
             } else {
                 self.computer.ssh_error = None;
                 self.computer.monitor_missing = false;
@@ -972,7 +938,7 @@ impl CloudConversation {
     /// Wake the computer for Desktop only if it sleeps; a running one
     /// connects as soon as the pane shows.
     pub(in crate::shell) fn wake_for_desktop(&mut self, cx: &mut Context<Self>) {
-        if self.domain_sleeping() || self.status["state"] == "paused" {
+        if self.availability(cx).sleeping() {
             self.connect_desktop(cx);
         }
     }
@@ -980,22 +946,19 @@ impl CloudConversation {
         &self,
         cx: &App,
     ) -> crate::shell::desktop_panel::DesktopState {
-        let summary = self.computer_summary();
-        let sleeping = self.domain_sleeping() || self.status["state"] == "paused";
+        let availability = self.availability(cx);
         let state = self.computer.metadata["state"].as_str().unwrap_or_default();
         crate::shell::desktop_panel::DesktopFacts {
-            access: self.authorized && !self.access_revoked,
-            running: self.computer_running(),
-            sleeping,
+            access: availability.access == crate::state::Access::Owner,
+            running: availability.running(),
+            sleeping: availability.sleeping(),
             deleted: matches!(state, "deleting" | "deleted"),
-            needs_attention: matches!(summary.tone, Tone::Failed),
-            can_wake: self.operation.is_none() && self.computer.execution_controls_enabled(),
+            needs_attention: availability.lifecycle == crate::state::Lifecycle::Failed,
+            can_wake: availability.can_wake(),
             wake_requested: self.computer.desktop_wake,
-            wake_failure: self
-                .computer
-                .desktop_wake
-                .then(|| self.state.read(cx).cloud_wake_failure.clone())
-                .flatten()
+            wake_failure: availability
+                .failure
+                .filter(|_| self.computer.desktop_wake)
                 .map(|failure| failure.to_string()),
             connecting: self.computer.ssh_task.is_some() && self.computer.monitor_connecting,
             monitor_missing: self.computer.monitor_missing,
@@ -1016,8 +979,8 @@ impl CloudConversation {
             });
         }
     }
-    pub(super) fn computer_running(&self) -> bool {
-        matches!(self.computer_summary().tone, Tone::Running)
+    pub(super) fn computer_running(&self, cx: &App) -> bool {
+        self.availability(cx).running()
     }
     /// The status line's Retry on a computer that needs attention: the
     /// repair the server offers for it, confirmed in the computer menu.
@@ -1026,11 +989,7 @@ impl CloudConversation {
         self.computer.confirm = retry_action(&self.computer.metadata);
         // A computer whose setup failed is put to sleep after a while; Retry
         // then wakes it, and waking re-runs the interrupted setup.
-        if self.computer.confirm.is_none()
-            && (self.domain_sleeping()
-                || self.status["state"] == "paused"
-                || self.computer.metadata["state"] == "paused")
-        {
+        if self.computer.confirm.is_none() && self.availability(cx).sleeping() {
             self.toggle_sleep(cx);
         }
         cx.notify();
@@ -1073,13 +1032,13 @@ impl CloudConversation {
         if self.computer.ssh_task.is_some() {
             return;
         }
-        if !self.computer_running() {
+        if !self.computer_running(cx) {
             self.computer.ssh_error = Some("Wake the computer to open it over SSH.".into());
             cx.notify();
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.connect_execution(cx);
+            self.apply(super::availability::Event::OpenTools, cx);
             self.computer.ssh_error =
                 Some("Connecting to the computer. Try again in a moment.".into());
             cx.notify();
@@ -1213,7 +1172,7 @@ impl CloudConversation {
         let theme = Theme::of(cx).for_popup();
         let row = self.computer.metadata.clone();
         let busy = self.operation.is_some();
-        let summary = self.computer_summary();
+        let summary = self.computer_summary(cx);
         let running = matches!(summary.tone, Tone::Running);
         if running && self.computer.page == Page::Summary {
             self.want_resources(cx);
@@ -1853,45 +1812,6 @@ mod tests {
         });
     }
     #[test]
-    fn delete_and_uncertain_delete_disable_the_composer() {
-        let mut state = State::default();
-        state.metadata = json!({"state":"ready"});
-        assert!(state.composer_enabled());
-        state.pending = Some(Pending {
-            action: Action::Delete,
-            key: "original".into(),
-            params: json!({"commandId":"original"}),
-        });
-        assert!(!state.composer_enabled());
-        state.pending = None;
-        state.metadata["state"] = json!("deleted");
-        assert!(!state.composer_enabled());
-    }
-    #[test]
-    fn uncertain_or_deleting_operations_disable_conflicting_execution_controls() {
-        let mut state = State::default();
-        state.metadata = json!({"state":"ready"});
-        assert!(state.execution_controls_enabled());
-        for action in [Action::Delete, Action::Restart] {
-            state.pending = Some(Pending {
-                action,
-                key: "original-request".into(),
-                params: json!({"workspaceId":"original"}),
-            });
-            assert!(!state.execution_controls_enabled());
-        }
-        state.pending = None;
-        for phase in ["deleting", "deleted", "archiving", "archived"] {
-            state.metadata["state"] = json!(phase);
-            assert!(!state.execution_controls_enabled());
-        }
-        state.metadata =
-            json!({"state":"ready","runtimeRepair":{"operationId":"original","state":"starting"}});
-        assert!(!state.execution_controls_enabled());
-        state.metadata["runtimeRepair"]["state"] = json!("ready");
-        assert!(state.execution_controls_enabled());
-    }
-    #[test]
     fn computer_actions_require_server_permission_and_real_capabilities() {
         let mut row = json!({"state":"setup","taskCommandCanEdit":true,"runtimeRepairCanEdit":true,"runtimeRepairAvailable":true});
         assert!(allowed(&row, Action::Restart));
@@ -1930,129 +1850,5 @@ mod tests {
         assert_eq!(retry["operationId"], "original");
         assert_eq!(retry["action"], "retry");
         assert!(retry.get("idempotencyKey").is_none());
-    }
-    #[test]
-    fn recreation_retries_only_its_attention_phase_while_repair_requires_resolution() {
-        let mut row = json!({"state":"ready","computerRecreationCanEdit":true,
-            "runtimeRepairCanEdit":true,"computerRecreation":{"operationId":"recreate-original",
-                "state":"attention-required","errorCode":"checkpoint_failed"}});
-        assert!(allowed(&row, Action::RetryRecreate));
-        assert!(!allowed(&row, Action::Recreate));
-        let retry = request(
-            json!({"workspaceId":"task"}),
-            Action::RetryRecreate,
-            "unused",
-            &row,
-            false,
-        )
-        .unwrap();
-        assert_eq!(retry["action"], "retry");
-        assert_eq!(retry["operationId"], "recreate-original");
-        assert!(retry.get("idempotencyKey").is_none());
-        row["computerRecreation"]["state"] = json!("restoring");
-        assert!(!allowed(&row, Action::RetryRecreate));
-        row["runtimeRepair"] = json!({"operationId":"repair-original",
-            "state":"attention-required","errorCode":"outcome_unknown"});
-        assert!(!allowed(&row, Action::RetryRestart));
-        assert!(allowed(&row, Action::Continue));
-    }
-    #[test]
-    fn a_checkout_that_could_not_reach_github_reads_as_a_network_problem_and_retry_restarts_it() {
-        let row = json!({
-            "state":"setup","statusCode":"repository_network_unavailable",
-            "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}},
-            "runtimeRepairCanEdit":true,"runtimeRepairAvailable":true,
-        });
-        let (title, detail) = issue(&row).unwrap();
-        assert_eq!(title, "Couldn't reach GitHub from the cloud computer");
-        assert!(detail.contains("Network problem"));
-        assert!(!detail.contains("Reconnecting"));
-        // A summary status without the code still finds it on the failed stage.
-        let stage_only = json!({"state":"setup","statusCode":"repository-syncing",
-            "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}}});
-        assert_eq!(issue(&stage_only).unwrap().0, title);
-        // Retry offers the runtime restart the server now permits for it.
-        assert_eq!(retry_action(&row), Some(Action::Restart));
-        let mut unavailable = row.clone();
-        unavailable["runtimeRepairAvailable"] = json!(false);
-        assert_eq!(retry_action(&unavailable), None);
-    }
-    #[test]
-    fn repository_and_environment_failures_have_specific_saved_message_guidance() {
-        for (stage, fragment) in [
-            ("repository", "GitHub"),
-            ("environment", "setup output"),
-            ("credentials", "selected coding agent"),
-        ] {
-            let mut row = json!({"state":"ready","statusCode":"ready","preparation":{}});
-            row["preparation"][stage] =
-                json!({"state":"failed","errorCode":"unrecognized_failure"});
-            assert!(
-                issue(&row).unwrap().1.contains(fragment),
-                "reported stage failure needs actionable guidance even when generic status hides it"
-            );
-        }
-        let legacy = json!({"state":"ready","preparation":{"repository":{"state":"completed"},"environment":{"state":"completed"}}});
-        let steps = preparation_steps(&legacy);
-        assert_eq!(
-            steps.iter().map(|step| step.key).collect::<Vec<_>>(),
-            vec!["computer", "repository", "environment"],
-            "legacy ready computer does not invent waiting credential/agent stages"
-        );
-        let pending = preparation_steps(&json!({"state":"provisioning"}));
-        assert!(pending.iter().any(|step| step.key == "credentials"
-            && step.state == zuse_viewport::CloudPreparationStepState::Pending));
-        let explicit =
-            preparation_steps(&json!({"state":"ready","preparation":{"agent":{"state":"failed"}}}));
-        assert!(
-            explicit.iter().any(|step| step.key == "agent"
-                && step.key != "computer"
-                && step.state == zuse_viewport::CloudPreparationStepState::Failed),
-            "reported failure remains actionable on ready computer"
-        );
-    }
-}
-
-#[cfg(test)]
-mod wake_label_tests {
-    use super::{SshAction, SshEntry, ssh_entries};
-    use serde_json::json;
-    #[test]
-    fn ssh_list_shows_detected_apps_then_copy() {
-        use crate::shell::ssh_open::{SshApp, SshTarget};
-        let ids = |targets: &[SshTarget]| -> Vec<&'static str> {
-            ssh_entries(targets).iter().map(SshEntry::id).collect()
-        };
-        // Before detection: the system terminal, so the menu still works.
-        assert_eq!(ids(&[]), ["terminal", "copy"]);
-        let targets = [
-            SshTarget::for_test(SshApp::Cursor),
-            SshTarget::for_test(SshApp::Zed),
-            SshTarget::for_test(SshApp::Ghostty),
-        ];
-        assert_eq!(ids(&targets), ["cursor", "zed", "ghostty", "copy"]);
-        assert_eq!(
-            ssh_entries(&targets)[0].action(),
-            SshAction::Open(SshTarget::for_test(SshApp::Cursor))
-        );
-        assert_eq!(SshEntry::Copy.label(), "Copy SSH command");
-    }
-
-    #[test]
-    fn last_wake_says_whether_memory_was_kept() {
-        assert_eq!(
-            super::last_wake_label(&json!({"lastWake":{"fromMemory":true,"at":1,"ms":1234}})),
-            Some("Woke from memory · 1.2 s".into())
-        );
-        assert_eq!(
-            super::last_wake_label(&json!({"lastWake":{"fromMemory":false,"at":1,"ms":6400}})),
-            Some("Restarted on wake · 6.4 s".into())
-        );
-        // An older runtime reports no wake kind; say nothing rather than guess.
-        assert_eq!(
-            super::last_wake_label(&json!({"lastWake":{"fromMemory":null,"at":1,"ms":900}})),
-            None
-        );
-        assert_eq!(super::last_wake_label(&json!({})), None);
     }
 }

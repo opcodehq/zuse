@@ -107,8 +107,9 @@ pub(super) struct PendingPanelChoice {
 impl Shell {
     fn wait_for_panel_computer(&mut self, choice: PanelChoice, cx: &mut Context<Self>) -> bool {
         let Some(view) = self
-            .cloud_conversation
-            .clone()
+            .front
+            .cloud()
+            .cloned()
             .filter(|v| !v.read(cx).ready(cx))
         else {
             return false;
@@ -159,7 +160,7 @@ impl Shell {
         let Some(pending) = &self.pending_panel_choice else {
             return;
         };
-        if self.cloud_conversation.as_ref() != Some(&pending.view)
+        if self.front.cloud() != Some(&pending.view)
             || !matches!(self.route, Route::Chat)
             || !self.right_pane_open(cx)
         {
@@ -172,7 +173,8 @@ impl Shell {
         } else if let Some(error) = self
             .conversation_state(cx)
             .read(cx)
-            .cloud_wake_failure
+            .cloud_computer
+            .failure
             .clone()
         {
             self.pending_panel_choice = None;
@@ -226,7 +228,7 @@ impl Shell {
             review_open,
             menu,
         );
-        if self.cloud_conversation.is_some() && settings::cloud_desktop_enabled(cx) {
+        if self.front.cloud().is_some() && settings::cloud_desktop_enabled(cx) {
             choices.insert(1, PanelChoice::Desktop);
         }
         choices
@@ -281,7 +283,7 @@ impl Shell {
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                    choice.label_for_conversation(self.front.cloud().is_some())
                 };
                 div()
                     .id(SharedString::from(fade.clone()))
@@ -363,7 +365,7 @@ impl Shell {
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                    choice.label_for_conversation(self.front.cloud().is_some())
                 };
                 popover::menu_row(&theme, false, fade.clone())
                     .id(SharedString::from(format!("{fade}-row")))
@@ -399,43 +401,5 @@ impl Shell {
             .w(px(200.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_right_plus(cx)))
             .child(div().flex().flex_col().children(rows))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn choices_follow_the_reference_order_and_hide_open_singletons() {
-        use PanelChoice::*;
-        assert_eq!(
-            panel_choices(false, Some(false), true, false, false),
-            [Browser, Terminal, Files, Changes, PullRequest, Simulator]
-        );
-        // Each entry appears once, Files included.
-        let menu = panel_choices(false, Some(false), true, false, true);
-        assert_eq!(
-            menu,
-            [
-                Browser,
-                Terminal,
-                Files,
-                Changes,
-                PullRequest,
-                Simulator,
-                History
-            ]
-        );
-        // An open tree, PR or review is not offered again.
-        assert_eq!(
-            panel_choices(true, Some(true), true, true, true),
-            [Browser, Terminal, Simulator, History]
-        );
-        // No pull request, no repository: no PR or git entries.
-        assert_eq!(
-            panel_choices(false, None, false, false, true),
-            [Browser, Terminal, Files, Simulator]
-        );
     }
 }

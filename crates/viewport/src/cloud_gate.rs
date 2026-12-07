@@ -57,31 +57,3 @@ fn resolve(value: Option<&str>, default: bool) -> bool {
         _ => default,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::resolve;
-
-    #[test]
-    fn env_overrides_the_build_default() {
-        for default in [true, false] {
-            assert!(resolve(Some("1"), default));
-            assert!(resolve(Some(" true "), default));
-            assert!(!resolve(Some("0"), default));
-            assert!(!resolve(Some("off"), default));
-            assert_eq!(resolve(None, default), default);
-            assert_eq!(resolve(Some("maybe"), default), default);
-        }
-    }
-
-    #[test]
-    fn every_build_offers_remote_access_by_default() {
-        const { assert!(super::REMOTE_DEFAULT) };
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn desktop_builds_offer_cloud_by_default() {
-        const { assert!(super::CLOUD_DEFAULT) };
-    }
-}

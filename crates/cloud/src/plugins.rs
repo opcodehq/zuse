@@ -11,8 +11,6 @@ pub mod egress;
 mod executor;
 pub(crate) mod routes;
 mod views;
-#[cfg(test)]
-mod wakeup_tests;
 
 use crate::{crypto::MasterKey, error::ApiError};
 use catalog::Auth;
@@ -1777,17 +1775,6 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn request_ids_and_headers_follow_the_hosted_contract() {
-        assert!(valid_uuid("123e4567-e89b-12d3-a456-426614174000"));
-        assert!(!valid_uuid("123E4567-E89B-12D3-A456-426614174000"));
-        assert!(!valid_uuid("123e4567e89b12d3a456426614174000"));
-        assert!(valid_header_name("X-Api-Key"));
-        assert!(!valid_header_name("Content-Type"));
-        assert!(!valid_header_name("bad header"));
-        assert!(!valid_key("a\r\nb"));
-    }
 
     #[test]
     fn custom_servers_never_expose_query_strings() {

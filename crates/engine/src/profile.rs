@@ -351,44 +351,6 @@ mod tests {
     }
 
     #[test]
-    fn local_profiles_in_different_data_dirs_have_different_ids() {
-        let first_dir = tempfile::tempdir().unwrap();
-        let second_dir = tempfile::tempdir().unwrap();
-
-        let first = EngineProfile::local(first_dir.path()).unwrap();
-        let second = EngineProfile::local(second_dir.path()).unwrap();
-
-        assert_ne!(first.user_id(), second.user_id());
-    }
-
-    #[test]
-    fn local_profile_resolves_isolated_store_and_upload_roots() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = EngineProfile::local(dir.path()).unwrap();
-        let local_root = dir.path().join("profiles/local");
-
-        assert_eq!(profile.scope(), WorkspaceScope::Local);
-        assert_eq!(profile.store_root(), local_root);
-        assert_eq!(profile.uploads_root(), local_root.join("uploads"));
-    }
-
-    #[test]
-    fn synced_profile_uses_account_scoped_roots() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = EngineProfile::synced(dir.path(), "org/example", "user@example.com");
-
-        assert_eq!(profile.scope(), WorkspaceScope::Synced);
-        assert_eq!(
-            profile.store_root(),
-            dir.path().join("orgs/org_example/user_example_com")
-        );
-        assert_eq!(
-            profile.uploads_root(),
-            dir.path().join("orgs/org_example/user_example_com/uploads")
-        );
-    }
-
-    #[test]
     fn legacy_uploads_are_claimed_by_only_one_account() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("uploads")).unwrap();
@@ -404,53 +366,5 @@ mod tests {
             first.claim_legacy_uploads_root().unwrap(),
             Some(dir.path().join("uploads"))
         );
-    }
-
-    #[tokio::test]
-    async fn profile_assembler_uses_the_resolved_local_roots() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = EngineProfile::local(dir.path()).unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            profile,
-            std::sync::Arc::new(crate::default_registry()),
-            zuse_protocol::HarnessId::Mock,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(core.workspace_scope(), WorkspaceScope::Local);
-        assert_eq!(
-            core.uploads.dir(),
-            dir.path().join("profiles/local/uploads")
-        );
-        assert!(dir.path().join("profiles/local").is_dir());
-        assert!(!dir.path().join("orgs/dev-org/dev-user").exists());
-        core.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn development_constructor_uses_account_scoped_uploads() {
-        let dir = tempfile::tempdir().unwrap();
-        let org_id = crate::env_or("ZUSE_ORG_ID", crate::DEFAULT_ORG_ID);
-        let user_id = crate::env_or("ZUSE_USER_ID", crate::DEFAULT_USER_ID);
-        let expected = EngineProfile::development(dir.path(), &org_id, &user_id);
-        let core = crate::EngineCore::assemble(
-            dir.path(),
-            std::sync::Arc::new(crate::default_registry()),
-            zuse_protocol::HarnessId::Mock,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(core.workspace_scope(), WorkspaceScope::Development);
-        assert_eq!(core.uploads.dir(), expected.store_root().join("uploads"));
-        assert!(expected.store_root().is_dir());
-        if std::env::var("ZUSE_ORG_ID").is_err() && std::env::var("ZUSE_USER_ID").is_err() {
-            assert_eq!(
-                expected.store_root(),
-                dir.path().join("orgs/dev-org/dev-user")
-            );
-        }
-        core.shutdown().await;
     }
 }

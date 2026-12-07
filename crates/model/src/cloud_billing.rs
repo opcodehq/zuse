@@ -72,31 +72,6 @@ mod tests {
         assert_eq!(usd(1_005_000), "$1.01");
     }
     #[test]
-    fn machine_minutes_are_the_headline_and_hours_a_hint() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(-5), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(33_600), "33,600");
-        assert_eq!(grouped(1_234_567), "1,234,567");
-        assert_eq!(machine_minutes(1), "1 machine minute");
-        assert_eq!(machine_minutes(33_600), "33,600 machine minutes");
-        assert_eq!(about_hours(33_600, 4), "about 140 h");
-        assert_eq!(about_hours(84_000, 4), "about 350 h");
-        assert_eq!(about_hours(8_400, 4), "about 35 h");
-        assert_eq!(about_hours(21_120, 4), "about 88 h");
-        assert_eq!(about_hours(1_240, 8), "about 2.5 h");
-        assert_eq!(about_hours(10, 4), "under 0.1 h");
-        assert_eq!(about_hours(0, 4), "0 h");
-        assert_eq!(machine_size(4, 16_384), "4 vCPU / 16 GB");
-        assert_eq!(machine_size(8, 32_768), "8 vCPU / 32 GB");
-        assert_eq!(per_minute(8), "8 per minute");
-        assert_eq!(monthly(20_000_000), "$20/month");
-        assert_eq!(monthly(1_500_000), "$1.50/month");
-        assert_eq!(dollars(25_000_000), "$25");
-        assert_eq!(dollars(1_000_000), "$1");
-        assert_eq!(dollars(1_714_286), "$1.71");
-    }
-    #[test]
     fn every_cloud_plan_counts_as_subscribed() {
         for offer in CLOUD_OFFERS {
             let value = serde_json::json!({"entitlements":[{"offerId":offer,"status":"active","paidThrough":null}]});

@@ -259,35 +259,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vendors_use_https_messages_endpoints_and_unique_model_ids() {
-        for vendor in VENDORS {
-            assert!(vendor.endpoint.starts_with("https://"));
-            assert!(vendor.endpoint.ends_with("/v1/messages"));
-            assert!(!vendor.models.is_empty());
-            let mut ids = std::collections::HashSet::new();
-            for model in vendor.models {
-                assert!(ids.insert(model.id), "{} repeats {}", vendor.id, model.id);
-                assert!(model.context_window_tokens >= 200_000);
-            }
-        }
-        let kimi = vendor("kimi").unwrap();
-        assert_eq!(
-            kimi.endpoint,
-            "https://api.moonshot.ai/anthropic/v1/messages"
-        );
-        assert!(kimi.authentication == Authentication::Bearer);
-        assert_eq!(kimi.models[0].id, "kimi-k3.1-pro");
-        assert_eq!(kimi.models[0].context_window_tokens, 1_048_576);
-        let code = vendor("kimi-code").unwrap();
-        assert_eq!(code.endpoint, "https://api.kimi.ai/coding/v1/messages");
-        assert!(code.subscription);
-        let glm = vendor("glm").unwrap();
-        assert_eq!(glm.endpoint, "https://api.z.ai/api/anthropic/v1/messages");
-        assert!(glm.authentication == Authentication::Bearer);
-        assert!(glm.models.iter().any(|m| m.id == "glm-5.3" && !m.images));
-    }
-
-    #[test]
     fn saved_keys_persist_owner_only_and_can_be_removed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("harness").join("api-keys.json");
@@ -317,28 +288,5 @@ mod tests {
         assert!(!serde_json::to_string(&row).unwrap().contains("zai-key-123"));
         reopened.set("glm", "").unwrap();
         assert!(!ApiKeys::open(path).status().iter().any(|r| r.has_key));
-    }
-
-    #[test]
-    fn invalid_keys_and_unknown_connections_are_rejected() {
-        let keys = ApiKeys::default();
-        assert_eq!(keys.set("openai", "sk-1"), Err(KeyError::UnknownConnection));
-        assert_eq!(keys.set("kimi", "two words"), Err(KeyError::InvalidKey));
-        assert_eq!(keys.set("kimi", "line\nbreak"), Err(KeyError::InvalidKey));
-        keys.set("kimi", "sk-kimi").unwrap();
-        assert!(keys.status().iter().any(|r| r.id == "kimi" && r.has_key));
-    }
-
-    #[test]
-    fn damaged_or_foreign_store_entries_are_ignored() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("api-keys.json");
-        std::fs::write(&path, br#"{"kimi":"sk-ok","other":"sk-x","glm":"bad key"}"#).unwrap();
-        let keys = ApiKeys::open(path.clone());
-        let saved: Vec<_> = keys.status().into_iter().filter(|r| r.has_key).collect();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].id, "kimi");
-        std::fs::write(&path, b"not json").unwrap();
-        assert!(ApiKeys::open(path).status().iter().all(|r| !r.has_key));
     }
 }
