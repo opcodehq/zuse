@@ -570,7 +570,7 @@ impl Shell {
                             false,
                             div().size_full().child(transcript),
                         )
-                        .inset_top(Theme::TITLEBAR_HEIGHT),
+                        .inset_top(Theme::SESSION_TITLEBAR_HEIGHT),
                     )
                     .children(pill),
             )

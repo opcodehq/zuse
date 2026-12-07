@@ -309,7 +309,6 @@ impl PullRequestDetailPage {
 
     pub(super) fn comment_composer(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let sending = self.submission.is_some();
-        let narrow = self.page_width.is_some_and(|width| width < NARROW_PAGE);
         let can_send = !sending
             && self.detail.is_some()
             && !self.comment_input.read(cx).text().trim().is_empty();
@@ -420,7 +419,8 @@ impl PullRequestDetailPage {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|page, _, window, cx| {
-                            window.focus(&page.comment_input.read(cx).focus_handle(cx), cx)
+                            window.focus(&page.comment_input.read(cx).focus_handle(cx), cx);
+                            cx.stop_propagation();
                         }),
                     )
                     .on_click(cx.listener(move |page, _, _, cx| {
@@ -441,16 +441,17 @@ impl PullRequestDetailPage {
             .id("pr-comment-surface")
             .debug_selector(|| "pr-comment-surface".into())
             .min_h(px(60.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.composer_surface_border())
-            .bg(theme.composer_surface_bg())
+            // The same card as the feedback above it.
+            .map(|el| crate::card::card_surface(el, theme))
             .flex()
             .flex_col()
+            // The composer sits inside the page's scroll host, whose press
+            // focuses the reading area: stop here so the editor keeps focus.
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|page, _, window, cx| {
-                    window.focus(&page.comment_input.read(cx).focus_handle(cx), cx)
+                    window.focus(&page.comment_input.read(cx).focus_handle(cx), cx);
+                    cx.stop_propagation();
                 }),
             );
         if let Some(error) = &self.comment_error {
@@ -532,25 +533,16 @@ impl PullRequestDetailPage {
                         ),
                 ),
         );
-        stack = stack.child(crate::frost::frosted(6.0, 16.0, surface));
-        // Docked in the flow between the content and the section navigation:
-        // the content ends above it instead of scrolling behind two stacked
-        // floating layers. Same column as the content, so their edges align.
+        stack = stack.child(surface);
+        // The page's last block: it scrolls with the content, as wide as the
+        // cards above it, and only the section bar floats over the page.
         div()
             .id("pr-comment-dock")
             .debug_selector(|| "pr-comment-dock".into())
             .flex_none()
             .w_full()
-            .pb(px(NAV_CLEARANCE))
-            // The content column's gutter, so the dock lines up with the thread.
-            .child(
-                widgets::page_column()
-                    .max_w(px(DETAIL_COLUMN_MAX))
-                    .pt_0()
-                    .pb_0()
-                    .px(px(if narrow { NARROW_PAD_X } else { DETAIL_PAD_X } + 8.0))
-                    .child(stack),
-            )
+            .mt(px(24.0))
+            .child(stack)
             .into_any_element()
     }
 

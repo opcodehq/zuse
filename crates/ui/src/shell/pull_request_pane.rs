@@ -647,7 +647,7 @@ impl Shell {
             // The titlebar is a glass overlay over the full-height content
             // row; the pane's own chrome starts below it.
             .pt(px(
-                Theme::TITLEBAR_HEIGHT - zuse_viewport::workspace_style::GUTTER
+                Theme::SESSION_TITLEBAR_HEIGHT - zuse_viewport::workspace_style::GUTTER
             ))
             .child(content);
         // Same insets as the chat's right pane.
@@ -964,13 +964,16 @@ impl Shell {
             .size_full()
             .flex()
             .items_center()
-            .pt(px(Theme::TITLEBAR_TOP_PAD))
+            .pt(px(Theme::SESSION_TITLEBAR_TOP_PAD))
             .gap(px(row_gap))
             .pl(px(row_left))
             .pr(px(right_pad))
             .child(div().flex_1().min_w_0())
             .child(controls);
-        let bar = div().h(px(Theme::TITLEBAR_HEIGHT)).flex_none().child(inner);
+        let bar = div()
+            .h(px(Theme::SESSION_TITLEBAR_HEIGHT))
+            .flex_none()
+            .child(inner);
         self.titlebar_drag_region("pull-requests-titlebar", bar, cx)
             .into_any_element()
     }

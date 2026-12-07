@@ -149,7 +149,7 @@ impl Shell {
             .id("conversation-tab-row")
             .debug_selector(|| "conversation-tab-row".into())
             .absolute()
-            .top(px(Theme::TITLEBAR_HEIGHT))
+            .top(px(Theme::SESSION_TITLEBAR_HEIGHT))
             .left_0()
             .right_0()
             .h(px(CONVERSATION_TAB_ROW_HEIGHT))

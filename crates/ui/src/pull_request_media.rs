@@ -1,7 +1,5 @@
-//! GitHub description media is opt-in; transcript Markdown keeps its existing policy.
+//! Images in pull request text load inline; transcript Markdown keeps its existing policy.
 use std::{cell::RefCell, rc::Rc};
-
-use crate::tooltip::TooltipExt as _;
 
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
@@ -269,16 +267,6 @@ fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
     Some(url)
 }
 
-/// GitHub serves the image itself. Anything else is another party's server,
-/// which would learn who opened the pull request and when.
-fn github_hosted(url: &url::Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host == "github.com"
-            || host.ends_with(".githubusercontent.com")
-            || host.ends_with(".githubassets.com")
-    })
-}
-
 fn placeholder(label: String, theme: &Theme) -> AnyElement {
     div()
         .w_full()
@@ -513,11 +501,7 @@ impl gpui::Element for PreviewImage {
             .debug_selector(|| "pr-description-image".into())
             .w(bounds.size.width)
             .h(bounds.size.height)
-            .when(framed, |el| {
-                el.rounded(px(8.0))
-                    .border_1()
-                    .border_color(crate::theme::hairline(0.1))
-            })
+            .when(framed, |el| el.rounded(px(10.0)))
             .object_fit(gpui::ObjectFit::Contain)
             .into_any_element(),
             Some(Err(_)) => div()
@@ -554,32 +538,12 @@ impl gpui::Element for PreviewImage {
     }
 }
 
-/// Hosts the reader chose to load images from, for this run of the app.
-/// Image requests run off the main thread and check their redirects here.
-static ALLOWED_IMAGE_HOSTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::LazyLock::new(Default::default);
-
-fn image_host_allowed(host: &str) -> bool {
-    ALLOWED_IMAGE_HOSTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(host)
-}
-
-fn allow_image_host(host: &str) {
-    ALLOWED_IMAGE_HOSTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(host.to_owned());
-}
-
 /// Most redirects an image request follows.
 const PR_IMAGE_MAX_REDIRECTS: usize = 5;
 
 /// GET an image shown inline in pull request text. Redirects are followed
-/// here rather than by the transport, so every hop goes only to a host that
-/// would load inline anyway: GitHub's, or one the reader approved.
+/// here rather than by the transport, so every hop is held to the same rule
+/// as the first request: HTTPS to a public address.
 pub(super) async fn fetch_pr_image(
     client: std::sync::Arc<dyn gpui::http_client::HttpClient>,
     source: &str,
@@ -599,10 +563,10 @@ pub(super) async fn fetch_pr_image(
             .and_then(|location| location.to_str().ok())
             .and_then(|location| url.join(location).ok())
             .ok_or("image redirect without a destination")?;
-        let host = next.host_str().unwrap_or_default();
-        if !(github_hosted(&next) || image_host_allowed(host)) {
+        if !crate::asset_http::public_https(&next) {
+            let host = next.host_str().unwrap_or_default();
             return Err(format!(
-                "image redirects to {host}, which isn't approved for images"
+                "image redirects to {host}, which isn't a public HTTPS address"
             ));
         }
         url = next;
@@ -640,86 +604,14 @@ pub(super) fn media(
             let small = declared.is_some_and(|size| {
                 size.height.max(size.width) <= px(48.0) && size.height <= px(48.0)
             });
-            let host = source.host_str().unwrap_or_default().to_owned();
-            let inline = github_hosted(&source) || image_host_allowed(&host);
             let source = String::from(source);
             let tile_selector = format!("pr-image-tile-{id}");
-            if !inline {
-                // Another party's server learns who looked: load only when
-                // asked, then every image from it for the rest of the run.
-                let load_host = host.clone();
-                let tile = div()
-                    .id(id.clone())
-                    .debug_selector(move || tile_selector.clone())
-                    .role(gpui::Role::Button)
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .aria_label(format!("Load images from {host}: {alt}"))
-                    .tip(format!("Load images from {host}"))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        allow_image_host(&load_host);
-                        window.refresh();
-                    });
-                return if small {
-                    // The alt text stands in; a bare icon gets a small
-                    // image glyph, so there's always something to click.
-                    tile.flex_none()
-                        .rounded(px(4.0))
-                        .bg(theme.glass_hover())
-                        .when(!image.alt.is_empty(), |el| {
-                            el.px(px(6.0))
-                                .text_size(crate::typography::text_xs())
-                                .text_color(theme.text_muted)
-                                .child(image.alt.clone())
-                        })
-                        .when(image.alt.is_empty(), |el| {
-                            el.size(px(18.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    crate::icons::icon(crate::icons::GALLERY)
-                                        .size(px(12.0))
-                                        .text_color(theme.text_muted),
-                                )
-                        })
-                        .into_any_element()
-                } else {
-                    tile.w_full()
-                        .min_w_0()
-                        .my(px(4.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(theme.glass_hover())
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(
-                            crate::icons::icon(crate::icons::GALLERY)
-                                .size(px(13.0))
-                                .flex_none()
-                                .text_color(theme.text_muted),
-                        )
-                        .child(div().min_w_0().flex_1().truncate().child(alt))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.text)
-                                .child(format!("Load from {host}")),
-                        )
-                        .into_any_element()
-                };
-            }
             div()
                 .id(id.clone())
                 .debug_selector(move || tile_selector.clone())
                 .when(small, |el| el.flex_none())
                 .when(!small, |el| {
-                    el.w_full().min_w_0().my(px(8.0)).rounded(px(8.0))
+                    el.w_full().min_w_0().my(px(8.0)).rounded(px(10.0))
                 })
                 .flex()
                 .justify_start()
@@ -1074,10 +966,10 @@ mod tests {
         }
     }
 
-    /// An image host the reader approved can't hand the request on to one
-    /// they didn't: the redirect stops before its destination is asked.
+    /// A redirect is held to the first request's rule: a public HTTPS host
+    /// is followed, a private address or plain HTTP is never asked.
     #[test]
-    fn image_redirects_stop_at_hosts_the_reader_has_not_approved() {
+    fn image_redirects_stop_at_private_or_insecure_destinations() {
         use gpui::http_client::{FakeHttpClient, Response};
         use std::sync::{Arc, Mutex};
         let requested = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1085,8 +977,9 @@ mod tests {
         let client = FakeHttpClient::create(move |request| {
             log.lock().unwrap().push(request.uri().to_string());
             let location = match request.uri().path() {
-                "/tracker" => Some("https://tracker.example/pixel.png"),
-                "/mirror" => Some("https://redirect-approved.example/a.png"),
+                "/local" => Some("https://127.0.0.1/pixel.png"),
+                "/insecure" => Some("http://cdn.example/a.png"),
+                "/mirror" => Some("https://cdn.example/a.png"),
                 "/attachment" => Some("https://private-user-images.githubusercontent.com/a.png"),
                 _ => None,
             };
@@ -1103,19 +996,18 @@ mod tests {
         let fetch = |source: &str| {
             futures::executor::block_on(fetch_pr_image(client.clone(), source)).map(|r| r.status())
         };
-        let refused = fetch("https://images.example/tracker").unwrap_err();
-        assert!(refused.contains("tracker.example"), "{refused}");
+        let refused = fetch("https://images.example/local").unwrap_err();
+        assert!(refused.contains("127.0.0.1"), "{refused}");
+        assert!(fetch("https://images.example/insecure").is_err());
         assert!(
             !requested
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|uri| uri.contains("tracker.example")),
-            "the unapproved host is never asked"
+                .any(|uri| uri.contains("127.0.0.1") || uri.starts_with("http:")),
+            "a refused destination is never asked"
         );
-        allow_image_host("redirect-approved.example");
         assert_eq!(fetch("https://images.example/mirror").unwrap(), 200);
-        // GitHub's attachments redirect within GitHub, which loads inline.
         assert_eq!(fetch("https://github.com/attachment").unwrap(), 200);
     }
 }

@@ -350,7 +350,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(Theme::TITLEBAR_HEIGHT))
+            .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
             .child(
                 crate::surface_chrome::toolbar(&theme)
                     .h(px(44.))
@@ -378,7 +378,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(Theme::TITLEBAR_HEIGHT))
+            .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
             .child(div().flex_1().min_h_0().child(file))
             .into_any_element()
     }

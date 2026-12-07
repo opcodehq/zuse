@@ -24,12 +24,12 @@ pub(super) fn conversation_tab_chip(
         .aria_selected(active)
         .cursor_pointer()
         .flex_none()
-        .w(px(160.))
-        .h(px(28.))
-        .px(px(9.))
+        .w(px(172.))
+        .h(px(32.))
+        .px(px(12.))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .text_size(crate::typography::text_md())
         .when(active, |d| {
             d.text_color(active_tab_text_color(theme))
@@ -58,7 +58,7 @@ pub(super) fn tab_close_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded_full()
         .group_hover(group, |d| d.w(px(16.)))
         .hover(|d| d.bg(theme.muted_fill()))
         .child(
@@ -1339,7 +1339,7 @@ impl Shell {
             .size_full()
             .flex()
             .items_center()
-            .pt(px(Theme::TITLEBAR_TOP_PAD))
+            .pt(px(Theme::SESSION_TITLEBAR_TOP_PAD))
             .gap(px(row_gap))
             .pl(px(row_left))
             .pr(px(right_pad))
@@ -1377,7 +1377,10 @@ impl Shell {
         // The unified window titlebar: full-width on the glass shell, ABOVE
         // the inset card. No bottom border — the card's own hairline is the
         // separation; the glass gutter shows between.
-        let bar = div().h(px(Theme::TITLEBAR_HEIGHT)).flex_none().child(inner);
+        let bar = div()
+            .h(px(Theme::SESSION_TITLEBAR_HEIGHT))
+            .flex_none()
+            .child(inner);
         self.titlebar_drag_region("chat-titlebar", bar, cx)
             .into_any_element()
     }

@@ -150,6 +150,8 @@ impl AppearancePage {
                         composer_bounds.clone(),
                         crate::shell::new_thread_background_opacity(theme.is_frost()),
                         None,
+                        // Inside the stage's 9px corners and 1px edge.
+                        8.0,
                     ),
                 ))
             })

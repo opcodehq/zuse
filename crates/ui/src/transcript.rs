@@ -236,12 +236,13 @@ pub const SPRING_SETTLE_GRACE_MS: u64 = 500;
 /// Teleport when farther than this many viewports from the end; glide the rest.
 pub const GLIDE_MAX_VIEWPORTS: f32 = 2.5;
 /// A freshly-sent prompt rests this far below the transcript viewport's top.
-/// The titlebar overlays the full-height list, so its height is part of the
+/// The session header overlays the full-height list, so its height is part of the
 /// inset; the extra 10px matches the first row's breathing room.
-pub(crate) const OWN_SEND_TOP_INSET_PX: f32 = Theme::TITLEBAR_HEIGHT + 10.0;
+pub(crate) const OWN_SEND_TOP_INSET_PX: f32 = Theme::SESSION_TITLEBAR_HEIGHT + 10.0;
 /// The first row's top gap in a full-window transcript: it rests below the
 /// titlebar it fades under. A new chat's anchored first message sits here.
-pub(crate) const FIRST_ROW_TOP_GAP_PX: f32 = Theme::TITLEBAR_HEIGHT + Theme::SPACE_LG + 10.0;
+pub(crate) const FIRST_ROW_TOP_GAP_PX: f32 =
+    Theme::SESSION_TITLEBAR_HEIGHT + Theme::SPACE_LG + 10.0;
 /// Epsilon of extra height under the reservation. The runway ends AT the
 /// app's bottom — this is not scroll room (24px of it read as a janky
 /// overshoot-and-fight zone, user report) — it exists only to keep the held
@@ -13282,7 +13283,7 @@ impl Render for Transcript {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
             crate::edge_fade::edge_faded(Theme::TRANSCRIPT_FADE_BAND, true, true, content)
-                .inset_top(Theme::TITLEBAR_HEIGHT)
+                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
                 .band_bottom(bottom_band)
                 .into_any_element()
         } else {
