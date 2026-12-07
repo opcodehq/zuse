@@ -5,10 +5,12 @@ import { mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, mkdirSync } 
 import { tmpdir } from "node:os";
 import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repo = join(here, "../../..");
-export const CHROME = process.env.ZUSE_CHROME ?? `${process.env.HOME}/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome`;
+// Playwright picks the Chromium revision that matches its version. Install it with `bunx playwright-core install chromium`.
+export const CHROME = process.env.ZUSE_CHROME ?? chromium.executablePath();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Build the app into a private directory so parallel runs never share output. */
