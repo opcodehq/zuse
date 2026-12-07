@@ -7597,10 +7597,13 @@ sys.stdout.write(json.dumps({
 }) + "\n")
 sys.stdout.flush()
 "#;
-        for (readonly, auto_approve, expected_outcome) in [
-            (true, true, "cancelled"),
-            (false, true, "selected"),
-            (false, false, "cancelled"),
+        for (readonly, auto_approve, requested_session, expected_outcome) in [
+            (true, true, Some("s1"), "cancelled"),
+            (true, false, Some("s1"), "cancelled"),
+            (false, true, Some("s1"), "selected"),
+            (false, false, Some("s1"), "cancelled"),
+            (false, true, Some("other-session"), "cancelled"),
+            (false, true, None, "selected"),
         ] {
             let mut child = Command::new("python3")
                 .args(["-c", script])
@@ -7616,8 +7619,8 @@ sys.stdout.flush()
                 request_draining_with_access(
                     &client,
                     &mut incoming,
-                    "session/load",
-                    json!({"sessionId": "s1"}),
+                    if requested_session.is_some() { "session/load" } else { "session/new" },
+                    requested_session.map_or_else(|| json!({}), |id| json!({"sessionId": id})),
                     readonly,
                     auto_approve,
                 ),
@@ -7627,7 +7630,7 @@ sys.stdout.flush()
             .unwrap();
             assert_eq!(
                 result["observedOutcome"]["result"]["outcome"]["outcome"], expected_outcome,
-                "readonly={readonly}, auto_approve={auto_approve}"
+                "readonly={readonly}, auto_approve={auto_approve}, requested_session={requested_session:?}"
             );
             let _ = child.kill().await;
         }

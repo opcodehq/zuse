@@ -2817,5 +2817,40 @@ mod tests {
         assert_eq!(updated.sections.len(), 1);
         assert_eq!(updated.sections[0].name, "Work");
         assert_eq!(updated.pinned_session_ids, vec!["chat-1"]);
+        assert!(host.read(|doc| doc.pending_ops_len()) > 0);
+        host.inner.publish();
+        assert!(host.sidebar_preferences_snapshot().can_edit());
+    }
+
+    #[tokio::test]
+    async fn sidebar_readiness_does_not_bypass_configured_edge_sync() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open_with_sidebar_readiness(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "linux".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
+                local_only: false,
+            },
+            true,
+        )
+        .unwrap();
+        assert!(!host.sidebar_preferences_snapshot().can_edit());
+        host.inner.publish();
+        assert!(!host.sidebar_preferences_snapshot().can_edit());
+        assert!(
+            host.change_sidebar_pin(&zuse_protocol::SidebarPinChange::Section {
+                change: zuse_protocol::SidebarSectionChange::Create {
+                    id: "sec-1".into(),
+                    name: "Work".into(),
+                },
+            })
+            .is_err()
+        );
     }
 }

@@ -7786,92 +7786,105 @@ mod continuation_request_tests {
     }
 
     #[tokio::test]
-    async fn queued_follow_up_respects_upgraded_full_access_after_restricted_run() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open_durable(root.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let workspace = WorkspaceHost::open(
-            store,
-            crate::workspace_host::WorkspaceHostConfig {
-                device_id: "host".into(),
-                device_name: "Test host".into(),
-                platform: "linux".into(),
-                org_id: "test-org".into(),
-                user_id: "test-user".into(),
-                edge: None,
-                local_only: true,
-            },
-        )
-        .unwrap();
-        workspace
-            .create_chat(
-                "chat",
-                None,
-                Some("host"),
-                Some(ChatConfig {
-                    plan: false,
-                    harness: HarnessId::Mock,
-                    model: None,
-                    reasoning: None,
-                    model_options: Default::default(),
-                    sandbox: SandboxLevel::WorkspaceWrite,
-                }),
-                None,
-            )
-            .unwrap();
-        host.set_workspace(workspace);
-        let sessions = crate::sessions::SessionsEngine::new(
-            "host".into(),
-            Arc::new(crate::RunJournal::open(root.path()).unwrap()),
-            Arc::new(crate::HarnessRegistry::new()),
-        );
-        sessions.seed_last_request(
-            "chat",
-            zuse_protocol::RunRequest {
-                plan: false,
-                mcp: None,
-                prompt: "initial".into(),
-                harness: Some(zuse_protocol::HarnessId::Opencode),
-                model: None,
-                reasoning: None,
-                model_options: Default::default(),
-                cwd: root.path().to_str().unwrap().into(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                auto_approve: false,
-                resume: None,
-                attachments: Vec::new(),
-                worktree: None,
-            },
-        );
-        host.set_sessions(sessions);
-        host.workspace()
-            .unwrap()
-            .set_chat_config(
-                "chat",
-                &zuse_protocol::ChatConfig {
-                    plan: false,
-                    harness: zuse_protocol::HarnessId::Opencode,
-                    model: None,
-                    reasoning: None,
-                    model_options: Default::default(),
-                    sandbox: SandboxLevel::DangerFullAccess,
+    async fn queued_follow_up_uses_current_access_after_permission_change() {
+        for (previous_sandbox, sandbox) in [
+            (SandboxLevel::WorkspaceWrite, SandboxLevel::DangerFullAccess),
+            (SandboxLevel::DangerFullAccess, SandboxLevel::WorkspaceWrite),
+            (SandboxLevel::DangerFullAccess, SandboxLevel::Auto),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Arc::new(DocsStore::open_durable(root.path()).unwrap());
+            let host = DocHost::new(
+                store.clone(),
+                DocHostConfig {
+                    device_id: "host".into(),
+                    default_harness: HarnessId::Mock,
+                    edge: None,
+                },
+            );
+            let workspace = WorkspaceHost::open(
+                store,
+                crate::workspace_host::WorkspaceHostConfig {
+                    device_id: "host".into(),
+                    device_name: "Test host".into(),
+                    platform: "linux".into(),
+                    org_id: "test-org".into(),
+                    user_id: "test-user".into(),
+                    edge: None,
+                    local_only: true,
                 },
             )
             .unwrap();
-        let id = host
-            .queue_message_with_behavior("chat", "check git status", Vec::new(), true)
-            .unwrap();
-        let handle = host.open("chat").unwrap();
-        let queued_request = handle.doc.queued_run_request(&id).unwrap().unwrap();
-        assert_eq!(queued_request.sandbox, SandboxLevel::DangerFullAccess);
-        assert!(queued_request.auto_approves_tools());
+            workspace
+                .create_chat(
+                    "chat",
+                    None,
+                    Some("host"),
+                    Some(ChatConfig {
+                        plan: false,
+                        harness: HarnessId::Mock,
+                        model: None,
+                        reasoning: None,
+                        model_options: Default::default(),
+                        sandbox: previous_sandbox,
+                    }),
+                    None,
+                )
+                .unwrap();
+            host.set_workspace(workspace);
+            let sessions = crate::sessions::SessionsEngine::new(
+                "host".into(),
+                Arc::new(crate::RunJournal::open(root.path()).unwrap()),
+                Arc::new(crate::HarnessRegistry::new()),
+            );
+            sessions.seed_last_request(
+                "chat",
+                zuse_protocol::RunRequest {
+                    plan: false,
+                    mcp: None,
+                    prompt: "initial".into(),
+                    harness: Some(zuse_protocol::HarnessId::Opencode),
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: root.path().to_str().unwrap().into(),
+                    sandbox: previous_sandbox,
+                    auto_approve: previous_sandbox == SandboxLevel::DangerFullAccess,
+                    resume: None,
+                    attachments: Vec::new(),
+                    worktree: None,
+                },
+            );
+            host.set_sessions(sessions);
+            host.workspace()
+                .unwrap()
+                .set_chat_config(
+                    "chat",
+                    &zuse_protocol::ChatConfig {
+                        plan: false,
+                        harness: zuse_protocol::HarnessId::Opencode,
+                        model: None,
+                        reasoning: None,
+                        model_options: Default::default(),
+                        sandbox,
+                    },
+                )
+                .unwrap();
+            let id = host
+                .queue_message_with_behavior("chat", "check git status", Vec::new(), true)
+                .unwrap();
+            let handle = host.open("chat").unwrap();
+            let queued_request = handle.doc.queued_run_request(&id).unwrap().unwrap();
+            assert_eq!(queued_request.sandbox, sandbox);
+            assert_eq!(
+                queued_request.auto_approve,
+                sandbox == SandboxLevel::DangerFullAccess
+            );
+            assert_eq!(
+                queued_request.auto_approves_tools(),
+                sandbox == SandboxLevel::DangerFullAccess
+            );
+        }
     }
 }
 
