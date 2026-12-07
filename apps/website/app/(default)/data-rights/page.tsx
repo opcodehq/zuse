@@ -414,10 +414,10 @@ export default function DataRightsPage() {
 						community channel. For private support and account-specific privacy
 						requests, email{" "}
 						<a
-							href="mailto:hi@zuse.sh"
+							href="mailto:support@zuse.sh"
 							className="text-primary hover:underline"
 						>
-							hi@zuse.sh
+							support@zuse.sh
 						</a>
 						. You can also use the in-app account deletion control.
 					</p>

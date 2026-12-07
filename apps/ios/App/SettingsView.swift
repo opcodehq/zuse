@@ -2,7 +2,7 @@ import SwiftUI
 import ZuseCore
 
 /// Where Contact support writes to.
-let supportAddress = URL(string: "mailto:hi@zuse.sh")!
+let supportAddress = URL(string: "mailto:support@zuse.sh")!
 
 /// The Zuse account: what signing in gives you, or the cloud settings and sign out.
 struct AccountSettingsView: View {
