@@ -2380,6 +2380,193 @@ fn handoff_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// PR status scene in scene units: the pane's top bar over its status card.
+const PR_STATUS_WIDTH: f32 = 436.0;
+const PR_STATUS_BAR_HEIGHT: f32 = 38.0;
+const PR_STATUS_ROW_HEIGHT: f32 = 40.0;
+const PR_STATUS_ROWS: usize = 3;
+/// The card: its rows, the two dividers, its padding and border.
+const PR_STATUS_CARD_HEIGHT: f32 = PR_STATUS_ROW_HEIGHT * PR_STATUS_ROWS as f32 + 2.0 + 8.0 + 2.0;
+const PR_STATUS_HEIGHT: f32 = PR_STATUS_BAR_HEIGHT + 12.0 + PR_STATUS_CARD_HEIGHT + 12.0;
+
+/// The redesigned pull request pane (`pull_request_summary`): Merge in the
+/// top bar, and the status card's comments, reviews and checks rows, where
+/// what needs work carries a Fix that hands the repair to the chat.
+fn pr_status_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let mark = |glyph: &'static str, color: gpui::Hsla| {
+        icon(glyph).flex_none().size(k.px(15.0)).text_color(color)
+    };
+    let avatar = |color: u32| {
+        div()
+            .flex_none()
+            .size(k.px(18.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.card_bg())
+            .bg(gpui::rgb(color))
+    };
+    let avatars = |colors: &[u32]| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .children(colors.iter().map(|&color| avatar(color)))
+    };
+    let fix = || {
+        div()
+            .flex_none()
+            .h(k.px(22.0))
+            .pl(k.px(11.0))
+            .pr(k.px(7.0))
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .rounded_full()
+            .bg(theme.pill_bg())
+            .text_size(k.px(11.0))
+            .text_color(theme.text)
+            .child("Fix")
+            .child(
+                icon(icons::ALT_ARROW_RIGHT)
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+    };
+    let row = |mark: gpui::Svg, label: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(PR_STATUS_ROW_HEIGHT))
+            .px(k.px(13.0))
+            .flex()
+            .items_center()
+            .gap(k.px(9.0))
+            .text_size(k.px(12.0))
+            .child(mark)
+            .child(
+                div()
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .child(label),
+            )
+    };
+    let divider = || {
+        div()
+            .flex_none()
+            .mx(k.px(13.0))
+            .h(px(1.0))
+            .bg(theme.card_divider())
+    };
+    let comments = row(mark(icons::CHAT_FILLED, theme.text_muted), "3 comments")
+        .child(avatars(&[0xc8a26c, 0x808ec4]))
+        .child(mark(icons::ALERT_CIRCLE_FILLED, theme.warning).size(k.px(13.0)))
+        .child(div().flex_1())
+        .child(fix());
+    let reviews = row(mark(icons::CHECK_CIRCLE_FILLED, theme.success), "Approved")
+        .child(avatars(&[0x808ec4]))
+        .child(div().flex_1());
+    let checks = row(
+        mark(icons::CLOSE_CIRCLE_FILLED, theme.danger),
+        "1 failing check",
+    )
+    .child(
+        icon(icons::ALT_ARROW_DOWN)
+            .flex_none()
+            .size(k.px(12.0))
+            .text_color(theme.text_muted),
+    )
+    .child(div().flex_1())
+    .child(fix());
+    let card = div()
+        .flex_none()
+        .py(k.px(4.0))
+        .flex()
+        .flex_col()
+        .rounded(k.px(12.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .overflow_hidden()
+        .child(comments)
+        .child(divider())
+        .child(reviews)
+        .child(divider())
+        .child(checks);
+    let merge = div()
+        .flex_none()
+        .h(k.px(26.0))
+        .px(k.px(11.0))
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .rounded_full()
+        .bg(theme.solid)
+        .text_size(k.px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.on_solid)
+        .child(
+            icon(icons::GIT_MERGE)
+                .size(k.px(12.0))
+                .text_color(theme.on_solid),
+        )
+        .child("Merge")
+        .child(
+            icon(icons::ALT_ARROW_DOWN)
+                .size(k.px(10.0))
+                .text_color(theme.on_solid),
+        );
+    let bar = div()
+        .flex_none()
+        .h(k.px(PR_STATUS_BAR_HEIGHT))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(7.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            icon(icons::PULL_REQUEST)
+                .flex_none()
+                .size(k.px(13.0))
+                .text_color(theme.success),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Refresh tokens before they expire"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("#412"),
+        )
+        .child(merge);
+    let panel = scene_panel(theme, k, PR_STATUS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(PR_STATUS_HEIGHT))
+        .overflow_hidden()
+        .child(bar)
+        .child(div().p(k.px(12.0)).flex().flex_col().child(card));
+    div()
+        .w(k.px(PR_STATUS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -2424,6 +2611,10 @@ fn stage(
         ),
         "cloud-handoff" => (
             handoff_scene(theme, fit_scale(k, height, HANDOFF_HEIGHT)),
+            None,
+        ),
+        "pr-status" => (
+            pr_status_scene(theme, fit_scale(k, height, PR_STATUS_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -3093,4 +3284,70 @@ fn highlight_row(theme: &Theme, row: &Row) -> gpui::Div {
                         .child(body)
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
+    const SCENES: [&str; 11] = [
+        "update-channel",
+        "model-picker",
+        "computer-approval",
+        "machine-setup",
+        "image-build",
+        "cloud-desktop",
+        "pr-feedback",
+        "steady-chat",
+        "fast-attachments",
+        "cloud-handoff",
+        "pr-status",
+    ];
+
+    /// Release guard: the version being built and the newest changelog
+    /// section must ship hand-written notes with a stage, so the dialog never
+    /// opens on bare changelog bullets (see "Preparing a release" in
+    /// `internal-docs/packaging.md`).
+    #[test]
+    fn the_release_being_built_has_whats_new_notes_with_a_scene() {
+        let newest = releases().first().expect("CHANGELOG.md has a release");
+        // This crate takes the workspace version from the root Cargo.toml.
+        for version in [env!("CARGO_PKG_VERSION").to_owned(), newest.version.clone()] {
+            let Some(n) = all_notes().get(&version) else {
+                panic!("add a {version} entry to crates/ui/assets/whats-new.json");
+            };
+            assert!(!n.summary.trim().is_empty(), "{version}: empty summary");
+            assert!(
+                (2..=4).contains(&n.highlights.len()),
+                "{version}: needs 2 to 4 highlights"
+            );
+            for h in &n.highlights {
+                assert!(
+                    named_icon(&h.icon).is_some(),
+                    "{version}: unknown icon {}",
+                    h.icon
+                );
+            }
+            let scene = n.scene.as_deref().unwrap_or_default();
+            assert!(
+                SCENES.contains(&scene),
+                "{version}: unknown scene {scene:?}"
+            );
+            if let Some(tint) = n.tint.as_deref() {
+                assert!(TINTS.iter().any(|t| t.name == tint), "unknown tint {tint}");
+            }
+        }
+    }
+
+    #[test]
+    fn pr_status_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, PR_STATUS_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, PR_STATUS_HEIGHT).0;
+        assert!(
+            (PR_STATUS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "PR status scene overflows the sidebar thumbnail"
+        );
+        assert!(PR_STATUS_WIDTH <= STAGE_DESIGN_WIDTH);
+    }
 }
