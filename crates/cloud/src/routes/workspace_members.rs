@@ -200,371 +200,16 @@ async fn revoke(
     .await?;
     Ok(Json(json!({"revoked":true})))
 }
+mod transition;
+pub(crate) use transition::require_content_membership;
+
 async fn update(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<Mutation>,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
-    let billing_now = chrono::Utc::now().timestamp_millis();
-    let organization = org(&access)?;
-    let api = directory(&state)?;
-    let pool = state
-        .store
-        .workspace_writer
-        .as_ref()
-        .ok_or_else(|| ApiError::unavailable("workspace_writes_disabled"))?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("organization:{organization}"))
-        .execute(&mut *tx)
-        .await?;
-    if body.role.is_some_and(|role| role != WorkspaceRole::Billing) {
-        super::workspace_administration::lock_open(&mut tx, organization).await?;
-    }
-    let members = api.members(organization).await?;
-    let actor = members
-        .iter()
-        .find(|m| {
-            m.user_id == access.actor.account_id
-                && m.id == access.membership.as_ref().map_or("", |m| m.id.as_str())
-                && m.organization_id == organization
-                && m.status == "active"
-        })
-        .ok_or_else(|| ApiError::forbidden("organization_access_denied"))?;
-    let actor_role = WorkspaceRole::parse(&actor.role.slug)
-        .filter(|r| r.can_manage())
-        .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
-    if body.role.is_none()
-        && !members.iter().any(|m| {
-            m.id == body.membership_id && m.organization_id == organization && m.status == "active"
-        })
-    {
-        let recorded:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_member_changes WHERE organization_id=$1 AND membership_id=$2 AND desired_role IS NULL)").bind(organization).bind(&body.membership_id).fetch_one(&mut *tx).await?;
-        if recorded {
-            return Ok(Json(
-                json!({"updated":true,"duplicate":true,"cleanupPending":[],"cleanupRecoveryPending":true}),
-            ));
-        }
-    }
-    let target = members
-        .iter()
-        .find(|m| {
-            m.id == body.membership_id && m.organization_id == organization && m.status == "active"
-        })
-        .ok_or_else(|| ApiError::not_found("workspace_member_not_found"))?;
-    let mut seat_increase = None;
-    let mut seat_preview = json!({"seatBilling":false,"seatChargeMicros":0});
-    if let Some(billing) = &state.store.billing {
-        let existing = members
-            .iter()
-            .filter(|m| {
-                m.organization_id == organization
-                    && m.status == "active"
-                    && WorkspaceRole::parse(&m.role.slug).is_some_and(|r| r.billable_seat())
-            })
-            .count();
-        let before = WorkspaceRole::parse(&target.role.slug).is_some_and(|r| r.billable_seat());
-        let after = body.role.is_some_and(|r| r.billable_seat());
-        let next = existing.saturating_sub(usize::from(before)) + usize::from(after);
-        let preview = billing
-            .preview_workspace_seats(
-                &access.owner_id,
-                u32::try_from(next).map_err(|_| ApiError::conflict("workspace_member_limit"))?,
-                billing_now,
-            )
-            .await?;
-        seat_preview = preview.clone();
-        seat_preview["agreement"] = serde_json::to_value(
-            billing
-                .workspace_agreement(&access.owner_id, chrono::Utc::now().timestamp_millis())
-                .await?,
-        )
-        .map_err(|_| ApiError::unavailable("workspace_agreement_invalid"))?;
-        if next > existing && preview["seatBilling"] == true {
-            seat_increase = Some(next as u32);
-        }
-    }
-    let previous = WorkspaceRole::parse(&target.role.slug)
-        .ok_or_else(|| ApiError::conflict("workspace_role_migration_required"))?;
-    if target.directory_managed {
-        return Err(ApiError::conflict("workspace_member_directory_managed"));
-    }
-    if (previous == WorkspaceRole::Owner || body.role == Some(WorkspaceRole::Owner))
-        && actor_role != WorkspaceRole::Owner
-    {
-        return Err(ApiError::forbidden("workspace_owner_required"));
-    }
-    if previous == WorkspaceRole::Owner
-        && body.role != Some(WorkspaceRole::Owner)
-        && members
-            .iter()
-            .filter(|m| {
-                m.organization_id == organization && m.status == "active" && m.role.slug == "owner"
-            })
-            .count()
-            <= 1
-    {
-        return Err(ApiError::conflict("workspace_last_owner"));
-    }
-    use sha2::{Digest, Sha256};
-    let preview_fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!({"actor":actor.id,"target":target.id,"role":body.role,"roster":membership_roster_hash(&members),"preview":seat_preview})).map_err(|_|ApiError::unavailable("workspace_preview_invalid"))?));
-    if body.preview_only {
-        return Ok(Json(
-            json!({"preview":seat_preview,"previewFingerprint":preview_fingerprint,"membershipId":body.membership_id,"role":body.role}),
-        ));
-    }
-    if seat_preview["seatBilling"] == true
-        && body.expected_preview.as_deref() != Some(preview_fingerprint.as_str())
-    {
-        return Err(ApiError::conflict("workspace_membership_preview_changed"));
-    }
-    if body.role.is_some_and(|r| r != WorkspaceRole::Billing) {
-        let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL")
-                .fetch_one(&mut *tx)
-                .await?;
-        if installed {
-            sqlx::query("UPDATE zuse_workspace_member_changes SET state='complete' WHERE organization_id=$1 AND membership_id=$2").bind(organization).bind(&target.id).execute(&mut *tx).await?;
-        }
-    }
-    if let Some(count) = seat_increase {
-        let plan_id = state
-            .store
-            .billing
-            .as_ref()
-            .unwrap()
-            .workspace_agreement(&access.owner_id, chrono::Utc::now().timestamp_millis())
-            .await?
-            .map(|terms| terms.plan_id)
-            .unwrap_or_default();
-        let roster_hash = membership_roster_hash(&members);
-        let requested = body.role.map(|role| {
-            serde_json::to_value(role)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned()
-        });
-        let saved:Option<String>=sqlx::query_scalar("SELECT operation_key FROM zuse_workspace_seat_intents WHERE organization_id=$1 AND membership_id=$2 AND roster_hash=$3 AND requested_role=$4 AND plan_id=$5 AND state IN ('pending','paid') ORDER BY created_at DESC LIMIT 1").bind(organization).bind(&target.id).bind(&roster_hash).bind(&requested).bind(&plan_id).fetch_optional(&mut *tx).await?;
-        let key = saved.unwrap_or_else(|| format!("member-seat:{}", uuid::Uuid::new_v4()));
-        // This timestamp is also the reviewed billing quote. Recovery must
-        // never substitute a newer proration window before first submission.
-        let now = billing_now;
-        sqlx::query("INSERT INTO zuse_workspace_seat_intents(operation_key,organization_id,membership_id,requested_role,desired_count,created_at,actor_id,actor_membership_id,actor_role,expected_role,roster_hash,expires_at,plan_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING").bind(&key).bind(organization).bind(&target.id).bind(requested).bind(i64::from(count)).bind(now).bind(&actor.user_id).bind(&actor.id).bind(&actor.role.slug).bind(&target.role.slug).bind(&roster_hash).bind(now+86_400_000).bind(&plan_id).execute(&mut *tx).await?;
-        let intent_state: String = sqlx::query_scalar(
-            "SELECT state FROM zuse_workspace_seat_intents WHERE operation_key=$1",
-        )
-        .bind(&key)
-        .fetch_one(&mut *tx)
-        .await?;
-        if intent_state == "cancelled" {
-            return Err(ApiError::conflict(
-                "workspace_seat_intent_expired_or_changed",
-            ));
-        }
-        tx.commit().await?;
-        tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("organization:{organization}"))
-            .execute(&mut *tx)
-            .await?;
-        super::workspace_administration::lock_open(&mut tx, organization).await?;
-        let current = api.members(organization).await?;
-        if membership_roster_hash(&current) != roster_hash
-            || !current
-                .iter()
-                .any(|m| m.id == actor.id && m.status == "active" && m.role.slug == actor.role.slug)
-            || !current.iter().any(|m| {
-                m.id == target.id
-                    && m.status == "active"
-                    && m.role.slug == target.role.slug
-                    && !m.directory_managed
-            })
-        {
-            return Err(ApiError::conflict("workspace_membership_changed_retry"));
-        }
-        let result = state
-            .store
-            .billing
-            .as_ref()
-            .unwrap()
-            .apply_workspace_seats(&access.owner_id, count, &key, billing_now)
-            .await?;
-        if result["status"] != "paid"
-            || result["paidSeatQuantity"].as_u64().unwrap_or(0) < u64::from(count)
-        {
-            return Err(ApiError::conflict("workspace_seat_payment_pending"));
-        }
-        if state
-            .store
-            .billing
-            .as_ref()
-            .unwrap()
-            .workspace_agreement(&access.owner_id, chrono::Utc::now().timestamp_millis())
-            .await?
-            .map(|terms| terms.plan_id)
-            .unwrap_or_default()
-            != plan_id
-            || membership_roster_hash(&api.members(organization).await?) != roster_hash
-        {
-            return Err(ApiError::conflict("workspace_membership_changed_retry"));
-        }
-        sqlx::query("UPDATE zuse_workspace_seat_intents SET state='paid' WHERE operation_key=$1")
-            .bind(&key)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let (method, path, payload) = match body.role {
-        Some(role) => (
-            reqwest::Method::PUT,
-            vec![
-                "user_management",
-                "organization_memberships",
-                target.id.as_str(),
-            ],
-            json!({"role_slug":role}),
-        ),
-        None => (
-            reqwest::Method::DELETE,
-            vec![
-                "user_management",
-                "organization_memberships",
-                target.id.as_str(),
-            ],
-            json!({}),
-        ),
-    };
-    let revoking = body.role.is_none() || body.role == Some(WorkspaceRole::Billing);
-    if revoking {
-        sqlx::query("INSERT INTO zuse_workspace_member_changes(organization_id,membership_id,actor_id,target_user_id,desired_role,updated_at,actor_role) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(organization_id,membership_id) DO UPDATE SET desired_role=EXCLUDED.desired_role,actor_id=EXCLUDED.actor_id,actor_role=EXCLUDED.actor_role,state='pending',updated_at=EXCLUDED.updated_at")
-            .bind(organization).bind(&target.id).bind(&access.actor.account_id).bind(&target.user_id).bind(body.role.map(|_|"billing")).bind(chrono::Utc::now().timestamp_millis()).bind(&actor.role.slug).execute(&mut *tx).await?;
-        if body.role.is_none() {
-            let installed: bool =
-                sqlx::query_scalar("SELECT to_regclass('api_github_enrollments') IS NOT NULL")
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if installed {
-                sqlx::query("UPDATE api_github_enrollments SET data=data || jsonb_build_object('blocked',true,'reservedUntil',0,'revision',$3::text) WHERE organization_id=$1 AND account_id=$2").bind(organization).bind(&target.user_id).bind(uuid::Uuid::new_v4().to_string()).execute(&mut *tx).await?;
-            }
-        }
-        // Commit the intent before WorkOS; a lost acknowledgement is recoverable.
-        tx.commit().await?;
-        tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("organization:{organization}"))
-            .execute(&mut *tx)
-            .await?;
-        // The committed-intent gap may have admitted an ownership change.
-        // Never act on the previous roster after reacquiring the lock.
-        let current = api.members(organization).await?;
-        if current
-            .iter()
-            .any(|m| m.id == target.id && m.status == "active" && m.role.slug == "owner")
-            && (actor_role != WorkspaceRole::Owner
-                || current
-                    .iter()
-                    .filter(|m| {
-                        m.organization_id == organization
-                            && m.status == "active"
-                            && m.role.slug == "owner"
-                    })
-                    .count()
-                    <= 1)
-        {
-            return Err(ApiError::conflict("workspace_owner_change_requires_retry"));
-        }
-    }
-    if let Err(error) = api
-        .request(
-            method,
-            api.endpoint(&path),
-            if body.role.is_none() {
-                None
-            } else {
-                Some(payload)
-            },
-        )
-        .await
-    {
-        if body.role.is_some() || error.status != axum::http::StatusCode::NOT_FOUND {
-            return Err(error);
-        }
-    }
-    if seat_increase.is_some() {
-        sqlx::query("UPDATE zuse_workspace_seat_intents SET state='applied' WHERE organization_id=$1 AND membership_id=$2 AND state='paid'").bind(organization).bind(&target.id).execute(&mut *tx).await?;
-    }
-    if let Some(runtime) = &state.runtime {
-        runtime
-            .invalidate_organization_access(organization, &target.user_id)
-            .await;
-    }
-    tx.commit().await?;
-    let mut cleanup_pending = Vec::new();
-    if body.role.is_none() || body.role == Some(WorkspaceRole::Billing) {
-        // Chats shared with this membership stop being shared with it.
-        super::chat_sharing::revoke_member_grants(
-            pool,
-            &access.owner_id,
-            &target.id,
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await?;
-        // Shared plugins signed in with this member's account need a new sign-in.
-        crate::plugins::member_departed(
-            &mut *pool.acquire().await?,
-            &access.owner_id,
-            &target.id,
-            &target.user_id,
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await?;
-        // Their computers stop serving this workspace's chats.
-        super::bridge_approvals::member_departed(
-            &mut *pool.acquire().await?,
-            &access.owner_id,
-            &target.user_id,
-        )
-        .await?;
-        if let Some(runtime) = &state.runtime {
-            runtime.bridge_changed();
-        }
-        if let Some(runtime) = &state.runtime {
-            let ids:Vec<String> = sqlx::query_scalar("SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 AND request_config#>>'{sharingPolicy,creatorMembershipId}'=$2 AND state NOT IN ('deleted','deleting','archived','paused') ORDER BY workspace_id")
-                .bind(&access.owner_id).bind(&target.id).fetch_all(&state.store.pool).await?;
-            for id in ids {
-                let command = format!("member-revoked:{}", target.id);
-                if runtime
-                    .administrative_lifecycle_action(
-                        &id,
-                        &access,
-                        zuse_protocol::cloud_lifecycle::Action::Pause,
-                        Some(&command),
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                    .await
-                    .is_err()
-                {
-                    cleanup_pending.push(id);
-                }
-            }
-        }
-    }
-    super::workspace_administration::audit(
-        &state,
-        &access,
-        if body.role.is_none() {
-            "workspace.member.remove"
-        } else {
-            "workspace.member.role"
-        },
-        &target.id,
-        "Workspace membership administration",
-    )
-    .await?;
-    Ok(Json(
-        json!({"updated":true,"cleanupPending":cleanup_pending}),
-    ))
+    let access = state.access(&headers, AccessKind::Membership).await?;
+    transition::submit(&state, &access, body).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -813,7 +458,11 @@ mod tests {
                         row["role"]["slug"] = body["role_slug"].clone();
                         Json(row.clone())
                     },
-                ),
+                ).delete(|State(rows): State<Roster>, Path(id): Path<String>| async move {
+                    rows.lock().unwrap().retain(|m| m["id"] != id);
+                    // The directory committed the removal before the response was lost.
+                    StatusCode::SERVICE_UNAVAILABLE
+                }),
             )
             .with_state(roster.clone());
         let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
@@ -980,6 +629,35 @@ mod tests {
         require_workspace_seat(&pool, "other-team", "one", 1)
             .await
             .unwrap(); // flat/unassigned retains legacy policy
+        // Recreate the two-owner roster and remove both concurrently.
+        for row in roster.lock().unwrap().iter_mut().filter(|r| r["organization_id"] == "team") {
+            row["role"]["slug"] = json!("owner");
+        }
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text,account_id text,request_config jsonb,state text,revision bigint,updated_at bigint);
+            INSERT INTO api_cloud_workspaces VALUES
+            ('computer-one','organization:team','{\"sharingPolicy\":{\"creatorMembershipId\":\"one\"}}','ready',1,1),
+            ('computer-two','organization:team','{\"sharingPolicy\":{\"creatorMembershipId\":\"two\"}}','ready',1,1)")
+            .execute(&pool).await.unwrap();
+        let leave = |membership: &str| Json(Mutation {
+            membership_id: membership.into(), role: None, preview_only: false, expected_preview: None,
+        });
+        let (a, b) = tokio::join!(
+            update(State(state.clone()), headers("alice"), leave("one")),
+            update(State(state.clone()), headers("bob"), leave("two")),
+        );
+        assert!([a, b].into_iter().any(|result| result.unwrap_err().code == "workspace_last_owner"));
+        assert_eq!(roster.lock().unwrap().iter().filter(|m| m["organization_id"] == "team").count(), 1);
+        let removed: String = sqlx::query_scalar("SELECT membership_id FROM zuse_workspace_member_changes WHERE state='pending' AND desired_role IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        // Recovery skips the already-applied directory operation and keeps
+        // the cleanup receipt until the creator's computer has stopped.
+        assert_eq!(state.store.reconcile_workspace_memberships(None).await.unwrap(), 0);
+        let phase: String = sqlx::query_scalar("SELECT state FROM zuse_workspace_member_changes WHERE membership_id=$1")
+            .bind(&removed).fetch_one(&pool).await.unwrap();
+        assert_eq!(phase, "applied");
+        sqlx::query("UPDATE api_cloud_workspaces SET state='paused' WHERE request_config#>>'{sharingPolicy,creatorMembershipId}'=$1")
+            .bind(&removed).execute(&pool).await.unwrap();
+        assert_eq!(state.store.reconcile_workspace_memberships(None).await.unwrap(), 1);
         task.abort();
         pool.close().await;
         sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
@@ -1271,198 +949,6 @@ impl crate::store::Store {
     }
 }
 
-impl AppState {
-    pub(crate) async fn record_account_workspace_departures(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        account: &str,
-        now: i64,
-    ) -> Result<(), ApiError> {
-        if !self.organizations_enabled {
-            return Ok(());
-        }
-        let api = directory(self)?;
-        let mut memberships: Vec<crate::github::native::organizations::Member> = api
-            .list_filtered("organization_memberships", "user_id", account)
-            .await?;
-        memberships.retain(|member| member.user_id == account);
-        memberships.sort_by(|a, b| a.organization_id.cmp(&b.organization_id));
-        for member in memberships {
-            let org = &member.organization_id;
-            if !self.organization_ids.contains(org)
-                && !self.store.registered_workspace_organization(org).await?
-            {
-                continue;
-            }
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("organization:{org}"))
-                .execute(&mut **tx)
-                .await?;
-            let roster = api.members(org).await?;
-            if roster.iter().any(|current| {
-                current.id == member.id && current.status == "active" && current.role.slug == "owner"
-            }) {
-                let departing: Vec<String> = sqlx::query_scalar("SELECT target_user_id FROM zuse_workspace_member_changes WHERE organization_id=$1 AND desired_role IS NULL AND state<>'complete'")
-                    .bind(org).fetch_all(&mut **tx).await?;
-                if !roster.iter().any(|other| {
-                    other.organization_id == *org && other.user_id != account
-                        && other.status == "active" && other.role.slug == "owner"
-                        && !departing.contains(&other.user_id)
-                }) {
-                    return Err(ApiError::conflict("workspace_transfer_ownership_required"));
-                }
-            }
-            sqlx::query("INSERT INTO zuse_workspace_member_changes(organization_id,membership_id,actor_id,target_user_id,actor_role,desired_role,updated_at) VALUES($1,$2,$3,$3,'owner',NULL,$4) ON CONFLICT(organization_id,membership_id) DO UPDATE SET actor_id=EXCLUDED.actor_id,actor_role='owner',desired_role=NULL,state='pending',updated_at=EXCLUDED.updated_at")
-                .bind(org).bind(&member.id).bind(account).bind(now).execute(&mut **tx).await?;
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn finish_account_workspace_departures(&self, account: &str) -> Result<bool, ApiError> {
-        let pending: bool = sqlx::query_scalar("SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL")
-            .fetch_one(&self.store.pool).await?;
-        if !pending {
-            return Ok(true);
-        }
-        let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_member_changes WHERE target_user_id=$1 AND state<>'complete')")
-            .bind(account).fetch_one(&self.store.pool).await?;
-        Ok(!pending)
-    }
-}
-
-impl crate::store::Store {
-    /// Recovery scans durable server-authorized intents, never a caller-supplied actor.
-    pub async fn reconcile_workspace_memberships(
-        &self,
-        runtime: Option<&crate::runtime::RuntimeControl>,
-    ) -> Result<usize, ApiError> {
-        let (Some(pool), Some(api)) = (&self.workspace_writer, &self.workspace_directory) else {
-            return Ok(0);
-        };
-        let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL")
-                .fetch_one(pool)
-                .await?;
-        if !installed {
-            return Ok(0);
-        };
-        let rows:Vec<(String,String,String,String,Option<String>,String)>=sqlx::query_as("SELECT organization_id,membership_id,actor_id,target_user_id,desired_role,actor_role FROM zuse_workspace_member_changes WHERE state<>'complete' ORDER BY updated_at LIMIT 25").fetch_all(pool).await?;
-        let mut completed = 0;
-        for (org, id, _, _, _, _) in rows {
-            let mut tx = pool.begin().await?;
-            let acquired: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(format!("organization:{org}"))
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if !acquired {
-                continue;
-            }
-            let current:Option<(String,String,Option<String>,String)>=sqlx::query_as("SELECT actor_id,target_user_id,desired_role,actor_role FROM zuse_workspace_member_changes WHERE organization_id=$1 AND membership_id=$2 AND state<>'complete'").bind(&org).bind(&id).fetch_optional(&mut *tx).await?;
-            let Some((actor, user, desired, actor_role)) = current else {
-                continue;
-            };
-            let roster = api.members(&org).await?;
-            if let Some(member) = roster.iter().find(|m| {
-                m.id == id
-                    && m.organization_id == org
-                    && (desired.is_none() || m.status == "active")
-            }) {
-                if member.role.slug == "owner"
-                    && (actor_role != "owner"
-                        || roster
-                            .iter()
-                            .filter(|m| {
-                                m.organization_id == org
-                                    && m.status == "active"
-                                    && m.role.slug == "owner"
-                            })
-                            .count()
-                            <= 1)
-                {
-                    continue;
-                } // never remove a later owner promotion
-                let (method, path, payload) = if desired.is_some() {
-                    (
-                        reqwest::Method::PUT,
-                        vec!["user_management", "organization_memberships", id.as_str()],
-                        Some(json!({"role_slug":"billing"})),
-                    )
-                } else {
-                    (
-                        reqwest::Method::DELETE,
-                        vec!["user_management", "organization_memberships", id.as_str()],
-                        None,
-                    )
-                };
-                if let Err(error) = api.request(method, api.endpoint(&path), payload).await {
-                    if desired.is_some() || error.status != axum::http::StatusCode::NOT_FOUND {
-                        return Err(error);
-                    }
-                }
-            }
-            let owner = format!("organization:{org}");
-            super::chat_sharing::revoke_member_grants(
-                &mut *tx,
-                &owner,
-                &id,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?;
-            crate::plugins::member_departed(
-                &mut *tx,
-                &owner,
-                &id,
-                &user,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?;
-            super::bridge_approvals::member_departed(&mut *tx, &owner, &user).await?;
-            let resources:Vec<String>=sqlx::query_scalar("SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 AND request_config#>>'{sharingPolicy,creatorMembershipId}'=$2 AND state NOT IN ('deleted','deleting','archived','paused')").bind(&owner).bind(&id).fetch_all(&mut *tx).await?;
-            let mut remaining = !resources.is_empty();
-            if let Some(runtime) = runtime {
-                runtime.invalidate_organization_access(&org, &user).await;
-                let access = Access {
-                    actor: crate::auth::Principal {
-                        account_id: actor.clone(),
-                    },
-                    scope: Scope::Organization {
-                        organization_id: org.clone(),
-                    },
-                    owner_id: owner,
-                    membership: Some(crate::auth::Membership {
-                        id: format!("intent:{id}"),
-                        user_id: actor.clone(),
-                        organization_id: org.clone(),
-                        status: "active".into(),
-                        role: crate::auth::MembershipRole {
-                            slug: "admin".into(),
-                        },
-                    }),
-                };
-                for resource in resources {
-                    remaining = true;
-                    let _ = runtime
-                        .administrative_lifecycle_action(
-                            &resource,
-                            &access,
-                            zuse_protocol::cloud_lifecycle::Action::Pause,
-                            Some(&format!("member-revoked:{id}")),
-                            chrono::Utc::now().timestamp_millis(),
-                        )
-                        .await;
-                }
-            }
-            if !remaining {
-                sqlx::query("UPDATE zuse_workspace_member_changes SET state='complete',updated_at=$3 WHERE organization_id=$1 AND membership_id=$2").bind(&org).bind(&id).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
-                completed += 1;
-            }
-            tx.commit().await?;
-        }
-        self.reconcile_workspace_seats().await?;
-        Ok(completed)
-    }
-}
 
 async fn agreement(
     State(state): State<AppState>,
@@ -1666,18 +1152,11 @@ impl crate::store::Store {
             else {
                 return Ok(false);
             };
-            let mut tx = pool.begin().await?;
-            let acquired: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(&owner)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if !acquired {
-                return Ok(false);
-            }
-            // Closing cancels the subscription through its own durable recovery;
-            // this worker must never introduce another seat charge or admission.
-            if let Err(error) = super::workspace_administration::lock_open(&mut tx, &organization).await {
+            let mut connection = transition::locked(pool, &organization).await?;
+            sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,68149))")
+                .bind(&owner).execute(&mut *connection).await?;
+            // Closing rejects new seat charges and admissions.
+            if let Err(error) = super::workspace_administration::require_open(pool, &organization).await {
                 if error.code == "workspace_closing" { return Ok(false); }
                 return Err(error);
             }
@@ -1693,6 +1172,7 @@ impl crate::store::Store {
                 .collect();
             members.sort();
             members.dedup();
+            let mut tx = sqlx::Acquire::begin(&mut *connection).await?;
             let intents:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(i) FROM zuse_workspace_seat_intents i WHERE organization_id=$1 AND state IN ('pending','paid') ORDER BY created_at,operation_key").bind(&organization).fetch_all(&mut *tx).await?;
             let mut pending = None;
             for intent in intents {
@@ -1745,6 +1225,7 @@ impl crate::store::Store {
                         )
                     )
                 });
+            tx.commit().await?;
             let result = billing
                 .apply_workspace_seats(
                     &owner,
@@ -1767,20 +1248,16 @@ impl crate::store::Store {
                     && seat_intent_current(intent, &fresh, admission_now)
                 {
                     let target = intent["membership_id"].as_str().unwrap();
-                    api.request(
-                        reqwest::Method::PUT,
-                        api.endpoint(&["user_management", "organization_memberships", target]),
-                        Some(json!({"role_slug":intent["requested_role"]})),
-                    )
-                    .await?;
-                    sqlx::query("UPDATE zuse_workspace_seat_intents SET state='applied' WHERE operation_key=$1").bind(&key).execute(&mut *tx).await?;
+                    transition::apply_paid_role(&mut connection, api, intent, &fresh, admission_now).await?;
+                    sqlx::query("UPDATE zuse_workspace_seat_intents SET state='applied' WHERE operation_key=$1").bind(&key).execute(&mut *connection).await?;
                     members.push(target.to_owned());
                     members.sort();
                     members.dedup();
                 } else {
-                    sqlx::query("UPDATE zuse_workspace_seat_intents SET state='cancelled' WHERE operation_key=$1").bind(&key).execute(&mut *tx).await?;
+                    sqlx::query("UPDATE zuse_workspace_seat_intents SET state='cancelled' WHERE operation_key=$1").bind(&key).execute(&mut *connection).await?;
                 }
             }
+            let mut tx = sqlx::Acquire::begin(&mut *connection).await?;
             let paid = result["paidSeatQuantity"].as_u64().unwrap_or(0) as usize;
             if result["paidSeatQuantity"].is_u64() {
                 let existing:Vec<String>=sqlx::query_scalar("SELECT membership_id FROM zuse_workspace_seat_grants WHERE organization_id=$1 ORDER BY ordinal").bind(&organization).fetch_all(&mut *tx).await?;

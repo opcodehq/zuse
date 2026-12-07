@@ -69,6 +69,7 @@ impl AppState {
             if let (access::Scope::Organization { organization_id }, Some(member)) =
                 (&access.scope, &access.membership)
             {
+                workspace_members::require_content_membership(&self.store.pool, organization_id, &member.id).await?;
                 workspace_members::require_workspace_seat(
                     &self.store.pool,
                     organization_id,

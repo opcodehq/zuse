@@ -521,7 +521,11 @@ pub(crate) async fn revoke_member_grants<'e, E: sqlx::PgExecutor<'e>>(
     membership: &str,
     now: i64,
 ) -> Result<u64, ApiError> {
-    Ok(sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(jsonb_set(request_config #- '{sharingPolicy,lastChange}','{sharingPolicy,grants}',COALESCE((SELECT jsonb_agg(g) FROM jsonb_array_elements(request_config#>'{sharingPolicy,grants}') g WHERE g->>'membershipId' IS DISTINCT FROM $2),'[]'::jsonb)),'{sharingPolicy,revision}',to_jsonb(CASE WHEN jsonb_typeof(request_config#>'{sharingPolicy,revision}')='number' THEN (request_config#>>'{sharingPolicy,revision}')::bigint ELSE 0 END+1)),revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE account_id=$1 AND jsonb_typeof(request_config#>'{sharingPolicy,grants}')='array' AND request_config#>'{sharingPolicy,grants}' @> jsonb_build_array(jsonb_build_object('membershipId',$2::text))")
+    Ok(sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(jsonb_set(request_config #- '{sharingPolicy,lastChange}','{sharingPolicy,grants}',COALESCE((SELECT jsonb_agg(g) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(request_config#>'{sharingPolicy,grants}')='array' THEN request_config#>'{sharingPolicy,grants}' ELSE '[]'::jsonb END) g WHERE g->>'membershipId' IS DISTINCT FROM $2),'[]'::jsonb)),'{sharingPolicy,revision}',to_jsonb(CASE WHEN jsonb_typeof(request_config#>'{sharingPolicy,revision}')='number' THEN (request_config#>>'{sharingPolicy,revision}')::bigint ELSE 0 END+1)),revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE account_id=$1 AND (
+            request_config#>'{sharingPolicy,grants}' @> jsonb_build_array(jsonb_build_object('membershipId',$2::text))
+            OR request_config#>>'{sharingPolicy,creatorMembershipId}'=$2
+            OR (request_config#>>'{sharingPolicy,audience}'='organization'
+                AND request_config#>>'{sharingPolicy,permission}'='edit'))")
         .bind(owner)
         .bind(membership)
         .bind(now)

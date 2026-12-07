@@ -267,6 +267,7 @@ impl RuntimeControl {
         }) {
             return Err(ApiError::forbidden("organization_access_denied"));
         }
+        crate::routes::workspace_members::require_content_membership(&self.pool, org, &membership.id).await?;
         crate::routes::workspace_members::require_workspace_seat(
             &self.pool,
             org,
