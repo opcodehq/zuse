@@ -82,6 +82,9 @@ impl Tone {
 #[derive(Clone, Debug)]
 pub(in crate::shell) struct ComputerSummary {
     pub label: &'static str,
+    /// While the computer updates (a recreation or runtime restart): where
+    /// it is, "Backing up files…". The label then reads "Updating computer".
+    pub step: Option<&'static str>,
     pub tone: Tone,
     pub sleeping: bool,
     pub repository: Option<String>,
@@ -202,6 +205,9 @@ pub(super) struct State {
     pub(super) dialog: Option<Action>,
     /// The dialog's Check is reading its last request's state.
     pub(super) checking: bool,
+    /// Reads the record again while the computer updates, so its step
+    /// moves on even without account events.
+    update_poll: Option<Task<()>>,
     pending: Option<Pending>,
     refresh: Option<Task<()>>,
     refresh_again: bool,
@@ -281,9 +287,16 @@ impl State {
         {
             return false;
         }
-        let changed = ["state", "statusCode", "preparation", "startupPhase"]
-            .iter()
-            .any(|key| self.metadata[*key] != row[*key]);
+        let changed = [
+            "state",
+            "statusCode",
+            "preparation",
+            "startupPhase",
+            "computerRecreation",
+            "runtimeRepair",
+        ]
+        .iter()
+        .any(|key| self.metadata[*key] != row[*key]);
         self.metadata = row;
         self.open && changed
     }
@@ -328,6 +341,48 @@ fn active(row: &Value) -> bool {
                 .as_str()
                 .is_some_and(|state| state != "ready")
     })
+}
+/// Updating steps, in order. A recreation backs the files up, retires the
+/// old machine for a new one on the target base, then restores the files.
+pub(super) const BACKING_UP: &str = "Backing up files…";
+pub(super) const CREATING: &str = "Creating new computer…";
+pub(super) const RESTORING: &str = "Restoring files…";
+/// The status line while the computer updates.
+pub(super) const UPDATING_COMPUTER: &str = "Updating computer";
+/// Why a row is off while the computer updates.
+pub(super) const UPDATING_TIP: &str = "Updating…";
+/// Where an update of this computer is: a recreation (`computerRecreation`
+/// with its phase, and the record's `statusCode`) or a runtime restart
+/// (`runtimeRepair`). `None` when neither is running. A finished, cancelled
+/// or stuck one is not updating: the record's own state says the rest.
+pub(super) fn updating_step(row: &Value) -> Option<&'static str> {
+    let recreation = &row["computerRecreation"];
+    if recreation["operationId"].is_string() {
+        let phase = recreation["state"].as_str().unwrap_or_default();
+        if !matches!(
+            phase,
+            "ready" | "cancelled" | "attention-required" | "failed"
+        ) {
+            let code = row["statusCode"].as_str().unwrap_or_default();
+            return Some(match phase {
+                _ if code.starts_with("archive") => BACKING_UP,
+                "waking" | "quiescing" | "capturing" => BACKING_UP,
+                "retiring" | "allocating" | "provisioning" | "creating" | "replacing" => CREATING,
+                "restoring" | "restored" | "starting" => RESTORING,
+                _ => BACKING_UP,
+            });
+        }
+    }
+    let repair = &row["runtimeRepair"];
+    if repair["operationId"].is_string() {
+        let phase = repair["state"].as_str().unwrap_or_default();
+        return match phase {
+            "ready" | "failed" | "attention-required" => None,
+            "starting" | "waiting-for-runtime" => Some("Starting runtime…"),
+            _ => Some("Restarting runtime…"),
+        };
+    }
+    None
 }
 pub(super) fn allowed(row: &Value, action: Action) -> bool {
     if !editable(row)
@@ -659,7 +714,40 @@ impl CloudConversation {
         self.apply(super::availability::Event::Restarting, cx);
         self.refresh_computer(cx);
         self.refresh_history(cx);
+        self.publish_availability(cx);
         cx.notify();
+    }
+    /// Whether this computer is updating: its record says a recreation or
+    /// runtime restart is running, or Update computer was just asked for
+    /// here and the server hasn't said yet.
+    pub(super) fn computer_updating(&self, cx: &App) -> bool {
+        updating_step(&self.computer.metadata).is_some()
+            || self.composer.read(cx).cloud_computer_recreating()
+    }
+    /// While the computer updates, read its record every few seconds so the
+    /// step moves on; stops once it isn't updating.
+    pub(super) fn follow_computer_update(&mut self, cx: &mut Context<Self>) {
+        if updating_step(&self.computer.metadata).is_none() || !self.availability.owner() {
+            self.computer.update_poll = None;
+            return;
+        }
+        if self.computer.update_poll.is_some() {
+            return;
+        }
+        self.computer.update_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let followed = this.update(cx, |this, cx| {
+                    if this.availability.owner() && updating_step(&this.computer.metadata).is_some()
+                    {
+                        this.refresh_computer(cx);
+                    }
+                });
+                if followed.is_err() {
+                    return;
+                }
+            }
+        }));
     }
     fn sync_body(&self) -> Value {
         json!({"expectedAccountId":self.target.subject,"expectedOrganizationId":self.target.organization,"workspaceId":self.target.workspace})
@@ -725,7 +813,10 @@ impl CloudConversation {
         use crate::state::Lifecycle;
         let availability = self.availability(cx);
         let row = &self.computer.metadata;
+        // An update stops and replaces the machine: never "Sleeping" then.
+        let step = updating_step(row).filter(|_| availability.lifecycle != Lifecycle::Deleted);
         let (label, tone) = match availability.lifecycle {
+            _ if step.is_some() => (UPDATING_COMPUTER, Tone::Busy),
             Lifecycle::Running | Lifecycle::Offline => ("Running", Tone::Running),
             _ if availability.waking => ("Waking…", Tone::Busy),
             Lifecycle::Pausing | Lifecycle::Asleep | Lifecycle::Archived => {
@@ -752,10 +843,11 @@ impl CloudConversation {
             });
         ComputerSummary {
             label,
+            step,
             tone,
             // Still asleep until its record says otherwise; menus keep
             // offering Wake, which asks again.
-            sleeping: availability.sleeping(),
+            sleeping: step.is_none() && availability.sleeping(),
             repository,
             branch: self.branch_label(),
             size: row["computerSizeId"]
@@ -983,6 +1075,20 @@ impl CloudConversation {
         self.computer.error = None;
         self.refresh_computer(cx);
         cx.notify();
+    }
+    /// Update computer: recreate it onto the newest base (`targetRelease:
+    /// "latest"`), the composer's Update computer flow, which follows it to
+    /// ready. The menu's Recreate computer keeps the computer's release.
+    pub(super) fn update_computer(&mut self, cx: &mut Context<Self>) {
+        if self.update_computer_action().is_none() {
+            return;
+        }
+        let started = self
+            .composer
+            .update(cx, |composer, cx| composer.start_cloud_computer_update(cx));
+        if started {
+            self.close_computer(cx);
+        }
     }
     /// Close the dialog. A request it started keeps running.
     pub(super) fn cancel_computer_action(&mut self, cx: &mut Context<Self>) {
@@ -1330,7 +1436,19 @@ impl CloudConversation {
                     })),
             );
         }
-        status = status.child(dot(card.tone)).child(card.status);
+        status = match summary.step {
+            // Updating: a spinner, and where it is.
+            Some(step) => status
+                .child(crate::loaders::mini_mono_spinner(
+                    "computer-status-spinner",
+                    2.,
+                    theme.text_muted,
+                    cx.entity_id(),
+                    cx,
+                ))
+                .child(text(format!("{} · {step}", card.status))),
+            None => status.child(dot(card.tone)).child(card.status),
+        };
         let mut status_row =
             detail("computer-status", "Status", icons::CLOUD_ACTIVITY).child(status);
         if let Some(wake) = card.last_wake.clone() {
@@ -1722,6 +1840,32 @@ impl CloudConversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_reads_as_its_step() {
+        let row = |phase: &str, code: &str| json!({"statusCode":code,"computerRecreation":{"operationId":"op","state":phase}});
+        assert_eq!(updating_step(&row("quiescing", "")), Some(BACKING_UP));
+        assert_eq!(
+            updating_step(&row("capturing", "archive-uploading")),
+            Some(BACKING_UP)
+        );
+        assert_eq!(updating_step(&row("retiring", "")), Some(CREATING));
+        assert_eq!(updating_step(&row("restoring", "")), Some(RESTORING));
+        for done in ["ready", "cancelled", "attention-required"] {
+            assert_eq!(updating_step(&row(done, "")), None, "{done}");
+        }
+        assert_eq!(updating_step(&json!({"state":"paused"})), None);
+        let repair = |phase: &str| json!({"runtimeRepair":{"operationId":"op","state":phase}});
+        assert_eq!(
+            updating_step(&repair("stopping")),
+            Some("Restarting runtime…")
+        );
+        assert_eq!(
+            updating_step(&repair("waiting-for-runtime")),
+            Some("Starting runtime…")
+        );
+        assert_eq!(updating_step(&repair("failed")), None);
+    }
     #[gpui::test]
     fn runtime_restart_detaches_execution_without_erasing_cloud_history(
         cx: &mut gpui::TestAppContext,

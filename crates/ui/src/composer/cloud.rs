@@ -46,6 +46,9 @@ pub(super) struct Launch {
     pub(super) unknown: unknown::State,
     /// Messages waiting while their computer updates its runtime.
     pub(super) runtime: runtime_update::State,
+    /// Where the conversation's computer update is ("Backing up files…"),
+    /// set by the conversation while one runs, whoever started it.
+    pub(super) update_step: Option<&'static str>,
     /// Messages the server hasn't taken yet: retried while it can't be
     /// reached, then shown as not sent (see [`outbox`]).
     pub(super) outbox: outbox::State,

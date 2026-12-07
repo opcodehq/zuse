@@ -3,7 +3,7 @@
 //! (see `open_menu`); the chosen
 //! engine runs the move (`MoveCloudChat`) and reports its steps here. When
 //! it is done the local chat opens and this chat reads "Moved to <device>".
-use super::computer::Tone;
+use super::computer::{Tone, UPDATING_TIP};
 use super::open_menu::Kind;
 use super::*;
 use chrono::{DateTime, Utc};
@@ -317,6 +317,8 @@ impl CloudConversation {
         };
         let error = handoff.error.clone();
         let level = super::open_menu::level();
+        // An update replaces the machine: nothing moves until it's done.
+        let updating = self.computer_updating(cx);
         if running {
             // The move's progress, in place of the row.
             let row = popover::menu_row(theme, false, "handoff")
@@ -368,30 +370,43 @@ impl CloudConversation {
                 )
                 .tip(error)
             })
-            .when(error.is_none(), |body| {
+            .when(error.is_none() && !updating, |body| {
                 body.tip("Move this chat and its changes to a device")
-            });
+            })
+            .when(updating, |body| body.tip(UPDATING_TIP));
         out.push(self.submenu_row(
             Kind::Handoff,
             "handoff",
             body.into_any_element(),
-            true,
+            !updating,
             theme,
             cx,
         ));
         if error.as_deref() == Some(UPDATE_REQUIRED)
-            && let Some(action) = self.update_computer_action()
+            && (updating || self.update_computer_action().is_some())
         {
+            // Onto the newest base: recreating on the same one wouldn't
+            // bring the runtime hand off needs. Off while one runs.
             let row = popover::menu_row(theme, false, "handoff-update")
                 .id("handoff-update")
                 .text_size(crate::typography::text_xs())
+                .opacity(if updating { 0.45 } else { 1. })
                 .child(
                     icon(icons::REFRESH)
                         .size(px(14.))
                         .text_color(theme.text_muted),
                 )
+                .tip(if updating {
+                    UPDATING_TIP
+                } else {
+                    "Moves the computer to the latest version. Your files and chats are kept."
+                })
                 .child("Update computer")
-                .on_click(cx.listener(move |this, _, _, cx| this.ask_computer_action(action, cx)));
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !updating {
+                        this.update_computer(cx)
+                    }
+                }));
             out.push(
                 level
                     .item(super::open_menu::PLAIN_ROWS - 1, row, cx)

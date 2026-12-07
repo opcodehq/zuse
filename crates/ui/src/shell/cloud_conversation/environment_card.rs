@@ -89,7 +89,8 @@ pub(super) fn card(inputs: Inputs<'_>) -> Card {
     } else {
         None
     };
-    let startup = (summary.tone == Tone::Busy)
+    // An update's step is the status line's; setup progress would be stale.
+    let startup = (summary.tone == Tone::Busy && summary.step.is_none())
         .then(|| zuse_viewport::cloud_preparation_progress(row, false))
         .filter(|progress| progress.visible && progress.busy)
         .map(|progress| progress.title);
