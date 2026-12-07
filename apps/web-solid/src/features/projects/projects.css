@@ -444,6 +444,7 @@ button.pj-crumb:hover { background: var(--pj-ink-6); color: var(--text); }
   opacity: 0; cursor: pointer;
 }
 .pj-action-row:hover .pj-action-edit, .pj-action-edit:focus-visible { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .pj-action-edit { opacity: 1; } }
 .pj-action-edit:hover { background: var(--pj-ink-6); color: var(--text); }
 .pj-action-import { flex: none; font-size: var(--text-xs); color: var(--text-muted); }
 .pj-action-note { padding: 4px 10px 4px 34px; font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }

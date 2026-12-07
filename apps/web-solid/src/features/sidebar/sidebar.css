@@ -98,6 +98,8 @@
 .sb-head[data-project="true"] .sb-head-label { font-weight: 400; color: var(--text); }
 .sb-head[data-project="true"] .sb-head-actions { opacity: 0; }
 .sb-head[data-project="true"]:hover .sb-head-actions, .sb-head[data-project="true"]:focus-within .sb-head-actions { opacity: 1; }
+/* Touch screens have no hover, so keep the actions visible. */
+@media (hover: none), (pointer: coarse) { .sb-head[data-project="true"] .sb-head-actions { opacity: 1; } }
 .sb-lead { position: relative; width: 20px; height: 20px; flex: none; }
 .sb-lead > * { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; transition: opacity 120ms; }
 .sb-lead[data-icon="true"] > .sb-lead-chev { opacity: 0; }
@@ -259,6 +261,11 @@
 .sb-activity-controls .sb-activity-actions > button { width: 18px; height: 18px; }
 .sb-activity-row:hover .sb-activity-controls, .sb-activity-row:focus-within .sb-activity-controls { visibility: visible; pointer-events: auto; }
 .sb-activity-row:has(.sb-activity-controls):hover .sb-activity-rest, .sb-activity-row:has(.sb-activity-controls):focus-within .sb-activity-rest { visibility: hidden; }
+/* Touch has no hover: the selected activity row keeps its actions in place of the age. */
+@media (hover: none), (pointer: coarse) {
+  .sb-activity-row[data-selected="true"] .sb-activity-controls { visibility: visible; pointer-events: auto; }
+  .sb-activity-row[data-selected="true"]:has(.sb-activity-controls) .sb-activity-rest { visibility: hidden; }
+}
 .sb-activity-row[data-shelf="snoozed"], .sb-activity-row[data-shelf="settled"] { height: 28px; }
 .sb-activity-row[data-shelf="snoozed"] .sb-activity-meta, .sb-activity-row[data-shelf="settled"] .sb-activity-meta { display: none; }
 .sb-activity-row[data-shelf="snoozed"] .sb-row-title, .sb-activity-row[data-shelf="settled"] .sb-row-title { font-size: var(--text-sm); }
