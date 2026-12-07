@@ -63,10 +63,13 @@ try {
   assert.match(await page.eval(text(`${S} .ws-fb[data-expanded] .ws-comment-hunk`)), /openPanel/);
   assert.equal(/Prompt for AI|fingerprinting/.test(await page.eval(text(`${S} .ws-fb[data-expanded] .ws-markdown`))), false, "the prompt block and markup comments stay out of the body");
 
+  const before = await page.eval("__pr.calls.length");
   await page.eval(`document.querySelector("${S} .ws-fb[data-expanded] [aria-label='Add to chat']").click()`);
   assert.equal(await page.eval("__pr.draft()"), prompt, "add puts the bot's prompt in the composer without sending");
   assert.equal(await page.eval("document.querySelector('.cmp-input').value"), prompt);
-  assert.equal(await page.eval("__pr.calls.filter((c) => c.method !== 'GetChangeRequest').length"), 0, "nothing is sent");
+  assert.equal(await page.eval(`__pr.calls.slice(${before}).filter((c) => c.method !== 'GetChangeRequest').length`), 0, "the click sends nothing");
+  assert.equal(await page.eval("__pr.calls.some((c) => c.method === 'ResolveAvatar' && c.params.host === 'github.com' && !!c.params.login)"), true, "avatars come from the engine, not a third-party image URL");
+  assert.equal(await page.eval(`[...document.images].some((i) => /^https?:/.test(i.src))`), false, "no image loads from another origin");
 
   await page.eval(`document.querySelectorAll("${S} .ws-fb-toggle")[2].click()`);
   assert.equal(await page.eval(text(`${S} .ws-fb[data-expanded]:last-child .ws-fb-prompt-text`)), "Address this review comment from maya on apps/web-solid/src/features/workspace/files/Files.tsx:188:\n\nKeep the pending line until the editor shows that file's text. `revealWantedLine` checks the store snapshot, not the editor content.");
