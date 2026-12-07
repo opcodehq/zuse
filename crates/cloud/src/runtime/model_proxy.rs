@@ -93,6 +93,12 @@ impl RuntimeControl {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         let provider = required(&claims, "provider")?;
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        if chat.revision()?.is_some_and(|policy| policy.has_other_editors())
+            && claims["connectionOwner"].as_str() != Some(chat.owner())
+        {
+            return Err(ApiError::forbidden("model_proxy_connection_changed"));
+        }
         let selected =
             super::grants::agents::selected(&row["request_config"], provider, &access.owner_id)?;
         if selected

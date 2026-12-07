@@ -244,6 +244,12 @@ fn task_rejection(code: &str) -> Option<&'static str> {
         "cloud_task_model_required" | "cloud_task_agent_required" => {
             "Choose an agent and model for this task, then send again."
         }
+        "workspace_model_connection_required_for_shared_edit" => {
+            "Connect an account for this agent in Workspace settings, or ask an owner or admin to connect one."
+        }
+        "workspace_model_personal_history_requires_new_chat" => {
+            "Start a new cloud chat with a workspace connection before sharing Edit access."
+        }
         "cloud_task_model_reasoning_invalid" => {
             "That reasoning level isn't available for this model. Pick another and send again."
         }

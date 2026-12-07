@@ -316,6 +316,18 @@ impl RuntimeControl {
         if human_message(&request.action) {
             crate::billing::require_member_capacity(tx, owner, access.membership.as_ref().map(|m| m.id.as_str()), now).await?;
         }
+        if let wire::Action::Queue { input, message_id, .. } = &request.action
+            && crate::access::WorkspaceChat::from_row(row)?.revision()?
+                .is_some_and(|policy| policy.has_other_editors())
+            && let SessionCommandPayload::Run { request: queued, .. } = self
+                .queued_run_tx(tx, row, &request.session_id, message_id, input).await?
+        {
+            // A missing connection is a refusal to this sender. Avoid
+            // admitting a queue item that will advertise a shared failure.
+            let missing = || ApiError::conflict("workspace_model_connection_required_for_shared_edit");
+            let agent = queued.harness.as_ref().and_then(agents::agent).ok_or_else(missing)?;
+            self.bind_task_agent_tx(tx, row, agent).await?.ok_or_else(missing)?;
+        }
         let waiting_run = options.queue_while_waiting
             && matches!(
                 &request.action,

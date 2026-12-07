@@ -49,6 +49,14 @@ impl RuntimeControl {
                 "workspace_model_connection_required_for_shared_edit",
             ));
         }
+        let config = &row["request_config"];
+        if config["agentConnectionOwnerId"].as_str().is_some_and(|owner| owner != chat.owner())
+            || config["agentConnectionBindings"].as_object().is_some_and(|bindings| {
+                bindings.values().any(|binding| binding["ownerId"].as_str() != Some(chat.owner()))
+            })
+        {
+            return Err(ApiError::forbidden("workspace_model_personal_history_requires_new_chat"));
+        }
         Ok(())
     }
 }
@@ -173,10 +181,18 @@ impl RuntimeControl {
             self.require_shared_model_tx(tx, row, &connection).await?;
             return Ok(Some(connection));
         }
-        let candidates: Vec<(String,String)> = sqlx::query_as("SELECT owner_id,connection_id FROM cloud_agent_connections WHERE owner_id IN($1,$2) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (owner_id=$2 OR method='api-key') ORDER BY CASE WHEN owner_id=$2 THEN 0 ELSE 1 END,connection_id LIMIT 2")
-            .bind(account).bind(actor).bind(agent).fetch_all(&mut **tx).await?;
+        let shared = crate::access::WorkspaceChat::from_row(row)?
+            .revision()?
+            .is_some_and(|policy| policy.has_other_editors());
+        let candidates: Vec<(String,String)> = sqlx::query_as("SELECT owner_id,connection_id FROM cloud_agent_connections WHERE owner_id IN($1,$2) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (owner_id=$2 OR method='api-key') AND (NOT $4 OR (owner_id=$1 AND method='api-key')) ORDER BY CASE WHEN owner_id=$2 THEN 0 ELSE 1 END,connection_id LIMIT 2")
+            .bind(account).bind(actor).bind(agent).bind(shared).fetch_all(&mut **tx).await?;
+        let missing = if shared {
+            "workspace_model_connection_required_for_shared_edit"
+        } else {
+            "agent_connection_required"
+        };
         let (owner, id) = unbound_connection(candidates, account, actor)
-            .ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+            .ok_or_else(|| ApiError::conflict(missing))?;
         let connection = ModelBinding::new(&owner, &id);
         self.require_shared_model_tx(tx, row, &connection).await?;
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{agentConnectionBindings}',COALESCE(request_config->'agentConnectionBindings','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE workspace_id=$1")
@@ -237,7 +253,10 @@ mod tests {
             MasterKey::parse(&encoded).unwrap(),
             TicketSigner::from_jwk(&jwk.to_string(), "https://api.fixture.test").unwrap(),
         );
-        let config = json!({"agent":"codex","rustActorId":"member","agentConnectionId":"codex-a","agentConnectionOwnerId":"member"});
+        let config = json!({
+            "agent":"codex","rustActorId":"member","agentConnectionId":"codex-a","agentConnectionOwnerId":"member",
+            "sharingPolicy":{"creatorSubject":"member","creatorMembershipId":"m-member","audience":"private","permission":"view","revision":1}
+        });
         sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team',$1)")
             .bind(config)
             .execute(&pool)
@@ -370,11 +389,28 @@ mod tests {
         shared["request_config"]["agentConnectionId"] = json!("team-codex");
         shared["request_config"]["agentConnectionOwnerId"] = json!("organization:team");
         assert_eq!(
+            control.bind_task_agent_tx(&mut tx, &shared, "codex").await.unwrap_err().code,
+            "workspace_model_personal_history_requires_new_chat"
+        );
+        shared["request_config"]["agentConnectionBindings"] = json!({});
+        assert_eq!(
             control
                 .bind_task_agent_tx(&mut tx, &shared, "codex")
                 .await
                 .unwrap(),
             Some(ModelBinding::new("organization:team", "team-codex"))
+        );
+        let mut team_policy = policy;
+        team_policy["connectionId"] = json!("team-codex");
+        team_policy["connectionOwnerId"] = json!("organization:team");
+        let team_cipher = control.master.seal_api(
+            "task-command-v2:organization:team:task::policy:1", &team_policy.to_string(),
+        ).unwrap();
+        sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$1 WHERE workspace_id='task'")
+            .bind(team_cipher).execute(&mut *tx).await.unwrap();
+        assert_eq!(
+            control.bind_task_agent_tx(&mut tx, &shared, "grok").await.unwrap(),
+            Some(ModelBinding::new("organization:team", "grok-org"))
         );
         tx.rollback().await.unwrap();
         pool.close().await;
