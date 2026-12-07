@@ -14665,7 +14665,6 @@ impl Shell {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
-                    .children(self.render_offline_device_notice(composer_width, cx))
                     .when(has_spaces || no_project || has_appshots, |el| {
                         let composer_opacity = self.composer_dock.borrow().opacity();
                         el.child(
@@ -14702,31 +14701,6 @@ impl Shell {
             })
             .child(Self::mention_drop_overlay(theme))
             .into_any_element()
-    }
-
-    fn render_offline_device_notice(&self, composer_width: f32, cx: &App) -> Option<AnyElement> {
-        let state = self.state.read(cx);
-        if !state.remote_reconnecting {
-            return None;
-        }
-        let theme = Theme::of(cx);
-        Some(
-            div()
-                .id("offline-device-notice")
-                .role(gpui::Role::Status)
-                .w(px(composer_width))
-                .mx_auto()
-                .px(px(12.))
-                .py(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(crate::typography::text_sm())
-                .text_color(theme.text_muted)
-                .child(icon(icons::WIFI_OFF).size(px(14.)))
-                .child("Device offline · Showing cached chat. Reconnecting…")
-                .into_any_element(),
-        )
     }
 
     /// A chat's machine image build card and draft bar, above the composer.
@@ -15822,6 +15796,7 @@ impl Shell {
                 .child(
                     div()
                         .id("retry-engine")
+                        .debug_selector(|| "retry-engine".into())
                         .px(px(12.0))
                         .py(px(6.0))
                         .rounded(px(8.0))

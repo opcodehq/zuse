@@ -45,6 +45,34 @@ use crate::change_requests::{
 const TRANSCRIPT_CACHE_CAP: usize = 12;
 const TRANSCRIPT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Startup attempts to reach a remote computer. A failed one waits for the
+/// user's Retry rather than trying again on its own.
+#[derive(Default)]
+struct BootAttempt {
+    in_flight: bool,
+    /// The last attempt failed on the network, not a refusal.
+    unreachable: bool,
+    /// The remote computer this workspace opens, kept for Retry.
+    remote: Option<EngineBootConfig>,
+}
+
+/// The failure is the network, not the computer refusing: it reads as offline.
+fn unreachable_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<RpcError>(),
+            Some(RpcError::Transport(_) | RpcError::Closed)
+        )
+    })
+}
+
+fn targets_remote_computer(config: &EngineBootConfig) -> bool {
+    matches!(
+        config.target,
+        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_))
+    )
+}
+
 struct CachedTranscript {
     prepared: Option<Arc<crate::transcript::PreparedTranscript>>,
     chat_id: String,
@@ -1035,6 +1063,7 @@ pub struct AppState {
     pub connection: ConnectionStatus,
     /// An attached remote workspace remains readable during transport recovery.
     pub(crate) remote_reconnecting: bool,
+    boot_attempt: BootAttempt,
     /// Fixed data boundary of the attached engine. Authentication may change
     /// in place, but changing this scope requires assembling a new runtime.
     pub workspace_scope: Option<WorkspaceScope>,
@@ -1321,6 +1350,7 @@ impl AppState {
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
             remote_reconnecting: false,
+            boot_attempt: BootAttempt::default(),
             workspace_scope: None,
             auth: None,
             cloud_account: None,
@@ -2060,7 +2090,12 @@ impl AppState {
     /// How much background work `chat_id` holds beside its turn (see
     /// [`zuse_protocol::view::background_work`]). The open chat also counts
     /// its transcript's running subagents, as its Background work row does.
+    /// An offline host can't report its work ending, so it counts none
+    /// rather than a loader stuck on cached state.
     pub fn background_work_for(&self, chat_id: &str, now: DateTime<Utc>) -> u32 {
+        if self.chat_device_offline(chat_id, now) {
+            return 0;
+        }
         let session = self.session_for(chat_id);
         let listed = zuse_protocol::view::background_work(session, now);
         if self.selected_chat.as_deref() != Some(chat_id) {
@@ -2369,6 +2404,19 @@ impl AppState {
         self.connectivity = connectivity;
         self.connectivity_observed = true;
         changed
+    }
+
+    /// The computer hosting `chat_id` is unreachable: the attached remote
+    /// workspace is reconnecting, or the chat's device stopped checking in.
+    /// Its transcript is a cached copy until the device returns.
+    pub fn chat_device_offline(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
+        if self.remote_reconnecting {
+            return true;
+        }
+        self.chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .is_some_and(|chat| !self.device_online(&chat.device_id, now))
     }
 
     /// Is this chat's delivery path degraded — will a send QUEUE rather than
@@ -3860,7 +3908,14 @@ impl AppState {
     }
 
     pub fn gate(&self) -> GatePhase {
-        let connection = if self.remote_reconnecting {
+        // A remote computer that isn't connected keeps its cached workspace
+        // on screen; the composer's tray says it is offline. One that never
+        // answered this session shows only this machine's saved snapshot;
+        // otherwise cached content still passes the account's sign-in gate.
+        if self.computer_offline() && self.workspace_scope.is_none() {
+            return GatePhase::Ready;
+        }
+        let connection = if self.computer_offline() {
             &ConnectionStatus::Ready
         } else {
             &self.connection
@@ -4262,6 +4317,11 @@ impl AppState {
     }
 
     fn start_chat_watches(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        // An offline computer shows a chat as cached rather than waiting on
+        // it; a frame that arrives after it reconnects replaces it.
+        if self.computer_offline() {
+            self.transcript_replayed = true;
+        }
         let Some(handle) = self.engine.clone() else {
             return;
         };
@@ -4286,34 +4346,128 @@ impl AppState {
     /// tokio, then attach subscriptions. Safe to call again after `Failed`.
     pub fn bootstrap(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
         let data_dir = config.data_dir.clone();
-        state.update(cx, |s, cx| {
-            s.connection = ConnectionStatus::Connecting;
+        let remote = targets_remote_computer(&config);
+        let started = state.update(cx, |s, cx| {
+            if s.boot_attempt.in_flight {
+                return false;
+            }
+            s.boot_attempt.in_flight = true;
+            if remote {
+                s.boot_attempt.remote = Some(config.clone());
+            }
+            // A computer already shown offline stays that way while the next
+            // attempt runs, rather than blanking to a loading state.
+            if !(remote && matches!(s.connection, ConnectionStatus::Failed(_))) {
+                s.connection = ConnectionStatus::Connecting;
+            }
             s.remote_reconnecting = false;
             s.workspace_scope = None;
             s.auth = None;
             s.data_dir = Some(data_dir);
             cx.notify();
+            true
         });
+        if !started {
+            return;
+        }
         let boot = Tokio::spawn(cx, EngineHandle::bootstrap(config));
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
                 Ok(Ok(handle)) => Ok(handle),
-                Ok(Err(err)) => Err(format!("{err:#}")),
-                Err(join_err) => Err(join_err.to_string()),
+                Ok(Err(err)) => Err((format!("{err:#}"), unreachable_error(&err))),
+                Err(join_err) => Err((join_err.to_string(), false)),
             };
             // NB: at the pinned rev `Entity::update(&mut AsyncApp)` returns the
             // closure's value directly (no Result) — AsyncApp implements
             // AppContext like App does.
-            state.update(cx, |s, cx| match outcome {
-                Ok(handle) => s.attach_engine(handle, cx),
-                Err(message) => {
-                    tracing::error!(%message, "engine bootstrap failed");
-                    s.connection = ConnectionStatus::Failed(message);
-                    cx.notify();
+            state.update(cx, |s, cx| {
+                s.boot_attempt.in_flight = false;
+                match outcome {
+                    Ok(handle) => s.attach_engine(handle, cx),
+                    Err((message, unreachable)) => {
+                        tracing::error!(%message, "engine bootstrap failed");
+                        s.connection = ConnectionStatus::Failed(message);
+                        s.boot_attempt.unreachable = unreachable && remote;
+                        // Nothing will arrive for an open chat: show what is
+                        // cached instead of waiting on it.
+                        if s.computer_offline() {
+                            s.transcript_replayed = true;
+                        }
+                        cx.notify();
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    /// A remote computer this workspace can't reach right now: its first
+    /// connection failed on the network, or a live connection is still
+    /// reconnecting.
+    pub(crate) fn computer_unreachable(&self) -> bool {
+        matches!(self.connection, ConnectionStatus::Failed(_))
+            && (self.boot_attempt.unreachable
+                || self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| !engine.connection_stopped()))
+    }
+
+    /// A connection attempt is running right now.
+    pub(crate) fn connecting_now(&self) -> bool {
+        self.boot_attempt.in_flight
+    }
+
+    /// This workspace shows a remote computer that isn't connected, from
+    /// what it last cached: a live connection reconnecting, or one that
+    /// failed to open or was refused.
+    pub(crate) fn computer_offline(&self) -> bool {
+        self.remote_reconnecting
+            || (self.boot_attempt.remote.is_some()
+                && matches!(self.connection, ConnectionStatus::Failed(_)))
+    }
+
+    /// Why an offline computer refused this window, when retrying alone
+    /// won't help (access ended, the computer changed).
+    pub(crate) fn computer_refusal(&self) -> Option<&str> {
+        let ConnectionStatus::Failed(error) = &self.connection else {
+            return None;
+        };
+        (self.computer_offline() && !self.computer_unreachable())
+            .then(|| error.strip_prefix("transport: ").unwrap_or(error))
+    }
+
+    /// Show a chat as a remote computer last cached it, until its live
+    /// transcript arrives. Never over one already showing.
+    pub(crate) fn show_cached_transcript(&mut self, entries: Vec<SessionMessageEntry>) {
+        if !self.transcript.is_empty() || entries.is_empty() {
+            return;
+        }
+        self.transcript = entries;
+        self.transcript_replayed = true;
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+    }
+
+    /// Mark this workspace as a remote computer without opening it.
+    #[cfg(test)]
+    pub(crate) fn mark_remote_computer(&mut self, config: EngineBootConfig) {
+        self.boot_attempt.remote = Some(config);
+    }
+
+    /// Try an offline computer again: nudge a live connection's reconnect,
+    /// or open it afresh.
+    pub(crate) fn retry_computer(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        if s.engine
+            .as_ref()
+            .is_some_and(|engine| engine.retry_connection())
+        {
+            return;
+        }
+        let Some(config) = s.boot_attempt.remote.clone() else {
+            return;
+        };
+        Self::bootstrap(state, config, cx);
     }
 
     fn apply_remote_status(
@@ -4386,6 +4540,7 @@ impl AppState {
     /// workspace doc in M4) fail their subscribe and are skipped gracefully.
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.remote_reconnecting = false;
+        self.boot_attempt.unreachable = false;
         self.project_creation_watches.clear();
         self.project_creations.clear();
         self.reset_configuration_transport();
@@ -6529,6 +6684,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn background_work_on_an_offline_device_counts_none(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let now = Utc::now();
+        state.update(cx, |state, cx| {
+            state.chats = vec![chat("open", 0, Some(1))];
+            state.select_chat(Some("open".into()), cx);
+            state.apply_sessions_at(
+                vec![with_background(
+                    session("open", SessionStatus::Idle, 0, now),
+                    true,
+                )],
+                now,
+            );
+            let mut host = device("dev", "Studio");
+            host.last_seen_at = Some(now);
+            state.devices = vec![host];
+            assert!(!state.chat_device_offline("open", now));
+            assert_eq!(state.background_work_for("open", now), 1);
+            // The host stops checking in: its last report is not live work.
+            state.devices[0].last_seen_at = Some(now - TimeDelta::hours(1));
+            assert!(state.chat_device_offline("open", now));
+            assert_eq!(state.background_work_for("open", now), 0);
+            // An attached remote workspace reconnecting reads the same way.
+            state.devices[0].last_seen_at = Some(now);
+            state.remote_reconnecting = true;
+            assert!(state.chat_device_offline("open", now));
+            assert_eq!(state.background_work_for("open", now), 0);
+        });
+    }
+
+    #[gpui::test]
     fn marking_a_future_dated_chat_seen_settles_after_one_notify(cx: &mut gpui::TestAppContext) {
         // A last message dated ahead of this clock (another device's skew,
         // imported history) once stayed unseen after every mark, and the
@@ -8653,6 +8839,60 @@ mod tests {
             })
             .expect("empty reset");
         assert!(state.transcript_replayed);
+    }
+
+    #[test]
+    fn only_network_failures_read_as_an_offline_computer() {
+        let network =
+            anyhow::Error::from(RpcError::Transport("Could not reach paired engine".into()));
+        assert!(unreachable_error(&network));
+        assert!(unreachable_error(
+            &anyhow::Error::from(RpcError::Closed).context("opening the computer")
+        ));
+        assert!(!unreachable_error(&anyhow::Error::from(RpcError::Failed(
+            "Paired engine authentication failed. Open a new invitation.".into()
+        ))));
+        assert!(!unreachable_error(&anyhow::anyhow!(
+            "The selected computer returned a different identity"
+        )));
+        // Only a network failure reads as the device being offline.
+        let mut state = AppState::new();
+        state.connection = ConnectionStatus::Failed(format!("{network:#}"));
+        assert!(!state.computer_unreachable());
+        state.boot_attempt.unreachable = true;
+        assert!(state.computer_unreachable());
+        state.connection = ConnectionStatus::Ready;
+        assert!(!state.computer_unreachable());
+        // A remote computer that isn't connected keeps its workspace on
+        // screen, saying why only when retrying alone won't help.
+        let mut state = AppState::new();
+        state.mark_remote_computer(EngineBootConfig {
+            target: None,
+            data_dir: std::env::temp_dir(),
+            ipc_port: 0,
+            edge_url: String::new(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        });
+        state.connection = ConnectionStatus::Failed(format!("{network:#}"));
+        state.boot_attempt.unreachable = true;
+        assert!(state.computer_offline());
+        assert_eq!(state.gate(), GatePhase::Ready);
+        assert_eq!(state.computer_refusal(), None);
+        state.boot_attempt.unreachable = false;
+        state.connection =
+            ConnectionStatus::Failed("Paired access ended. Open a new invitation.".into());
+        assert_eq!(
+            state.computer_refusal(),
+            Some("Paired access ended. Open a new invitation.")
+        );
+        assert_eq!(state.gate(), GatePhase::Ready);
+        // Cached content never bypasses a known sign-in gate.
+        state.workspace_scope = Some(WorkspaceScope::Synced);
+        state.auth = Some(AuthState::SignedOut);
+        assert_eq!(state.gate(), GatePhase::SignIn);
     }
 
     #[test]

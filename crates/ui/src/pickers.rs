@@ -6532,7 +6532,12 @@ impl Render for Pickers {
         self.settings_model.window = Some(window.window_handle());
         let selection = self.selection(cx);
         let no_agents = selection.no_agents() && selection.harness.is_none();
-        let model_name = selection.name();
+        // An offline computer sends no catalog, so nothing waits on one.
+        let offline = self.state.read(cx).computer_offline();
+        let model_name = match selection.name() {
+            ModelName::Loading if offline => ModelName::None { no_agents: false },
+            name => name,
+        };
         let model_label: SharedString = if let Some(pending) = self.settings_model.pending {
             pending.into()
         } else if let Some(saved) = selection.saved_label() {
@@ -6553,6 +6558,7 @@ impl Render for Pickers {
         let chip_icon_loading = self.title.is_none()
             && selection.harness.is_none()
             && !no_agents
+            && !offline
             && selection.catalog().harnesses_loading();
         // Harness known but nothing names the model yet (fresh install, no
         // remembered pick): a ghost label instead of a bare icon.
@@ -6560,7 +6566,9 @@ impl Render for Pickers {
         let chip_harness = selection.chip_harness();
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
             Some(harness) => harness_brand_icon(harness),
-            None if self.title.is_some() => (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted)),
+            None if self.title.is_some() || offline => {
+                (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted))
+            }
             None if no_agents => (crate::icons::TERMINAL, Some(theme.text_muted)),
             None => (
                 crate::icons::CLAUDE_MARK,

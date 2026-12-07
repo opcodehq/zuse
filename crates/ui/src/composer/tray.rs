@@ -1064,6 +1064,41 @@ impl Composer {
                     .subtitle("Cloud and remote computers reconnect when you're back online."),
             );
         }
+        // A remote computer this workspace can't reach: its cached chats stay
+        // readable, and Retry tries it once more. Nothing retries on its own.
+        if state.computer_offline() {
+            let theme = Theme::of(cx);
+            let action = if state.connecting_now() {
+                div()
+                    .px(px(8.0))
+                    .text_color(theme.text_muted)
+                    .child("Connecting…")
+                    .into_any_element()
+            } else {
+                let target = self.state.clone();
+                tray_text_action("tray-device-offline-retry", "Retry", None, theme)
+                    .on_click(move |_, _, cx| {
+                        crate::state::AppState::retry_computer(target.clone(), cx)
+                    })
+                    .into_any_element()
+            };
+            let pill = match state.computer_refusal() {
+                Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
+                    .subtitle(reason.to_owned()),
+                None => TrayPill::new("tray-device-offline", "Device offline"),
+            };
+            return Some(pill.glyph(icons::WIFI_OFF).action(action));
+        }
+        let now = chrono::Utc::now();
+        if state
+            .selected_chat
+            .as_deref()
+            .is_some_and(|id| state.chat_device_offline(id, now))
+        {
+            return Some(
+                TrayPill::new("tray-device-offline", "Device offline").glyph(icons::WIFI_OFF),
+            );
+        }
         let degraded = match state.selected_chat.as_deref() {
             Some(id) => state.chat_delivery_degraded(id),
             None => {
@@ -1075,7 +1110,7 @@ impl Composer {
                     && (state.connectivity.state == S::Reconnecting
                         || state
                             .effective_device_id()
-                            .is_some_and(|id| !state.device_online(&id, chrono::Utc::now())))
+                            .is_some_and(|id| !state.device_online(&id, now)))
             }
         };
         degraded.then(|| {

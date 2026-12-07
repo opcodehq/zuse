@@ -235,6 +235,12 @@ fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal
 impl Composer {
     /// Show (and log) why a send didn't go, under the draft it refused.
     pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+        // An offline computer's tray row already says so: the draft stays put
+        // without a second notice.
+        if refusal == Refusal::EngineOffline && self.state.read(cx).computer_offline() {
+            cx.notify();
+            return;
+        }
         let reason = refusal.reason(cx);
         tracing::warn!(%reason, "composer send refused");
         self.failure = Some(reason);
