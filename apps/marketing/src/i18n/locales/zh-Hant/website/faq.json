@@ -1,6 +1,4 @@
 {
-	"heading": "什麼是 Zuse？",
-	"intro_download_docs_github": "從 <part0>下載 Zuse</part0> 或 <part1>Zuse 文件</part1> 開始。還有問題？請查看 <part2>GitHub</part2> 上的專案。",
 	"what_is_zuse": "Zuse 是什麼？",
 	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse 是 zuse.sh 上的開源程式碼代理工作區。它是一款桌面應用程式，用於在真實的 Git 儲存庫中執行與管理程式碼代理。你可以在同一個地方使用已經擁有的代理，並把對話、檔案、終端機輸出、差異、檢查和拉取請求脈絡保留在這項工作上。",
 	"is_zuse_free_or_open_source": "Zuse 是免費的還是開放原始碼的？",

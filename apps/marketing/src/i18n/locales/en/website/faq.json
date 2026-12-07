@@ -1,6 +1,4 @@
 {
-	"heading": "What is Zuse?",
-	"intro_download_docs_github": "Get started with <part0>Download Zuse</part0> or the <part1>Zuse docs</part1>. More questions? See the project on <part2>GitHub</part2>.",
 	"what_is_zuse": "What is Zuse?",
 	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse is the open-source coding-agent workspace at zuse.sh. It is a desktop app for running and managing coding agents across real Git repositories. You use the agents you already have from one place, and keep conversations, files, terminal output, diffs, checks, and pull-request context attached to the work.",
 	"is_zuse_free_or_open_source": "Is Zuse free or open source?",

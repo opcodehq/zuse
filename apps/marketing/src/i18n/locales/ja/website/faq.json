@@ -1,6 +1,4 @@
 {
-	"heading": "Zuse とは？",
-	"intro_download_docs_github": "まずは <part0>Zuse をダウンロード</part0>するか、<part1>Zuse ドキュメント</part1>をご覧ください。その他の質問は <part2>GitHub</part2> のプロジェクトをご確認ください。",
 	"what_is_zuse": "Zuse とは何ですか？",
 	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse は zuse.sh で提供されている、オープンソースのコーディングエージェント用ワークスペースです。実際の Git リポジトリ上でコーディングエージェントを実行・管理するためのデスクトップアプリで、すでに使っているエージェントを一箇所から利用し、会話、ファイル、ターミナル出力、差分、チェック、プルリクエストの文脈を作業に紐づけたまま進められます。",
 	"is_zuse_free_or_open_source": "Zuse は無料ですか？オープンソースですか？",

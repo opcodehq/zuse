@@ -13,7 +13,6 @@ const postSchema = z.object({
 	authorName: z.string(),
 	authorRole: z.string(),
 	authorAvatar: z.string(),
-	previewImage: z.string().optional(),
 	/** The canonical copy of this post, when it lives elsewhere (docs.zuse.sh). */
 	canonicalUrl: z.url().optional(),
 	related: z.array(z.string()).max(3).optional(),

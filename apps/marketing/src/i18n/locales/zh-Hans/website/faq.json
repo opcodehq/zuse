@@ -1,6 +1,4 @@
 {
-	"heading": "什么是 Zuse？",
-	"intro_download_docs_github": "从 <part0>下载 Zuse</part0> 或 <part1>Zuse 文档</part1> 开始。还有问题？请查看 <part2>GitHub</part2> 上的项目。",
 	"what_is_zuse": "Zuse 是什么？",
 	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse 是 zuse.sh 上的开源编程智能体工作区。它是一款桌面应用，用于在真实的 Git 仓库中运行和管理编程智能体。你可以在一个地方使用已经拥有的智能体，并把对话、文件、终端输出、差异、检查和拉取请求上下文保留在这项工作上。",
 	"is_zuse_free_or_open_source": "Zuse 是免费的还是开源的？",

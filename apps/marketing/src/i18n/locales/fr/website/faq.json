@@ -1,6 +1,4 @@
 {
-	"heading": "Qu'est-ce que Zuse ?",
-	"intro_download_docs_github": "Commencez avec <part0>Télécharger Zuse</part0> ou la <part1>documentation Zuse</part1>. D'autres questions ? Consultez le projet sur <part2>GitHub</part2>.",
 	"what_is_zuse": "Qu'est-ce que Zuse ?",
 	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse est l'espace de travail open source pour agents de code, disponible sur zuse.sh. C'est une application de bureau pour exécuter et gérer des agents de code sur de vrais dépôts Git. Vous utilisez les agents que vous avez déjà depuis un seul endroit, et vous gardez les conversations, les fichiers, la sortie du terminal, les diffs, les contrôles et le contexte des pull requests attachés au travail.",
 	"is_zuse_free_or_open_source": "Zuse est-il gratuit ou open source ?",
