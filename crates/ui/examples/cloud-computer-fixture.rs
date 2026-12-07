@@ -695,7 +695,18 @@ fn native_mixed_window(
     let state=cx.new(|cx|{
         let mut s=state::AppState::new();
         s.connection=if offline{zuse_protocol::view::ConnectionStatus::Failed("Local engine is offline".into())}else{zuse_protocol::view::ConnectionStatus::Ready};
-        s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
+        s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];
+        // `FIXTURE_DEVICES=1`: this Mac is named, and the account has an
+        // online Linux box and an offline laptop to hand off to.
+        if std::env::var("FIXTURE_DEVICES").is_ok() {
+            let cap=zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1;let now=chrono::Utc::now();
+            s.devices=vec![
+                serde_json::from_value(json!({"id":"fixture-local","name":"MacBook Pro","platform":"macos","lastSeenAt":now,"capabilities":[cap]})).unwrap(),
+                serde_json::from_value(json!({"id":"fixture-box","name":"build-box","platform":"linux","lastSeenAt":now,"capabilities":[cap]})).unwrap(),
+                serde_json::from_value(json!({"id":"fixture-old","name":"Old laptop","platform":"macos","lastSeenAt":now-chrono::Duration::days(3),"capabilities":[cap]})).unwrap(),
+            ];
+        }
+        s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
         s.apply_cloud_account(json!({"user":{"id":"fixture-owner","email":"alex@example.test"},"orgId":null}));
         s.spaces=vec![serde_json::from_value(if collide() {
             json!({"id":"mixed-space","deviceId":"fixture-local","path":"/Users/alex/code/zuse","remoteRepository":"https://github.com/opcodehq/zuse.git","createdAt":"2026-10-30T12:00:00Z"})
@@ -896,8 +907,8 @@ static CHECKOUT_CHANGED: Mutex<Option<Value>> = Mutex::new(None);
 /// `FIXTURE_CHECKOUT=off|kept|synced|paused|behind|update|error`: this chat
 /// synced to a folder of its own on this Mac. `kept` is off with the folder
 /// left behind; `update` means the cloud computer is too old to sync.
-/// `FIXTURE_NESTED=folder|ssh` (with a click that opens the computer menu,
-/// e.g. `FIXTURE_CLICKS`) also opens the folder's or SSH's app menu.
+/// `FIXTURE_NESTED=folder|ssh|handoff` (with a click that opens the
+/// computer menu, e.g. `FIXTURE_CLICKS`) also opens that row's submenu.
 fn checkout_reply(method: &str, params: &Value) -> Option<Result<RpcReply, RpcError>> {
     let mode = checkout_mode()?;
     if !matches!(

@@ -828,13 +828,9 @@ impl CloudConversation {
                 .max_h(px(560.))
                 .overflow_y_scroll()
                 .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    // The app menu floats outside this card; a press in it
+                    // A submenu floats beside this card; a press in it
                     // isn't outside.
-                    if !this
-                        .computer
-                        .nested_bounds
-                        .is_some_and(|bounds| bounds.contains(&event.position))
-                    {
+                    if !this.computer.submenus.contains(event.position) {
                         this.close_computer(cx);
                     }
                 }))
@@ -2252,6 +2248,77 @@ mod tests {
                 tokio::task::yield_now().await;
             });
         }
+    }
+    /// The chat's own state is the cloud computer's and lists no devices;
+    /// Hand off reads the app's account state, so every device of the
+    /// account shows by its own name.
+    #[gpui::test]
+    fn hand_off_lists_the_accounts_devices_by_their_names(cx: &mut TestAppContext) {
+        struct Pending;
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Pending {
+            async fn handle(
+                &self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::pending(),
+                )))
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(initialize);
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(Pending),
+        ));
+        let now = chrono::Utc::now();
+        let cap = zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1;
+        let device = |id: &str, name: &str, platform: &str| -> zuse_protocol::Device {
+            serde_json::from_value(json!({
+                "id": id, "name": name, "platform": platform,
+                "lastSeenAt": now, "capabilities": [cap],
+            }))
+            .unwrap()
+        };
+        let account = cx.new(|_| {
+            let mut state = AppState::new();
+            state.connection = ConnectionStatus::Ready;
+            state.local_device_id = Some("mac".into());
+            state.devices = vec![
+                device("mac", "MacBook Pro", "macos"),
+                device("box", "build-box", "linux"),
+            ];
+            state
+        });
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            // Alone, the chat knows only this computer.
+            assert_eq!(view.handoff_destinations(cx).len(), 1);
+            view.set_account_state(&account);
+            let list = view.handoff_destinations(cx);
+            let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+            assert_eq!(names, ["MacBook Pro", "build-box"]);
+            assert_eq!(list[0].device_id, None, "this computer moves locally");
+            assert!(list[0].here.is_some() && list[1].here.is_none());
+            assert!(list.iter().all(|d| d.online && d.supported));
+        });
     }
     struct ProvisionalHistoryController {
         fresh_failure: Option<&'static str>,

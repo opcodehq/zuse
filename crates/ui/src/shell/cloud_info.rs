@@ -234,8 +234,10 @@ impl Shell {
                     })
                     .collect::<Vec<_>>()
             };
+            let account = self.state.clone();
             return Some(conversation.update(cx, |view, cx| {
                 view.set_open_targets(targets, ssh_targets);
+                view.set_account_state(&account);
                 view.set_local_checkouts(checkouts);
                 view.render_header_control(cx)
             }));
