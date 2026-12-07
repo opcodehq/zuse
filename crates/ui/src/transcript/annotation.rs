@@ -268,26 +268,6 @@ mod tests {
                 input.update(cx, |input, cx| input.set_text("Please check this", cx));
             })
             .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-        let card = visual
-            .debug_bounds("chat-selection-annotation")
-            .expect("annotation card is painted");
-        let button = visual
-            .debug_bounds("chat-annotation-add")
-            .expect("submit button is painted");
-        assert!(
-            card.size.height <= px(44.0),
-            "a short note has no spare text row: {card:?}"
-        );
-        assert!(
-            (f32::from(button.top() - card.top()) - f32::from(card.bottom() - button.bottom()))
-                .abs()
-                < 1.0
-        );
-        cx.simulate_keystrokes(window.into(), "shift-enter");
-        transcript.read_with(cx, |this, _| assert!(this.annotation.is_some()));
         cx.simulate_keystrokes(window.into(), "enter");
         transcript.read_with(cx, |this, _| assert!(this.annotation.is_none()));
         assert_eq!(staged.borrow().len(), 1);

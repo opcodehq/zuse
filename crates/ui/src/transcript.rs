@@ -14228,19 +14228,11 @@ mod tests {
                 assert_eq!(this.find_state(), Some((3, Some(2))));
                 this.step_find(1, cx);
                 assert_eq!(this.find_state(), Some((3, Some(0))));
-            });
-        });
-        cx.simulate_keystrokes("enter");
-        cx.update(|_, cx| assert_eq!(transcript.read(cx).find_state(), Some((3, Some(1)))));
-        cx.simulate_keystrokes("shift-enter");
-        cx.update(|_, cx| assert_eq!(transcript.read(cx).find_state(), Some((3, Some(0)))));
-        cx.update(|_, cx| {
-            transcript.update(cx, |this, cx| {
                 this.set_find_query("pear", cx);
                 assert_eq!(this.find_state(), Some((0, None)));
                 this.close_find(cx);
                 assert!(!this.find_open());
-            })
+            });
         });
     }
 

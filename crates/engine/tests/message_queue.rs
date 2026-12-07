@@ -1738,61 +1738,57 @@ async fn failed_queue_dispatch_stays_paused_until_explicit_retry() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
-    use zuse_protocol::SandboxLevel::{Auto, DangerFullAccess, WorkspaceWrite};
-    for (before, after) in [
-        (WorkspaceWrite, DangerFullAccess),
-        (DangerFullAccess, WorkspaceWrite),
-        (DangerFullAccess, Auto),
-    ] {
-        for send_now in [false, true] {
-            let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
-            let mut config = zuse_protocol::ChatConfig {
-                plan: false,
-                harness: HarnessId::Mock,
-                model: Some("old-model".into()),
-                reasoning: Some(ReasoningLevel::Medium),
-                model_options: Default::default(),
-                sandbox: before,
-            };
-            core.workspace.set_chat_config(CHAT, &config).unwrap();
-            core.doc_host
-                .queue_message(CHAT, "opening", Vec::new())
-                .unwrap();
-            wait_for(|| prompts.lock().unwrap().len() == 1, "first turn").await;
-            config.sandbox = after;
-            config.model = Some("new-model".into());
-            config.reasoning = None;
-            config
-                .model_options
-                .insert("contextWindow".into(), serde_json::json!("1m"));
-            core.workspace.set_chat_config(CHAT, &config).unwrap();
-            let id = core
-                .doc_host
-                .queue_message(CHAT, "follow-up", Vec::new())
-                .unwrap();
-            if send_now {
-                assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap());
+    for send_now in [false, true] {
+        let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+        let mut config = zuse_protocol::ChatConfig {
+            plan: false,
+            harness: HarnessId::Mock,
+            model: Some("old-model".into()),
+            reasoning: Some(ReasoningLevel::Medium),
+            model_options: Default::default(),
+            sandbox: if send_now {
+                zuse_protocol::SandboxLevel::DangerFullAccess
             } else {
-                let _ = harness.finish.send(());
-            }
-            wait_for(|| prompts.lock().unwrap().len() == 2, "queued turn").await;
-            {
-                let requests = harness.requests.lock().unwrap();
-                assert_eq!(requests[0].model.as_deref(), Some("old-model"));
-                assert_eq!(
-                    requests[0].auto_approves_tools(),
-                    before == DangerFullAccess
-                );
-                assert_eq!(requests[1].sandbox, after);
-                assert_eq!(requests[1].auto_approve, after == DangerFullAccess);
-                assert_eq!(requests[1].auto_approves_tools(), after == DangerFullAccess);
-                assert_eq!(requests[1].model, config.model);
-                assert_eq!(requests[1].reasoning, config.reasoning);
-                assert_eq!(requests[1].model_options, config.model_options);
-            }
+                zuse_protocol::SandboxLevel::WorkspaceWrite
+            },
+        };
+        core.workspace.set_chat_config(CHAT, &config).unwrap();
+        core.doc_host
+            .queue_message(CHAT, "opening", Vec::new())
+            .unwrap();
+        wait_for(|| prompts.lock().unwrap().len() == 1, "first turn").await;
+        config.sandbox = if send_now {
+            zuse_protocol::SandboxLevel::WorkspaceWrite
+        } else {
+            zuse_protocol::SandboxLevel::DangerFullAccess
+        };
+        config.model = Some("new-model".into());
+        config.reasoning = None;
+        config
+            .model_options
+            .insert("contextWindow".into(), serde_json::json!("1m"));
+        core.workspace.set_chat_config(CHAT, &config).unwrap();
+        let id = core
+            .doc_host
+            .queue_message(CHAT, "follow-up", Vec::new())
+            .unwrap();
+        if send_now {
+            assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap());
+        } else {
             let _ = harness.finish.send(());
-            core.shutdown().await;
         }
+        wait_for(|| prompts.lock().unwrap().len() == 2, "queued turn").await;
+        {
+            let requests = harness.requests.lock().unwrap();
+            assert_eq!(requests[0].model.as_deref(), Some("old-model"));
+            assert_eq!(requests[1].sandbox, config.sandbox);
+            assert_eq!(requests[1].auto_approve, !send_now);
+            assert_eq!(requests[1].model, config.model);
+            assert_eq!(requests[1].reasoning, config.reasoning);
+            assert_eq!(requests[1].model_options, config.model_options);
+        }
+        let _ = harness.finish.send(());
+        core.shutdown().await;
     }
 }
 

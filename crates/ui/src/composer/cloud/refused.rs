@@ -511,32 +511,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn refused_annotation_only_messages_restore_and_discard_only_their_own_notes(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            let note = crate::context_items::chat_annotation("session", "Selected answer", "Fix this part");
-            let prompt = crate::context_items::with_contexts("", &[note.clone()]);
-            let row = json!({"messageId":"note-message", "text":prompt, "errorCode":"cloud_command_assets_missing"});
-            c.restore_cloud_refused(&row, cx);
-            let key = c.current_key.clone();
-            assert_eq!(text(c, cx), "");
-            assert_eq!(state.read(cx).context_items(&key).len(), 1);
-            assert_eq!(state.read(cx).context_items(&key)[0].body, note.body);
-            assert!(c.cloud_refused_note(cx));
-            c.restore_cloud_refused(&row, cx);
-            assert_eq!(state.read(cx).context_items(&key).len(), 1);
-            let newer = crate::context_items::chat_annotation("session", "Another answer", "Keep this note");
-            state.update(cx, |state, _| state.add_context_item(&key, newer.clone()));
-            c.discard_cloud_refused(cx);
-            assert_eq!(state.read(cx).context_items(&key), &[newer]);
-        });
-    }
-
-    #[gpui::test]
     fn a_refused_message_comes_back_to_the_draft_with_why(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();

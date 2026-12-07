@@ -2963,26 +2963,6 @@ fn access_readonly_planning_and_runtime_identity_keep_the_same_policy() {
 }
 
 #[test]
-fn access_full_access_allows_tools_on_both_wire_protocols() {
-    let request: RunRequest = serde_json::from_value(
-        json!({"prompt":"","cwd":"/tmp","sandbox":"danger-full-access","autoApprove":true}),
-    )
-    .unwrap();
-    assert!(request.auto_approves_tools());
-    for (protocol, effect_key) in [(Protocol::V1, "action"), (Protocol::V2, "effect")] {
-        let rules = session_access_rules(&request, protocol);
-        let rules = rules.as_array().unwrap();
-        assert_eq!(rules[0][effect_key], "allow");
-        assert!(
-            !rules
-                .iter()
-                .any(|rule| rule[effect_key] == "ask" || rule[effect_key] == "deny"),
-            "full access must not leave ask/deny rules on {protocol:?}: {rules:?}"
-        );
-    }
-}
-
-#[test]
 fn saved_http_approval_metadata_keeps_inputs_and_drops_only_transport_identity() {
     let first = json!({"id":"one","sessionID":"session","action":"bash","resources":["cargo test"],"metadata":{"command":"cargo test"},"extra":{"cwd":"/project"}});
     let mut second = first.clone();

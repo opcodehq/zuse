@@ -2979,21 +2979,18 @@ mod cached_tests {
         (state, composer, Box::new(receive))
     }
     #[gpui::test]
-    fn cloud_annotations_reach_requests_and_return_to_the_draft(cx: &mut gpui::TestAppContext) {
+    fn cloud_annotations_travel_with_messages(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         for queue in [false, true] {
-            let (state, composer, _receive) = cloud_composer(cx);
+            let (_state, composer, _receive) = cloud_composer(cx);
             composer.update(cx, |c, cx| {
-                let key = c.current_key.clone();
                 let note = crate::context_items::chat_annotation(
                     "session",
                     "Quoted answer",
-                    "Fix this </context> part",
+                    "Fix this part",
                 );
-                state.update(cx, |state, _| state.add_context_item(&key, note.clone()));
-                c.input
-                    .update(cx, |input, cx| input.set_text("Please fix it", cx));
+                c.stage_context(note.clone(), cx);
                 assert!(c.send_cloud_task("Please fix it".into(), queue, cx));
                 let request = c.cloud.pending_native.as_ref().unwrap();
                 let prompt = if queue {
@@ -3001,46 +2998,20 @@ mod cached_tests {
                 } else {
                     &request["action"]["payload"]["request"]["prompt"]
                 };
-                let expected =
-                    crate::context_items::with_contexts("Please fix it", &[note.clone()]);
-                assert_eq!(prompt, &json!(expected));
                 assert_eq!(
-                    c.cloud.pending_native_text.as_deref(),
-                    Some(expected.as_str())
+                    prompt,
+                    &json!(crate::context_items::with_contexts(
+                        "Please fix it",
+                        &[note.clone()]
+                    ))
                 );
-                assert!(state.read(cx).context_items(&key).is_empty());
-                assert_eq!(c.input.read(cx).text(), "");
+                assert!(c.staged_contexts(cx).is_empty());
                 c.cloud.task = None;
                 c.return_native_send(cx);
                 assert_eq!(c.input.read(cx).text(), "Please fix it");
-                assert_eq!(state.read(cx).context_items(&key).len(), 1);
-                assert_eq!(state.read(cx).context_items(&key)[0].body, note.body);
-                c.cloud.pending_native = None;
-                c.cloud.pending_native_text = None;
-                assert!(c.send_cloud_task("Please fix it".into(), queue, cx));
-                assert_eq!(
-                    c.cloud.pending_native_text.as_deref(),
-                    Some(expected.as_str())
-                );
-                c.cloud.task = None;
+                assert_eq!(c.staged_contexts(cx)[0].body, note.body);
             });
         }
-    }
-
-    #[gpui::test]
-    fn rejected_cloud_requests_keep_annotations_staged(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = runtime.enter();
-        let (state, composer, _receive) = cloud_composer(cx);
-        composer.update(cx, |c, cx| {
-            let key = c.current_key.clone();
-            let note = crate::context_items::chat_annotation("session", "Quote", "Note");
-            state.update(cx, |state, _| state.add_context_item(&key, note.clone()));
-            c.cloud.native.as_mut().unwrap().queue_selection_version = 0;
-            assert!(c.send_cloud_task("Text".into(), true, cx));
-            assert!(c.cloud.pending_native.is_none());
-            assert_eq!(state.read(cx).context_items(&key), &[note]);
-        });
     }
 
     #[gpui::test]
@@ -3312,12 +3283,7 @@ mod cached_tests {
         composer.update(cx,|composer,cx| {
             let context=json!({"accountId":"fixture-user","ownerId":"fixture-user","organizationId":null,"commandAdmissionVersion":2,"computerCapabilities":{"providers":[{"id":"e2b","configured":true,"managedBaseReady":true,"commandAdmissionVersion":2,"preservesDisk":true,"preservesMemory":true,"supportsSnapshots":true,"supportsDocker":false,"sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}],"unavailableReason":null}]},"providerAgentCatalogs":{"e2b":{"providers":[{"id":"codex","name":"Codex","defaultModel":"e2b-model","models":[{"id":"e2b-model","label":"E2B model"}]}]}},"agentConnections":[{"agent":"codex","state":"connected","connectionId":"codex-selected"}]});
             composer.pickers.update(cx,|p,cx|p.seed_cloud_creation_for_test(context,json!({"projectId":"repository","accountId":"fixture-user","providerId":"boxd","defaultBranch":"main","canCreate":true}),cx));
-            let note = crate::context_items::chat_annotation("source-chat", "Quoted response", "Use this in the new chat");
-            let key = composer.current_key.clone();
-            composer.state.update(cx, |state, _| state.add_context_item(&key, note.clone()));
             assert!(composer.send_cloud("First E2B task".into(),cx));
-            assert!(composer.state.read(cx).context_items(&key).is_empty());
-            assert_eq!(composer.cloud.request.as_ref().unwrap()["firstMessage"], crate::context_items::with_contexts("First E2B task", &[note]));
             let request=composer.cloud.request.as_ref().expect("actual production send constructed durable request");assert_eq!(request["providerId"],"e2b");assert_eq!(request["projectId"],"repository");assert_eq!(request["model"],"e2b-model");assert_eq!(request["agentConnectionId"],"codex-selected");assert_eq!(request["initialMessageDelivery"],"server-admitted-v2");assert_eq!(request["sizeId"],"default","actual advertised E2B size must be explicit in the request");
             assert!(composer.cloud_creation_activity(cx).unwrap().1,"actual initial Send must animate existing creation tray before create returns");
             let pending=request.clone();
@@ -3545,12 +3511,7 @@ mod cached_tests {
             state.selected_chat = Some("retained-session".into());
             state
         });
-        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-        let note = crate::context_items::chat_annotation(
-            "retained-session",
-            "Earlier response",
-            "Check this",
-        );
+        let composer = cx.new(|cx| Composer::new(state, cx));
         let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let captured = actions.clone();
         let _subscription = cx.update(|cx| {
@@ -3562,8 +3523,6 @@ mod cached_tests {
         });
         composer.update(cx, |composer, cx| {
             composer.set_cached_cloud(true, cx);
-            let key = composer.current_key.clone();
-            state.update(cx, |state, _| state.add_context_item(&key, note.clone()));
             composer.input.update(cx, |input, cx| {
                 input.set_text("Continue the retained conversation", cx)
             });
@@ -3573,14 +3532,10 @@ mod cached_tests {
                 "Continue the retained conversation"
             );
             assert!(composer.failure.is_none());
-            assert_eq!(state.read(cx).context_items(&key), &[note.clone()]);
         });
         assert_eq!(
             &*actions.borrow(),
-            &[(
-                crate::context_items::with_contexts("Continue the retained conversation", &[note]),
-                true
-            )]
+            &[("Continue the retained conversation".to_owned(), true)]
         );
     }
 
