@@ -22,6 +22,14 @@ let page;
 try {
   page = await openBrowser(url("dark"), { width: 1000, height: 1500 });
   await ready(page);
+  // Reload under observation: a request that fails and removes its element still shows here.
+  const imageRequests = [];
+  await page.call("Network.enable");
+  page.on("Network.requestWillBeSent", (event) => { if (event.type === "Image") imageRequests.push(event.request.url); });
+  await page.goto(url("dark"));
+  await ready(page);
+  await page.waitFor(`document.querySelector("${S} .ws-avatar img")?.src.startsWith("blob:")`, 15000);
+  const pageOrigin = new URL(url("dark")).origin;
 
   assert.equal(await page.eval(text(`${S} .ws-pr-status`)), "Open·Waiting on checks");
   assert.equal(await page.eval(`document.querySelector("${S} .ws-pr-state").dataset.tone`), "success");
@@ -68,8 +76,9 @@ try {
   assert.equal(await page.eval("__pr.draft()"), prompt, "add puts the bot's prompt in the composer without sending");
   assert.equal(await page.eval("document.querySelector('.cmp-input').value"), prompt);
   assert.equal(await page.eval(`__pr.calls.slice(${before}).filter((c) => c.method !== 'GetChangeRequest').length`), 0, "the click sends nothing");
-  assert.equal(await page.eval("__pr.calls.some((c) => c.method === 'ResolveAvatar' && c.params.host === 'github.com' && !!c.params.login)"), true, "avatars come from the engine, not a third-party image URL");
-  assert.equal(await page.eval(`[...document.images].some((i) => /^https?:/.test(i.src))`), false, "no image loads from another origin");
+  assert.equal(await page.eval("__pr.calls.some((c) => c.method === 'ResolveAvatar' && c.params.host === 'github.com' && !!c.params.login)"), true, "avatars are asked of the engine");
+  assert.ok(imageRequests.length > 0, "an avatar is requested");
+  assert.deepEqual(imageRequests.filter((u) => !u.startsWith("blob:") && new URL(u).origin !== pageOrigin), [], "no image is requested from another origin");
 
   await page.eval(`document.querySelectorAll("${S} .ws-fb-toggle")[2].click()`);
   assert.equal(await page.eval(text(`${S} .ws-fb[data-expanded]:last-child .ws-fb-prompt-text`)), "Address this review comment from maya on apps/web-solid/src/features/workspace/files/Files.tsx:188:\n\nKeep the pending line until the editor shows that file's text. `revealWantedLine` checks the store snapshot, not the editor content.");

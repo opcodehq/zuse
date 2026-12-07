@@ -66,11 +66,14 @@ const detail: ChangeRequestDetail = {
   autoMergeRequest: null, viewerLogin: "swarajbachu",
 };
 
+const AVATAR_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const calls: { method: string; params: unknown }[] = [];
 Object.assign(rpc, {
   call: async (method: string, params: unknown) => {
     calls.push({ method, params });
     if (method === "GetChangeRequest") return structuredClone(detail);
+    // One pixel, as the engine sends it: the file bytes in base64.
+    if (method === "ResolveAvatar") return { mimeType: "image/png", data: AVATAR_PNG };
     return null;
   },
   subscribe: () => ({ cancel() {} }),
