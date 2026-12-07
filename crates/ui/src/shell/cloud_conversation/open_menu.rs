@@ -376,6 +376,10 @@ impl CloudConversation {
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A confirmation dialog sits above everything and takes keys first.
+        if self.computer_dialog_key(event, cx) {
+            return true;
+        }
         if !self.computer.open {
             return false;
         }

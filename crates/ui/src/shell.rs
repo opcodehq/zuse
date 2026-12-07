@@ -13776,6 +13776,12 @@ impl Shell {
 
         overlays.extend(self.render_cloud_thread_rename(viewport, cx));
         overlays.extend(self.render_snooze_dialog(viewport, cx));
+        // The cloud computer's confirmations (restart, recreate, delete).
+        if let Some(conversation) = self.front.cloud().cloned() {
+            overlays.extend(
+                conversation.update(cx, |view, cx| view.render_computer_dialog(viewport, cx)),
+            );
+        }
 
         if let Some(chat_id) = self.delete_confirm.clone() {
             let row = RowId::parse(&chat_id);

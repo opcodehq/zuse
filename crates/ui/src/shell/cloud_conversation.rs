@@ -7,6 +7,7 @@ mod activity;
 mod availability;
 mod checkout_sync;
 mod computer;
+mod computer_dialog;
 mod environment_card;
 mod handoff;
 mod monitor;
@@ -2318,6 +2319,75 @@ mod tests {
             assert_eq!(list[0].device_id, None, "this computer moves locally");
             assert!(list[0].here.is_some() && list[1].here.is_none());
             assert!(list.iter().all(|d| d.online && d.supported));
+        });
+    }
+    /// A computer action asks in a dialog over the app: the menu closes,
+    /// Enter confirms only when the server allows the action, Escape cancels.
+    #[gpui::test]
+    fn computer_actions_confirm_in_a_dialog_outside_the_menu(cx: &mut TestAppContext) {
+        struct Pending;
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Pending {
+            async fn handle(
+                &self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::pending(),
+                )))
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(initialize);
+        let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            std::sync::Arc::new(Pending),
+        ));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        let key = |name: &str| gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(name).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            view.open_computer(cx);
+            assert!(view.computer.open);
+            view.ask_computer_action(computer::Action::Recreate, cx);
+            assert!(!view.computer.open, "the menu closes for the dialog");
+            assert_eq!(view.computer.dialog, Some(computer::Action::Recreate));
+            assert!(
+                view.render_computer_dialog(gpui::size(px(1000.), px(800.)), cx)
+                    .is_some()
+            );
+            // Not allowed by the server yet: Enter does nothing.
+            assert!(view.computer_dialog_key(&key("enter"), cx));
+            assert!(view.operation.is_none());
+            view.computer.metadata = json!({"workspaceId":"task","state":"ready",
+                "computerRecreationCanEdit":true,"computerRecreationAvailable":true});
+            assert!(view.computer_dialog_key(&key("enter"), cx));
+            assert!(view.operation.is_some(), "Enter confirms");
+            assert_eq!(view.computer.dialog, Some(computer::Action::Recreate));
+            assert!(view.computer_dialog_key(&key("escape"), cx));
+            assert_eq!(view.computer.dialog, None, "Escape cancels");
+            assert!(!view.computer_dialog_key(&key("escape"), cx));
         });
     }
     struct ProvisionalHistoryController {

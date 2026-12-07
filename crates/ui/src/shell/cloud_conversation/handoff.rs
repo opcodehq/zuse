@@ -391,9 +391,7 @@ impl CloudConversation {
                         .text_color(theme.text_muted),
                 )
                 .child("Update computer")
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.confirm_computer_action(action, cx)),
-                );
+                .on_click(cx.listener(move |this, _, _, cx| this.ask_computer_action(action, cx)));
             out.push(
                 level
                     .item(super::open_menu::PLAIN_ROWS - 1, row, cx)
