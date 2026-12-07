@@ -12309,15 +12309,26 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().absolute().child(crate::loaders::upload_progress_arc(
+                    .child(crate::loaders::upload_progress_arc(
                         percent,
                         24.0,
                         theme.accent.opacity(0.2),
                         theme.accent,
-                    )))
+                    ))
                     .child(
                         div()
-                            .text_size(px(8.0))
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(4.0))
+                            .line_height(px(6.0))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                                "tnum".into(),
+                                1,
+                            )])))
                             .text_color(theme.accent)
                             .child(format!("{percent}%")),
                     )
