@@ -359,6 +359,52 @@ fn same_pull_request(a: &str, b: &str) -> bool {
 }
 
 impl PullRequestDetailPage {
+    /// A compact "Fix" pill for a status row; the row offers it while there
+    /// is something to repair. It stages the repair brief on the
+    /// chat's composer as a chip named `label` (e.g. "16 comments"), for the
+    /// reader to add instructions to and send.
+    pub(super) fn fix_pill(
+        &self,
+        kind: Handoff,
+        label: String,
+        detail: &ChangeRequestDetail,
+        theme: &Theme,
+    ) -> AnyElement {
+        let brief = prompt(kind, detail, &self.url, self.verification_platform);
+        let instruction = crate::context_items::repair_instruction(detail.number, kind.scope());
+        let id = match kind {
+            Handoff::Review => "pr-fix-review",
+            Handoff::AddressFeedback => "pr-fix-feedback",
+            Handoff::FixChecks => "pr-fix-checks",
+            Handoff::ResolveConflicts => "pr-fix-conflicts",
+        };
+        let context = crate::context_items::ContextItem::new(
+            format!("{}:{id}", self.url),
+            label,
+            format!("{instruction}\n\n{brief}"),
+        );
+        crate::card::pill_button(id, theme)
+            .debug_selector(move || id.to_owned())
+            .aria_label(format!("{}: add to the chat", kind.label()))
+            .aria_description(kind.summary())
+            .pr(px(8.0))
+            .tip(kind.summary())
+            .child("Fix")
+            .child(
+                crate::icons::icon(crate::icons::ALT_ARROW_RIGHT)
+                    .size(px(12.0))
+                    .text_color(theme.text_muted),
+            )
+            // Only the click stops here, so its row doesn't also act on
+            // it; the press still focuses the page, and the action
+            // bubbles from there to the chat.
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(StagePullRequestContext(context.clone())), cx);
+            })
+            .into_any_element()
+    }
+
     fn prepare_handoff(
         &mut self,
         prompt: String,

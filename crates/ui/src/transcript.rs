@@ -13820,7 +13820,7 @@ impl Render for Transcript {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
             crate::edge_fade::edge_faded(Theme::TRANSCRIPT_FADE_BAND, true, true, content)
-                .inset_top(Theme::TITLEBAR_HEIGHT)
+                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
                 .band_bottom(bottom_band)
                 .into_any_element()
         } else {

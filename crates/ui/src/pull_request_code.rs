@@ -21,11 +21,6 @@ const CARD_GAP: f32 = 10.0;
 /// Room above the first card, below the toolbar.
 const CARD_TOP: f32 = 4.0;
 
-/// The fill of a card on the pane: a faint lift, no outline.
-pub(super) fn card_fill(theme: &Theme) -> gpui::Hsla {
-    theme.ink(0.035)
-}
-
 /// Frosted pinned header: blur and veil strong enough to erase the text
 /// scrolling under it, light enough to keep the header rows' tone.
 const STICKY_BLUR: f32 = 32.0;
@@ -553,7 +548,7 @@ impl PullRequestDetailPage {
             .unwrap_or(index..index + 1);
         let (first, last) = (index == range.start, index + 1 == range.end);
         let card = div()
-            .bg(card_fill(&theme))
+            .bg(theme.card_bg())
             .overflow_hidden()
             .when(first, |el| el.rounded_t(px(CARD_RADIUS)))
             .when(last, |el| el.rounded_b(px(CARD_RADIUS)))
@@ -563,7 +558,7 @@ impl PullRequestDetailPage {
             .when(first, |el| el.pt(px(header_divider(file))))
             .when(last, |el| el.pb(px(CARD_GAP)))
             .when(index + 1 == self.review.stream.len(), |el| {
-                el.pb(px(NAV_CLEARANCE))
+                el.pb(px(PAGE_END_PAD))
             })
             .child(card)
             .into_any_element()
@@ -1063,7 +1058,7 @@ impl PullRequestDetailPage {
             .mt(px(4.0))
             .px(px(6.0))
             .rounded(px(CARD_RADIUS))
-            .bg(card_fill(theme))
+            .bg(theme.card_bg())
             .flex()
             .items_center()
             .gap(px(2.0))

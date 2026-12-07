@@ -1734,6 +1734,12 @@ pub(crate) fn new_thread_background_opacity(is_frost: bool) -> f32 {
     }
 }
 
+/// Whether the conversation card draws squircle corners: only over an opaque
+/// window, whose tone the carved corners can match (see [`crate::squircle`]).
+fn canvas_squircle(theme: &Theme) -> bool {
+    !theme.is_glass()
+}
+
 pub(crate) fn new_thread_background_height(viewport_height: f32) -> f32 {
     viewport_height.max(0.0)
 }
@@ -1743,8 +1749,7 @@ fn new_thread_background(
     artwork: Option<std::sync::Arc<gpui::RenderImage>>,
     frame: crate::new_thread_background_mask::AnimationFrame,
     adjustment: settings::NewThreadBackgroundAdjustment,
-    viewport_height: f32,
-    hero_width: f32,
+    hero: NewThreadHero,
     composer_bounds: crate::new_thread_background_mask::SurfaceBounds,
     dissolve: f32,
     opacity: f32,
@@ -1753,7 +1758,6 @@ fn new_thread_background(
     let Some(artwork) = artwork else {
         return Empty.into_any_element();
     };
-    let hero_height = new_thread_background_height(viewport_height);
     let dissolve = dissolve.clamp(0.0, 1.0);
     // Image and treatment share a fixed crop and fade together in place.
     // The hero uses the full conversation canvas even while the destination
@@ -1762,8 +1766,8 @@ fn new_thread_background(
         .absolute()
         .top_0()
         .left_0()
-        .w(px(hero_width))
-        .h(px(hero_height))
+        .w(px(hero.width))
+        .h(px(hero.height))
         .overflow_hidden()
         .child(crate::new_thread_background_mask::artwork(
             artwork,
@@ -1772,8 +1776,61 @@ fn new_thread_background(
             composer_bounds,
             (1.0 - dissolve) * opacity,
             Some(frame),
+            hero.radius,
         ))
         .into_any_element()
+}
+
+/// The new-thread artwork's size and corners: the inside of the rounded
+/// conversation card, so the image takes the card's shape instead of the
+/// window's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NewThreadHero {
+    width: f32,
+    height: f32,
+    radius: f32,
+    /// From the window edge to the card's inside, on every side.
+    inset: f32,
+}
+
+impl NewThreadHero {
+    /// Inside a card inset `gutter` from the window and the sidebar. A
+    /// circular card rounds the artwork itself within its 1px hairline; a
+    /// squircle card has no border and carves its corners over the artwork
+    /// (see [`crate::squircle`]). Without a gutter the artwork meets the
+    /// window edges.
+    fn inside_card(
+        viewport_width: f32,
+        viewport_height: f32,
+        sidebar: f32,
+        gutter: f32,
+        squircle: bool,
+    ) -> Self {
+        let inset = match (gutter > 0.0, squircle) {
+            (false, _) => 0.0,
+            (true, true) => gutter,
+            (true, false) => gutter + 1.0,
+        };
+        Self {
+            width: (viewport_width - sidebar - 2.0 * inset).max(0.0),
+            height: (new_thread_background_height(viewport_height) - 2.0 * inset).max(0.0),
+            radius: if gutter > 0.0 && !squircle {
+                (zuse_viewport::workspace_style::RADIUS - 1.0).max(0.0)
+            } else {
+                0.0
+            },
+            inset,
+        }
+    }
+
+    /// Where the artwork sits in the window, for sampling what's under text.
+    fn bounds(self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
+        let inset = self.inset;
+        gpui::Bounds::new(
+            gpui::point(px(sidebar + inset), px(inset)),
+            gpui::size(px(self.width.max(1.0)), px(self.height.max(1.0))),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14318,17 +14375,18 @@ impl Shell {
         };
         let previous_frame = sample_artwork(&artwork_frame.previous);
         let current_frame = sample_artwork(&artwork_frame.current);
+        let hero = NewThreadHero::inside_card(
+            self.viewport_width,
+            self.viewport_height,
+            self.sidebar_now(),
+            self.workspace_gutter(),
+            canvas_squircle(theme),
+        );
         // The heading uses the same prepared layers and animation frames as
         // the painter, including the plain fallback and visible crossfade.
         let hero_ink = artwork_frame
             .backdrop_is_dark(
-                gpui::Bounds::new(
-                    gpui::point(px(self.sidebar_now()), px(0.0)),
-                    gpui::size(
-                        px((self.viewport_width - self.sidebar_now()).max(1.0)),
-                        px(new_thread_background_height(self.viewport_height)),
-                    ),
-                ),
+                hero.bounds(self.sidebar_now()),
                 self.composer.read(cx).surface_bounds().get(),
                 wallpaper_look,
                 theme.bg,
@@ -14401,7 +14459,6 @@ impl Shell {
                 {
                     window.request_animation_frame();
                 }
-                let width = (self.viewport_width - self.sidebar_now()).max(0.0);
                 let bounds = self.composer.read(cx).surface_bounds();
                 let opacity = new_thread_background_opacity(theme.is_frost());
                 let has_artwork = artwork_frame.current.is_some();
@@ -14412,8 +14469,7 @@ impl Shell {
                         artwork_frame.previous.map(|raster| raster.image.clone()),
                         previous_frame,
                         artwork_frame.previous_adjustment,
-                        self.viewport_height,
-                        width,
+                        hero,
                         bounds.clone(),
                         dock_frame.dissolve(),
                         (1.0 - artwork_frame.mix) * opacity,
@@ -14423,8 +14479,7 @@ impl Shell {
                         artwork_frame.current.map(|raster| raster.image.clone()),
                         current_frame,
                         artwork_frame.current_adjustment,
-                        self.viewport_height,
-                        width,
+                        hero,
                         bounds,
                         dock_frame.dissolve(),
                         artwork_frame.mix * opacity,
@@ -14713,7 +14768,7 @@ impl Shell {
                                     true,
                                     div().size_full().child(outlet),
                                 )
-                                .inset_top(Theme::TITLEBAR_HEIGHT)
+                                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
                                 .band_bottom(bottom_band)
                                 .into_any_element()
                             },
@@ -15346,7 +15401,7 @@ impl Shell {
             // row; the panel's own chrome starts below it.
             .when(
                 !matches!(self.resolved_right_active(cx), RightSurface::SideChat(_)),
-                |el| el.pt(px(Theme::TITLEBAR_HEIGHT - gutter)),
+                |el| el.pt(px(Theme::SESSION_TITLEBAR_HEIGHT - gutter)),
             )
             .child(content);
         let target = self.right_target(cx);
@@ -17035,6 +17090,14 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(
+                |this, action: &crate::pull_request_detail::StagePullRequestContext, _, cx| {
+                    this.set_route(Route::Chat, cx);
+                    let context = action.0.clone();
+                    this.conversation_composer(cx)
+                        .update(cx, |composer, cx| composer.stage_context(context, cx));
+                },
+            ))
+            .on_action(cx.listener(
                 |this, action: &crate::pull_request_card::SendContextToChat, _, cx| {
                     let (text, context) = (action.text.clone(), action.context.clone());
                     this.composer.update(cx, |composer, cx| {
@@ -17459,13 +17522,10 @@ impl Render for Shell {
                 // beneath the row), and the row overlays that band.
                 let tab_row = (on_chat && self.conversation_tab_row_visible(cx))
                     .then(|| self.render_conversation_tab_row(cx));
-                // Let the start canvas meet the window edges, including the
-                // top, while established chats keep their inset surface.
-                let canvas_gutter = if on_chat && !self.has_conversation(cx) {
-                    0.0
-                } else {
-                    self.workspace_gutter()
-                };
+                // The start canvas keeps the same inset rounded card as an
+                // established chat; its artwork rounds to fit inside it.
+                let canvas_gutter = self.workspace_gutter();
+                let squircle = canvas_gutter > 0. && canvas_squircle(Theme::of(cx));
                 let card: AnyElement = div()
                     .id("conversation-column")
                     .debug_selector(|| "conversation-column".into())
@@ -17476,12 +17536,15 @@ impl Render for Shell {
                     .flex_row()
                     .overflow_hidden()
                     .opacity(under_stage)
-                    .when(canvas_gutter > 0., |view| {
+                    .when(canvas_gutter > 0. && !squircle, |view| {
                         view.rounded(px(zuse_viewport::workspace_style::RADIUS))
                             .bg(Theme::of(cx).panel_bg())
                             .border_1()
                             .border_color(crate::theme::hairline(0.05))
                     })
+                    // Square underneath; the overlay added last carves the
+                    // corners and draws the hairline.
+                    .when(squircle, |view| view.bg(Theme::of(cx).panel_bg()))
                     // Flush, the conversation still reads as its own panel:
                     // the content tone against the translucent sidebar,
                     // parted by one hairline.
@@ -17505,6 +17568,15 @@ impl Render for Shell {
                             ))
                         },
                     )
+                    // Last, over everything in the card, including the
+                    // artwork: the window's own tone fills past the curve.
+                    .when(squircle, |column| {
+                        column.child(crate::squircle::corners(
+                            zuse_viewport::workspace_style::RADIUS,
+                            Theme::of(cx).glass(),
+                            Some(crate::theme::hairline(0.05)),
+                        ))
+                    })
                     .into_any_element();
                 // The whole app page is one keyed `animate-in` entrance (zuse
                 // App.tsx `<div key={phase} className="animate-in h-full">`):

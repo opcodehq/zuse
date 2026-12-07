@@ -841,6 +841,12 @@ impl Theme {
     /// Top-only padding moves the flex center by half this value. On macOS,
     /// 38 / 2 + 4 / 2 = 21 matches the native traffic lights' center.
     pub const TITLEBAR_TOP_PAD: f32 = 4.0;
+    /// The header band over the conversation and its side pane, which
+    /// carries tabs: taller than the window's titlebar, and its row drops
+    /// to [`Self::SESSION_TITLEBAR_TOP_PAD`], so a tab sits as far below the
+    /// card's top edge as it sits in from the card's left edge.
+    pub const SESSION_TITLEBAR_HEIGHT: f32 = 46.0;
+    pub const SESSION_TITLEBAR_TOP_PAD: f32 = 8.0;
     /// Reserved status strip under the content outlet (zuse `h-6`) — the
     /// WorkingIndicator row; reserving it keeps the composer from shifting.
     pub const STATUS_STRIP_HEIGHT: f32 = 24.0;
@@ -1377,21 +1383,21 @@ impl Theme {
             surface_preference: SurfacePreference::ThemeDefault,
             surface_treatment: SurfaceTreatment::Opaque,
             accent_color,
-            bg: grey(0x15),      // the conversation panel
-            surface: grey(0x1e), // the sidebar and window shell, a step lighter
-            surface_raised: grey(0x22),
-            surface_card: grey(0x18),
-            surface_dialog: grey(0x1c),
-            surface_overlay: grey(0x1f),
+            bg: grey(0x10),      // the conversation panel
+            surface: grey(0x16), // the sidebar and window shell, a step lighter
+            surface_raised: grey(0x26),
+            surface_card: grey(0x1c),
+            surface_dialog: grey(0x1f),
+            surface_overlay: grey(0x22),
             element_hover: hsla(0.0, 0.0, 0.92, 0.11),
             element_active: hsla(0.0, 0.0, 0.92, 0.16),
             bg_selected: hsla(0.0, 0.0, 0.92, 0.11),
-            border: grey(0x27),
-            border_strong: grey(0x32),
+            border: grey(0x28),
+            border_strong: grey(0x33),
             text_strong: grey(0xf4),
-            text: grey(0xe8),
-            text_muted: grey(0xa3),
-            text_faint: grey(0x6e),
+            text: grey(0xdf),
+            text_muted: grey(0xb9),
+            text_faint: grey(0x8b),
             text_dim: grey(0x98),
             solid: neutral(0.922), // near-white plate
             on_solid: grey(0x0e),  // near-black label
@@ -1411,7 +1417,7 @@ impl Theme {
             busy: accent.activity,
             glyph: accent.glyph,
             success_muted: oklch(0.845, 0.143, 164.978), // emerald-300
-            surface_raised_hover: neutral(0.29),
+            surface_raised_hover: grey(0x30),
             band: band_for(Appearance::Dark),
             input_bg: hsla(0.0, 0.0, 1.0, 0.03),
             selection: accent.selection,
@@ -1471,20 +1477,20 @@ impl Theme {
             accent_color,
             // The design system's neutrals on a white canvas.
             bg: grey(0xff),
-            surface: grey(0xef), // the sidebar and window shell, grey beside the white panel
-            surface_raised: grey(0xef),
+            surface: grey(0xf9), // the sidebar and window shell, off-white beside the white panel
+            surface_raised: grey(0xf3),
             surface_card: grey(0xff),
             surface_dialog: grey(0xff),
             surface_overlay: grey(0xff),
-            element_hover: grey(0xf4),
+            element_hover: grey(0xf3),
             element_active: grey(0xf5),
             bg_selected: grey(0xf0),
-            border: grey(0xe8),
+            border: grey(0xeb),
             border_strong: grey(0xdc),
             text_strong: grey(0x0f),
-            text: grey(0x2a),
-            text_muted: grey(0x73),
-            text_faint: grey(0xa3),
+            text: grey(0x1b),
+            text_muted: grey(0x60),
+            text_faint: grey(0x8e),
             text_dim: grey(0x73),
             solid: neutral(0.205),    // near-black plate, deeper than body text
             on_solid: neutral(0.985), // near-white label
@@ -1871,6 +1877,82 @@ impl Theme {
     /// Overlay ink at `alpha` — see [`ink`].
     pub fn ink(&self, alpha: f32) -> Hsla {
         ink_for(self.appearance, alpha)
+    }
+
+    // Component colors. Every card, pill and badge reads these (through
+    // `crate::card`), so a theme switch, or one edit here, restyles them all.
+    // Opaque themes use their own surface ladder; glass themes a faint ink
+    // lift so the frost still reads through.
+
+    /// A card's fill.
+    pub fn card_bg(&self) -> Hsla {
+        if self.is_glass() {
+            self.ink(0.035)
+        } else {
+            self.surface_card
+        }
+    }
+
+    /// A card's hairline edge.
+    pub fn card_border(&self) -> Hsla {
+        if self.is_glass() {
+            self.hairline(0.08)
+        } else {
+            self.border
+        }
+    }
+
+    /// The rule between a card's rows.
+    pub fn card_divider(&self) -> Hsla {
+        self.ink(0.04)
+    }
+
+    /// A row's hover wash inside a card.
+    pub fn card_row_hover(&self) -> Hsla {
+        self.ink(0.02)
+    }
+
+    /// A pill's fill: toolbar groups, small buttons, a segmented track.
+    pub fn pill_bg(&self) -> Hsla {
+        if self.is_glass() {
+            self.ink(0.09)
+        } else {
+            self.surface_raised
+        }
+    }
+
+    /// A pill under the pointer.
+    pub fn pill_hover(&self) -> Hsla {
+        if self.is_glass() {
+            self.ink(0.13)
+        } else {
+            self.surface_raised_hover
+        }
+    }
+
+    /// The selected segment raised on a pill track: clearly lighter than
+    /// the track in dark appearances, a white plate in light ones.
+    pub fn pill_selected(&self) -> Hsla {
+        match self.appearance {
+            Appearance::Light => self.surface_card,
+            Appearance::Dark if self.is_glass() => self.ink(0.12),
+            Appearance::Dark => self.text.opacity(0.14),
+        }
+    }
+
+    /// The hairline between a pane's header and the content below it.
+    pub fn separator(&self) -> Hsla {
+        self.ink(0.07)
+    }
+
+    /// A soft wash of a status color, for badges and chips; never an outline.
+    pub fn tint(&self, color: Hsla) -> Hsla {
+        color.opacity(0.14)
+    }
+
+    /// [`Self::tint`] under the pointer.
+    pub fn tint_hover(&self, color: Hsla) -> Hsla {
+        color.opacity(0.2)
     }
 
     /// Hairline ink at `alpha` — see [`hairline`].

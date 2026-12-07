@@ -68,6 +68,12 @@ pub struct AddPullRequestProject(pub String);
 #[action(namespace = shell, no_json)]
 pub struct AddPullRequestContext(pub String);
 
+/// Stage a pull request context item on the chat's composer as a removable
+/// chip above the draft, without sending it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct StagePullRequestContext(pub crate::context_items::ContextItem);
+
 /// What went wrong and what to do, in words. Error codes and transport
 /// details never reach the reader.
 pub(crate) fn failure_reason(error: &zuse_rpc::RpcError) -> &'static str {
@@ -416,13 +422,16 @@ const NAV_PADDING: f32 = 2.0;
 /// Each segment's fill sits this far inside its slot, so a hovered segment
 /// and the thumb beside it keep a gap instead of touching.
 const NAV_SEGMENT_INSET: f32 = 2.0;
-const NAV_SEGMENT_HEIGHT: f32 = 26.0;
-/// Room above the window edge for the floating section navigation: its 16px
-/// inset, its height, and 16px of air. The diff and the comment dock end here.
-const NAV_CLEARANCE: f32 = 16.0 + NAV_HEIGHT + 16.0;
+const NAV_SEGMENT_HEIGHT: f32 = 24.0;
+/// Air below the page's last row.
+const PAGE_END_PAD: f32 = 32.0;
 /// The pill's outer height: segment, its inset and the tray's padding on
-/// both sides, and the composer-style 1px edge.
-const NAV_HEIGHT: f32 = NAV_SEGMENT_HEIGHT + 2.0 * (NAV_SEGMENT_INSET + NAV_PADDING) + 2.0;
+/// both sides. No edge: the track is a soft fill.
+const NAV_HEIGHT: f32 = NAV_SEGMENT_HEIGHT + 2.0 * (NAV_SEGMENT_INSET + NAV_PADDING);
+/// The track's squircle corner (circular-equivalent depth).
+const NAV_RADIUS: f32 = crate::card::PILL_SQUIRCLE;
+/// The selected segment's squircle corner, and its hover's radius.
+const NAV_SEGMENT_RADIUS: f32 = 6.0;
 /// Below this page width (a side pane at its narrowest) the content column
 /// tightens its gutters.
 const NARROW_PAGE: f32 = 480.0;
@@ -718,6 +727,8 @@ pub struct PullRequestDetailPage {
     task: Option<Task<()>>,
     diff_task: Option<Task<()>>,
     more_open: bool,
+    /// The state chip's Draft / Open / Closed menu.
+    state_menu_open: bool,
     edit_mode: Option<EditMode>,
     edit_title: Entity<crate::composer::ComposerInput>,
     edit_body: Entity<crate::composer::ComposerInput>,
@@ -846,6 +857,7 @@ impl PullRequestDetailPage {
             task: None,
             diff_task: None,
             more_open: false,
+            state_menu_open: false,
             edit_mode: None,
             edit_title: cx.new(|cx| {
                 crate::composer::ComposerInput::new("Pull request title", cx)
@@ -885,7 +897,7 @@ impl PullRequestDetailPage {
             selected_commit: None,
             diff_refresh_owed: false,
             tab: Tab::Summary,
-            checks_expanded: true,
+            checks_expanded: false,
             description_collapsed: false,
             tab_slide: crate::motion::IndicatorSlide::at(tab_slot(Tab::Summary), Instant::now()),
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1177,22 +1189,14 @@ impl PullRequestDetailPage {
         }
     }
 
-    /// The pane's toolbar row: state and number on the left, the overflow
-    /// menu and Merge on the right. The title itself leads the page below.
+    /// The pane's toolbar row: the section tabs on the left; the link,
+    /// GitHub and overflow icons, then Merge, on the right. The title leads
+    /// the page below.
     pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let copy_url = self.url.clone();
         let external_url = copy_url.clone();
         let (number, title) = self.identity();
-        let state = self
-            .detail
-            .as_ref()
-            .map(|detail| (detail.state.clone(), detail.is_draft))
-            .or_else(|| {
-                self.preview
-                    .as_ref()
-                    .map(|preview| (format!("{:?}", preview.state), preview.is_draft))
-            });
         let star_url = self
             .detail
             .as_ref()
@@ -1204,51 +1208,105 @@ impl PullRequestDetailPage {
             .detail
             .clone()
             .and_then(|detail| self.merge_control(&detail, &theme, cx));
-        // Lines up with the title below; no rule separates the two.
-        let inset = if narrow { NARROW_PAD_X } else { DETAIL_PAD_X } + 8.0;
+        // Lines up with the page's column below; no rule separates the two.
+        let inset = if narrow { NARROW_PAD_X } else { DETAIL_PAD_X };
+        let column_max = self.content_column_max();
+        let navigation = self.navigation(&theme, cx);
+        // Link, GitHub and the overflow menu share one soft pill.
+        let icons = crate::card::pill(&theme)
+            .id("pr-toolbar-icons")
+            .debug_selector(|| "pr-toolbar-icons".into())
+            .px(px(4.0))
+            .gap(px(2.0))
+            .children(self.link_control.clone())
+            .child(
+                action("pr-open-github", "Open on GitHub", &theme)
+                    .rounded_full()
+                    .on_click(move |_, _, cx| cx.open_url(&external_url)),
+            )
+            .child(self.overflow_menu(star_url, copy_url, &theme, cx));
         div()
             .w_full()
+            .h_full()
             .min_w_0()
-            .px(px(inset))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .justify_center()
             .child(
                 div()
                     .id("pr-toolbar-title")
                     .debug_selector(|| "pr-toolbar-title".into())
-                    .role(gpui::Role::Heading)
+                    .role(gpui::Role::Toolbar)
                     .aria_label(match number {
                         Some(number) => format!("Pull request {number}: {title}"),
                         None => title.clone(),
                     })
-                    .flex_1()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .when_some(column_max, |el, max| el.max_w(px(max)))
                     .min_w_0()
-                    .overflow_hidden()
+                    .px(px(inset))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(crate::typography::text_sm())
-                    .whitespace_nowrap()
-                    .children(
-                        state.map(|(state, draft)| summary::state_mark(&state, draft, &theme)),
-                    )
+                    // A hairline parts the header from the page: inset to
+                    // the controls' edges rather than running wall to wall.
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.text)
-                            .child(title),
-                    ),
+                            .absolute()
+                            .bottom_0()
+                            .left(px(inset))
+                            .right(px(inset))
+                            .h(px(1.0))
+                            .bg(theme.separator()),
+                    )
+                    .child(navigation)
+                    .child(div().flex_1().min_w_0())
+                    .child(icons)
+                    .children(merge),
             )
-            .children(self.link_control.clone())
-            .children(merge)
-            .child(
-                action("pr-open-github", "Open on GitHub", &theme)
-                    .on_click(move |_, _, cx| cx.open_url(&external_url)),
-            )
-            .child(self.overflow_menu(star_url, copy_url, &theme, cx))
             .into_any_element()
+    }
+
+    /// Open the reviewers editor, from the overflow menu or the reviews row.
+    pub(super) fn begin_reviewers_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_mode.is_some() || self.updating_pr {
+            return;
+        }
+        self.edit_reviewers
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.edit_mode = Some(EditMode::Reviewers);
+        self.more_open = false;
+        self.select_tab(Tab::Summary, cx);
+        window.focus(&self.edit_reviewers.read(cx).focus_handle(cx), cx);
+    }
+
+    /// The content column's widest extent, which the toolbar shares so the
+    /// two line up; the Code tab runs edge to edge.
+    pub(super) fn content_column_max(&self) -> Option<f32> {
+        match self.tab {
+            Tab::Code => None,
+            Tab::Summary if self.summary_is_wide() => Some(DETAIL_COLUMN_MAX + 32.0 + 320.0),
+            _ => Some(DETAIL_COLUMN_MAX),
+        }
+    }
+
+    /// Edit the title in place, from the overflow menu or the title's pencil.
+    pub(super) fn begin_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_mode.is_some() || self.updating_pr {
+            return;
+        }
+        let Some(title) = self.detail.as_ref().map(|detail| detail.title.clone()) else {
+            return;
+        };
+        self.edit_title
+            .update(cx, |input, cx| input.set_text(&title, cx));
+        self.edit_mode = Some(EditMode::Title);
+        self.update_notice = None;
+        self.more_open = false;
+        self.select_tab(Tab::Summary, cx);
+        window.focus(&self.edit_title.read(cx).focus_handle(cx), cx);
     }
 
     /// One comment's chat context, built when asked for: it copies the
@@ -1334,37 +1392,14 @@ impl PullRequestDetailPage {
                         el.child(
                             row("pr-edit-title", crate::icons::PEN, "Edit title").on_click(
                                 cx.listener(|page, _, window, cx| {
-                                    if page.edit_mode.is_some() || page.updating_pr {
-                                        return;
-                                    }
-                                    let Some(title) =
-                                        page.detail.as_ref().map(|detail| detail.title.clone())
-                                    else {
-                                        return;
-                                    };
-                                    page.edit_title
-                                        .update(cx, |input, cx| input.set_text(&title, cx));
-                                    page.edit_mode = Some(EditMode::Title);
-                                    page.update_notice = None;
-                                    page.more_open = false;
-                                    page.select_tab(Tab::Summary, cx);
-                                    window.focus(&page.edit_title.read(cx).focus_handle(cx), cx);
+                                    page.begin_title_edit(window, cx)
                                 }),
                             ),
                         )
                         .child(
                             row("pr-add-reviewers", crate::icons::EYE, "Add reviewers").on_click(
                                 cx.listener(|page, _, window, cx| {
-                                    if page.edit_mode.is_some() || page.updating_pr {
-                                        return;
-                                    }
-                                    page.edit_reviewers
-                                        .update(cx, |input, cx| input.set_text("", cx));
-                                    page.edit_mode = Some(EditMode::Reviewers);
-                                    page.more_open = false;
-                                    page.select_tab(Tab::Summary, cx);
-                                    window
-                                        .focus(&page.edit_reviewers.read(cx).focus_handle(cx), cx);
+                                    page.begin_reviewers_edit(window, cx)
                                 }),
                             ),
                         )
@@ -1546,10 +1581,7 @@ impl PullRequestDetailPage {
             .w_full()
             // A card of its own; a reply inside a thread shares the thread's.
             .when(!nested, |el| {
-                el.px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(code::card_fill(theme))
+                crate::card::card_surface(el.px(px(12.0)).py(px(10.0)), theme)
             })
             .flex()
             .flex_col()
@@ -1744,16 +1776,27 @@ impl PullRequestDetailPage {
                     .child(activity_time(activity_time_of(root))),
             )
             .when(thread.is_outdated, |el| {
-                el.child(status_pill(
+                el.child(crate::card::badge(
                     "Outdated",
-                    crate::icons::DANGER_TRIANGLE,
+                    crate::icons::ALERT_CIRCLE_FILLED,
                     theme.warning,
+                    theme,
                 ))
             })
             .child(if thread.is_resolved {
-                status_pill("Resolved", crate::icons::CHECK_CIRCLE, theme.success)
+                crate::card::badge(
+                    "Resolved",
+                    crate::icons::CHECK_CIRCLE_FILLED,
+                    theme.success,
+                    theme,
+                )
             } else {
-                status_pill("Unresolved", crate::icons::INFO_CIRCLE, theme.text_muted)
+                crate::card::badge(
+                    "Unresolved",
+                    crate::icons::HALF_CIRCLE_FILLED,
+                    theme.text_muted,
+                    theme,
+                )
             })
             .child(
                 div()
@@ -1832,8 +1875,7 @@ impl PullRequestDetailPage {
             .min_w_0()
             .w_full()
             .p(px(4.0))
-            .rounded(px(8.0))
-            .bg(code::card_fill(theme))
+            .map(|el| crate::card::card_surface(el, theme))
             .flex()
             .flex_col()
             .child(header)
@@ -2421,9 +2463,14 @@ impl PullRequestDetailPage {
             .child(
                 div()
                     .size_full()
-                    .rounded(px(5.0))
-                    .bg(theme.glass_hover())
-                    .shadow(crate::theme::card_selected_shadows()),
+                    .bg(theme.pill_selected())
+                    .when(!theme.appearance.is_dark(), |el| {
+                        el.shadow(crate::theme::card_selected_shadows())
+                    })
+                    // Carved against the track it slides on.
+                    .map(|el| {
+                        crate::card::squircle(el, NAV_SEGMENT_RADIUS, theme.pill_bg(), None, &theme)
+                    }),
             );
         let counts = self.detail.as_ref().map(|detail| {
             [
@@ -2467,8 +2514,8 @@ impl PullRequestDetailPage {
                     .child(
                         div()
                             .h(px(NAV_SEGMENT_HEIGHT))
-                            .px(px(8.0))
-                            .rounded(px(5.0))
+                            .px(px(if compact { 6.0 } else { 10.0 }))
+                            .rounded(px(NAV_SEGMENT_RADIUS))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2511,7 +2558,7 @@ impl PullRequestDetailPage {
                                     })),
                             ),
                     )
-                    .rounded(px(5.0))
+                    .rounded(px(NAV_SEGMENT_RADIUS))
                     .when(compact, |el| el.tip(label))
                     .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
                     .on_key_down(cx.listener(
@@ -2529,7 +2576,9 @@ impl PullRequestDetailPage {
                         },
                     ))
             });
-        let tabs = div()
+        // A segmented control at the head of the toolbar: a soft track with
+        // the selected section raised on it.
+        div()
             .id("pr-detail-nav")
             .debug_selector(|| "pr-detail-nav".into())
             .role(gpui::Role::TabList)
@@ -2538,17 +2587,10 @@ impl PullRequestDetailPage {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .p(px(NAV_PADDING))
-            .rounded(px(7.0))
-            // The composer's material, so the two floating controls read as
-            // one family.
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme
-                .panel_bg()
-                .blend(crate::theme::wash(0.07))
-                .opacity(0.96))
-            .when(!theme.is_frost(), |el| el.shadow_lg())
-            .flex_none()
+            .bg(theme.pill_bg())
+            .map(|el| crate::card::squircle(el, NAV_RADIUS, theme.panel_bg(), None, &theme))
+            .min_w_0()
+            .flex_shrink(1.0)
             .child(
                 div()
                     .relative()
@@ -2556,23 +2598,6 @@ impl PullRequestDetailPage {
                     .grid_cols(TABS.len() as u16)
                     .when(self.tab != Tab::Timeline, |el| el.child(thumb))
                     .children(segments),
-            );
-        // Concentric: the pill radius is the segment radius plus the padding.
-        let radius = 7.0;
-        div()
-            .absolute()
-            .bottom(px(16.0))
-            .left_0()
-            .right_0()
-            .px(px(16.0))
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .max_w_full()
-                    .child(crate::frost::layered(crate::frost::backdrop(
-                        radius, 8.0, tabs,
-                    ))),
             )
             .into_any_element()
     }
@@ -3489,33 +3514,6 @@ fn thread_base(detail: &ChangeRequestDetail, thread_ix: usize) -> usize {
             .sum::<usize>()
 }
 
-/// A small outlined status, like "Outdated" or "Resolved".
-pub(super) fn status_pill(
-    label: &'static str,
-    glyph: &'static str,
-    color: gpui::Hsla,
-) -> gpui::Div {
-    div()
-        .flex_none()
-        .h(px(20.0))
-        .px(px(7.0))
-        .rounded_full()
-        .border_1()
-        .border_color(color.opacity(0.35))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .text_size(crate::typography::text_xs())
-        .text_color(color)
-        .child(
-            crate::icons::icon(glyph)
-                .size(px(11.0))
-                .flex_none()
-                .text_color(color),
-        )
-        .child(label)
-}
-
 fn inline_thread(
     detail: &ChangeRequestDetail,
     index: usize,
@@ -3731,26 +3729,28 @@ impl Render for PullRequestDetailPage {
                 .detail
                 .as_ref()
                 .is_some_and(|detail| detail.activity_comments().next().is_none());
+        // Comments can be left from the overview as well as the thread. The
+        // composer ends the page and scrolls with it; only the section bar
+        // floats.
+        let mut composer = matches!(self.tab, Tab::Summary | Tab::Activity)
+            .then(|| self.comment_composer(&theme, cx));
         let content = {
             let mut column = widgets::page_column()
                 .id("pr-content-column")
                 .debug_selector(|| "pr-content-column".into())
-                .max_w(px(DETAIL_COLUMN_MAX))
+                .max_w(px(self.content_column_max().unwrap_or(DETAIL_COLUMN_MAX)))
                 .px(px(if narrow { NARROW_PAD_X } else { DETAIL_PAD_X }))
                 .when(empty_activity, |el| el.min_h_full())
                 .when(self.tab == Tab::Code, |el| {
                     el.max_w_full().px_0().h_full().min_h_0()
                 })
+                // Air below the header's hairline.
                 .pt(px(match self.tab {
                     Tab::Code => 0.0,
-                    Tab::Activity => 8.0,
-                    Tab::Timeline => 8.0,
-                    Tab::Summary => 2.0,
+                    Tab::Activity | Tab::Timeline | Tab::Summary => 16.0,
                 }))
                 .pb(px(match self.tab {
-                    // The comment dock sits below the scroll, not over it.
-                    Tab::Activity | Tab::Summary => 32.0,
-                    Tab::Timeline => NAV_CLEARANCE,
+                    Tab::Activity | Tab::Summary | Tab::Timeline => PAGE_END_PAD,
                     // The diff's last row reserves its own room.
                     Tab::Code => 0.0,
                 }))
@@ -3782,7 +3782,10 @@ impl Render for PullRequestDetailPage {
                         if self.edit_mode == Some(EditMode::Reviewers) {
                             column = column.children(self.editor(&theme, cx));
                         }
-                        column = column.child(self.summary_body(detail, &theme, window, cx));
+                        // The composer ends the reading column.
+                        let composer = composer.take();
+                        column =
+                            column.child(self.summary_body(detail, &theme, composer, window, cx));
                     }
                     Tab::Code => {
                         if let Some(oid) = &self.selected_commit {
@@ -3958,6 +3961,7 @@ impl Render for PullRequestDetailPage {
                     }
                 });
             }
+            column = column.children(composer);
             let scroll = self.scroll.scroll.clone();
             let rail = crate::popover::rail(self, "pr-detail-scrollbar", &theme, cx);
             div()
@@ -4009,13 +4013,9 @@ impl Render for PullRequestDetailPage {
                 .when(self.tab != Tab::Code, |el| el.children(rail))
                 .into_any_element()
         };
-        let navigation = self.navigation(&theme, cx);
         if self.tab_slide.animating_at(Instant::now()) {
             window.request_animation_frame();
         }
-        // Comments can be left from the overview as well as the thread.
-        let composer = matches!(self.tab, Tab::Summary | Tab::Activity)
-            .then(|| self.comment_composer(&theme, cx));
         // The pane sizes the page; layouts that depend on it read last
         // frame's width, like the Code tab's file tree.
         let measure = {
@@ -4057,22 +4057,7 @@ impl Render for PullRequestDetailPage {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(content)
-                    .children(composer)
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(88.0))
-                            .bg(gpui::linear_gradient(
-                                180.0,
-                                gpui::linear_color_stop(theme.panel_bg().opacity(0.0), 0.0),
-                                gpui::linear_color_stop(theme.panel_bg(), 1.0),
-                            )),
-                    )
-                    .child(navigation),
+                    .child(content),
             );
         self.ensure_diagram_worker(cx);
         if let Some(preview) = &self.image_preview {
@@ -5503,7 +5488,8 @@ mod tests {
         let nav = cx.debug_bounds("pr-detail-nav").unwrap();
         for point in [
             tab.center(),
-            gpui::point(nav.left() + px(2.0), nav.center().y),
+            // The bar's padding, outside every segment.
+            gpui::point(nav.left() + px(1.0), nav.center().y),
         ] {
             cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
             cx.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
@@ -5564,10 +5550,7 @@ mod tests {
             cx.simulate_resize(gpui::size(px(width), px(400.0)));
             cx.run_until_parked();
             let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(
-                nav.left() >= px(16.0) && nav.right() <= px(width - 16.0),
-                "{nav:?}"
-            );
+            assert!(nav.left() >= px(0.0) && nav.right() <= px(width), "{nav:?}");
             let segments: Vec<_> = TABS
                 .iter()
                 .map(|(_, _, id, _)| cx.debug_bounds(id).unwrap())
@@ -5892,7 +5875,8 @@ mod tests {
             cx.simulate_resize(gpui::size(px(width), px(800.0)));
             cx.run_until_parked();
             let mut previous_right = px(0.0);
-            for selector in ["pr-toolbar-title", "pr-more"] {
+            // The section tabs lead, the icons follow, all in the titlebar.
+            for selector in ["pr-detail-nav", "pr-toolbar-icons"] {
                 let bounds = cx.debug_bounds(selector).unwrap();
                 assert!(
                     bounds.left() >= previous_right && bounds.right() <= px(width),
@@ -5905,7 +5889,7 @@ mod tests {
                 previous_right = bounds.right();
             }
             let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert_eq!(nav.bottom(), px(784.0));
+            assert!(nav.bottom() <= px(Theme::TITLEBAR_HEIGHT), "{nav:?}");
             assert_eq!(nav.size.height, px(NAV_HEIGHT));
             for selector in ["pr-summary", "pr-code", "pr-activity"] {
                 let bounds = cx.debug_bounds(selector).unwrap();
@@ -5917,16 +5901,23 @@ mod tests {
         }
         page.read_with(cx, |page, _| {
             assert!(
-                page.tab == Tab::Summary && page.checks_expanded,
-                "checks start open"
+                page.tab == Tab::Summary && !page.checks_expanded,
+                "checks start folded to their bar"
             )
         });
+        assert!(cx.debug_bounds("pr-check-0").is_none());
+        let toggle = cx.debug_bounds("pr-checks-toggle").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| assert!(page.checks_expanded));
         let check = cx.debug_bounds("pr-check-0").unwrap();
         let check_name = cx.debug_bounds("pr-check-name-0").unwrap();
         let toggle = cx.debug_bounds("pr-checks-toggle").unwrap();
-        // The toggle's hover fill reaches 6px left of the value column.
-        assert!(
-            check.left() >= toggle.left() && check.left() - toggle.left() <= px(8.0),
+        // The list opens inside the status card: each check's 8px inset puts
+        // its glyph under the row's label, 42px in.
+        assert_eq!(
+            check.left() - toggle.left(),
+            px(34.0),
             "checks line up under the summary: {check:?} {toggle:?}"
         );
         assert!(check_name.left() > check.left());
@@ -6083,7 +6074,6 @@ mod tests {
             cx.run_until_parked();
             let column = cx.debug_bounds("pr-content-column").unwrap();
             let composer = cx.debug_bounds("pr-comment-surface").unwrap();
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
             let metadata = cx.debug_bounds("pr-detail-meta").unwrap();
             let thread = cx.debug_bounds("pr-activity-thread").unwrap();
             assert_eq!(
@@ -6099,27 +6089,23 @@ mod tests {
             } else {
                 DETAIL_PAD_X
             });
-            assert_eq!(composer.left(), column.left() + gutter + px(8.0));
-            assert_eq!(composer.right(), column.right() - gutter - px(8.0));
-            assert_eq!(nav.center().x, composer.center().x);
+            // As wide as the content, like the cards above it.
+            assert_eq!(composer.left(), column.left() + gutter);
+            assert_eq!(composer.right(), column.right() - gutter);
             assert_eq!(
-                nav.top() - composer.bottom(),
-                px(16.0),
-                "docked above the navigation"
-            );
-            let scroll = cx.debug_bounds("pr-detail-scroll").unwrap();
-            assert!(
-                scroll.bottom() <= composer.top(),
-                "the thread never scrolls behind it"
+                composer.top() - thread.bottom(),
+                px(24.0),
+                "the composer ends the thread"
             );
             if width >= 900.0 {
                 assert!(composer.size.height >= px(72.0));
                 let send = cx.debug_bounds("pr-send-comment").unwrap();
                 assert!(send.center().y > composer.center().y);
-                assert_eq!(composer.right() - send.right(), px(9.0));
+                // The card's edge is drawn over it, so only its 8px gutter.
+                assert_eq!(composer.right() - send.right(), px(8.0));
             }
-            assert_eq!(mine.right(), composer.right() + px(8.0));
-            assert_eq!(other.left(), composer.left(), "title's text edge");
+            assert_eq!(mine.right(), composer.right());
+            assert_eq!(other.left(), composer.left() + px(8.0), "title's text edge");
             assert_eq!(mine.left(), other.left());
         }
         page.update(cx, |page, cx| {
@@ -6131,7 +6117,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("pr-message-0").unwrap().right(),
-            cx.debug_bounds("pr-comment-surface").unwrap().right() + px(8.0)
+            cx.debug_bounds("pr-comment-surface").unwrap().right()
         );
 
         cx.simulate_resize(gpui::size(px(900.0), px(400.0)));
@@ -6168,15 +6154,16 @@ mod tests {
         ] {
             cx.simulate_resize(gpui::size(px(width), px(height)));
             cx.run_until_parked();
-            let composer = cx.debug_bounds("pr-comment-surface").unwrap();
             page.update(cx, |page, cx| {
                 // In short windows the header and empty state can scroll;
-                // the composer stays in its dock.
+                // the composer ends the page.
                 let offset = page.scroll.scroll.max_offset().y;
                 page.scroll.scroll.set_offset(gpui::point(px(0.0), -offset));
                 cx.notify();
             });
             cx.run_until_parked();
+            let composer = cx.debug_bounds("pr-comment-surface").unwrap();
+            let scroll = cx.debug_bounds("pr-detail-scroll").unwrap();
             let empty = cx.debug_bounds("pr-activity-empty").unwrap();
             let thread = cx.debug_bounds("pr-activity-thread").unwrap();
             let meta = cx.debug_bounds("pr-detail-meta").unwrap();
@@ -6186,9 +6173,14 @@ mod tests {
             );
             assert_eq!(empty.center().x, composer.center().x);
             assert_eq!(
-                thread.bottom(),
-                cx.debug_bounds("pr-detail-scroll").unwrap().bottom() - px(32.0),
-                "empty thread uses the available height",
+                composer.top() - thread.bottom(),
+                px(24.0),
+                "empty thread uses the height above the composer",
+            );
+            assert_eq!(
+                composer.bottom(),
+                scroll.bottom() - px(PAGE_END_PAD),
+                "the page's end clears the floating navigation",
             );
             assert!(empty.top() >= meta.bottom() + px(24.0));
             assert!(
@@ -6197,7 +6189,6 @@ mod tests {
             );
             assert!(empty.size.width <= thread.size.width);
             assert!(cx.debug_bounds("pr-message-0").is_none());
-            assert_eq!(cx.debug_bounds("pr-comment-surface").unwrap(), composer);
         }
         let title = cx.debug_bounds("pr-detail-title").unwrap();
         assert!(title.size.width > px(100.0));

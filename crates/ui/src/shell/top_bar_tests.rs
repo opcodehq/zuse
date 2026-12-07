@@ -108,8 +108,8 @@ fn review_stays_out_of_conversation_tabs(cx: &mut TestAppContext) {
         .unwrap();
     let add = cx.debug_bounds("add-thread-conversation").unwrap();
     assert!(chat.right() <= add.left());
-    assert!(chat.top() >= px(0.) && chat.bottom() <= px(Theme::TITLEBAR_HEIGHT));
-    assert_eq!(chat.size.height, px(28.));
+    assert!(chat.top() >= px(0.) && chat.bottom() <= px(Theme::SESSION_TITLEBAR_HEIGHT));
+    assert_eq!(chat.size.height, px(32.));
 }
 
 #[gpui::test]

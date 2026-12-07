@@ -2085,7 +2085,7 @@ impl Render for CloudConversation {
             .size_full()
             .flex()
             .flex_col()
-            .pt(px(Theme::TITLEBAR_HEIGHT))
+            .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
             .children(self.render_older_history(cx))
             .child(div().flex_1().min_h_0().child(self.transcript.clone()))
             .when(show_tray || composer_visible, |view| {

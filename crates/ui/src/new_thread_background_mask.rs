@@ -428,6 +428,8 @@ pub(crate) fn paint(
     );
 }
 
+/// gpui clips children to rectangles, so the artwork rounds its own corners
+/// with `corner_radius` to sit inside a rounded surface.
 pub(crate) fn artwork(
     image: Arc<RenderImage>,
     adjustment: NewThreadBackgroundAdjustment,
@@ -435,6 +437,7 @@ pub(crate) fn artwork(
     composer_bounds: SurfaceBounds,
     opacity: f32,
     selected_frame: Option<AnimationFrame>,
+    corner_radius: f32,
 ) -> gpui::Div {
     let shared_frame = Rc::new(Cell::new(AnimationFrame::default()));
     div()
@@ -483,7 +486,7 @@ pub(crate) fn artwork(
                                         image.clone(),
                                         bounds,
                                         adjustment,
-                                        Default::default(),
+                                        Corners::all(px(corner_radius)),
                                         Some(mask(bounds, composer, cutout, look)),
                                         window,
                                         frame.index,

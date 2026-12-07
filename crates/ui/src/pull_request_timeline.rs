@@ -397,8 +397,6 @@ mod tests {
             assert!(title.left() >= px(0.0) && title.right() <= copy.left());
             assert!(copy.right() <= open.left() && open.right() <= px(width));
             assert!(meta.right() <= counts.left() && counts.right() <= px(width));
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(nav.left() >= px(0.0) && nav.right() <= px(width));
         }
         let copy = cx.debug_bounds("pr-copy-commit-0").unwrap();
         cx.simulate_mouse_down(
