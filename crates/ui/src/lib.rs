@@ -47,6 +47,7 @@ pub mod frost;
 mod git_controls;
 mod haptics;
 pub mod history;
+mod html_visual;
 pub mod icons;
 pub(crate) mod image_media;
 pub(crate) mod image_viewer;

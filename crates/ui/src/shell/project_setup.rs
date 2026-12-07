@@ -1,4 +1,4 @@
-//! Project entry point. Filesystem navigation stays in the existing folder palette.
+//! Project entry point with native local selection and remote folder navigation.
 use super::*;
 use crate::localization::message as tr;
 use gpui::{Div, Stateful};
@@ -37,6 +37,7 @@ pub(super) struct ProjectSetup {
     scroll: gpui::ScrollHandle,
     _events: Vec<Subscription>,
     parent_task: Option<Task<()>>,
+    folder_task: Option<Task<()>>,
     github_task: Option<Task<()>>,
 }
 
@@ -119,6 +120,7 @@ impl Shell {
             scroll: gpui::ScrollHandle::new(),
             _events: events,
             parent_task: None,
+            folder_task: None,
             github_task: None,
         });
         self.load_project_parent(cx);
@@ -186,6 +188,7 @@ impl Shell {
 
     fn project_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if let Some(setup) = &mut self.project_setup {
+            setup.folder_task = None;
             setup.mode = mode;
             setup.clone_confirm = false;
             setup.active = 0;
@@ -289,7 +292,78 @@ impl Shell {
         }));
     }
 
+    fn project_uses_native_folders(&self, cx: &App) -> bool {
+        self.boot.target.is_none()
+            && self
+                .project_setup
+                .as_ref()
+                .and_then(|s| s.device.as_ref())
+                .is_some_and(|device| {
+                    self.state.read(cx).local_device_id.as_deref() == Some(device.id.as_str())
+                })
+    }
+
+    fn project_choose_local_folder(&mut self, parent: bool, cx: &mut Context<Self>) {
+        let Some(setup) = self.project_setup.as_mut() else {
+            return;
+        };
+        if setup.busy || setup.folder_task.is_some() {
+            return;
+        }
+        let generation = setup.generation.clone();
+        let device = setup.device.clone();
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                if parent {
+                    "Choose Project Location"
+                } else {
+                    "Open Project Folder"
+                }
+                .into(),
+            ),
+        });
+        setup.folder_task = Some(cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |shell, cx| {
+                let Some(setup) = shell.project_setup.as_mut().filter(|s| {
+                    s.generation == generation
+                        && s.device.as_ref().map(|d| &d.id) == device.as_ref().map(|d| &d.id)
+                }) else {
+                    return;
+                };
+                setup.folder_task = None;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let path = path.to_string_lossy().into_owned();
+                            if parent {
+                                setup
+                                    .parent
+                                    .update(cx, |input, cx| input.set_text(path, cx));
+                                setup.error = None;
+                                setup.focus_pending = true;
+                            } else if let Some(device) = device {
+                                shell.project_setup = None;
+                                shell.open_native_project_folder(device, path, cx);
+                            }
+                        }
+                    }
+                    Ok(Err(error)) => setup.error = Some(error.to_string()),
+                    Ok(Ok(None)) | Err(_) => setup.focus_pending = true,
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn project_browse_parent(&mut self, cx: &mut Context<Self>) {
+        if self.project_uses_native_folders(cx) {
+            self.project_choose_local_folder(true, cx);
+            return;
+        }
         if self.project_setup.as_ref().is_some_and(|s| s.busy) {
             return;
         }
@@ -307,6 +381,10 @@ impl Shell {
     }
 
     fn project_open_folder(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.project_uses_native_folders(cx) {
+            self.project_choose_local_folder(false, cx);
+            return;
+        }
         let device = self.project_setup.as_ref().and_then(|s| s.device.clone());
         self.project_setup = None;
         if let Some(device) = device {
@@ -492,6 +570,7 @@ impl Shell {
         if setup.device.as_ref().is_some_and(|d| d.id == device.id) {
             return;
         }
+        setup.folder_task = None;
         setup.device = Some(device);
         setup.generation = uuid::Uuid::new_v4().to_string();
         setup.github = Loadable::Idle;

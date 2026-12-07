@@ -5599,6 +5599,28 @@ impl Shell {
         }));
     }
 
+    /// Submit a native folder selection through the same deduplication and
+    /// mutation path as the remote browser.
+    pub(super) fn open_native_project_folder(
+        &mut self,
+        device: Device,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(flow) = self.add_space.as_mut() else {
+            return;
+        };
+        flow.device = Some(device);
+        flow.step = ProjectStep::Folders;
+        flow.browser_path = Some(path.clone());
+        flow.browser = Loadable::Ready(FolderListing {
+            path,
+            entries: Vec::new(),
+            truncated: false,
+        });
+        self.submit_add_space(cx);
+    }
+
     /// Create the space for the browser's current folder.
     fn submit_add_space(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.state.read(cx).engine().cloned() else {

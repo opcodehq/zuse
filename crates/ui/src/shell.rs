@@ -12177,15 +12177,26 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().absolute().child(crate::loaders::upload_progress_arc(
+                    .child(crate::loaders::upload_progress_arc(
                         percent,
                         24.0,
                         theme.accent.opacity(0.2),
                         theme.accent,
-                    )))
+                    ))
                     .child(
                         div()
-                            .text_size(px(8.0))
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(4.0))
+                            .line_height(px(6.0))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                                "tnum".into(),
+                                1,
+                            )])))
                             .text_color(theme.accent)
                             .child(format!("{percent}%")),
                     )
@@ -16599,6 +16610,14 @@ impl Render for Shell {
         // Native clipping follows the animated GPUI mask. Drags only transfer
         // pointer ownership; the browser continues rendering and reflowing.
         let browser_dragging = cx.has_active_drag();
+        if !matches!(gate, GatePhase::Ready)
+            || restart_required
+            || !matches!(self.route, Route::Chat)
+            || self.front.cloud().is_some()
+        {
+            self.transcript
+                .update(cx, |transcript, _| transcript.release_html_visuals());
+        }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
             && !self.right_pane_expanded

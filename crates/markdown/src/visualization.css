@@ -1,0 +1,54 @@
+/* Visualize fragments share the preview's theme and native HTML controls. */
+:root {
+  --background: var(--bg); --foreground: var(--text);
+  --muted-foreground: var(--muted); --primary: var(--accent, #89ca21);
+  --primary-foreground: #181818; --font-size-base: 14px;
+  --viz-series-1: var(--accent, #89ca21); --viz-series-2: #538ff3; --viz-series-3: #d99a4e;
+  --viz-series-4: #b18be8; --viz-series-5: #53b9aa; --viz-series-6: #dc7ea8;
+  --destructive: #e46962;
+}
+* { box-sizing: border-box; }
+html { color: var(--foreground); background: transparent; }
+body { display: flow-root; margin: 0; padding: 0; color: var(--foreground); background: transparent; font: 400 14px/22px "Zuse Visual", "Geist", ui-sans-serif, system-ui, sans-serif; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
+h1, h2, h3 { margin: 0 0 12px; color: var(--foreground); font-weight: 500; line-height: 1.4; letter-spacing: -.015em; }
+h1 { font-size: 18px; } h2 { font-size: 16px; } h3 { font-size: 14px; }
+p { margin: 0 0 12px; }
+a { color: var(--primary); }
+img, svg, canvas { max-width: 100%; }
+button, input, select, textarea { max-width: 100%; color: var(--foreground); font: inherit; accent-color: var(--primary); }
+button, select, input:not([type=checkbox],[type=radio],[type=range]), textarea { border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; background: var(--panel, var(--bg)); font-size: 13px; line-height: 20px; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .45; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+pre { overflow: auto; padding: 12px; border-radius: 6px; background: var(--panel, var(--bg)); font-size: 12px; }
+td, th { padding: 8px 10px; text-align: start; border-bottom: 1px solid var(--border); }
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.viz-row, .viz-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.viz-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+.card { padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel, var(--bg)); }
+.form-label { display: grid; gap: 4px; max-width: 100%; }
+.form-control, .form-select { max-width: 100%; min-width: 0; }
+.form-check { display: inline-flex; align-items: center; gap: 8px; }
+.form-range { accent-color: var(--primary); }
+.btn, .nav-link { cursor: pointer; }
+.btn-primary, .nav-link.active { background: var(--primary); color: var(--primary-foreground); }
+.btn-ghost { background: transparent; border-color: transparent; }
+.btn-block { width: 100%; }
+.nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.nav-justified > * { flex: 1; }
+.text-small { font-size: 12px; }
+.text-muted { color: var(--muted); }
+.text-destructive { color: var(--destructive); }
+.text-center { text-align: center; }
+.text-end { text-align: end; font-variant-numeric: tabular-nums; }
+.text-nowrap { white-space: nowrap; }
+.table { width: 100%; border-collapse: collapse; }
+.table-responsive { overflow-x: auto; }
+.table-sm :is(th, td) { padding: 4px 8px; }
+.viz-stat-value { font-size: 28px; font-variant-numeric: tabular-nums; }
+.viz-badge { display: inline-block; border-radius: 999px; padding: 2px 8px; background: var(--panel, var(--bg)); }
+.progress { height: 8px; overflow: hidden; background: var(--border); border-radius: 4px; }
+.progress-bar { height: 100%; background: var(--primary); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[hidden] { display: none !important; }
+@media (pointer: coarse) { button, select, input:not([type=checkbox],[type=radio],[type=range]) { min-height: 44px; } }
