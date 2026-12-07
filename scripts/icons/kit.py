@@ -163,13 +163,35 @@ def path_d(geom):
         parts.append(seg + 'Z')
     return ''.join(parts)
 
-# The retro texture: a checkerboard on the dither icons' 16-cell grid, so a
-# dithered surface reads as the same halftone at 16px.
+# The retro texture, as in the dither icons: a light-to-dark gradient
+# ordered-dithered on their 16-cell grid (dense near the top, thinning
+# toward the bottom) with a little per-cell jitter, so it reads as shading
+# rather than a regular checkerboard. Unlit cells keep a faint base.
 CELL = 24 / 16
 DITHER_BASE = 0.22
+DITHER_TOP = 0.86
+DITHER_BOTTOM = 0.4
+JITTER = 0.14
+BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 
-def checker():
-    return U(*[rr(c * CELL, r * CELL, CELL, CELL) for r in range(16) for c in range(16) if (r + c) % 2 == 0])
+def _jitter(c, r):
+    h = (c * 374761393 + r * 668265263) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((h & 0xFFFF) / 0xFFFF - 0.5) * JITTER
+
+def dither_cells(region):
+    """The lit cells of `region`'s dithered gradient."""
+    _, top, _, bottom = region.bounds
+    span = max(bottom - top, CELL)
+    cells = []
+    for r in range(16):
+        y = (r + 0.5) * CELL
+        t = min(max((y - top) / span, 0.0), 1.0)
+        level = DITHER_TOP + (DITHER_BOTTOM - DITHER_TOP) * t
+        for c in range(16):
+            if level + _jitter(c, r) > (BAYER[r % 4][c % 4] + 0.5) / 16:
+                cells.append(rr(c * CELL, r * CELL, CELL, CELL))
+    return region.intersection(U(*cells))
 
 def svg(primary, secondary=None, secondary_opacity=0.4, textured=None):
     """Layers back to front: a faded surface, a dithered surface, the solid glyph."""
@@ -177,7 +199,7 @@ def svg(primary, secondary=None, secondary_opacity=0.4, textured=None):
     if secondary is not None and not secondary.is_empty:
         layers.append(f'<path fill="currentColor" fill-rule="evenodd" fill-opacity="{secondary_opacity}" d="{path_d(secondary)}"/>')
     if textured is not None and not textured.is_empty:
-        cells = textured.intersection(checker())
+        cells = dither_cells(textured)
         layers.append(f'<path fill="currentColor" fill-rule="evenodd" fill-opacity="{DITHER_BASE}" d="{path_d(textured.difference(cells))}"/>')
         layers.append(f'<path fill="currentColor" fill-rule="evenodd" d="{path_d(cells)}"/>')
     if primary is not None and not primary.is_empty:
