@@ -3952,6 +3952,9 @@ pub struct Transcript {
     /// In-flight ReadAttachmentChunk loads, keyed by device, path and validation
     /// policy; results land in the global attachment cache.
     attachment_loads: HashMap<crate::attachments::AttachmentKey, Task<()>>,
+    /// Whether a computer was attached at the last state change; files wait
+    /// for one and load when it attaches.
+    engine_attached: bool,
     /// Inline `show_visual` visuals, keyed by row id.
     visuals: HashMap<SharedString, Entity<crate::visuals::VisualFrame>>,
     html_visuals: HashMap<SharedString, Entity<crate::html_visual::HtmlVisual>>,
@@ -4356,7 +4359,15 @@ impl Transcript {
             })
             .ok();
         });
-        let observe = cx.observe(&state, |this: &mut Self, _, cx| this.sync(cx));
+        let observe = cx.observe(&state, |this: &mut Self, state, cx| {
+            // Files waiting for the computer load once it attaches.
+            let attached = state.read(cx).engine().is_some();
+            if attached != this.engine_attached {
+                this.engine_attached = attached;
+                cx.notify();
+            }
+            this.sync(cx)
+        });
         cx.on_release(|this: &mut Self, cx| {
             this.close_diagram_zoom(cx);
             crate::image_media::release_media(this.diagrams.borrow_mut().drain(), cx);
@@ -4492,6 +4503,7 @@ impl Transcript {
             fork_menu_focus: cx.focus_handle(),
             image_copy: None,
             attachment_loads: HashMap::new(),
+            engine_attached: false,
             visuals: HashMap::new(),
             html_visuals: HashMap::new(),
             ui_blocks: HashMap::new(),
@@ -6617,6 +6629,13 @@ impl Transcript {
             {
                 return AttachmentSnapshot::Loaded(image);
             }
+        }
+        // Only the attached computer serves a chat's files. Saved history
+        // shows them as waiting for it, and they load once it attaches.
+        if self.state.read(cx).engine().is_none() {
+            return AttachmentSnapshot::Error {
+                retry_in: Duration::MAX,
+            };
         }
         let mut any_loading = false;
         let mut min_retry: Option<Duration> = None;
@@ -8999,6 +9018,9 @@ impl Transcript {
             }
             // Show sent images as the same compact tiles used in the composer.
             let theme = Theme::of(cx).clone();
+            let waiting = matches!(state, AttachmentSnapshot::Error { .. })
+                && !sending
+                && self.state.read(cx).engine().is_none();
             let mut tile = div()
                 .id(SharedString::from(format!("{row_id}#att{aix}")))
                 .size(px(crate::composer::STRIP_THUMB))
@@ -9007,7 +9029,14 @@ impl Transcript {
                 .rounded(px(8.0))
                 .overflow_hidden()
                 .bg(crate::theme::ink(0.08))
-                .tip(att.name.clone());
+                .tip(if waiting {
+                    format!(
+                        "{} · shows when this chat's computer is connected",
+                        att.name
+                    )
+                } else {
+                    att.name.to_string()
+                });
             tile = match state {
                 AttachmentSnapshot::Loaded(image) => {
                     let items = gallery.clone();
@@ -9043,6 +9072,16 @@ impl Transcript {
                             .object_fit(ObjectFit::Cover),
                     )
                 }
+                AttachmentSnapshot::Error { .. } if waiting => tile
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(6.0))
+                    .text_center()
+                    .text_size(px(10.0))
+                    .line_height(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child("Connect to view"),
                 AttachmentSnapshot::Error { .. } if !sending => tile
                     .border_1()
                     .border_dashed()
