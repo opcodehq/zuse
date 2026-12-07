@@ -10,7 +10,7 @@ export interface SiteCopy {
 	github: string;
 	download: string;
 	tagline: string;
-	columns: { product: string; resources: string; community: string; legal: string };
+	columns: { product: string; resources: string; community: string; legal: string; trust: string };
 	links: {
 		download: string;
 		pricing: string;
@@ -22,6 +22,14 @@ export interface SiteCopy {
 		privacy: string;
 		terms: string;
 		security: string;
+		cookies: string;
+		acceptableUse: string;
+		dataRights: string;
+		subprocessors: string;
+		accessibility: string;
+		developers: string;
+		dither: string;
+		guidedReview: string;
 	};
 	copyright: string;
 	/** Shown in the suggested language; `{language}` is its name. */
@@ -38,7 +46,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "Zuse on GitHub",
 		download: "Download",
 		tagline: "The open source workspace for your coding agents.",
-		columns: { product: "Product", resources: "Resources", community: "Community", legal: "Legal" },
+		columns: { product: "Product", resources: "Resources", community: "Community", legal: "Legal", trust: "Trust" },
 		links: {
 			download: "Download",
 			pricing: "Pricing",
@@ -50,6 +58,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "Privacy",
 			terms: "Terms",
 			security: "Security",
+			cookies: "Cookie Policy",
+			acceptableUse: "Acceptable Use",
+			dataRights: "Data Rights",
+			subprocessors: "Subprocessors",
+			accessibility: "Accessibility",
+			developers: "Developers",
+			dither: "Dither studio",
+			guidedReview: "Guided review demo",
 		},
 		copyright: "© 2026 Zuse. Open source under AGPL-3.0.",
 		suggestion: "Zuse is also available in {language}.",
@@ -63,7 +79,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "Zuse sur GitHub",
 		download: "Télécharger",
 		tagline: "L'espace de travail open source pour vos agents de code.",
-		columns: { product: "Produit", resources: "Ressources", community: "Communauté", legal: "Mentions légales" },
+		columns: { product: "Produit", resources: "Ressources", community: "Communauté", legal: "Mentions légales", trust: "Confiance" },
 		links: {
 			download: "Télécharger",
 			pricing: "Tarifs",
@@ -75,6 +91,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "Confidentialité",
 			terms: "Conditions",
 			security: "Sécurité",
+			cookies: "Politique en matière de cookies",
+			acceptableUse: "Utilisation acceptable",
+			dataRights: "Droits sur les données",
+			subprocessors: "Sous-traitants",
+			accessibility: "Accessibilité",
+			developers: "Développeurs",
+			dither: "Studio de tramage",
+			guidedReview: "Démo de revue guidée",
 		},
 		copyright: "© 2026 Zuse. Open source sous licence AGPL-3.0.",
 		suggestion: "Zuse est aussi disponible en {language}.",
@@ -88,7 +112,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "Zuse auf GitHub",
 		download: "Download",
 		tagline: "Der Open-Source-Workspace für Ihre Coding-Agenten.",
-		columns: { product: "Produkt", resources: "Ressourcen", community: "Community", legal: "Rechtliches" },
+		columns: { product: "Produkt", resources: "Ressourcen", community: "Community", legal: "Rechtliches", trust: "Vertrauen" },
 		links: {
 			download: "Download",
 			pricing: "Preise",
@@ -100,6 +124,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "Datenschutz",
 			terms: "Nutzungsbedingungen",
 			security: "Sicherheit",
+			cookies: "Cookie-Richtlinie",
+			acceptableUse: "Akzeptable Verwendung",
+			dataRights: "Datenrechte",
+			subprocessors: "Unterauftragsverarbeiter",
+			accessibility: "Zugänglichkeit",
+			developers: "Entwickler",
+			dither: "Dithering-Studio",
+			guidedReview: "Demo: geführtes Review",
 		},
 		copyright: "© 2026 Zuse. Open Source unter AGPL-3.0.",
 		suggestion: "Zuse gibt es auch auf {language}.",
@@ -113,7 +145,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "GitHub 上的 Zuse",
 		download: "下载",
 		tagline: "为编程智能体打造的开源工作区。",
-		columns: { product: "产品", resources: "资源", community: "社区", legal: "法律信息" },
+		columns: { product: "产品", resources: "资源", community: "社区", legal: "法律信息", trust: "信任中心" },
 		links: {
 			download: "下载",
 			pricing: "定价",
@@ -125,6 +157,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "隐私政策",
 			terms: "服务条款",
 			security: "安全",
+			cookies: "Cookie 政策",
+			acceptableUse: "可接受使用政策",
+			dataRights: "数据权利",
+			subprocessors: "第三方数据处理方",
+			accessibility: "无障碍",
+			developers: "开发者",
+			dither: "Dither 抖动工作室",
+			guidedReview: "引导式审查演示",
 		},
 		copyright: "© 2026 Zuse。基于 AGPL-3.0 开源。",
 		suggestion: "Zuse 也提供{language}版本。",
@@ -138,7 +178,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "GitHub 上的 Zuse",
 		download: "下載",
 		tagline: "為程式開發代理打造的開源工作區。",
-		columns: { product: "產品", resources: "資源", community: "社群", legal: "法律資訊" },
+		columns: { product: "產品", resources: "資源", community: "社群", legal: "法律資訊", trust: "信任中心" },
 		links: {
 			download: "下載",
 			pricing: "定價",
@@ -150,6 +190,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "隱私權政策",
 			terms: "服務條款",
 			security: "安全性",
+			cookies: "Cookie 政策",
+			acceptableUse: "可接受使用政策",
+			dataRights: "資料權利",
+			subprocessors: "第三方資料處理方",
+			accessibility: "無障礙",
+			developers: "開發者",
+			dither: "Dither 抖動工作室",
+			guidedReview: "引導式審查示範",
 		},
 		copyright: "© 2026 Zuse。以 AGPL-3.0 授權開源。",
 		suggestion: "Zuse 也提供{language}版本。",
@@ -163,7 +211,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "GitHub の Zuse",
 		download: "ダウンロード",
 		tagline: "コーディングエージェントのためのオープンソースのワークスペース。",
-		columns: { product: "製品", resources: "リソース", community: "コミュニティ", legal: "法的情報" },
+		columns: { product: "製品", resources: "リソース", community: "コミュニティ", legal: "法的情報", trust: "信頼" },
 		links: {
 			download: "ダウンロード",
 			pricing: "料金",
@@ -175,6 +223,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "プライバシー",
 			terms: "利用規約",
 			security: "セキュリティ",
+			cookies: "クッキーポリシー",
+			acceptableUse: "許容される使用方法",
+			dataRights: "データの権利",
+			subprocessors: "副処理者",
+			accessibility: "アクセシビリティ",
+			developers: "開発者",
+			dither: "ディザースタジオ",
+			guidedReview: "ガイド付きレビューのデモ",
 		},
 		copyright: "© 2026 Zuse. AGPL-3.0 のオープンソースです。",
 		suggestion: "Zuse は{language}でもご利用いただけます。",
@@ -188,7 +244,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		github: "GitHub의 Zuse",
 		download: "다운로드",
 		tagline: "코딩 에이전트를 위한 오픈 소스 워크스페이스.",
-		columns: { product: "제품", resources: "리소스", community: "커뮤니티", legal: "법률" },
+		columns: { product: "제품", resources: "리소스", community: "커뮤니티", legal: "법률", trust: "신뢰" },
 		links: {
 			download: "다운로드",
 			pricing: "요금",
@@ -200,6 +256,14 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 			privacy: "개인정보 처리방침",
 			terms: "이용약관",
 			security: "보안",
+			cookies: "쿠키 정책",
+			acceptableUse: "허용되는 사용",
+			dataRights: "데이터 권리",
+			subprocessors: "하위 프로세서",
+			accessibility: "접근성",
+			developers: "개발자",
+			dither: "디더링 스튜디오",
+			guidedReview: "가이드 리뷰 데모",
 		},
 		copyright: "© 2026 Zuse. AGPL-3.0 오픈 소스.",
 		suggestion: "Zuse는 {language}로도 이용할 수 있습니다.",
