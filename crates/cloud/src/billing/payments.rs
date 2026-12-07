@@ -119,6 +119,15 @@ pub trait PortalProvider: Send + Sync {
     async fn subscription(&self, _id: &str) -> Result<Subscription, ApiError> {
         Err(unavailable())
     }
+    /// Ends every subscription the owner has, now. Ones already ended are left alone.
+    async fn cancel_subscriptions(
+        &self,
+        _owner: &str,
+        _customers: &[String],
+        _known: &[String],
+    ) -> Result<(), ApiError> {
+        Err(unavailable())
+    }
     /// End a subscription's trial now so the plan starts and is charged.
     async fn end_trial(&self, _id: &str) -> Result<(), ApiError> {
         Err(unavailable())
@@ -387,6 +396,83 @@ impl PortalProvider for StripePortal {
                 }
             })
     }
+    async fn cancel_subscriptions(
+        &self,
+        owner: &str,
+        customers: &[String],
+        known: &[String],
+    ) -> Result<(), ApiError> {
+        let mut ids: std::collections::BTreeSet<String> = known.iter().cloned().collect();
+        for customer in customers {
+            let value = ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::GET, &["customers", customer])?,
+            )
+            .await?;
+            // Deleting a customer ended its subscriptions.
+            if value["id"] == customer.as_str() && value["deleted"] == true {
+                continue;
+            }
+            if !stripe_customer_owned(&value, owner, customer) {
+                return Err(ApiError::conflict("billing_customer_mismatch"));
+            }
+            // A checkout left open could still start a new subscription.
+            for session in self
+                .listed(
+                    &["checkout", "sessions"],
+                    &[("customer", customer), ("status", "open")],
+                )
+                .await?
+            {
+                ProviderHttp::json(self.http.request(
+                    reqwest::Method::POST,
+                    &["checkout", "sessions", &session, "expire"],
+                )?)
+                .await?;
+            }
+            ids.extend(
+                self.listed(
+                    &["subscriptions"],
+                    &[("customer", customer), ("status", "all")],
+                )
+                .await?,
+            );
+        }
+        for id in ids {
+            let value = ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::GET, &["subscriptions", &id])?,
+            )
+            .await?;
+            let mine = value["customer"]
+                .as_str()
+                .is_some_and(|c| customers.iter().any(|known| known == c))
+                || value["metadata"]["account_id"] == owner;
+            if value["id"] != id.as_str() || !mine {
+                return Err(ApiError::conflict("billing_customer_mismatch"));
+            }
+            if matches!(
+                value["status"].as_str(),
+                Some("canceled" | "incomplete_expired")
+            ) {
+                continue;
+            }
+            // The final invoice covers only usage already used; unused time isn't refunded.
+            let ended = ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::DELETE, &["subscriptions", &id])?
+                    .form(&[("invoice_now", "true"), ("prorate", "false")]),
+            )
+            .await?;
+            if !matches!(
+                ended["status"].as_str(),
+                Some("canceled" | "incomplete_expired")
+            ) {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    }
     async fn end_trial(&self, id: &str) -> Result<(), ApiError> {
         // Ends the trial immediately: Stripe invoices the first $20 period now.
         ProviderHttp::json(
@@ -609,6 +695,33 @@ impl PortalProvider for StripePortal {
         Ok(url.into())
     }
 }
+impl StripePortal {
+    /// The ids of everything a list returns, across its pages.
+    async fn listed(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Vec<String>, ApiError> {
+        let mut ids: Vec<String> = vec![];
+        loop {
+            let mut request = self
+                .http
+                .request(reqwest::Method::GET, path)?
+                .query(query)
+                .query(&[("limit", "100")]);
+            if let Some(last) = ids.last() {
+                request = request.query(&[("starting_after", last)]);
+            }
+            let page = ProviderHttp::json(request).await?;
+            let data = page["data"].as_array().ok_or_else(unavailable)?;
+            for item in data {
+                ids.push(checkout::required(item, "id")?.into());
+            }
+            if page["has_more"] != true {
+                return Ok(ids);
+            }
+            if data.is_empty() || ids.len() > 10_000 {
+                return Err(unavailable());
+            }
+        }
+    }
+}
 /// Compute exports retain their original delivery identities after billing enrollment.
 /// Either canonical metadata contract must name the exact application account.
 fn stripe_customer_owned(value: &Value, owner: &str, id: &str) -> bool {
@@ -648,6 +761,53 @@ impl PortalProvider for PolarPortal {
         _end: i64,
     ) -> Result<i64, ApiError> {
         self.usage_total(owner, meter).await
+    }
+
+    async fn cancel_subscriptions(
+        &self,
+        owner: &str,
+        _customers: &[String],
+        known: &[String],
+    ) -> Result<(), ApiError> {
+        let page = ProviderHttp::json(
+            self.http
+                .request(reqwest::Method::GET, &["subscriptions", ""])?
+                .query(&[
+                    ("external_customer_id", owner),
+                    ("active", "true"),
+                    ("limit", "100"),
+                ]),
+        )
+        .await?;
+        let mut ids: std::collections::BTreeSet<String> = known.iter().cloned().collect();
+        for item in page["items"].as_array().ok_or_else(unavailable)? {
+            ids.insert(checkout::required(item, "id")?.into());
+        }
+        for id in ids {
+            let value = ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::GET, &["subscriptions", &id])?,
+            )
+            .await?;
+            if value["id"] != id.as_str()
+                || (value["customer"]["external_id"] != owner
+                    && value["metadata"]["account_id"] != owner)
+            {
+                return Err(ApiError::conflict("billing_customer_mismatch"));
+            }
+            if matches!(
+                value["status"].as_str(),
+                Some("canceled" | "incomplete_expired")
+            ) {
+                continue;
+            }
+            ProviderHttp::json(
+                self.http
+                    .request(reqwest::Method::DELETE, &["subscriptions", &id])?,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     fn supports_checkout(&self, offer: &str) -> bool {
@@ -737,6 +897,47 @@ impl BillingControl {
     pub fn with_payment_providers(mut self, providers: PaymentProviders) -> Self {
         self.payments = Some(Arc::new(providers));
         self
+    }
+    /// Ends everything a deleted account is paying for. Succeeds only once the
+    /// payment providers confirm nothing is left to charge.
+    pub(crate) async fn cancel_account(&self, owner: &str, now: i64) -> Result<(), ApiError> {
+        let subscriptions: Vec<(String, String)> = sqlx::query_as("SELECT DISTINCT provider,provider_subscription_id FROM api_entitlements WHERE account_id=$1 AND provider_subscription_id IS NOT NULL AND status<>'ended' AND provider<>'manual'")
+            .bind(owner).fetch_all(&self.pool).await?;
+        let mut customers: Vec<String> = sqlx::query_scalar("SELECT customer_id FROM api_stripe_customers WHERE account_id=$1 AND customer_id IS NOT NULL")
+            .bind(owner).fetch_all(&self.pool).await?;
+        let embedded: bool =
+            sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_accounts') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        if embedded {
+            let more: Vec<String> = sqlx::query_scalar("SELECT stripe_customer_id FROM zuse_brokeboy_accounts WHERE account_id=$1 AND stripe_customer_id IS NOT NULL")
+                .bind(owner).fetch_all(&self.pool).await?;
+            customers.extend(more);
+        }
+        customers.sort();
+        customers.dedup();
+        let configured = self.payments.as_ref().map(|p| &p.providers);
+        let reachable = |id: &str| configured.is_some_and(|p| p.contains_key(id));
+        if subscriptions.iter().any(|(id, _)| !reachable(id))
+            || (!customers.is_empty() && !reachable("stripe"))
+        {
+            return Err(unavailable());
+        }
+        // Every provider is asked: a checkout finished moments ago may not be
+        // recorded here yet.
+        for (id, provider) in configured.into_iter().flatten() {
+            let known: Vec<String> = subscriptions
+                .iter()
+                .filter(|(provider, _)| provider == id)
+                .map(|(_, subscription)| subscription.clone())
+                .collect();
+            provider
+                .cancel_subscriptions(owner, &customers, &known)
+                .await?;
+        }
+        sqlx::query("UPDATE api_entitlements SET status='ended',ended_at=COALESCE(ended_at,$2),paid_through=LEAST(COALESCE(paid_through,$2),$2),updated_at=$2 WHERE account_id=$1 AND (status<>'ended' OR paid_through>$2)")
+            .bind(owner).bind(now).execute(&self.pool).await?;
+        Ok(())
     }
     async fn portal(&self, owner: &str) -> Result<String, ApiError> {
         if let Some(url) = self.native_portal(owner).await? {

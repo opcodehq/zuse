@@ -1367,7 +1367,7 @@ impl Shell {
                     this.select_palette_tab(*tab, cx);
                 }
             }))
-            .on_key_down(
+            .capture_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     match event.keystroke.key.as_str() {
                         "up" | "down" => {

@@ -5,6 +5,7 @@
 pub(crate) static STAGING_SCHEMA_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub mod access;
 pub mod access_policy;
+pub mod account_deletion;
 pub mod archive;
 pub mod auth;
 pub mod computers;

@@ -1195,7 +1195,14 @@ async fn access_choices_apply_session_rules_and_route_permission_replies() {
             let rules = create[field].as_array().expect("session-scoped rule array");
             assert!(rules.iter().any(|rule| rule[action] == "*"
                 && rule[resource] == "*"
-                && rule[effect] == if sandbox == "plan" { "deny" } else { "ask" }));
+                && rule[effect]
+                    == if sandbox == "plan" {
+                        "deny"
+                    } else if sandbox == "danger-full-access" && auto {
+                        "allow"
+                    } else {
+                        "ask"
+                    }));
             assert!(
                 rules
                     .iter()

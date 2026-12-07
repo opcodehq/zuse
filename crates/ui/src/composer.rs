@@ -2205,6 +2205,7 @@ pub struct ComposerInput {
     configured_line_height: f32,
     single_line: bool,
     enter_inserts_newline: bool,
+    overflow_fade: bool,
     scroll_left: f32,
     // -- measured state (written during layout/paint) --
     last_lines: Vec<WrappedLine>,
@@ -2329,6 +2330,7 @@ impl ComposerInput {
             configured_line_height: INPUT_LINE_HEIGHT,
             single_line: false,
             enter_inserts_newline: false,
+            overflow_fade: true,
             scroll_left: 0.0,
             last_lines: Vec::new(),
             line_starts: vec![0],
@@ -2393,6 +2395,12 @@ impl ComposerInput {
 
     pub fn with_single_line(mut self) -> Self {
         self.single_line = true;
+        self
+    }
+
+    /// Compact forms keep their text fully opaque, including while scrolling.
+    pub(crate) fn without_overflow_fade(mut self) -> Self {
+        self.overflow_fade = false;
         self
     }
 
@@ -5927,35 +5935,36 @@ impl Render for ComposerInput {
             .child({
                 let input = cx.entity();
                 let ascent = self.max_ascent;
-                crate::edge_fade::edge_faded(
-                    INPUT_FADE_BAND,
-                    true,
-                    true,
-                    ComposerTextElement {
-                        input: input.clone(),
-                        max_content_height: self
-                            .viewport_height
-                            .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
-                    },
-                )
-                // Fade through the existing top padding, like the transcript
-                // scrolling under its chrome. Account for GPUI's baseline
-                // sampling without consuming another inset inside the text box.
-                .inset_top(ascent - self.overflow_top_padding)
-                .fade_overflow_y_with(move |cx| {
-                    let input = input.read(cx);
-                    let visible_height = input
-                        .last_bounds
-                        .map_or(0.0, |bounds| f32::from(bounds.size.height));
-                    input_overflow_edges(
-                        input.content_height,
-                        input
-                            .settled_viewport_height
-                            .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
-                        visible_height,
-                        input.scroll_top,
-                    )
-                })
+                let content = ComposerTextElement {
+                    input: input.clone(),
+                    max_content_height: self
+                        .viewport_height
+                        .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
+                };
+                if !self.overflow_fade {
+                    content.into_any_element()
+                } else {
+                    crate::edge_fade::edge_faded(INPUT_FADE_BAND, true, true, content)
+                        // Fade through the existing top padding, like the transcript
+                        // scrolling under its chrome. Account for GPUI's baseline
+                        // sampling without consuming another inset inside the text box.
+                        .inset_top(ascent - self.overflow_top_padding)
+                        .fade_overflow_y_with(move |cx| {
+                            let input = input.read(cx);
+                            let visible_height = input
+                                .last_bounds
+                                .map_or(0.0, |bounds| f32::from(bounds.size.height));
+                            input_overflow_edges(
+                                input.content_height,
+                                input
+                                    .settled_viewport_height
+                                    .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
+                                visible_height,
+                                input.scroll_top,
+                            )
+                        })
+                        .into_any_element()
+                }
             })
     }
 }
@@ -7334,7 +7343,8 @@ impl Composer {
         self.drop_revoked_canvas_scope(cx);
         if self.cloud_canvas_key.is_none() && self.state.read(cx).selected_chat.is_none() {
             let key = format!("cloud-canvas:{}", uuid::Uuid::new_v4());
-            self.drafts.rekey(&self.current_key, &key);
+            let from = self.current_key.clone();
+            self.rekey_draft(&from, &key, cx);
             self.known_cloud_canvas_keys.insert(key.clone());
             self.cloud_canvas_scope = Some(self.canvas_account_scope(cx));
             self.cloud_canvas_key = Some(key.clone());
@@ -7994,14 +8004,23 @@ impl Composer {
     }
 
     /// A Cloud key for the local new-chat draft (`""`), which moves to it:
-    /// text, files, screenshots. A chat still in front keeps its own draft.
+    /// text, files, screenshots, notes. A chat still in front keeps its own draft.
     pub(crate) fn adopt_new_chat_draft(&mut self, cx: &mut Context<Self>) -> String {
         if self.current_key.is_empty() {
             return self.ensure_cloud_canvas_key(cx);
         }
         let key = format!("cloud-canvas:{}", uuid::Uuid::new_v4());
-        self.drafts.rekey("", &key);
+        self.rekey_draft("", &key, cx);
         key
+    }
+
+    /// Move a draft and its notes to another key.
+    fn rekey_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.drafts.rekey(from, to);
+        self.state.update(cx, |state, cx| {
+            state.rekey_draft_items(from, to);
+            cx.notify();
+        });
     }
 
     /// The key the new-chat canvas drafts under while Cloud is its
@@ -8259,26 +8278,26 @@ impl Composer {
         cx.notify();
     }
 
-    /// Take the draft in front for a send: `text`, its files and captures,
-    /// and with `notes` its review comments and context items. A failed send
+    /// Take the draft in front for a send: `text`, its files, captures and
+    /// context items, and with `comments` its review comments. A failed send
     /// gives the take to [`Self::hand_back_draft`].
     pub(crate) fn take_draft(
         &mut self,
         text: String,
-        notes: bool,
+        comments: bool,
         cx: &mut Context<Self>,
     ) -> DraftTake {
         let key = self.current_key.clone();
         let mut take = self.drafts.take(&key, text);
-        if notes {
-            self.state.update(cx, |state, cx| {
+        self.state.update(cx, |state, cx| {
+            if comments {
                 take.comments = state.take_review_comments(&key);
-                take.contexts = state.take_context_items(&key);
-                if !take.comments.is_empty() || !take.contexts.is_empty() {
-                    cx.notify();
-                }
-            });
-        }
+            }
+            take.contexts = state.take_context_items(&key);
+            if !take.comments.is_empty() || !take.contexts.is_empty() {
+                cx.notify();
+            }
+        });
         self.sync_attachment_chips(cx);
         take
     }
@@ -8300,7 +8319,11 @@ impl Composer {
                     state.add_review_comment(to, comment);
                 }
                 for context in contexts {
-                    state.add_context_item(to, context);
+                    // Staged again since from the same source: that one stays.
+                    let staged = state.context_items(to);
+                    if !staged.iter().any(|s| s.source_key == context.source_key) {
+                        state.add_context_item(to, context);
+                    }
                 }
                 cx.notify();
             });
@@ -10622,9 +10645,16 @@ impl Composer {
         if self.pickers.read(cx).preparing_source(cx) {
             return false;
         }
-        if self.send_cloud_task_as(text.clone(), queue, steer, cx)
-            || self.send_cloud(text.clone(), cx)
-        {
+        let cloud_handled = if keep_draft {
+            self.keeping_draft(cx, |this, cx| {
+                this.send_cloud_task_as(text.clone(), queue, steer, cx)
+                    || this.send_cloud(text.clone(), cx)
+            })
+        } else {
+            self.send_cloud_task_as(text.clone(), queue, steer, cx)
+                || self.send_cloud(text.clone(), cx)
+        };
+        if cloud_handled {
             return true;
         }
         let engine = self.state.read(cx).engine().cloned();

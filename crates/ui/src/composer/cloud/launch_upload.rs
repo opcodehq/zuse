@@ -656,6 +656,37 @@ mod tests {
         panic!("the launch did not get there");
     }
 
+    /// A new chat's first message carries its annotation; a launch that
+    /// doesn't go ahead puts it back on the draft once.
+    #[gpui::test]
+    fn a_launch_sends_its_annotation_and_returns_it(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        for rejected in [true, false] {
+            let composer = launching(cx, &runtime, Arc::new(Controller::default()));
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation("", "Quoted", "Fix this part");
+                let prompt = crate::context_items::with_contexts("Look at this", &[note.clone()]);
+                c.stage_context(note.clone(), cx);
+                assert!(c.send_cloud("Look at this".into(), cx));
+                assert_eq!(c.cloud.request.as_ref().unwrap()["firstMessage"], prompt);
+                assert!(c.staged_contexts(cx).is_empty());
+                if rejected {
+                    c.cloud_create_failure("This staging account has reached its computer limit. Your new message has not been queued.".into(), cx);
+                } else {
+                    c.discard_cloud_launch(cx);
+                }
+                assert!(c.cloud.request.is_none());
+                assert_eq!(c.input.read(cx).text(), "Look at this");
+                assert_eq!(c.staged().len(), 1);
+                assert_eq!(c.staged_contexts(cx), [note]);
+            });
+        }
+    }
+
     /// An upload that keeps failing stops with Retry and Remove. Remove
     /// archives the started computer and keeps the message, without the
     /// file, as the draft.

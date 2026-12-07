@@ -311,7 +311,7 @@ impl Composer {
         };
         self.cloud.unknown.superseded = None;
         self.cloud.pending_native = Some(request);
-        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         if let Some(old) = lost.message.as_deref() {
             self.state.update(cx, |state, cx| {
@@ -387,7 +387,7 @@ impl Composer {
             .insert(failed.command.clone());
         self.cloud.unknown.failed = None;
         self.cloud.pending_native = Some(request);
-        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         self.push_cloud_echo(
             &session,
@@ -484,7 +484,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(request);
-        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         self.state.update(cx, |state, cx| {
             if let Some(old) = unknown.message.as_deref() {
@@ -513,8 +513,9 @@ impl Composer {
         if let Some(text) = unknown.text.as_deref().filter(|_| restore)
             && self.input.read(cx).text().is_empty()
         {
-            self.input
-                .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+            let take = DraftTake::from_prompt(text, Vec::new(), &unknown.command);
+            let key = self.current_key.clone();
+            self.return_draft(take, &key, &[], None, cx);
         }
         if let (Some(message), Some(task)) = (unknown.message.as_deref(), &self.cloud.native) {
             let session = task.target.initial_session.clone();
@@ -621,12 +622,20 @@ impl Composer {
                         }
                         this.cloud.pending_native = None;
                         this.cloud.native_take = None;
-                    } else if unknown
-                        .text
-                        .as_deref()
-                        .is_some_and(|text| this.input.read(cx).text() == text)
-                    {
-                        this.input.update(cx, |input, cx| input.set_text("", cx));
+                    } else if let Some(text) = unknown.text.as_deref() {
+                        // It keeps its Discard, so what went back to the
+                        // draft comes out again.
+                        let take = DraftTake::from_prompt(text, Vec::new(), &unknown.command);
+                        if this.input.read(cx).text() == take.text() {
+                            this.input.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                        let key = this.current_key.clone();
+                        this.state.update(cx, |state, cx| {
+                            for context in &take.contexts {
+                                state.remove_context_source(&key, &context.source_key);
+                            }
+                            cx.notify();
+                        });
                     }
                     if review != Review::Supersede {
                         this.failure = Some(failure);

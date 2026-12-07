@@ -6,6 +6,12 @@ use std::path::Path;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const FILE: &str = "computer-connections.json";
+/// Each computer's open chat as last seen, so it reads offline after a restart.
+const TRANSCRIPTS: &str = "computer-transcripts";
+const CACHED_ENTRIES: usize = 200;
+const MAX_TRANSCRIPT_BYTES: u64 = 4 * 1024 * 1024;
+/// A chat is cached once it has been still this long, not on every frame.
+const TRANSCRIPT_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -41,6 +47,12 @@ struct Saved {
     active: Option<String>,
     computers: Vec<SavedComputer>,
 }
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedChat {
+    chat: String,
+    entries: Vec<zuse_doc::SessionMessageEntry>,
+}
 #[derive(Default)]
 pub(in crate::shell) struct Registry {
     loaded: bool,
@@ -51,6 +63,9 @@ pub(in crate::shell) struct Registry {
     removing: std::collections::HashMap<String, Task<()>>,
     save: Option<Task<()>>,
     catalog: Option<Task<()>>,
+    /// The chat and revision each computer last queued for its cache.
+    cached_chats: std::collections::HashMap<String, (String, u64)>,
+    chat_saves: std::collections::HashMap<String, Task<()>>,
 }
 
 fn read(root: &Path) -> anyhow::Result<Saved> {
@@ -97,11 +112,43 @@ fn read(root: &Path) -> anyhow::Result<Saved> {
     Ok(saved)
 }
 fn write(root: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::io::Write;
     anyhow::ensure!(
         bytes.len() as u64 <= MAX_BYTES,
         "Saved computer registry is too large"
     );
+    write_private(root, FILE, bytes)
+}
+fn transcript_name(key: &str) -> String {
+    format!("{:x}.json", Sha256::digest(key.as_bytes()))
+}
+fn read_transcript(root: &Path, key: &str) -> Option<CachedChat> {
+    let path = root.join(TRANSCRIPTS).join(transcript_name(key));
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_TRANSCRIPT_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+fn write_transcript(root: &Path, key: &str, cached: &CachedChat) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(cached)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_TRANSCRIPT_BYTES,
+        "Cached chat is too large"
+    );
+    write_private(&root.join(TRANSCRIPTS), &transcript_name(key), &bytes)
+}
+fn remove_transcript(root: &Path, key: &str) {
+    let _ = std::fs::remove_file(root.join(TRANSCRIPTS).join(transcript_name(key)));
+}
+fn write_private(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
     std::fs::create_dir_all(root)?;
     let mut temporary = tempfile::NamedTempFile::new_in(root)?;
     #[cfg(unix)]
@@ -113,7 +160,7 @@ fn write(root: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     }
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
-    temporary.persist(root.join(FILE))?;
+    temporary.persist(root.join(name))?;
     Ok(())
 }
 
@@ -192,12 +239,17 @@ impl Shell {
                 .iter()
                 .find(|workspace| workspace.key == saved.key)
             {
+                let cached = read_transcript(&self.boot.data_dir, &saved.key)
+                    .filter(|cached| saved.snapshot.selected.as_ref() == Some(&cached.chat));
                 workspace.shell.update(cx, |shell, cx| {
                     shell.state.update(cx, |state, cx| {
                         state.local_device_id = saved.snapshot.device;
                         state.spaces = saved.snapshot.spaces;
                         state.chats = saved.snapshot.chats;
                         state.selected_chat = saved.snapshot.selected;
+                        if let Some(cached) = cached {
+                            state.show_cached_transcript(cached.entries);
+                        }
                         cx.notify();
                     });
                 });
@@ -518,6 +570,9 @@ impl Shell {
                 } else {
                     let selected = shell.active_remote_workspace.and_then(|index| shell.remote_workspaces.get(index)).map(|workspace| workspace.key.clone());
                     shell.remote_workspaces.retain(|workspace| workspace.key != task_key);
+                    shell.computer_registry.cached_chats.remove(&task_key);
+                    shell.computer_registry.chat_saves.remove(&task_key);
+                    remove_transcript(&shell.boot.data_dir, &task_key);
                     shell.computer_registry.pending.retain(|computer| computer.key != task_key);
                     shell.active_remote_workspace = selected.and_then(|selected| shell.remote_workspaces.iter().position(|workspace| workspace.key == selected));
                 }
@@ -529,10 +584,69 @@ impl Shell {
         cx.notify();
     }
 
+    /// Cache each connected computer's open chat once it settles, so a
+    /// restart while that computer is offline still shows it.
+    fn cache_computer_chats(&mut self, cx: &mut Context<Self>) {
+        let mut changed = Vec::new();
+        for workspace in &self.remote_workspaces {
+            if workspace.removed {
+                continue;
+            }
+            let state = workspace.shell.read(cx).state.clone();
+            let s = state.read(cx);
+            if !matches!(s.connection, ConnectionStatus::Ready)
+                || s.computer_offline()
+                || !s.transcript_replayed
+                || s.transcript.is_empty()
+            {
+                continue;
+            }
+            let Some(chat) = s.selected_chat.clone() else {
+                continue;
+            };
+            let mark = (chat, s.transcript_revision);
+            if self.computer_registry.cached_chats.get(&workspace.key) != Some(&mark) {
+                changed.push((workspace.key.clone(), mark, state));
+            }
+        }
+        for (key, mark, state) in changed {
+            self.computer_registry
+                .cached_chats
+                .insert(key.clone(), mark.clone());
+            let root = self.boot.data_dir.clone();
+            let task_key = key.clone();
+            let task = cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(TRANSCRIPT_SETTLE).await;
+                // Moved on meanwhile: the next render queues the newer one.
+                let Some(cached) = state.read_with(cx, |s, _| {
+                    (s.selected_chat.as_deref() == Some(mark.0.as_str())
+                        && s.transcript_revision == mark.1)
+                        .then(|| CachedChat {
+                            chat: mark.0.clone(),
+                            entries: s.transcript
+                                [s.transcript.len().saturating_sub(CACHED_ENTRIES)..]
+                                .to_vec(),
+                        })
+                }) else {
+                    return;
+                };
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move { write_transcript(&root, &task_key, &cached) })
+                    .await;
+                if let Err(error) = outcome {
+                    tracing::warn!(%error, "computer chat cache not written");
+                }
+            });
+            self.computer_registry.chat_saves.insert(key, task);
+        }
+    }
+
     pub(in crate::shell) fn persist_computers(&mut self, cx: &mut Context<Self>) {
         if self.sidebar_owner.is_some() || !self.computer_registry.loaded {
             return;
         }
+        self.cache_computer_chats(cx);
         let mut computers = self.computer_registry.pending.clone();
         for workspace in &self.remote_workspaces {
             if workspace.removed {

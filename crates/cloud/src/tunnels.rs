@@ -15,6 +15,99 @@ pub struct Provider {
     namespace: String,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, extract::State, http::Uri};
+    use serde_json::json;
+    use std::{collections::VecDeque, sync::Arc};
+    use tokio::sync::Mutex;
+    type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
+    async fn reply(State(log): State<Log>, uri: Uri, body: axum::body::Bytes) -> Json<Value> {
+        let mut log = log.lock().await;
+        log.1.push((
+            uri.to_string(),
+            if body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&body).unwrap()
+            },
+        ));
+        Json(
+            json!({"success":true,"result":log.0.pop_front().expect("Unexpected provider request")}),
+        )
+    }
+    #[tokio::test]
+    async fn releasing_a_tunnel_removes_only_its_own_name_and_can_repeat() {
+        let tunnel = "11111111-1111-4111-8111-111111111111";
+        let (ours, theirs) = ("a".repeat(32), "d".repeat(32));
+        let host = "staging-desktop.connect.example";
+        let log: Log = Arc::new(Mutex::new((
+            VecDeque::from(vec![
+                json!([
+                    {"id":theirs,"name":host,"content":"another.cfargotunnel.com"},
+                    {"id":ours,"name":host,"content":format!("{tunnel}.cfargotunnel.com")},
+                ]),
+                json!({}),
+                json!([{"id":tunnel}]),
+                json!({}),
+                json!({}),
+                // Again, with everything gone.
+                json!([]),
+                json!([]),
+            ]),
+            vec![],
+        )));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(reply).with_state(log.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut provider = Provider::new(
+            "test-secret".into(),
+            "b".repeat(32),
+            "c".repeat(32),
+            "connect.example".into(),
+            "staging".into(),
+        )
+        .unwrap();
+        provider.test_origin = Some(origin);
+        provider.http = reqwest::Client::new();
+        for _ in 0..2 {
+            provider.release(tunnel, host).await.unwrap();
+        }
+        let paths: Vec<String> = log.lock().await.1.drain(..).map(|(uri, _)| uri).collect();
+        let (zone, account) = ("c".repeat(32), "b".repeat(32));
+        let dns = format!("/zones/{zone}/dns_records");
+        let base = format!("/accounts/{account}/cfd_tunnel");
+        let find = [
+            format!("{dns}?type=CNAME&name={host}"),
+            format!("{base}?uuid={tunnel}&is_deleted=false"),
+        ];
+        assert_eq!(
+            paths,
+            [
+                find[0].clone(),
+                format!("{dns}/{ours}"),
+                find[1].clone(),
+                format!("{base}/{tunnel}/connections"),
+                format!("{base}/{tunnel}"),
+                find[0].clone(),
+                find[1].clone(),
+            ]
+        );
+        // Production's names are out of reach of staging's credentials.
+        for host in [
+            "production-desktop.connect.example",
+            "staging-desktop.elsewhere.example",
+            "staging-x&name=y.connect.example",
+        ] {
+            assert!(provider.release(tunnel, host).await.is_err(), "{host}");
+        }
+        assert!(provider.release("../zones", host).await.is_err());
+        assert!(log.lock().await.1.is_empty());
+        task.abort();
+    }
+}
 pub struct Allocation {
     pub hostname: String,
     pub tunnel_id: String,
@@ -161,6 +254,70 @@ impl Provider {
             dns_record_id,
             connector_token: zeroize::Zeroizing::new(token.into()),
         })
+    }
+
+    /// Removes a linked computer's tunnel and its DNS name. Removing one that
+    /// is gone succeeds.
+    pub async fn release(&self, tunnel: &str, hostname: &str) -> Result<(), ApiError> {
+        use reqwest::Method;
+        // Only ever names and tunnels `provision` could have made.
+        if uuid::Uuid::parse_str(tunnel).is_err()
+            || !hostname
+                .strip_suffix(&format!(".{}", self.domain))
+                .is_some_and(|name| {
+                    name.starts_with(&format!("{}-", self.namespace))
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+        {
+            return Err(ApiError::conflict("tunnel_identity_mismatch"));
+        }
+        let dns = format!("/zones/{}/dns_records", self.zone);
+        let records = self
+            .request(
+                Method::GET,
+                &format!("{dns}?type=CNAME&name={hostname}"),
+                None,
+            )
+            .await?;
+        for record in records.as_array().into_iter().flatten() {
+            if record["name"] != hostname
+                || record["content"] != format!("{tunnel}.cfargotunnel.com")
+            {
+                continue;
+            }
+            let id = record["id"]
+                .as_str()
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| ApiError::unavailable("invalid_dns_response"))?;
+            self.request(Method::DELETE, &format!("{dns}/{id}"), None)
+                .await?;
+        }
+        let base = format!("/accounts/{}/cfd_tunnel", self.account);
+        let found = self
+            .request(
+                Method::GET,
+                &format!("{base}?uuid={tunnel}&is_deleted=false"),
+                None,
+            )
+            .await?;
+        if !found
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == tunnel))
+        {
+            return Ok(());
+        }
+        // A tunnel with a computer still connected refuses to be deleted.
+        self.request(
+            Method::DELETE,
+            &format!("{base}/{tunnel}/connections"),
+            None,
+        )
+        .await?;
+        self.request(Method::DELETE, &format!("{base}/{tunnel}"), None)
+            .await?;
+        Ok(())
     }
 
     pub fn new(

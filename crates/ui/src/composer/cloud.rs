@@ -424,8 +424,11 @@ impl Composer {
         let Some(target) = self.cloud.native.as_ref().map(|task| task.target.clone()) else {
             return false;
         };
+        // What the agent reads; the take keeps the user's own words and the
+        // staged context apart, so a returned message restages both.
+        let prompt = crate::context_items::with_contexts(&text, &self.staged_contexts(cx));
         if let Some(kind) = kind.filter(|_| earlier) {
-            if let Some(request) = self.new_cloud_request(&text, kind, cx) {
+            if let Some(request) = self.new_cloud_request(&prompt, kind, cx) {
                 let take = self.take_cloud_draft(text, &target, cx);
                 self.show_new_cloud_request(&request, &take, cx);
                 self.cloud
@@ -437,7 +440,7 @@ impl Composer {
             return true;
         }
         if self.cloud.pending_native.is_none() {
-            let Some(request) = kind.and_then(|kind| self.new_cloud_request(&text, kind, cx))
+            let Some(request) = kind.and_then(|kind| self.new_cloud_request(&prompt, kind, cx))
             else {
                 return true;
             };
@@ -449,10 +452,7 @@ impl Composer {
             && request["action"]["type"] == "submit"
             && let (Some(message), Some(text)) = (
                 request["action"]["messageId"].as_str(),
-                self.cloud
-                    .native_take
-                    .as_ref()
-                    .map(|take| take.text().to_owned()),
+                self.cloud.native_take.as_ref().map(DraftTake::prompt),
             )
         {
             // Retry: the same message identity rejoins the conversation now.
@@ -499,7 +499,7 @@ impl Composer {
     /// can't be built yet.
     fn new_cloud_request(
         &mut self,
-        text: &str,
+        prompt: &str,
         kind: SendKind,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
@@ -522,12 +522,12 @@ impl Composer {
         let steer = kind == SendKind::Steer;
         let queue = kind == SendKind::Queue;
         let action = if steer {
-            json!({"type":"submit","messageId":message,"payload":{"kind":"steer","prompt":text,"messageId":message}})
+            json!({"type":"submit","messageId":message,"payload":{"kind":"steer","prompt":prompt,"messageId":message}})
         } else if queue {
-            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":text,"runSelection":{"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox}},"holdForTurnEnd":true})
+            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":{"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox}},"holdForTurnEnd":true})
         } else {
             json!({"type":"submit","messageId":message,"payload":{"kind":"run","messageId":message,"request":{
-                "prompt":text,"harness":harness,"model":model,"reasoning":resolved.reasoning,
+                "prompt":prompt,"harness":harness,"model":model,"reasoning":resolved.reasoning,
                 "modelOptions":resolved.model_options,"cwd":".","sandbox":sandbox,
                 "autoApprove":sandbox==SandboxLevel::DangerFullAccess,"resume":null,"attachments":[]
             }}})
@@ -546,7 +546,7 @@ impl Composer {
         take: &DraftTake,
         cx: &mut Context<Self>,
     ) {
-        let text = take.text();
+        let text = &take.prompt();
         let (Some(session), Some(command), Some(message)) = (
             request["sessionId"].as_str().map(str::to_owned),
             request["commandId"].as_str().map(str::to_owned),
@@ -647,13 +647,16 @@ impl Composer {
             cx.notify();
             return;
         }
-        self.state.update(cx, |state, cx| {
-            state.drop_optimistic_queued(&session, id);
-            cx.notify();
-        });
         self.keeping_draft(cx, |this, cx| {
             this.send_cloud_task(text, true, cx);
         });
+        // Not sent (it can't be yet): the row keeps it.
+        if self.cloud.pending_native.is_some() || self.cloud.runtime.holds_messages() {
+            self.state.update(cx, |state, cx| {
+                state.drop_optimistic_queued(&session, id);
+                cx.notify();
+            });
+        }
     }
 
     /// Remove a queued cloud message the server didn't take; its text goes
@@ -667,28 +670,26 @@ impl Composer {
         else {
             return;
         };
-        let text = self
-            .state
-            .read(cx)
-            .optimistic_queued(id)
-            .map(|row| row.item.text.clone());
-        if self
+        let retained = self
             .cloud
             .pending_native
             .as_ref()
-            .is_some_and(|request| request["commandId"] == id)
-        {
+            .is_some_and(|request| request["commandId"] == id);
+        let take = if retained {
             self.cloud.pending_native = None;
-            if let Some(take) = self.cloud.native_take.take() {
-                // Its text comes from its row, below.
-                let key = self.current_key.clone();
-                self.hand_back_draft(take, &key, &[], cx);
+            self.cloud.native_take.take()
+        } else {
+            let state = self.state.read(cx);
+            state
+                .optimistic_queued(id)
+                .map(|row| DraftTake::from_prompt(&row.item.text, Vec::new(), id))
+        };
+        if let Some(take) = take {
+            let key = self.current_key.clone();
+            let text = self.hand_back_draft(take, &key, &[], cx);
+            if !text.is_empty() && self.input.read(cx).text().is_empty() {
+                self.input.update(cx, |input, cx| input.set_text(text, cx));
             }
-        }
-        if let Some(text) = text
-            && self.input.read(cx).text().is_empty()
-        {
-            self.input.update(cx, |input, cx| input.set_text(text, cx));
         }
         self.failure = None;
         self.state.update(cx, |state, cx| {
@@ -766,7 +767,7 @@ impl Composer {
     }
     /// Take the draft for a message to `target`: the files already going up
     /// to it are the message's now, so letting go of the draft doesn't stop
-    /// them.
+    /// them. A prompt sent again has its context items unfolded.
     fn take_cloud_draft(
         &mut self,
         text: String,
@@ -775,7 +776,9 @@ impl Composer {
     ) -> DraftTake {
         let staged = self.staged().to_vec();
         self.claim_pre_uploads(target, &staged, cx);
-        self.take_draft(text, false, cx)
+        let mut take = self.take_draft(text, false, cx);
+        take.unfold(&uuid::Uuid::new_v4().to_string());
+        take
     }
     /// The sent text leaves the editor; delivery continues behind it.
     fn clear_sent_text(&mut self, cx: &mut Context<Self>) {
@@ -849,16 +852,27 @@ impl Composer {
     }
 
     /// Run a retry without losing what is being typed meanwhile.
-    fn keeping_draft(
+    pub(super) fn keeping_draft<R>(
         &mut self,
         cx: &mut Context<Self>,
-        retry: impl FnOnce(&mut Self, &mut Context<Self>),
-    ) {
+        retry: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
+    ) -> R {
         let draft = self.input.read(cx).text().to_owned();
-        retry(self, cx);
+        let key = self.current_key.clone();
+        let contexts = self
+            .state
+            .update(cx, |state, _| state.take_context_items(&key));
+        let result = retry(self, cx);
+        self.state.update(cx, |state, cx| {
+            for context in contexts {
+                state.add_context_item(&key, context);
+            }
+            cx.notify();
+        });
         if !draft.is_empty() && self.input.read(cx).text().is_empty() {
             self.input.update(cx, |input, cx| input.set_text(draft, cx));
         }
+        result
     }
 
     /// Take the unsent message out of the chat and back into the draft.
@@ -1047,8 +1061,7 @@ impl Composer {
                         let sent=take.as_ref().map(|take|take.files().to_vec()).unwrap_or_default();
                         // Its files stay here until the computer takes it, in
                         // case they go missing there first.
-                        let text=take.as_ref().map(|take|take.text().to_owned());
-                        let mut echo=text.clone();
+                        let mut echo=take.as_ref().map(DraftTake::prompt);
                         if waiting && !send_upload::stored_on_server(&request) {
                             // Its files go to server storage until it is sent:
                             // the computer may be replaced meanwhile.
@@ -1056,7 +1069,7 @@ impl Composer {
                             // Its bubble stays until its queued row replaces it.
                             echo=None;
                         }
-                        this.keep_cloud_files(&request,text,sent);
+                        if let Some(take)=take {this.keep_cloud_files(&request,take);}
                         if let Some(text)=echo {
                             // A sent or queued message already cleared its draft; anything there now is newer.
                             if request["action"]["type"]=="submit" {
@@ -1631,6 +1644,7 @@ impl Composer {
     }
     pub(super) fn send_cloud(&mut self, text: String, cx: &mut Context<Self>) -> bool {
         if self.cloud.cached.is_some() {
+            let text = crate::context_items::with_contexts(&text, &self.staged_contexts(cx));
             cx.emit(ComposerEvent::ResumeCloud { text, send: true });
             return true;
         }
@@ -1778,12 +1792,13 @@ impl Composer {
             // the composer can serve other tabs while the chat is created.
             self.ensure_cloud_canvas_key(cx);
             let issue = self.pickers.read(cx).source_issue(cx);
-            let take = self.take_draft(text.clone(), false, cx).with_issue(issue);
+            let take = self.take_draft(text, false, cx).with_issue(issue);
+            let prompt = take.prompt();
             staged = take.files().to_vec();
             self.cloud.launch_take = Some(take);
             self.cloud.started_at = Some(std::time::Instant::now());
             self.cloud.request = Some(
-                json!({"runtimeMode":runtime_mode,"agentConnectionId":connection,"projectId":project["projectId"],"providerId":project["providerId"],"sizeId":size,"baseRef":base_ref,"branch":branch,"agent":agent,"model":model,"reasoning":config.reasoning,"modelOptions":config.model_options,"idempotencyKey":uuid::Uuid::new_v4().to_string(),"firstMessage":text,"expectedAccountId":subject,"expectedOrganizationId":organization,"attachmentTransfers":staged.iter().map(|a|json!({"uploadId":a.id,"fileName":a.name})).collect::<Vec<_>>()}),
+                json!({"runtimeMode":runtime_mode,"agentConnectionId":connection,"projectId":project["projectId"],"providerId":project["providerId"],"sizeId":size,"baseRef":base_ref,"branch":branch,"agent":agent,"model":model,"reasoning":config.reasoning,"modelOptions":config.model_options,"idempotencyKey":uuid::Uuid::new_v4().to_string(),"firstMessage":prompt,"expectedAccountId":subject,"expectedOrganizationId":organization,"attachmentTransfers":staged.iter().map(|a|json!({"uploadId":a.id,"fileName":a.name})).collect::<Vec<_>>()}),
             );
             if project[crate::shell::SETUP_PROJECT_FLAG] == true {
                 self.cloud.request.as_mut().unwrap()["purpose"] =
@@ -2406,7 +2421,8 @@ impl Composer {
     fn take_launch_draft(&mut self, request: &Value) -> DraftTake {
         self.cloud.launch_take.take().unwrap_or_else(|| {
             let text = request["firstMessage"].as_str().unwrap_or_default();
-            DraftTake::detached(text.to_owned(), Vec::new())
+            let source = request["idempotencyKey"].as_str().unwrap_or_default();
+            DraftTake::from_prompt(text, Vec::new(), source)
         })
     }
     fn restore_rejected_draft(&mut self, take: DraftTake, cx: &mut Context<Self>) {
@@ -2716,6 +2732,106 @@ mod cached_tests {
         });
         (state, composer, Box::new(receive))
     }
+    #[gpui::test]
+    fn cloud_annotations_travel_with_messages(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        for queue in [false, true] {
+            let (_state, composer, _receive) = cloud_composer(cx);
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation(
+                    "session",
+                    "Quoted answer",
+                    "Fix this part",
+                );
+                c.stage_context(note.clone(), cx);
+                assert!(c.send_cloud_task("Please fix it".into(), queue, cx));
+                let request = c.cloud.pending_native.as_ref().unwrap();
+                let prompt = if queue {
+                    &request["action"]["input"]["text"]
+                } else {
+                    &request["action"]["payload"]["request"]["prompt"]
+                };
+                assert_eq!(
+                    prompt,
+                    &json!(crate::context_items::with_contexts(
+                        "Please fix it",
+                        &[note.clone()]
+                    ))
+                );
+                assert!(c.staged_contexts(cx).is_empty());
+                c.cloud.task = None;
+                c.return_native_send(None, cx);
+                assert_eq!(c.input.read(cx).text(), "Please fix it");
+                assert_eq!(c.staged_contexts(cx)[0].body, note.body);
+            });
+        }
+    }
+
+    fn annotation(note: &str) -> crate::context_items::ContextItem {
+        crate::context_items::chat_annotation("session", "Quoted answer", note)
+    }
+    fn staged_notes(c: &Composer, cx: &App) -> Vec<String> {
+        let contexts = c.staged_contexts(cx);
+        contexts.into_iter().map(|context| context.body).collect()
+    }
+
+    /// A message sent while an earlier one is on its way goes out later with
+    /// its own annotation, and a retry never picks up a newer one.
+    #[gpui::test]
+    fn annotations_stay_with_their_own_message(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (state, composer, _receive) = cloud_composer(cx);
+        let (first, second, third) = (annotation("one"), annotation("two"), annotation("three"));
+        let prompt = |text: &str, note: &crate::context_items::ContextItem| {
+            json!(crate::context_items::with_contexts(text, &[note.clone()]))
+        };
+        composer.update(cx, |c, cx| {
+            c.stage_context(first.clone(), cx);
+            assert!(c.send_cloud_task("First".into(), false, cx));
+            c.stage_context(second.clone(), cx);
+            assert!(c.send_cloud_task("Second".into(), false, cx));
+            assert!(staged_notes(c, cx).is_empty());
+            let later = &c.cloud.outbox.later[0];
+            assert_eq!(
+                later.request["action"]["payload"]["request"]["prompt"],
+                prompt("Second", &second)
+            );
+
+            // The first wasn't sent; a newer draft is being written.
+            c.cloud.task = None;
+            c.keep_unsent_native_send(cx);
+            c.stage_context(third.clone(), cx);
+            c.input.update(cx, |input, cx| input.set_text("Third", cx));
+            c.retry_unsent_cloud_send(cx);
+            let request = c.cloud.pending_native.as_ref().unwrap();
+            assert_eq!(
+                request["action"]["payload"]["request"]["prompt"],
+                prompt("First", &first)
+            );
+            assert_eq!(c.input.read(cx).text(), "Third");
+            assert_eq!(staged_notes(c, cx), [third.body.clone()]);
+
+            // Refused outright: its annotation joins the newer draft as a
+            // chip, and the notice quotes only what was typed.
+            c.cloud.task = None;
+            c.return_native_send(None, cx);
+            assert_eq!(c.input.read(cx).text(), "Third");
+            assert_eq!(
+                staged_notes(c, cx),
+                [third.body.clone(), first.body.clone()]
+            );
+            let failure = c.failure.clone().unwrap();
+            assert!(failure.contains("“First”"), "{failure}");
+            assert!(!failure.contains("<context"), "{failure}");
+        });
+        state.read_with(cx, |state, _| {
+            let echoes = state.pending_echoes();
+            assert_eq!(echoes.len(), 1, "only the second is still on its way");
+        });
+    }
+
     #[gpui::test]
     fn a_queued_cloud_message_is_in_the_queue_at_once_and_stays_when_not_sent(
         cx: &mut gpui::TestAppContext,

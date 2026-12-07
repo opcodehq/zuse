@@ -4,6 +4,7 @@ use sqlx::{PgPool, Row};
 
 #[derive(Clone)]
 pub struct Store {
+    pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
     pub(crate) staging_candidate:
         Option<std::sync::Arc<crate::managed_bases::candidate::StagingBasePin>>,
     pub(crate) events: Option<std::sync::Arc<crate::events::hub::Hub>>,
@@ -331,6 +332,7 @@ impl Store {
 
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
+            account_deletions: None,
             staging_candidate: None,
             events: None,
             connections: None,

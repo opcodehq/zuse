@@ -1839,6 +1839,20 @@ async fn main() -> Result<()> {
                 store = store.with_billing_control(billing);
             }
             let identity = WorkosIdentity::new(&config)?;
+            store.account_deletions =
+                zuse_cloud::account_deletion::AccountDeletions::open(db.pool.clone())
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            if let Some(deletions) = &store.account_deletions {
+                use zuse_cloud::auth::Identity as _;
+                for account in deletions
+                    .refused(now_ms())
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{}", error.code))?
+                {
+                    identity.refuse(&account);
+                }
+            }
             if let Some(runtime) = &runtime {
                 runtime
                     .configure_scope_authority(
@@ -1917,6 +1931,9 @@ async fn main() -> Result<()> {
                     .map_err(|error| anyhow::anyhow!("{}", error.code))?,
                 ),
             };
+            if let Some(deletions) = state.store.account_deletions.clone() {
+                tokio::spawn(deletions.run(state.clone()));
+            }
             let billing_shutdown = state.store.clone();
             let origins = config
                 .allowed_origins
