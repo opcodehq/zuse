@@ -367,6 +367,7 @@ struct Inner {
     /// run config from this (chat config rows land with the workspace doc in M4).
     last_requests: Mutex<HashMap<String, RunRequest>>,
     usage_resume: Mutex<usage_resume::Store>,
+    usage_resume_connection: OnceLock<UsageResumeConnection>,
     usage_scheduler_started: std::sync::atomic::AtomicBool,
     /// Harness-native session ids per chat (resume continuity across turns) —
     /// the live-process cache over the durable copy on the workspace chat row
@@ -439,6 +440,11 @@ pub type ExecutionAdmission = Arc<
         + Sync,
 >;
 pub type ProviderContext = Arc<dyn Fn(&mut RunRequest) -> Result<(), EngineError> + Send + Sync>;
+pub type UsageResumeConnection = Arc<
+    dyn Fn(HarnessId, Option<(String, String)>) -> futures::future::BoxFuture<'static, Result<Option<(String, i64)>, EngineError>>
+        + Send
+        + Sync,
+>;
 
 // Permission matching retains its exact host-only ToolApproval. Only the new
 // display projection is masked before it can enter transcripts or viewer RPCs.
@@ -590,6 +596,7 @@ impl SessionsEngine {
                 cancelled_sends: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
+                usage_resume_connection: OnceLock::new(),
                 usage_scheduler_started: std::sync::atomic::AtomicBool::new(false),
                 journal,
                 continuing_turns: Mutex::new(Default::default()),
@@ -6423,6 +6430,10 @@ async fn drive_run(
             inner: inner.clone(),
         };
         if let Some(request) = consumed_request.or_else(|| engine.last_request(&chat_id)) {
+            let connection = match inner.usage_resume_connection.get() {
+                Some(resolve) => resolve(harness_id, None).await.unwrap_or(None),
+                None => None,
+            };
             if let Err(error) = engine.record_usage_limit(
                 &chat_id,
                 &run_id,
@@ -6430,6 +6441,7 @@ async fn drive_run(
                 request,
                 Some(source_message_id.clone()),
                 usage_resets_at.filter(|_| !usage_reset_unknown),
+                connection,
             ) {
                 tracing::warn!(%chat_id, %error, "could not save usage-limit continuation");
             }

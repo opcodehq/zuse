@@ -129,6 +129,26 @@ pub(super) async fn progress(
     }
     Ok(Json(response))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ResumeUsage {
+    session_id: String,
+    message_id: String,
+}
+
+pub(super) async fn resume_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(source): Json<ResumeUsage>,
+) -> Result<Json<Value>, ApiError> {
+    runtime(&state)?.authorize_usage_resume(
+        &id, runtime_bearer(&headers)?, &source.session_id, &source.message_id,
+        chrono::Utc::now().timestamp_millis(),
+    ).await?;
+    Ok(Json(json!({"authorized":true})))
+}
 pub(super) async fn asset_chunk(
     State(state): State<AppState>,
     headers: HeaderMap,

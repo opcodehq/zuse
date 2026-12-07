@@ -217,6 +217,7 @@ impl GrantRecipient {
 }
 struct State {
     cached: Option<Credential>,
+    connection: Option<(String, i64)>,
     rejected: bool,
     request: Option<(String, bool, Option<String>)>,
 }
@@ -255,6 +256,7 @@ impl ProviderBroker {
             bootstrap,
             state: Mutex::new(State {
                 cached: None,
+                connection: None,
                 rejected: false,
                 request: None,
             }),
@@ -424,6 +426,7 @@ impl ProviderBroker {
         let copy = value.copy();
         state.rejected = false;
         state.cached = Some(value);
+        state.connection = Some((sealed.authority_incarnation_id, sealed.authority_epoch));
         state.request = None;
         self.revision.fetch_add(1, Ordering::Release);
         Ok(copy)

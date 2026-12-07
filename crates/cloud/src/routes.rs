@@ -797,6 +797,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 post(task_commands::progress).layer(DefaultBodyLimit::max(16 * 1024)),
             )
             .route(
+                "/v1/cloud/workspaces/{id}/runtime/commands/usage-resume",
+                post(task_commands::resume_usage).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
                 "/v1/cloud/workspaces/{id}/runtime/commands/lease",
                 post(command_lease).layer(DefaultBodyLimit::max(4096)),
             )

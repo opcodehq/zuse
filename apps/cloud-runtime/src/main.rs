@@ -1281,7 +1281,11 @@ async fn run() -> Result<()> {
             _ => anyhow::bail!("runtime_agent_unsupported"),
         }
         }
-        resume_brokers = Some(zuse_cloud_runtime::grants::ProviderBrokers::new(brokers));
+        let brokers = zuse_cloud_runtime::grants::ProviderBrokers::new(brokers);
+        if bootstrap.zuse_account_id.starts_with("organization:") {
+            brokers.bind_usage_resume(&core.sessions);
+        }
+        resume_brokers = Some(brokers);
         registry
     } else {
         default_registry()
