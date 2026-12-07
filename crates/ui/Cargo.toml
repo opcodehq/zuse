@@ -102,6 +102,10 @@ name = "failed-message-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
+name = "offline-device-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "workflow-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 

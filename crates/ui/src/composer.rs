@@ -10916,8 +10916,12 @@ impl Composer {
             return false;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.failure = Some("Engine not connected".into());
-            self.failure_key = None; // global — meaningful on every chat
+            // An offline computer's tray row already says so: the draft stays
+            // put without a second notice.
+            if !self.state.read(cx).computer_offline() {
+                self.failure = Some("Engine not connected".into());
+                self.failure_key = None; // global — meaningful on every chat
+            }
             cx.notify();
             return false;
         };
