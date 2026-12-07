@@ -3,10 +3,48 @@ import Network
 import SwiftUI
 import ZuseCore
 
-/// Inline boot status shown in an open cloud chat while its computer provisions in the background.
-/// Reconnect and failure states are left to `connectionNotice`; this only covers the first boot.
-struct CloudStartupStatus: Equatable {
-  let detail: String
+/// What an open cloud chat is doing before it can answer.
+enum CloudStartup: Equatable {
+  /// A new chat whose machine or agent isn't ready yet.
+  case launching(CloudStartupProgress, since: Date)
+  /// A new chat whose machine is up and has its first message.
+  case thinking
+  /// A chat whose machine was asleep.
+  case waking
+  /// A chat whose machine is already up.
+  case connecting
+
+  /// Under your last message.
+  var inline: ChatStarting {
+    if case .launching(let progress, let since) = self { return .steps(progress, since: since) }
+    return .line(title)
+  }
+  var title: String {
+    switch self {
+    case .launching(let progress, _):
+      (progress.steps.first { $0.state == .active }?.title ?? "Starting machine") + "…"
+    case .thinking: "Thinking…"
+    case .waking: "Waking machine…"
+    case .connecting: "Connecting…"
+    }
+  }
+}
+
+/// A new cloud chat on its way up.
+private struct CloudLaunch {
+  let workspaceID: String
+  var since = Date()
+  let repository: String?
+  let agent: String?
+  var progress: CloudStartupProgress
+  /// One per failure, so an unanswered "Try again" can be repeated safely.
+  var retryID = UUID().uuidString.lowercased()
+  init(workspaceID: String, repository: String?, agent: String?) {
+    self.workspaceID = workspaceID
+    self.repository = repository
+    self.agent = agent
+    progress = CloudStartupProgress(workspace: nil, repository: repository, agent: agent)
+  }
 }
 
 @MainActor @Observable final class WorkspaceModel {
@@ -113,15 +151,25 @@ struct CloudStartupStatus: Equatable {
   private var sent: [PendingMessage] = []
   /// Sent messages shown at the end of the chat until the transcript catches up.
   var sendingMessages: [ChatMessage] {
-    sent.filter { message in
-      connectionState == "Connected" || !outbox.contains { $0.id == message.id }
-    }.compactMap(\.preview)
+    let launch = selectedSession.flatMap { launchMessages[$0.id] }
+    return (launch.map { [$0] } ?? [])
+      + sent.filter { message in
+        deliversSoon || !outbox.contains { $0.id == message.id }
+      }.compactMap(\.preview)
   }
   /// Messages waiting for a connection or a retry.
   var waitingMessages: [PendingMessage] {
-    connectionState == "Connected"
-      ? outbox.filter { message in !sent.contains { $0.id == message.id } } : outbox
+    deliversSoon ? outbox.filter { message in !sent.contains { $0.id == message.id } } : outbox
   }
+  /// Sent messages are on their way, or will be once the cloud chat's computer is up.
+  private var deliversSoon: Bool {
+    connectionState == "Connected" || (isCloudActive && !connectionIssue)
+  }
+  /// What each new cloud chat was started with, by session, shown until its transcript has it.
+  private var launchMessages: [String: ChatMessage] = [:]
+  /// New cloud chats that aren't up yet, by session.
+  private var launches: [String: CloudLaunch] = [:]
+  private var launchTask: Task<Void, Never>?
   /// A just-created cloud chat shown immediately while its computer boots in the background, so the
   /// launch drops straight into the conversation instead of a blocking setup screen.
   private var provisionalCloudSession: SessionRow?
@@ -282,20 +330,113 @@ struct CloudStartupStatus: Equatable {
     if case .cloud = source { return true }
     return false
   }
-  /// Inline status for a cloud chat whose computer is still booting, so the open chat shows a small
-  /// banner instead of a blocking setup screen. `nil` once the chat is connected.
-  var cloudStartupStatus: CloudStartupStatus? {
-    // Failures and lasting reconnects are surfaced by `connectionNotice`; stay out of that lane.
-    guard case .cloud(let workspaceID) = source, connectionState != "Connected", !connectionIssue
-    else { return nil }
-    if connectionState == "Synchronizing…" {
-      return CloudStartupStatus(detail: "Opening chat")
+  /// What the open cloud chat is doing before it can answer; `nil` once it can.
+  var cloudStartup: CloudStartup? {
+    #if DEBUG
+      if let previewCloudStartup { return previewCloudStartup }
+    #endif
+    guard case .cloud(let workspaceID) = source, let open = selectedSession else { return nil }
+    if let launch = launches[open.id], !launch.progress.finished {
+      return .launching(launch.progress, since: launch.since)
     }
+    // Lasting reconnects are surfaced by `connectionNotice`.
+    if connectionIssue { return nil }
+    let connected = connectionState == "Connected"
+    if launchMessages[open.id] != nil { return .thinking }
+    if connected { return nil }
     let chat = cloudChats.first { $0.workspaceId == workspaceID }
-    if let chat, chat.isTransitioning {
-      return CloudStartupStatus(detail: chat.statusLabel)
+    return chat?.state == "ready" && chat?.isTransitioning == false ? .connecting : .waking
+  }
+  /// The open cloud chat's startup for its header: only once it takes a moment, and not while
+  /// the conversation already says it under your message.
+  var cloudStartupHeading: String? {
+    guard let cloudStartup, sendingMessages.isEmpty else { return nil }
+    if case .launching = cloudStartup, transcript.messages.last?.role == "user" { return nil }
+    #if DEBUG
+      if previewCloudStartup != nil { return cloudStartup.title }
+    #endif
+    return connectionNoticeVisible ? cloudStartup.title : nil
+  }
+  /// The open cloud chat as the catalog lists it.
+  var openCloudChat: CloudChat? {
+    guard case .cloud(let workspaceID) = source else { return nil }
+    return cloudChats.first { $0.workspaceId == workspaceID }
+  }
+  /// The conversation already says the open chat couldn't start, so nothing else should.
+  var cloudStartFailed: Bool {
+    if case .launching(let progress, _) = cloudStartup { return progress.failure != nil }
+    return false
+  }
+  /// Watches a new cloud chat come up while it is on screen.
+  private func followLaunch(_ sessionID: String) {
+    launchTask?.cancel()
+    launchTask = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let self, let launch = launches[sessionID] else { return }
+        if foreground, networkAvailable, selectedSession?.id == sessionID,
+          let row = try? await cloud.workspace(id: launch.workspaceID)
+        {
+          guard !Task.isCancelled, launches[sessionID]?.workspaceID == launch.workspaceID else {
+            return
+          }
+          let progress = CloudStartupProgress(
+            workspace: row, repository: launch.repository, agent: launch.agent)
+          if progress.settled {
+            launches[sessionID] = nil
+            return
+          }
+          if progress != launches[sessionID]?.progress {
+            ZuseTrace.log(
+              "cloud",
+              "launch \(progress.steps.first { $0.state != .done }?.title ?? "ready")")
+            launches[sessionID]?.progress = progress
+          }
+        }
+        // A failed start can still be fixed from somewhere else.
+        let failed = launches[sessionID]?.progress.failure != nil
+        try? await Task.sleep(for: .seconds(failed ? 10 : 2))
+      }
     }
-    return CloudStartupStatus(detail: "Starting cloud computer")
+  }
+  /// Starts the open cloud chat's machine again after it failed.
+  func retryCloudStart() {
+    guard let open = selectedSession, let launch = launches[open.id],
+      let retry = launch.progress.retry
+    else { return }
+    launchTask?.cancel()
+    var next = CloudLaunch(
+      workspaceID: launch.workspaceID, repository: launch.repository, agent: launch.agent)
+    launches[open.id] = next
+    Task {
+      do {
+        try await cloud.retryStart(
+          workspaceID: launch.workspaceID, retry, commandID: launch.retryID)
+      } catch {
+        next = launch
+        self.error = "Couldn’t start it again. Check your connection and try once more."
+      }
+      guard launches[open.id] != nil else { return }
+      launches[open.id] = next
+      guard selectedSession?.id == open.id else { return }
+      followLaunch(open.id)
+      if next.progress.failure == nil { self.retry() }
+    }
+  }
+  #if DEBUG
+    /// `--cloud-startup-preview`'s stand-in for a cloud chat that is still starting.
+    var previewCloudStartup: CloudStartup?
+    func previewLaunch(_ text: String, sessionID: String) {
+      launchMessages[sessionID] = Self.launchMessage(text, sessionID: sessionID)
+    }
+  #endif
+  /// Already accepted by the cloud, so it isn't marked as sending.
+  private static func launchMessage(_ text: String, sessionID: String) -> ChatMessage? {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    return ChatMessage(
+      id: "launch:" + sessionID, sessionId: sessionID, role: "user",
+      content: .object(["_tag": .string("text"), "text": .string(text)]),
+      createdAt: Date().formatted(.iso8601))
   }
   /// A saved computer's connection.
   func computer(for connection: RemoteConnection) -> ComputerConnection? {
@@ -719,7 +860,12 @@ struct CloudStartupStatus: Equatable {
     }
   }
   func resumeCloud(_ chat: CloudChat) async { _ = await controlCloud(chat, action: .resume) }
-  func openCloud(workspaceID: String, sessionID: String, provisional: SessionRow? = nil) {
+  /// `provisional` and `prompt` describe a chat that was just created, so it opens on its first
+  /// message at once.
+  func openCloud(
+    workspaceID: String, sessionID: String, provisional: SessionRow? = nil, prompt: String = "",
+    repository: String? = nil, agent: String? = nil
+  ) {
     do {
       guard let key = cloudActionIntentKey(workspaceID) else {
         throw ClientError("Sign in to open cloud chats.")
@@ -733,7 +879,20 @@ struct CloudStartupStatus: Equatable {
       ZuseTrace.log("cloud", "open \(workspaceID) session=\(sessionID)")
       requestedSessionID = sessionID
       provisionalCloudSession = provisional
+      if let launch = Self.launchMessage(prompt, sessionID: sessionID) {
+        launchMessages[sessionID] = launch
+      }
+      let chat = cloudChats.first { $0.workspaceId == workspaceID }
+      // Also a chat started elsewhere, or before the app was last closed.
+      if launches[sessionID] == nil,
+        provisional != nil
+          || ["queued", "provisioning", "setup", "failed"].contains(chat?.state ?? "")
+      {
+        launches[sessionID] = CloudLaunch(
+          workspaceID: workspaceID, repository: repository ?? chat?.repositoryName, agent: agent)
+      }
       focus(on: .cloud(workspaceID), sessionID: sessionID, waking: true)
+      if launches[sessionID] != nil { followLaunch(sessionID) }
     } catch {
       ZuseTrace.log("cloud", "open \(workspaceID) refused: \(error)")
       self.error = error.localizedDescription
@@ -965,12 +1124,11 @@ struct CloudStartupStatus: Equatable {
   /// Shows a chat from what is saved on this device while its computer answers.
   private func showSavedChat(_ sessionID: String) {
     // A freshly launched cloud chat: show the conversation immediately and let the computer
-    // finish booting in the background, the way desktop drops straight into the thread. The
-    // real session and transcript replace this once the runtime connects.
+    // finish booting in the background, the way desktop drops straight into the thread. What is
+    // written meanwhile waits, and the transcript replaces this once the runtime connects.
     if let provisional = provisionalCloudSession, provisional.id == sessionID {
       provisionalCloudSession = nil
-      selectedSession = provisional
-      draft = ""
+      selectSession(provisional)
       return
     }
     provisionalCloudSession = nil
@@ -1242,6 +1400,9 @@ struct CloudStartupStatus: Equatable {
     }
   }
   private func forgetTranscripts() {
+    launchMessages = [:]
+    launches = [:]
+    launchTask?.cancel()
     heldTranscripts = []
     liveTranscriptKey = nil
     liveCanonical = CanonicalTranscript()
@@ -1263,6 +1424,10 @@ struct CloudStartupStatus: Equatable {
     }
     transcript.replaceCanonical(
       liveCanonical.messages(sessionID: sessionID), interactions: liveCanonical.interactions)
+    if launchMessages[sessionID] != nil, transcript.messages.contains(where: { $0.role == "user" })
+    {
+      launchMessages[sessionID] = nil
+    }
     settleSent()
     checkpointTranscript()
   }

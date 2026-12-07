@@ -13,6 +13,8 @@ struct ChatColumn<Composer: View, Conversation: View>: View {
   @State private var composerHeight: CGFloat = 56
   var body: some View {
     VStack(spacing: 0) { conversation(composerHeight) }
+      // An empty conversation is as narrow as its rows, and the composer would be too.
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(AppTheme.surface)
       .overlay(alignment: .bottom) {
         composer()
@@ -67,6 +69,8 @@ struct ChatBottomFade: View {
     let rpc: RPCClient?
     /// The host reports a turn in progress.
     var running = false
+    /// What the chat's computer is doing before it can answer, if it isn't ready yet.
+    var starting: ChatStarting?
     var bottomInset: CGFloat = 0
     /// The computer has messages older than `messages`.
     var hasEarlier = false
@@ -89,7 +93,8 @@ struct ChatBottomFade: View {
       let shown = start > 0 ? Array(messages[start...]) : messages
       TranscriptScroll(
         sessionID: sessionID,
-        items: ChatTimeline.project(shown, running: running, sending: sending),
+        items: ChatTimeline.project(
+          shown, running: running, sending: sending, starting: starting),
         hasEarlier: start > 0 || hasEarlier, loadingEarlier: start == 0 && loadingEarlier,
         waiting: start > 0,
         showEarlier: {
@@ -444,6 +449,8 @@ struct ChatBottomFade: View {
     let rpc: RPCClient?
     /// The host reports a turn in progress.
     var running = false
+    /// What the chat's computer is doing before it can answer, if it isn't ready yet.
+    var starting: ChatStarting?
     var bottomInset: CGFloat = 0
     var hasEarlier = false
     var loadingEarlier = false
@@ -456,7 +463,8 @@ struct ChatBottomFade: View {
     }
     func updateNSViewController(_ controller: MacTranscriptController, context: Context) {
       controller.update(
-        ChatTimeline.project(messages, running: running, sending: sending), sessionID: sessionID,
+        ChatTimeline.project(
+          messages, running: running, sending: sending, starting: starting), sessionID: sessionID,
         rpc: rpc,
         respond: respond, openChanges: openChanges, openFile: openFile)
     }
