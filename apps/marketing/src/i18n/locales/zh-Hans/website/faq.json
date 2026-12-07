@@ -1,0 +1,16 @@
+{
+	"heading": "什么是 Zuse？",
+	"intro_download_docs_github": "从 <part0>下载 Zuse</part0> 或 <part1>Zuse 文档</part1> 开始。还有问题？请查看 <part2>GitHub</part2> 上的项目。",
+	"what_is_zuse": "Zuse 是什么？",
+	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse 是 zuse.sh 上的开源编程智能体工作区。它是一款桌面应用，用于在真实的 Git 仓库中运行和管理编程智能体。你可以在一个地方使用已经拥有的智能体，并把对话、文件、终端输出、差异、检查和拉取请求上下文保留在这项工作上。",
+	"is_zuse_free_or_open_source": "Zuse 是免费的还是开源的？",
+	"yes_zuse_is_open_source_under_the_agpl_3_0_license": "两者都是。Zuse 以 AGPL-3.0 许可开源。在测试期间，你可以在自己的电脑上免费使用桌面应用，并使用自己的智能体订阅或 API 密钥。Cloud 第一周为 1 美元，之后为每月 20 美元，Cloud Max 为每月 50 美元。Zuse 从不收取模型 token 费用。",
+	"which_agents_and_subscriptions_does_it_work_with": "它支持哪些智能体和订阅？",
+	"zuse_ships_twelve_built_in_agent_integrations_plus_its_own_zuse_agent": "Zuse 内置十二种智能体集成，另有自己的 Zuse 智能体，并且可以运行任何支持 Agent Client Protocol（ACP）的智能体。连接你已经在用的智能体，并排运行它们，并选择由哪个提供方处理每次会话。你自带提供方订阅或 API 密钥；Zuse 不转售模型 token。云端对话使用你的 Codex、Claude 或 Grok 账号登录。",
+	"where_do_agents_run": "智能体在哪里运行？",
+	"agents_can_run_on_your_own_computer_or_in_isolated_zuse_cloud_computers": "智能体可以在你自己的电脑上运行，也可以在隔离的 Zuse Cloud 电脑上运行。本地对话使用你的机器、文件和终端。每次云端对话都会在你连接的 GitHub 仓库对应的全新云端电脑上运行，智能体使用你的 Codex、Claude 或 Grok 账号登录。云端电脑由 Zuse 运行并计费，无需再连接单独的云服务商账号。",
+	"which_platforms_does_zuse_support": "Zuse 支持哪些平台？",
+	"the_desktop_app_ships_for_macos_windows_and_linux": "桌面应用提供 macOS（Apple silicon 和 Intel）、Windows x64 和 Linux（x64 和 ARM64）版本。你也可以在浏览器中开始云端对话。iPhone、iPad 和 Android 上的 Zuse 是你电脑和 Zuse Cloud 的客户端：智能体在已连接的电脑或云端运行时，你可以跟进对话、发送消息并查看更改。",
+	"how_is_zuse_different_from_a_single_agent_cli": "Zuse 和单一的智能体命令行工具有什么区别？",
+	"a_single_agent_cli_runs_one_provider_in_a_terminal": "单一的智能体命令行工具是在终端里运行一个提供方。Zuse 是围绕这些智能体的工作区：你可以并行运行多项任务，把每一项放在各自的 Git worktree 中，在同一处查看差异和终端输出，并在无需手动重建仓库上下文的情况下，把对话交给另一个受支持的智能体继续。"
+}

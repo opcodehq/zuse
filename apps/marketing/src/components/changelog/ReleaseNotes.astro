@@ -1,0 +1,36 @@
+---
+import type { Release } from "@/lib/changelog";
+import { inlineMarkdown } from "@/lib/changelog";
+import "./changelog.css";
+
+interface Props {
+	release: Release;
+}
+
+const { release } = Astro.props;
+const TONES: Record<string, string> = {
+	Added: "bg-[#84cc16]",
+	Changed: "bg-[#3b5bfd]",
+	Fixed: "bg-[#f59e0b]",
+	Removed: "bg-[#ef4444]",
+	Security: "bg-[#a855f7]",
+};
+---
+
+<div class="grid max-w-[760px] gap-8">
+	{
+		release.sections.map((section) => (
+			<div>
+				<p class="text-ink flex items-center gap-2 text-sm font-medium">
+					<span class:list={["size-2 rounded-full", TONES[section.title] ?? "bg-[var(--faint)]"]} />
+					{section.title}
+				</p>
+				<ul class="changelog-list mt-4 grid gap-3">
+					{section.items.map((item) => (
+						<li set:html={inlineMarkdown(item)} />
+					))}
+				</ul>
+			</div>
+		))
+	}
+</div>

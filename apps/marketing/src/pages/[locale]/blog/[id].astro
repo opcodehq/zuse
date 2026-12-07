@@ -1,0 +1,26 @@
+---
+import { getCollection } from "astro:content";
+import Post from "@/components/blog/Post.astro";
+import { CHINESE_LOCALES, type ChineseLocale } from "@/lib/chinese-locales";
+
+/** /zh-Hans/blog/<id> and /zh-Hant/blog/<id>: the posts in CHINESE_BLOG_SLUGS. */
+export async function getStaticPaths() {
+	const COLLECTIONS = { "zh-Hans": "blogZhHans", "zh-Hant": "blogZhHant" } as const satisfies Record<
+		ChineseLocale,
+		string
+	>;
+	const groups = await Promise.all(
+		CHINESE_LOCALES.map(async (locale) => {
+			const posts = (await getCollection(COLLECTIONS[locale])).toSorted(
+				(a, b) => b.data.date.getTime() - a.data.date.getTime(),
+			);
+			return posts.map((post) => ({ params: { locale, id: post.id }, props: { locale, post, posts } }));
+		}),
+	);
+	return groups.flat();
+}
+
+const { locale, post, posts } = Astro.props;
+---
+
+<Post post={post} posts={posts} locale={locale} />
