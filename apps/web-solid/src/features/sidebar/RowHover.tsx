@@ -1,6 +1,6 @@
 import { narrowLayout } from "@/core/view";
 import { Portal } from "@solidjs/web";
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { dragging, renaming } from "./overlay";
 
 export type RowTipInfo = { title: string; lines: string[] };
@@ -17,6 +17,7 @@ const REST_MS = 400;
 const CHAIN_MS = 300;
 const LEAVE_MS = 150;
 const GAP = 6;
+const MARGIN = 8;
 
 /**
  * One hover card for the whole list. A card per row cannot hand over cleanly (two stay up, or a card covers the next row),
@@ -24,7 +25,8 @@ const GAP = 6;
  * while the pointer is on it (WCAG 1.4.13); Escape closes it.
  */
 export function RowHover(props: { list: () => HTMLElement | undefined }) {
-  const [shown, setShown] = createSignal<{ info: RowTipInfo; left: number; top: number } | null>(null);
+  const [shown, setShown] = createSignal<{ tip: () => RowTipInfo; left: number; rowTop: number } | null>(null);
+  let card: HTMLDivElement | undefined;
   let openTimer: ReturnType<typeof setTimeout> | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let candidate: string | null = null;
@@ -52,11 +54,21 @@ export function RowHover(props: { list: () => HTMLElement | undefined }) {
     if (!tip || !row.isConnected || narrowLayout() || renaming() === id || dragging()) return hide();
     const rect = row.getBoundingClientRect();
     const side = (row.closest(".sb") ?? row).getBoundingClientRect();
-    const info = tip();
-    // A card is a title plus one line per detail; keep it inside the window.
-    const height = 34 + info.lines.length * 18;
-    setShown({ info, left: side.right + GAP, top: Math.max(8, Math.min(rect.top, window.innerHeight - height - 8)) });
+    // The card keeps the row's getter, so its details follow the row while the card is open.
+    setShown({ tip, left: side.right + GAP, rowTop: rect.top });
   };
+
+  // Place the card by its rendered height; text that wraps makes it taller than any estimate. It sits level with the row,
+  // moved up when it would run past the window, and `.row-hover` scrolls when it cannot fit.
+  createEffect(() => {
+    const open = shown();
+    if (!open) return null;
+    const info = open.tip();
+    return { rowTop: open.rowTop, content: `${info.title}\n${info.lines.join("\n")}` };
+  }, (open) => {
+    if (!open || !card) return;
+    card.style.top = `${Math.max(MARGIN, Math.min(open.rowTop, window.innerHeight - card.offsetHeight - MARGIN))}px`;
+  });
 
   const rowAt = (target: EventTarget | null) => (target as Element | null)?.closest?.<HTMLElement>("[data-chat-id]") ?? null;
   const target = (row: HTMLElement | null) => {
@@ -106,11 +118,11 @@ export function RowHover(props: { list: () => HTMLElement | undefined }) {
 
   return (
     <Show when={shown()}>
-      {(card) => (
+      {(open) => (
         <Portal>
-          <div role="tooltip" class="tooltip tooltip-rich row-hover" style={{ left: `${card().left}px`, top: `${card().top}px` }} onPointerEnter={cancelClose} onPointerLeave={hideSoon}>
-            <div class="tooltip-rich-title">{card().info.title}</div>
-            <For each={card().info.lines}>{(line) => <div class="tooltip-rich-line">{line}</div>}</For>
+          <div ref={card} role="tooltip" class="tooltip tooltip-rich row-hover" style={{ left: `${open().left}px` }} onPointerEnter={cancelClose} onPointerLeave={hideSoon}>
+            <div class="tooltip-rich-title">{open().tip().title}</div>
+            <For each={open().tip().lines}>{(line) => <div class="tooltip-rich-line">{line}</div>}</For>
           </div>
         </Portal>
       )}

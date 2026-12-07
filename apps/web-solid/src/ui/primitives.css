@@ -60,7 +60,7 @@
 }
 /* Sidebar row hover card (features/sidebar/RowHover.tsx): the full title, then one muted line per detail. */
 .tooltip-rich { max-width: 280px; padding: 8px 10px; overflow-wrap: anywhere; }
-.row-hover { position: fixed; width: max-content; }
+.row-hover { position: fixed; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; }
 .tooltip-rich-title { color: var(--text-strong); font-weight: 600; margin-bottom: 2px; }
 .tooltip-rich-line { color: var(--text-muted); }
 /* Desktop's settings switch (crates/ui/src/settings/widgets.rs toggle_switch): 32 by 20, 14px thumb. */
