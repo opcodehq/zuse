@@ -217,7 +217,7 @@ fn provider_error(_: ProviderError) -> ApiError {
 /// of it keeps only the chat. A computer whose storage committed once is never
 /// this, even if a later generation has not re-enrolled yet: its disk may hold
 /// work.
-fn nothing_to_capture(row: &Value) -> bool {
+pub(super) fn nothing_to_capture(row: &Value) -> bool {
     let config = &row["request_config"];
     let storage = &config["rustStorageEnrollment"];
     !deleted(row)
@@ -338,6 +338,34 @@ impl RuntimeControl {
         Ok(())
     }
     pub async fn lifecycle_action(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        // One command id across both passes, so a retried archive replays as
+        // the same command.
+        let command = command
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        match self
+            .lifecycle_action_once(id, access, action, Some(&command), now)
+            .await
+        {
+            // The computer's storage committed between the archive check and
+            // the retirement taking its lock: it now has state to capture, so
+            // this pass sees that and takes the normal archive path.
+            Err(e) if e.code == super::deletion::ARCHIVE_STATE_CHANGED => {
+                self.lifecycle_action_once(id, access, action, Some(&command), now)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn lifecycle_action_once(
         &self,
         id: &str,
         access: &Access,

@@ -74,6 +74,9 @@ impl DeletionProvider for crate::providers::boxd::Boxd {
         self.destroy(id).await
     }
 }
+/// An archive retirement found the computer had state to capture once it held
+/// the lock; the archive is retried on the normal capture path.
+pub(super) const ARCHIVE_STATE_CHANGED: &str = "cloud_archive_state_changed";
 /// What a retirement keeps. Delete removes the computer and everything the
 /// chat stored; archive removes only the computer (and any machine its start
 /// created) and keeps the chat, its messages and its transcript, archived.
@@ -167,6 +170,13 @@ impl RuntimeControl {
             || row["request_config"]["runtimeRpcProtocol"] != zuse_protocol::cloud_gateway::RUST_RPC
         {
             return Err(ApiError::conflict("cloud_delete_runtime_update_required"));
+        }
+        // Archive retires a machine only while it still has nothing to
+        // capture. Its storage can commit after the archive check released
+        // its lock and before this one was taken; deleting it then would lose
+        // that state, so refuse and let the normal archive path capture it.
+        if mode == Retire::Archive && !super::lifecycle::nothing_to_capture(&row) {
+            return Err(ApiError::conflict(ARCHIVE_STATE_CHANGED));
         }
         // An archive keeps every object: only Delete purges them.
         if mode == Retire::Delete
