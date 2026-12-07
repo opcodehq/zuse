@@ -455,8 +455,29 @@ impl Store {
             &mut sharing,
         )
         .await;
+        let teammate_messages: std::collections::HashMap<String, i64> =
+            if access.membership.is_some() && !visible.is_empty()
+                && crate::db::schema::present(
+                    &self.pool,
+                    "SELECT to_regclass('zuse_rust_task_command_actions') IS NOT NULL",
+                ).await?
+            {
+                let ids: Vec<_> = visible.iter().filter_map(|row| row["workspaceId"].as_str()).collect();
+                sqlx::query_as::<_, (String, i64)>(
+                    "SELECT workspace_id,max(created_at) FROM zuse_rust_task_command_actions
+                     WHERE workspace_id=ANY($1) AND actor_id<>$2
+                       AND acceptance->>'viewerWake'='true'
+                     GROUP BY workspace_id",
+                ).bind(ids).bind(&access.actor.account_id).fetch_all(&self.pool).await?
+                    .into_iter().collect()
+            } else {
+                Default::default()
+            };
         for (public, (badge, _)) in visible.iter_mut().zip(sharing) {
             public["sharing"] = badge;
+            if let Some(at) = public["workspaceId"].as_str().and_then(|id| teammate_messages.get(id)) {
+                public["lastTeammateMessageAt"] = json!(at);
+            }
         }
         Ok(visible)
     }

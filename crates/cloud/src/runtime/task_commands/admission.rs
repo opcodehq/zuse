@@ -5,6 +5,18 @@ use zuse_protocol::{
     cloud_runtime_updates as updates,
     session_commands::SessionCommandPayload,
 };
+
+fn human_message(action: &wire::Action) -> bool {
+    matches!(
+        action,
+        wire::Action::Submit {
+            payload: SessionCommandPayload::Run { .. }
+                | SessionCommandPayload::Steer { .. }
+                | SessionCommandPayload::ChatCommand { .. },
+            ..
+        } | wire::Action::Queue { .. }
+    )
+}
 /// How a client's message is admitted.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Submit {
@@ -272,6 +284,7 @@ impl RuntimeControl {
             let mut acceptance: Value = existing.get("acceptance");
             if let Some(fields) = acceptance.as_object_mut() {
                 fields.remove("senderMembershipId");
+                fields.remove("viewerWake");
             }
             return Ok(acceptance);
         }
@@ -300,15 +313,7 @@ impl RuntimeControl {
         }
         // A run that only has to wait for its computer is queued instead of
         // refused when the client shows server-queued messages.
-        if matches!(
-            &request.action,
-            wire::Action::Submit {
-                payload: SessionCommandPayload::Run { .. }
-                    | SessionCommandPayload::Steer { .. }
-                    | SessionCommandPayload::ChatCommand { .. },
-                ..
-            } | wire::Action::Queue { .. }
-        ) {
+        if human_message(&request.action) {
             crate::billing::require_member_capacity(tx, owner, access.membership.as_ref().map(|m| m.id.as_str()), now).await?;
         }
         let waiting_run = options.queue_while_waiting
@@ -562,6 +567,12 @@ impl RuntimeControl {
         let mut receipt = acceptance.clone();
         if let Some(member) = &access.membership {
             receipt["senderMembershipId"] = json!(member.id);
+            if human_message(&request.action) {
+                receipt["viewerWake"] = json!(true);
+                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at)
+                             VALUES($1,'workspace',$2,$2,'{}'::jsonb,$3)")
+                    .bind(&access.owner_id).bind(id).bind(now).execute(&mut **tx).await?;
+            }
         }
         sqlx::query("INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(&request.command_id).bind(&request.session_id).bind(&access.actor.account_id).bind(digest).bind(serde_json::to_value(&request.action).ok().and_then(|v|v["type"].as_str().map(str::to_owned)).unwrap_or_default()).bind(&receipt).bind(now).execute(&mut **tx).await?;
         Ok(())

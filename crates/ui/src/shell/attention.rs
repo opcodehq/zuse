@@ -353,6 +353,14 @@ impl Shell {
         // else the row's own policy. Cloud rows aren't chats, so fall back to
         // the own target there.
         let reopen_target = state.attention_view().quiet_source(id, now).or_else(|| {
+            if let AttentionTarget::CloudWorkspace { workspace_id } = &target {
+                let teammate = state.cloud_sidebar_workspaces(cx).iter()
+                    .find(|row| row["workspaceId"].as_str() == Some(workspace_id.as_str()))
+                    .and_then(|row| row["lastTeammateMessageAt"].as_i64());
+                return super::sidebar_model::CloudRow::viewer_attention(
+                    state.attention_entries(), workspace_id, now, teammate,
+                ).quiet().then(|| target.clone());
+            }
             state
                 .attention_policy(&target)
                 .filter(|p| p.quiet(now))

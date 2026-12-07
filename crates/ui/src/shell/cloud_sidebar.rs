@@ -171,7 +171,7 @@ impl Shell {
             .cloud_sidebar_workspaces(cx)
             .iter()
             .filter_map(CloudRow::parse)
-            .filter(|row| !quiet(&row.workspace))
+            .filter(|row| !row.attention(state.attention_entries(), now).quiet())
             .collect();
         let mut workspaces = if self.lists_cloud_catalog(cx) {
             listed.clone()
