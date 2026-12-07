@@ -132,6 +132,9 @@ try {
   expect(page.errors.length === 0, `Browser errors: ${page.errors.join("\n")}`);
   console.log("enter-key e2e passed");
 } finally {
-  await page?.close();
-  await engine.close();
+  try {
+    await page?.close();
+  } finally {
+    await engine.close();
+  }
 }
