@@ -768,12 +768,17 @@ struct AnnotationEdit {
 
 enum LoginStep {
     Starting,
-    Waiting { message: Option<String> },
+    Waiting {
+        message: Option<String>,
+    },
+    PasteCode {
+        submitting: bool,
+        error: Option<String>,
+    },
     Failed(String),
 }
 
-/// A provider sign-in started from the tray: the accounts page's browser
-/// flow (StartAgentLogin, then PollAgentLogin until it lands).
+/// A provider sign-in completed in the tray, through a browser or pasted code.
 struct TrayLogin {
     chat: String,
     error_id: Option<String>,
@@ -782,6 +787,8 @@ struct TrayLogin {
     login_id: Option<String>,
     url: Option<String>,
     step: LoginStep,
+    code_input: Option<Entity<ComposerInput>>,
+    _code_events: Option<Subscription>,
     _task: Option<Task<()>>,
 }
 
@@ -2198,6 +2205,15 @@ impl Composer {
                 .clone()
                 .unwrap_or_else(|| "Waiting for browser sign-in…".into())
                 .into(),
+            Some(LoginStep::PasteCode {
+                submitting: true, ..
+            }) => "Verifying sign-in…".into(),
+            Some(LoginStep::PasteCode { error, .. }) => error
+                .clone()
+                .unwrap_or_else(|| {
+                    "Finish in your browser, then paste the sign-in code below.".into()
+                })
+                .into(),
             Some(LoginStep::Failed(reason)) => reason.clone().into(),
             None => "Sign in to continue this chat.".into(),
         };
@@ -2214,6 +2230,40 @@ impl Composer {
         } else {
             pill.glyph(icons::LOGOUT_2)
         };
+        if let Some(login) = login
+            && let LoginStep::PasteCode { submitting, .. } = &login.step
+            && let Some(input) = &login.code_input
+        {
+            pill = pill.expanded(Some(
+                div()
+                    .px(px(ROW_PAD_X))
+                    .pb(px(8.0))
+                    .child(crate::popover::dialog_field(
+                        input.clone().into_any_element(),
+                    ))
+                    .into_any_element(),
+            ));
+            if !submitting {
+                pill = pill.action(
+                    tray_text_action("tray-sign-in-submit", "Finish sign-in", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_tray_login_code(cx))),
+                );
+            }
+        }
+        if harness == HarnessId::ClaudeCode
+            && login.is_some_and(|login| {
+                matches!(login.step, LoginStep::Waiting { .. } | LoginStep::Failed(_))
+            })
+        {
+            let error_id = login.and_then(|login| login.error_id.clone());
+            pill = pill.action(
+                tray_text_action("tray-sign-in-use-code", "Use a code", None, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.start_tray_login(harness, error_id.clone(), true, cx)
+                    }),
+                ),
+            );
+        }
         if busy {
             if let Some(url) = login.and_then(|login| login.url.clone()) {
                 pill = pill.action(
@@ -2241,19 +2291,19 @@ impl Composer {
                     theme,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.start_tray_login(harness, error_id.clone(), cx)
+                    this.start_tray_login(harness, error_id.clone(), false, cx)
                 })),
             );
         }
         Some(pill)
     }
 
-    /// The accounts page's browser sign-in, driven from the tray. Paste-code
-    /// providers need the accounts dialog, so they hand over to Settings.
+    /// Sign in on the chat's execution host without leaving the conversation.
     fn start_tray_login(
         &mut self,
         harness: HarnessId,
         error_id: Option<String>,
+        paste_code: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.state.read(cx).selected_chat.clone() else {
@@ -2267,7 +2317,10 @@ impl Composer {
         self.tray.login_attempts += 1;
         let attempt = self.tray.login_attempts;
         let target = self.login_target(cx);
-        let params = login_params(&target, serde_json::json!({ "harness": harness }));
+        let params = login_params(
+            &target,
+            serde_json::json!({ "harness": harness, "pasteCode": paste_code }),
+        );
         let task = cx.spawn(async move |this, cx| {
             let start = engine
                 .client()
@@ -2313,6 +2366,8 @@ impl Composer {
             login_id: None,
             url: None,
             step: LoginStep::Starting,
+            code_input: None,
+            _code_events: None,
             _task: Some(task),
         });
         cx.notify();
@@ -2333,19 +2388,30 @@ impl Composer {
             .filter(|login| login.attempt == attempt)?;
         let poll = match result {
             Ok(start) => {
-                if start.mode == AgentLoginMode::PasteCode {
-                    // The paste-code step lives in the accounts dialog.
-                    self.tray.login = None;
-                    cx.emit(ComposerEvent::WorkspaceCommand(WorkspaceCommand::Accounts));
-                    cx.notify();
-                    return None;
-                }
                 if !start.url.is_empty() {
                     crate::settings::accounts::open_login_url(&start.url, cx);
                     login.url = Some(start.url.clone());
                 }
-                login.step = LoginStep::Waiting { message: None };
                 login.login_id = Some(start.login_id.clone());
+                if start.mode == AgentLoginMode::PasteCode {
+                    let input = cx.new(|cx| {
+                        ComposerInput::new("Paste the authorization code", cx).with_single_line()
+                    });
+                    login._code_events =
+                        Some(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
+                            if matches!(event, ComposerInputEvent::Submitted) {
+                                this.submit_tray_login_code(cx);
+                            }
+                        }));
+                    login.code_input = Some(input);
+                    login.step = LoginStep::PasteCode {
+                        submitting: false,
+                        error: None,
+                    };
+                    cx.notify();
+                    return None;
+                }
+                login.step = LoginStep::Waiting { message: None };
                 Some(login_params(
                     &login.target,
                     serde_json::json!({ "loginId": start.login_id }),
@@ -2358,6 +2424,74 @@ impl Composer {
         };
         cx.notify();
         poll
+    }
+
+    fn submit_tray_login_code(&mut self, cx: &mut Context<Self>) {
+        let Some(login) = self.tray.login.as_mut() else {
+            return;
+        };
+        if !matches!(
+            login.step,
+            LoginStep::PasteCode {
+                submitting: false,
+                ..
+            }
+        ) {
+            return;
+        }
+        let Some(input) = &login.code_input else {
+            return;
+        };
+        let code = input.read(cx).text().trim().to_string();
+        let Some(login_id) = login.login_id.clone().filter(|_| !code.is_empty()) else {
+            return;
+        };
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let attempt = login.attempt;
+        let params = login_params(
+            &login.target,
+            serde_json::json!({ "loginId": login_id, "code": code }),
+        );
+        login.step = LoginStep::PasteCode {
+            submitting: true,
+            error: None,
+        };
+        login._task = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::COMPLETE_AGENT_LOGIN, params)
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(login) = this
+                    .tray
+                    .login
+                    .as_mut()
+                    .filter(|login| login.attempt == attempt)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(_) => {
+                        if let Some(login) = this.tray.login.take()
+                            && let Some(error_id) = login.error_id
+                        {
+                            this.resume_after_sign_in(login.chat, error_id, cx);
+                        }
+                    }
+                    Err(error) => {
+                        login.step = LoginStep::PasteCode {
+                            submitting: false,
+                            error: Some(error.to_string()),
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Fold one poll in; `true` once polling is over.

@@ -532,3 +532,6 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-annotation { height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; border-radius: 999px; background: var(--wash); color: var(--text-muted); font-size: var(--text-xs); }
 .cmp-annotation button { width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-muted); cursor: pointer; }
 .cmp-annotation button:hover { background: var(--hover); color: var(--text); }
+
+.cmp-login-code { display: flex; align-items: center; gap: 8px; padding: 4px 12px 8px; }
+.cmp-login-code input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
