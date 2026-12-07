@@ -39,6 +39,12 @@ pub trait Identity: Send + Sync {
     async fn account_label(&self, _account: &str) -> Result<Option<String>, ApiError> {
         Ok(None)
     }
+    /// Refuses the account's tokens from now on: it asked to be deleted.
+    fn refuse(&self, _account: &str) {}
+    /// Deletes the person's sign-in. Deleting one that is gone succeeds.
+    async fn delete_account(&self, _account: &str) -> Result<(), ApiError> {
+        Err(ApiError::unavailable("workos_auth_not_configured"))
+    }
 }
 
 struct KeyCache {
@@ -59,6 +65,8 @@ pub struct WorkosIdentity {
     keys: std::sync::RwLock<Option<KeyCache>>,
     /// Single-flight refresh. Holds the time of the last attempt (success or not).
     refresh: Mutex<Option<Instant>>,
+    /// Accounts being deleted; read on every request, never across an await.
+    refused: std::sync::RwLock<std::collections::HashSet<String>>,
 }
 
 impl WorkosIdentity {
@@ -74,6 +82,7 @@ impl WorkosIdentity {
             api_key: config.workos_api_key.clone(),
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
+            refused: Default::default(),
         }))
     }
 
@@ -205,9 +214,49 @@ impl Identity for WorkosIdentity {
         {
             return Err(invalid());
         }
+        if self
+            .refused
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&claims.sub)
+        {
+            return Err(ApiError::unauthorized(crate::account_deletion::DELETED));
+        }
         Ok(Principal {
             account_id: claims.sub,
         })
+    }
+
+    fn refuse(&self, account: &str) {
+        self.refused
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(account.to_owned());
+    }
+
+    async fn delete_account(&self, account: &str) -> Result<(), ApiError> {
+        let key = self
+            .api_key
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let mut url = reqwest::Url::parse("https://api.workos.com/user_management/users/")
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
+        url.path_segments_mut()
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
+            .pop_if_empty()
+            .push(account);
+        let status = self
+            .http
+            .delete(url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
+            .status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(ApiError::unavailable("workos_auth_unavailable"))
     }
 
     async fn organization_name(&self, organization: &str) -> Result<String, ApiError> {
@@ -375,6 +424,7 @@ mod tests {
             api_key: None,
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
+            refused: Default::default(),
         };
         let now = chrono::Utc::now().timestamp();
         let valid = serde_json::json!({"sub":"user_existing","iss":"https://api.workos.com/user_management/client_fixture",
@@ -449,6 +499,7 @@ mod tests {
             api_key: None,
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
+            refused: Default::default(),
         });
         let claims = serde_json::json!({"sub":"user_existing","iss":"https://api.workos.com",
             "client_id":"client_fixture","exp":chrono::Utc::now().timestamp()+3600});

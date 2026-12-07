@@ -801,6 +801,26 @@ impl PluginControl {
             .ok_or_else(failed)
     }
 
+    /// Disconnects everything the person connected, in their own workspace and
+    /// for themselves in a team's, and forgets their custom servers.
+    pub async fn remove_account(&self, account: &str) -> Result<(), ApiError> {
+        let personal = format!("personal:{account}");
+        let connections: Vec<(String, String)> = sqlx::query_as("SELECT tenant_id,connection_id FROM zuse_plugin_connections WHERE tenant_id=$1 OR (subject=$2 AND owner='user') ORDER BY tenant_id,connection_id")
+            .bind(&personal)
+            .bind(account)
+            .fetch_all(&self.pool)
+            .await?;
+        for (tenant, id) in connections {
+            let _admitted = self.admit(&tenant).await?;
+            self.remove_connection(&tenant, &id).await?;
+        }
+        sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1")
+            .bind(&personal)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn remove_connection(&self, tenant: &str, id: &str) -> Result<(), ApiError> {
         sqlx::query("UPDATE zuse_plugin_connections SET state='error' WHERE tenant_id=$1 AND connection_id=$2").bind(tenant).bind(id).execute(&self.pool).await?;
         self.remove_executor(tenant, id).await?;
