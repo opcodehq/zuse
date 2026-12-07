@@ -18,8 +18,6 @@
 }
 .zp-sidebar {
   padding: 8px;
-  max-height: 35vh;
-  overflow: auto;
   flex-shrink: 0;
   border-bottom: 0;
 }
