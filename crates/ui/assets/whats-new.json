@@ -1,4 +1,31 @@
 {
+	"0.27.18": {
+		"summary": "A PR pane that shows what's left",
+		"scene": "pr-status",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "pull-request",
+				"title": "Status card with Fix",
+				"body": "The PR pane opens on comments, reviews and checks. What needs work has a Fix that puts the repair on the chat's composer, and Merge sits in the top bar."
+			},
+			{
+				"icon": "sparkle",
+				"title": "A new icon set",
+				"body": "Zuse's own solid icons across desktop and web. Compacting a chat's context shows as a divider."
+			},
+			{
+				"icon": "cloud",
+				"title": "A cleaner computer menu",
+				"body": "Hand off, SSH and folder apps open as side submenus, Hand off lists your devices by name, and Restart, Recreate and Delete confirm in a dialog."
+			},
+			{
+				"icon": "refresh",
+				"title": "Steadier cloud chats",
+				"body": "Stuck starts stop at their deadline, Archive always works, long chats load in order, and an offline computer keeps its chats on screen."
+			}
+		]
+	},
 	"0.27.17": {
 		"summary": "Hand off a cloud chat to your computer",
 		"scene": "cloud-handoff",

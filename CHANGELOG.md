@@ -4,8 +4,6 @@
 
 ### Added
 
-- iPhone: delete your account from More → Account. It ends your subscription and removes your sign-in, cloud chats and cloud computers; projects and chats on your own computers stay.
-- iPhone: Zuse asks before sharing what you write with the AI company behind your agent. Change your answer, or read the privacy policy, in More → Privacy.
 - Add opt-in Slack cloud tasks with threaded status/results, sender/channel attribution, and a workspace/repository connection flow in Cloud settings. Server credentials stay encrypted; enablement requires the Slack migration and a rebuilt compatible runtime image.
 - Link a chat or a Zapper to a Slack channel from its right-click menu. Finished replies post into a Slack thread, your replies in that thread come back to the chat, and Zappers post under their own name and avatar. Their worker threads get their own threads in the same channel. Requires the new Slack migration and re-authorizing the Slack app for its added scopes.
 - Devin Fusion's sidekick shows up as a subagent: each handoff gets a Sidekick chip you can open to watch its commands and edits, instead of its work mixing into the lead's.
@@ -13,8 +11,6 @@
 
 ### Changed
 
-- iPhone: chats open on the conversation. What finished commands and edits ran and printed loads when you tap them, so more messages fit in the first load. Older messages load before you reach the top, messages you send appear at once, and pull requests are only looked up when you open them. Needs this version on the computer too.
-- iPhone: messages fade out under the header and around the message box, all the way to the edges of the screen.
 - Zapper characters keep their retro pixel art on desktop and web, and their pixel faces now show what the Zapper is doing: idle, working, threads working, needs you, a failed turn, done, paused or offline. Every expression changes whole pixels, idle faces hold still between blinks and glances, and reduced motion shows a still face for each state. The web app now draws the same characters as desktop instead of its older sprites.
 - The desktop transcript's agent activity is back to the live layout: the group header names and shimmers the step running now ("Running command…") instead of a static "Ran 1 command", and the "Working for…" / "Worked for…" line above replies is gone. Thoughts show a brain icon; commands read "Running" / "Ran".
 - Desktop read, edit and write rows show the file in a soft pill with its file-type icon and `+N −N`; patches across several files read "Edited N files". File types the tree icon set lacks (`.toml`, `.env`, …) use the full theme's icon instead of a blank page.
@@ -23,14 +19,51 @@
 
 ### Fixed
 
-- iPhone: chats with very long replies no longer freeze the app as you scroll back, or open on a blank screen.
-- iPhone: the keyboard no longer covers the end of the latest reply.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.
 - Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+
+## 0.27.18 - 2026-12-07
+
+### Added
+
+- The PR pane opens on a status card: comments, reviews, checks and whether it can merge, one row each. What needs work has a Fix button that puts the repair on the chat's composer, ready to send. Merge, the section tabs and the pane's actions sit in a top bar, and the comment box ends the page.
+- Sign in to an agent's provider right from the chat. When sign-in has expired, enter the code above the composer, or choose Use a code when the browser sign-in stalls; the message you were sending goes out once you're in.
+- Visualize replies show their preview inline in the chat, in the app's fonts and colors, instead of a file path.
+- The sidebar's usage limits list every provider you're signed in to.
+- iPhone: delete your account from More → Account. It ends your subscription and removes your sign-in, cloud chats and cloud computers; projects and chats on your own computers stay.
+- iPhone: Zuse asks before sharing what you write with the AI company behind your agent. Change your answer, or read the privacy policy, in More → Privacy.
+- Web: a setting for what Enter does, with Auto to pick for touch keyboards.
+
+### Changed
+
+- A new icon set: Zuse's own solid icons across desktop and web. Compacting a chat's context shows as a divider with the size before and after.
+- The computer menu is cleaner. Hand off, SSH and the folder apps open as side submenus, and Hand off lists your devices by name. Restart, Recreate and Delete ask in a proper dialog instead of inside the menu.
+- While a computer is being updated, the menu, header and composer say Updating computer with the step it's on (backing up files, creating the new computer, restoring files) instead of Sleeping.
+- Update computer moves the computer to the latest base, so Hand off works right after.
+- Local projects use your system's folder picker, with its New Folder button.
+- Remove your Google login in Accounts to switch to another one.
+- The Zapper page has one top row, with the sidebar button and a single cost.
+- The update progress percentage is smaller and centered.
+- iPhone: New Chat is simpler. It shows where the chat runs and its repository, remembers them with the model and permissions, takes photos and files, and stays above the keyboard.
+- iPhone: chats open on the conversation. What finished commands and edits ran and printed loads when you tap them, so more messages fit in the first load. Older messages load before you reach the top, messages you send appear at once, and pull requests are only looked up when you open them. Needs this version on the computer too.
+- iPhone: a cloud chat's start shows inside the conversation.
+- iPhone: messages fade out under the header and around the message box, all the way to the edges of the screen.
+- Web: the Plugins, Pull requests and Zappers pages have a sidebar button, and phones get a session actions button in the sidebar.
+
+### Fixed
+
+- A cloud start that never comes online stops at its deadline, so the computer doesn't keep running, and Archive always works.
+- Long cloud chats loaded from saved history no longer pile earlier messages at the bottom without their replies. Images in saved history say Connect to view and load once the computer is reachable.
+- An offline computer keeps its cached chats on screen with a "Device offline" row and Retry, instead of an error page.
+- Highlighting text to annotate it works in cloud chats, and Full Access stays on for a chat's later turns instead of asking again.
+- Changing a cloud chat's permissions or model on iPhone no longer fails; the change goes with your next message.
+- iPhone: chats with very long replies no longer freeze the app as you scroll back, or open on a blank screen.
+- iPhone: the keyboard no longer covers the end of the latest reply.
+- Web: terminal text is no longer squashed, and controls that only show on hover appear on touch screens.
 
 ## 0.27.17 - 2026-12-06
 
