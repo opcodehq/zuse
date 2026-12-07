@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 
-DESKTOP_ENVIRONMENT = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
+DESKTOP_ENVIRONMENT = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "CU_LINUX_DESKTOP")
 
 
 def configuration(executable, trusted=False, forward_env=()):
@@ -26,7 +26,7 @@ def configuration(executable, trusted=False, forward_env=()):
                 "connection": {
                     "type": "stdio",
                     "executable": str(path),
-                    "args": ["mcp"],
+                    "args": ["mcp", "--no-preview"],
                     "env_refs": {name: name for name in sorted(set(forward_env))},
                 },
             }

@@ -76,6 +76,10 @@ pub mod managed_access;
 pub mod relay_access;
 pub use zuse_harness::processes::supervisor as command_host;
 mod acp_catalog;
+#[cfg(unix)]
+mod computer_setup;
+#[cfg(unix)]
+mod desktop;
 pub mod github_skills;
 mod harness_api;
 mod harness_local;
@@ -565,15 +569,18 @@ impl EngineCore {
                 .map(|models| models.with_local(agent_accounts.clone(), Arc::downgrade(&registry)))
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         #[cfg(unix)]
-        registry.register(Arc::new(
-            native_harness::NativeHarness::new(
+        {
+            let native = native_harness::NativeHarness::new(
                 data_dir.to_path_buf(),
                 device_id.clone(),
                 harness_models.clone(),
                 uploads.clone(),
             )
-            .map_err(|error| EngineError::Other(error.to_string()))?,
-        ));
+            .map_err(|error| EngineError::Other(error.to_string()))?;
+            sessions.set_desktop_extensions(native.extensions());
+            sessions.set_desktops(native.desktops.clone());
+            registry.register(Arc::new(native));
+        }
         // Hosted runtimes never launch commands configured on a user's computer.
         let plugins = plugins::Plugins::open(
             data_dir,

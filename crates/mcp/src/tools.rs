@@ -39,6 +39,7 @@ pub struct ToolDef {
 }
 
 pub struct Tools {
+    computer_use: bool,
     zuse: Arc<Zuse>,
     /// See [`crate::McpConfig::cloud_computers`].
     cloud_computers: bool,
@@ -1216,6 +1217,7 @@ impl Tools {
             zuse,
             cloud_computers: false,
             machine_setup: false,
+            computer_use: false,
             pending_turns: Default::default(),
         }
     }
@@ -1225,6 +1227,10 @@ impl Tools {
         self
     }
 
+    pub fn with_computer_use(mut self, enabled: bool) -> Self {
+        self.computer_use = enabled;
+        self
+    }
     pub fn with_machine_setup(mut self, machine_setup: bool) -> Self {
         self.machine_setup = machine_setup;
         self
@@ -1268,6 +1274,10 @@ impl Tools {
                 )
             });
         }
+        #[cfg(unix)]
+        if self.computer_use {
+            all.extend(crate::desktop::definitions());
+        }
         for (name, description) in [
             ("zapper_command", zapper_command_description()),
             (
@@ -1305,7 +1315,8 @@ impl Tools {
                         && tool.name != SHOW_VISUAL
                         && tool.name != SHOW_UI
                         && !tool.name.starts_with("plugins_")
-                        && !tool.name.starts_with("device_")))
+                        && !tool.name.starts_with("device_")
+                        && !tool.name.starts_with("desktop_")))
                     && (!self.zuse.is_coordinator() || coordinator_tool(tool.name))
                     && (!zapper_tool(tool.name)
                         || self.zuse.is_coordinator()
@@ -1334,6 +1345,18 @@ impl Tools {
                 .map_err(|e| format!("{e:#}"));
         }
         let result = match name {
+            #[cfg(unix)]
+            name if name.starts_with("desktop_") => {
+                if !self.computer_use {
+                    return Err("Computer access is off for this chat".into());
+                }
+                let origin = self.zuse.origin();
+                let chat = origin
+                    .chat_id
+                    .as_deref()
+                    .ok_or("Desktop tools require an originating chat")?;
+                self.zuse.call_once(zuse_rpc::methods::DESKTOP_TOOL, json!({"chatId":chat,"targetDeviceId":origin.device_id,"name":name,"arguments":args})).await
+            }
             "request_secret" => {
                 let chat = self
                     .zuse
@@ -3410,6 +3433,58 @@ mod tests {
         )));
         assert!(!human.has("device_list"));
         assert!(human.call("device_list", json!({})).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_tools_bind_origin_and_preserve_model_images() {
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<Value>>);
+        #[async_trait]
+        impl RpcService for Capture {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                assert_eq!(method, methods::DESKTOP_TOOL);
+                self.0.lock().unwrap().push(params);
+                Ok(RpcReply::Value(json!({"type":"mixed","parts":[
+                    {"type":"text","text":"fresh snapshot"},
+                    {"type":"file","mediaType":"image/png","data":{"type":"data","data":"cG5n"}}
+                ]})))
+            }
+        }
+        let capture = Arc::new(Capture::default());
+        let disabled = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin {
+                chat_id: Some("origin".into()),
+                device_id: Some("host".into()),
+            },
+        )));
+        assert!(!disabled.has("desktop_status"));
+        assert!(disabled.call("desktop_status", json!({})).await.is_err());
+        let agent = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin {
+                chat_id: Some("origin".into()),
+                device_id: Some("host".into()),
+            },
+        )))
+        .with_computer_use(true);
+        assert!(agent.has("desktop_status"));
+        assert!(agent.has("desktop_input"));
+        let reply=crate::jsonrpc::handle_request(&agent,json!(1),"tools/call",json!({"name":"desktop_capture","arguments":{"chatId":"other","targetDeviceId":"other-host","app":"Editor"}})).await;
+        assert_eq!(reply["result"]["content"][0]["text"], "fresh snapshot");
+        assert_eq!(reply["result"]["content"][1]["type"], "image");
+        assert_eq!(reply["result"]["content"][1]["data"], "cG5n");
+        assert!(reply["result"].get("structuredContent").is_none());
+        let calls = capture.0.lock().unwrap().clone();
+        assert_eq!(calls[0]["chatId"], "origin");
+        assert_eq!(calls[0]["targetDeviceId"], "host");
+        let human = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture),
+            Origin::default(),
+        )));
+        assert!(!human.has("desktop_status"));
+        assert!(human.call("desktop_status", json!({})).await.is_err());
     }
 
     #[tokio::test]

@@ -782,7 +782,8 @@ fn selected_session(state: &State, previous: Option<&str>, picker: bool) -> Opti
         .or_else(|| state.sessions.first())
         .cloned()
 }
-fn decode_frame(frame: Frame) -> Result<Arc<RenderImage>, String> {
+/// Shared bounded native image decoding for simulator and desktop viewers.
+pub(crate) fn decode_frame(frame: Frame) -> Result<Arc<RenderImage>, String> {
     if frame.data.len() > 12 * 1024 * 1024
         || frame.width == 0
         || frame.height == 0
@@ -791,8 +792,12 @@ fn decode_frame(frame: Frame) -> Result<Arc<RenderImage>, String> {
         return Err("Device frame exceeded image limits".into());
     }
     let bytes = STANDARD.decode(frame.data).map_err(|e| e.to_string())?;
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let format = match frame.mime_type.as_str() {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        _ => return Err("Unsupported frame encoding".into()),
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);

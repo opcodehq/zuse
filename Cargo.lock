@@ -14992,6 +14992,7 @@ dependencies = [
  "gethostname",
  "if-addrs",
  "ignore",
+ "image",
  "jsonwebtoken",
  "libc",
  "loro",
@@ -15099,6 +15100,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "zuse-harness",
+ "zuse-providers",
 ]
 
 [[package]]
@@ -15146,6 +15148,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zuse-doc",
+ "zuse-harness",
  "zuse-protocol",
  "zuse-rpc",
  "zuse-ui-block",

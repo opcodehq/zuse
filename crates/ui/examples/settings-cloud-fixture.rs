@@ -450,6 +450,34 @@ impl Controller {
 #[async_trait::async_trait]
 impl RpcService for Controller {
     async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+        // Native Computer use screens with simulated Mac grants, never real TCC.
+        if matches!(
+            method,
+            methods::COMPUTER_USE_STATUS
+                | methods::COMPUTER_USE_SETUP
+                | methods::COMPUTER_USE_PERMISSION
+        ) {
+            let screen = std::env::var("FIXTURE_COMPUTER_STATE").unwrap_or_else(|_| "ready".into());
+            let enabled = screen != "off";
+            let grants = [
+                screen == "ready" || screen == "capture" || screen == "input",
+                screen == "ready" || screen == "input",
+                screen == "ready",
+            ];
+            return RpcReply::value(
+                &json!({"platform":"macos","executable":if enabled { Some("/opt/homebrew/bin/cu") } else { None },"configured":enabled,"enabled":enabled,"ready":grants.iter().all(|g| *g),"error":if screen == "error" { Some("The native helper did not respond. Check the installation and try again.") } else { None },
+                "permissions":[
+                    {"name":"Accessibility","granted":grants[0],"description":"Read app controls and perform actions."},
+                    {"name":"Screen Recording","granted":grants[1],"description":"Capture the selected window for the agent and preview."},
+                    {"name":"Input Monitoring","granted":grants[2],"description":"Detect physical Escape to pause computer input."}
+                ]}),
+            );
+        }
+        if method == methods::DESKTOP_ACCESS {
+            return RpcReply::value(
+                &json!({"mode":_params.get("mode").cloned().unwrap_or(json!("off")),"active":false}),
+            );
+        }
         // Settings → Devices → Cloud chat computers.
         match (method, _params["action"].as_str()) {
             ("ComputerBridgeStatus", _) => {

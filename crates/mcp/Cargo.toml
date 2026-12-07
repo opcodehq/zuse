@@ -24,6 +24,7 @@ zuse-ui-block.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+zuse-harness.workspace = true
 
 [dev-dependencies]
 zuse-visual.workspace = true

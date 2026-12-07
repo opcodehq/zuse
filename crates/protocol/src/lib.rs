@@ -23,6 +23,7 @@ pub mod cloud_task_commands;
 pub mod control;
 pub mod creation_source;
 pub mod custom_acp;
+pub mod desktop;
 pub mod device_paths;
 pub mod entities;
 pub mod external_chat;

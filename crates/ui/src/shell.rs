@@ -82,6 +82,7 @@ mod chat_pull_requests;
 mod chat_rename_tests;
 mod chat_shortcuts;
 mod command_palette;
+mod computer;
 mod file_mutations;
 mod files_panel;
 mod harness_updates;
@@ -586,6 +587,7 @@ pub enum SettingsSection {
     #[default]
     General,
     Appshots,
+    ComputerUse,
     Archived,
 }
 
@@ -593,7 +595,7 @@ impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
     /// App settings first, followed by plan, local agents and cloud computer.
     /// See [`Self::heading`].
-    pub const ALL: [SettingsSection; 20] = [
+    pub const ALL: [SettingsSection; 21] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -602,6 +604,7 @@ impl SettingsSection {
         SettingsSection::Files,
         SettingsSection::Devices,
         SettingsSection::Appshots,
+        SettingsSection::ComputerUse,
         SettingsSection::Archived,
         SettingsSection::Usage,
         SettingsSection::Billing,
@@ -678,6 +681,7 @@ impl SettingsSection {
     fn offered_by_build(self) -> bool {
         self != Self::Agents
             && (self != Self::Appshots || crate::appshots::is_desktop())
+            && (self != Self::ComputerUse || cfg!(any(target_os = "macos", target_os = "linux")))
             && (!(self.needs_subscription() || matches!(self, Self::Billing | Self::Plugins))
                 || zuse_viewport::cloud_gate::enabled())
             && (self != Self::Devices || zuse_viewport::cloud_gate::remote_enabled())
@@ -750,6 +754,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::General => "general",
             SettingsSection::Appshots => "appshots",
+            SettingsSection::ComputerUse => "computer-use",
             SettingsSection::Archived => "archived",
         }
     }
@@ -777,6 +782,7 @@ impl SettingsSection {
             "shortcuts" => SettingsSection::Shortcuts,
             "general" | "conversations" => SettingsSection::General,
             "appshots" => SettingsSection::Appshots,
+            "computer-use" => SettingsSection::ComputerUse,
             "archived" => SettingsSection::Archived,
             _ => return None,
         })
@@ -806,6 +812,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "Keyboard shortcuts",
             SettingsSection::General => "General",
             SettingsSection::Appshots => "Appshots",
+            SettingsSection::ComputerUse => "Computer use",
             SettingsSection::Archived => "Archived chats",
         }
     }
@@ -2438,6 +2445,11 @@ pub struct Shell {
     browser_seq: u64,
     simulators: std::collections::HashMap<u64, Entity<crate::simulator::SimulatorPane>>,
     simulator_seq: u64,
+    computers: std::collections::HashMap<String, computer::Player>,
+    computer_drag: Option<computer::PlayerDrag>,
+    computer_watch_key: Option<(String, String)>,
+    computer_watch: Option<Task<()>>,
+    computer_dismissed: std::collections::HashSet<String>,
     /// Pull request tabs in session panes, keyed like the other surfaces.
     chat_pull_requests: std::collections::HashMap<u64, chat_pull_requests::ChatPullRequest>,
     chat_pull_request_seq: u64,
@@ -2478,6 +2490,7 @@ pub struct Shell {
     /// next subscribed answer is a fresh purchase (see `follow_cloud_access`).
     cloud_seen_unsubscribed: bool,
     devices_page: Option<Entity<DevicesPage>>,
+    computer_use_page: Option<Entity<settings::computer_use::ComputerUsePage>>,
     cloud_computers_page: Option<Entity<settings::cloud_chat_computers::CloudChatComputers>>,
     archived_page: Option<Entity<ArchivedPage>>,
     archive_project: Option<String>,
@@ -3253,6 +3266,11 @@ impl Shell {
             browser_seq: 0,
             simulators: std::collections::HashMap::new(),
             simulator_seq: 0,
+            computers: Default::default(),
+            computer_drag: None,
+            computer_watch_key: None,
+            computer_watch: None,
+            computer_dismissed: Default::default(),
             chat_pull_requests: std::collections::HashMap::new(),
             chat_pull_request_seq: 0,
             browser_context: crate::browser::BrowserContext::default(),
@@ -3281,6 +3299,7 @@ impl Shell {
             cloud_first_chat: None,
             cloud_seen_unsubscribed: false,
             devices_page: None,
+            computer_use_page: None,
             cloud_computers_page: None,
             archived_page: None,
             archive_project: None,
@@ -6474,6 +6493,7 @@ impl Shell {
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
                     SettingsSection::General => SettingsPage::General,
                     SettingsSection::Appshots => SettingsPage::Appshots,
+                    SettingsSection::ComputerUse => SettingsPage::ComputerUse,
                     SettingsSection::Archived => SettingsPage::Archived,
                 }),
             ),
@@ -6484,6 +6504,11 @@ impl Shell {
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.activate_sidebar_computer(cx);
+        if let Some(page) = self.computer_use_page.clone() {
+            page.update(cx, |page, cx| {
+                page.set_visible(route == Route::Settings(SettingsSection::ComputerUse), cx)
+            });
+        }
         self.record_route(route, cx);
         // Your computers refreshes only while it is the page on screen.
         if let Some(page) = self.cloud_computers_page.clone() {
@@ -7076,6 +7101,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match section {
+            SettingsSection::ComputerUse => {
+                let page = self
+                    .computer_use_page
+                    .get_or_insert_with(|| {
+                        let state = self.state.clone();
+                        cx.new(|cx| settings::computer_use::ComputerUsePage::new(state, cx))
+                    })
+                    .clone();
+                page.update(cx, |page, cx| page.set_visible(true, cx));
+                page.into_any_element()
+            }
             SettingsSection::Defaults => {
                 if self.defaults_page.is_none() {
                     let state = self.state.clone();
@@ -8101,6 +8137,11 @@ impl Shell {
     }
 
     fn finish_delete_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        if let Some(player) = self.computers.remove(&chat_id) {
+            player
+                .pane
+                .update(cx, |pane, cx| pane.set_active(false, cx));
+        }
         self.cloud_delete_commands.remove(&chat_id);
         if self.delete_confirm.as_deref() == Some(chat_id.as_str()) {
             self.delete_confirm = None;
@@ -9805,6 +9846,7 @@ impl Shell {
             SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
             SettingsSection::General => icons::DITHER_GEAR,
             SettingsSection::Appshots => icons::DITHER_DOCUMENT,
+            SettingsSection::ComputerUse => icons::DITHER_MONITOR,
             SettingsSection::Archived => icons::DITHER_ARCHIVE,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
             SettingsSection::CloudEnvironments => icons::DITHER_TERMINAL,
@@ -13691,6 +13733,9 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let theme = Theme::of(cx).for_popup();
         let mut overlays: Vec<AnyElement> = Vec::new();
+        if let Some(player) = self.render_computer_player(viewport, cx) {
+            overlays.push(player);
+        }
         overlays.push(self.desktop_import.clone().into_any_element());
         overlays.extend(self.render_shortcuts_panel(viewport, cx));
         overlays.extend(self.render_zapper_dialog(viewport, window, cx));
@@ -16594,11 +16639,24 @@ impl Render for Shell {
             return remote.into_any_element();
         }
         self.sync_cloud_tab_scope(cx);
+        self.watch_computer_activity(cx);
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
         let simulator_active = matches!(self.route, Route::Chat) && self.right_pane_shown(cx);
         let selected = self.resolved_right_active(cx);
+        let computer_key = self.panel_key(cx);
+        for (key, player) in &self.computers {
+            player.pane.update(cx, |pane, cx| {
+                pane.set_active(
+                    matches!(self.route, Route::Chat)
+                        && key == &computer_key
+                        && player.visible
+                        && !player.minimized,
+                    cx,
+                )
+            });
+        }
         for (id, pane) in &self.simulators {
             pane.update(cx, |pane, cx| {
                 pane.set_active(
@@ -16666,6 +16724,9 @@ impl Render for Shell {
                 WorkspaceCommand::Plugins => self.open_plugins_page(cx),
                 WorkspaceCommand::Skills => self.open_skills_page(cx),
                 WorkspaceCommand::Accounts => self.open_settings(SettingsSection::Harnesses, cx),
+                WorkspaceCommand::ComputerUse => {
+                    self.open_settings(SettingsSection::ComputerUse, cx)
+                }
                 WorkspaceCommand::Diff if !self.active_chat.is_empty() => {
                     self.open_review_tab(window, cx)
                 }
@@ -16972,6 +17033,7 @@ impl Render for Shell {
             .on_drag_move(cx.listener(Self::on_right_pane_drag))
             .on_drag_move(cx.listener(Self::on_pull_request_pane_drag))
             .on_drag_move(cx.listener(Self::on_terminal_drag))
+            .on_drag_move(cx.listener(Self::on_computer_drag))
             // The panel shortcuts are chat-scoped chrome: in Settings they are
             // no-ops (zuse __root.tsx gates the hotkey on `!isSettings`, and
             // the terminal panel is only mounted on session routes). The

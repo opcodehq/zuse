@@ -68,6 +68,10 @@ pub trait NativeCallbacks: Send + Sync {
 #[async_trait]
 pub trait Extensions: Send + Sync {
     fn servers(&self) -> Value;
+    /// Advertise the trusted profile-owned CU runtime without starting it.
+    fn computer_use(&self) -> bool {
+        false
+    }
     fn read_only(&self, _server: &str, _tool: &str) -> bool {
         false
     }
@@ -121,6 +125,19 @@ impl Drop for CancelOnDrop {
     }
 }
 type Lease = Arc<OwnedRwLockReadGuard<()>>;
+/// Profile-owned runtime backing Zuse's native desktop tool surface.
+pub const COMPUTER_USE_SERVER: &str = "opcode-cu";
+/// The same bounded desktop catalog is used by native and provider MCP tools.
+pub fn desktop_tool_definitions() -> &'static Tools {
+    static TOOLS: OnceLock<Tools> = OnceLock::new();
+    TOOLS.get_or_init(schema::desktop_definitions)
+}
+pub fn validate_desktop_tool(name: &str, input: &mut Value) -> Result<(), Error> {
+    if !desktop_tool_definitions().contains_key(name) {
+        return Err(error("Unknown desktop tool"));
+    }
+    schema::validate(name, input)
+}
 fn text<'a>(input: &'a Value, name: &str) -> &'a str {
     input[name].as_str().expect("validated native tool string")
 }
@@ -141,6 +158,13 @@ impl NativeTools {
         );
         if options.extensions.is_some() {
             definitions.extend(schema::extension_definitions());
+        }
+        if options
+            .extensions
+            .as_ref()
+            .is_some_and(|e| e.computer_use())
+        {
+            definitions.extend(schema::desktop_definitions());
         }
         let processes = Processes::open(options.processes).await?;
         let coordination = coordination::Coordination::new(files.root().to_owned());
@@ -288,6 +312,14 @@ impl NativeTools {
         }
         check(&context.cancel)?;
         match name {
+            name if name.starts_with("desktop_") => {
+                self.extensions
+                    .as_ref()
+                    .filter(|e| e.computer_use())
+                    .ok_or_else(|| error("Computer use unavailable"))?
+                    .call(COMPUTER_USE_SERVER, name, input, context)
+                    .await
+            }
             "mcp_servers" => Ok(self
                 .extensions
                 .as_ref()
@@ -761,7 +793,12 @@ impl Host for ToolHost {
     }
     async fn instructions(&self) -> Result<String, Error> {
         let application = self.application.instructions().await?;
-        Ok(format!("{}\n\n{}", schema::INSTRUCTIONS, application))
+        let mut instructions = format!("{}\n\n{}", schema::INSTRUCTIONS, application);
+        if self.native.definitions.contains_key("desktop_status") {
+            instructions.push_str("\n\n");
+            instructions.push_str(schema::DESKTOP_INSTRUCTIONS);
+        }
+        Ok(instructions)
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         self.application.model(input).await

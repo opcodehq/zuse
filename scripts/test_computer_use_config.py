@@ -28,7 +28,7 @@ class ComputerUseConfiguration(unittest.TestCase):
         self.assertFalse(server["trusted"])
         self.assertEqual(server["readOnlyTools"], [])
         self.assertEqual(server["connection"]["env_refs"], {})
-        self.assertEqual(server["connection"]["args"], ["mcp"])
+        self.assertEqual(server["connection"]["args"], ["mcp", "--no-preview"])
 
     def test_trust_and_desktop_environment_are_explicit_references(self):
         with patch.dict(os.environ, {"DISPLAY": "private-display-value"}):

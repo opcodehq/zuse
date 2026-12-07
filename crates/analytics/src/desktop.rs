@@ -116,6 +116,7 @@ catalog!(SettingsPage {
     Shortcuts,
     General,
     Appshots,
+    ComputerUse,
     Archived
 });
 catalog!(Panel { Sidebar, Surfaces });

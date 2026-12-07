@@ -33,6 +33,31 @@ fn context() -> ToolContext {
 }
 
 #[tokio::test]
+async fn changing_runtime_retires_desktop_authority_on_old_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    configure(root.path(), Path::new("/bin/true"), true);
+    let live = zuse_harness_extensions::live::LiveRegistry::load(root.path()).unwrap();
+    let old = live
+        .current()
+        .scope(root.path().into(), Arc::new(|| "ask".into()))
+        .unwrap();
+    assert!(old.computer_use());
+    configure(root.path(), Path::new("/bin/true"), false);
+    live.reload().unwrap();
+    assert!(!old.computer_use());
+    assert!(old.tools("opcode-cu", None, context()).await.is_err());
+    configure(root.path(), Path::new("/bin/true"), true);
+    live.reload().unwrap();
+    assert!(!old.computer_use());
+    assert!(
+        live.current()
+            .scope(root.path().into(), Arc::new(|| "ask".into()))
+            .unwrap()
+            .computer_use()
+    );
+}
+
+#[tokio::test]
 async fn generated_configuration_requires_explicit_trust() {
     let root = tempfile::tempdir().unwrap();
     let executable = root.path().join("cu-fixture");
@@ -48,8 +73,16 @@ async fn generated_configuration_requires_explicit_trust() {
         .scope(root.path().into(), Arc::new(|| "ask".into()))
         .unwrap();
     assert_eq!(scope.servers()["servers"][0]["trusted"], false);
+    assert!(!scope.computer_use());
     assert!(!scope.read_only("opcode-cu", "desktop_observe"));
     assert!(scope.tools("opcode-cu", None, context()).await.is_err());
+    assert!(!root.path().join("untrusted-started").exists());
+    configure(root.path(), &executable, true);
+    let registry = Registry::load(root.path()).unwrap();
+    let scope = registry
+        .scope(root.path().into(), Arc::new(|| "ask".into()))
+        .unwrap();
+    assert!(scope.computer_use());
     assert!(!root.path().join("untrusted-started").exists());
 }
 
@@ -64,6 +97,7 @@ async fn installed_cu_mcp_catalog_is_compatible() {
         .scope(root.path().into(), Arc::new(|| "ask".into()))
         .unwrap();
     let page = scope.tools("opcode-cu", None, context()).await.unwrap();
+    assert!(scope.computer_use());
     let tools = page["tools"].as_array().unwrap();
     for name in [
         "desktop_status",

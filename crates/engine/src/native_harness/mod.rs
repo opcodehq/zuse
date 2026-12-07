@@ -44,7 +44,8 @@ pub(crate) struct NativeHarness {
     models: Arc<dyn Models>,
     command_host: PathBuf,
     uploads: crate::Uploads,
-    extensions: Arc<zuse_harness_extensions::Registry>,
+    extensions: Arc<zuse_harness_extensions::live::LiveRegistry>,
+    pub(crate) desktops: crate::desktop::Desktops,
     scheduling: zuse_harness::settings::Scheduling,
 }
 fn failure(error: impl std::fmt::Display) -> HarnessError {
@@ -56,15 +57,20 @@ const REASONING: &[ReasoningLevel] = &[
     ReasoningLevel::High,
 ];
 impl NativeHarness {
+    pub(crate) fn extensions(&self) -> Arc<zuse_harness_extensions::live::LiveRegistry> {
+        self.extensions.clone()
+    }
     pub fn new(
         profile: PathBuf,
         device_id: String,
         models: HarnessModels,
         uploads: crate::Uploads,
     ) -> Result<Self, HarnessError> {
-        let extensions = zuse_harness_extensions::Registry::load(&profile).map_err(failure)?;
+        let extensions =
+            zuse_harness_extensions::live::LiveRegistry::load(&profile).map_err(failure)?;
         let scheduling = zuse_harness::settings::Scheduling::load(&profile).map_err(failure)?;
         Ok(Self {
+            desktops: crate::desktop::Desktops::load(&profile),
             profile,
             extensions,
             scheduling,

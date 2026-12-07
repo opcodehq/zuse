@@ -3,6 +3,7 @@
 //! Unix only, like the native harness that is its only user.
 #![cfg(unix)]
 mod http;
+pub mod live;
 use async_trait::async_trait;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, RoleClient,
@@ -28,7 +29,10 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use zuse_harness::{Error, ToolContext, ToolOutput, native_tools::Extensions};
+use zuse_harness::{
+    Error, ToolContext, ToolOutput,
+    native_tools::{COMPUTER_USE_SERVER, Extensions},
+};
 fn error(message: &str) -> Error {
     Error::Tool(message.into())
 }
@@ -113,6 +117,8 @@ impl Drop for Lease {
     }
 }
 pub struct Registry {
+    desktop_revoked: std::sync::atomic::AtomicBool,
+    desktop_stop: CancellationToken,
     servers: BTreeMap<String, Server>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     client: OnceLock<Result<reqwest::Client, ()>>,
@@ -195,6 +201,8 @@ impl Registry {
             }
         }
         let registry = Arc::new(Self {
+            desktop_revoked: std::sync::atomic::AtomicBool::new(false),
+            desktop_stop: CancellationToken::new(),
             servers: config.servers,
             slots: Mutex::new(HashMap::new()),
             client: OnceLock::new(),
@@ -224,6 +232,12 @@ impl Registry {
         }
         Ok(registry)
     }
+    /// Retire desktop authority held by existing scopes after a settings change.
+    pub fn revoke_desktop(&self) {
+        self.desktop_stop.cancel();
+        self.desktop_revoked
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     pub fn scope(
         self: &Arc<Self>,
         checkout: PathBuf,
@@ -244,6 +258,13 @@ impl Registry {
         policy: &str,
         context: &ToolContext,
     ) -> Result<(Lease, Arc<Connection>), Error> {
+        if server == COMPUTER_USE_SERVER
+            && self
+                .desktop_revoked
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(error("Computer use settings changed. Start a fresh turn."));
+        }
         let config = self
             .servers
             .get(server)
@@ -326,7 +347,7 @@ impl Registry {
                 {
                     return Err(error("External startup is cooling down after a failure"));
                 }
-                let started = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),result=tokio::time::timeout(Duration::from_secs(12),self.connect(config,checkout,environment,auth))=>result};
+                let started = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),result=tokio::time::timeout(Duration::from_secs(12),self.connect(config,checkout,environment,auth,server == COMPUTER_USE_SERVER))=>result};
                 match started {
                     Ok(Ok(c)) => {
                         let c = Arc::new(c);
@@ -353,6 +374,7 @@ impl Registry {
         checkout: &Path,
         env: BTreeMap<String, String>,
         auth: Option<String>,
+        desktop: bool,
     ) -> Result<Connection, Error> {
         let version = match server.protocol.as_str() {
             "2025-06-18" => ProtocolVersion::V_2025_06_18,
@@ -388,6 +410,15 @@ impl Registry {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
                     .kill_on_drop(true);
+                if desktop {
+                    let executable = executable.clone();
+                    command = tokio::task::spawn_blocking(move || {
+                        zuse_providers::compose_child_path(&mut command, &executable);
+                        command
+                    })
+                    .await
+                    .map_err(|_| error("Could not resolve the desktop runtime PATH"))?;
+                }
                 #[cfg(unix)]
                 command.process_group(0);
                 let mut child = OwnedChild(Some(
@@ -461,6 +492,19 @@ fn env_name(name: &str) -> bool {
 }
 #[async_trait]
 impl Extensions for Scope {
+    fn computer_use(&self) -> bool {
+        if self
+            .registry
+            .desktop_revoked
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return false;
+        }
+        self.registry
+            .servers
+            .get(COMPUTER_USE_SERVER)
+            .is_some_and(|s| s.trusted)
+    }
     fn servers(&self) -> Value {
         json!({"servers":self.registry.servers.iter().map(|(id,s)|json!({"id":id,"trusted":s.trusted,"protocol":s.protocol,"connected_on_demand":true})).collect::<Vec<_>>()})
     }
@@ -518,7 +562,9 @@ impl Extensions for Scope {
             .connection(server, &self.checkout, &(self.policy)(), &context)
             .await?;
         let _permit = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),permit=c.admission.acquire()=>permit.map_err(|_|Error::Interrupted)?};
-        let result = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),result=tokio::time::timeout(Duration::from_secs(30),c.peer.call_tool_once(CallToolRequestParams::new(tool.to_owned()).with_arguments(args)))=>result};
+        let result = tokio::select! {biased;
+        _=self.registry.desktop_stop.cancelled(), if server == COMPUTER_USE_SERVER => return Err(Error::Paused("Computer settings changed during input. Inspect the target before continuing.".into())),
+        _=context.cancel.cancelled()=>return Err(Error::Interrupted),result=tokio::time::timeout(Duration::from_secs(30),c.peer.call_tool_once(CallToolRequestParams::new(tool.to_owned()).with_arguments(args)))=>result};
         let result = match result {
             Ok(Ok(CallToolResponse::Complete(result))) => result,
             _ => {

@@ -2013,7 +2013,11 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
             Duration::from_secs(15 * 60)
         }
-        methods::REQUEST_PRIVATE_OPERATION => Duration::from_secs(11 * 60),
+        methods::COMPUTER_USE_SETUP => Duration::from_secs(12 * 60),
+        methods::COMPUTER_USE_STATUS | methods::DESKTOP_ACCESS => Duration::from_secs(100),
+        methods::COMPUTER_USE_PERMISSION
+        | methods::REQUEST_PRIVATE_OPERATION
+        | methods::DESKTOP_TOOL => Duration::from_secs(11 * 60),
         // The GitHub download may take its full 40 seconds, then the
         // checkout's filesystem work and the relayed response follow.
         methods::PROJECT_SKILL_CATALOG => Duration::from_secs(75),
@@ -2112,6 +2116,14 @@ fn forwardable(method: &str) -> bool {
             | methods::QUEUE_COMMAND
             | methods::SUBMIT_PRIVATE_SECRET
             | methods::REQUEST_PRIVATE_OPERATION
+            | methods::COMPUTER_USE_STATUS
+            | methods::COMPUTER_USE_SETUP
+            | methods::COMPUTER_USE_PERMISSION
+            | methods::DESKTOP_ACCESS
+            | methods::DESKTOP_TOOL
+            | methods::WATCH_DESKTOP
+            | methods::WATCH_DESKTOP_FRAMES
+            | methods::DESKTOP_PREVIEW
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
             | methods::WATCH_CHAT_CONFIG
@@ -2249,7 +2261,11 @@ fn is_stream_method(method: &str) -> bool {
     if method == zuse_protocol::control::WATCH_ZAPPERS {
         return true;
     }
-    if method == methods::SIMULATOR_FRAMES || method == methods::OWN_VOICE_V2 {
+    if method == methods::SIMULATOR_FRAMES
+        || method == methods::OWN_VOICE_V2
+        || method == methods::WATCH_DESKTOP
+        || method == methods::WATCH_DESKTOP_FRAMES
+    {
         return true;
     }
     matches!(
@@ -3554,6 +3570,171 @@ impl EngineRpc {
             return self.automation_rpc(method, params).await;
         }
         match method {
+            #[cfg(unix)]
+            methods::COMPUTER_USE_STATUS
+            | methods::COMPUTER_USE_SETUP
+            | methods::COMPUTER_USE_PERMISSION => {
+                let registry = self.sessions.desktop_registry().ok_or_else(|| {
+                    RpcError::Failed("Computer use is unavailable on this host".into())
+                })?;
+                let _admission = registry.setup_admission.lock().await;
+                if method == methods::COMPUTER_USE_SETUP {
+                    let executable = params["executable"].as_str();
+                    let enabled = params["enabled"]
+                        .as_bool()
+                        .ok_or_else(|| RpcError::BadParams("Missing enabled choice".into()))?;
+                    crate::computer_setup::configure(registry.profile(), executable, enabled)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    // Existing scopes lose desktop authority immediately. New turns
+                    // load the new registry; other MCP servers keep their scopes.
+                    registry
+                        .reload()
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    self.sessions
+                        .desktops()
+                        .clear_access()
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    if params["install"].as_bool() == Some(true) {
+                        crate::computer_setup::operation(registry.profile(), "install")
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    }
+                } else if method == methods::COMPUTER_USE_PERMISSION {
+                    let operation = match params["kind"].as_str() {
+                        Some("accessibility") => "permission",
+                        Some("capture") => "capture-permission",
+                        Some("input") => "input-permission",
+                        _ => return Err(RpcError::BadParams("Unknown permission".into())),
+                    };
+                    crate::computer_setup::operation(registry.profile(), operation)
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                }
+                let status = crate::computer_setup::status(registry.profile())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&status)
+            }
+            #[cfg(unix)]
+            methods::DESKTOP_ACCESS => {
+                let chat = params["chatId"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("Missing chat".into()))?;
+                if !self.workspace.is_host(chat) {
+                    return Err(RpcError::BadParams(
+                        "Computer access belongs to the chat's execution host".into(),
+                    ));
+                }
+                if let Some(mode) = params.get("mode") {
+                    let mode: zuse_protocol::desktop::AccessMode =
+                        serde_json::from_value(mode.clone()).map_err(|_| {
+                            RpcError::BadParams("Invalid computer access choice".into())
+                        })?;
+                    if mode != zuse_protocol::desktop::AccessMode::Off {
+                        if self.sessions.turn_in_flight(chat) {
+                            return Err(RpcError::Failed(
+                                "Stop the current turn before enabling computer access".into(),
+                            ));
+                        }
+                        let registry = self.sessions.desktop_registry().ok_or_else(|| {
+                            RpcError::Failed("Computer use is unavailable".into())
+                        })?;
+                        let _admission = registry.setup_admission.lock().await;
+                        let status = crate::computer_setup::status(registry.profile())
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        if !status.enabled || !status.ready {
+                            return Err(RpcError::Failed("Finish Settings → Computer use before enabling this chat. Your draft has not been sent.".into()));
+                        }
+                    }
+                    self.sessions
+                        .desktops()
+                        .set_access(chat, mode)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                }
+                RpcReply::value(&self.sessions.desktops().access(chat))
+            }
+            #[cfg(unix)]
+            methods::WATCH_DESKTOP | methods::WATCH_DESKTOP_FRAMES | methods::DESKTOP_PREVIEW => {
+                let chat = params["chatId"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("Missing chat".into()))?;
+                if !self.workspace.is_host(chat) {
+                    return Err(RpcError::BadParams(
+                        "Desktop preview belongs to the chat's execution host".into(),
+                    ));
+                }
+                if method == methods::WATCH_DESKTOP_FRAMES {
+                    let sessions = self.sessions.clone();
+                    let chat = chat.to_owned();
+                    let live = params["live"].as_bool().unwrap_or(false);
+                    let watch = sessions.desktops().watch(&chat);
+                    return Ok(RpcReply::Stream(Box::pin(futures::stream::unfold(
+                        (sessions, chat, watch, false, 0u64),
+                        move |(sessions, chat, mut watch, done, delay)| async move {
+                            if done {
+                                return None;
+                            }
+                            if delay > 0 {
+                                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                            }
+                            while live && watch.borrow().window_id.is_none() {
+                                watch.changed().await.ok()?;
+                            }
+                            let (value, done, delay) =
+                                match sessions.desktop_preview(&chat, live).await {
+                                    Ok(preview) => {
+                                        let delay = if preview.streaming { 67 } else { 1000 };
+                                        (serde_json::to_value(preview).ok()?, false, delay)
+                                    }
+                                    Err(error) => {
+                                        (serde_json::json!({"error":error.to_string()}), true, 0)
+                                    }
+                                };
+                            Some((value, (sessions, chat, watch, done, delay)))
+                        },
+                    ))));
+                }
+                if method == methods::DESKTOP_PREVIEW {
+                    let preview = self
+                        .sessions
+                        .desktop_preview(chat, params["live"].as_bool().unwrap_or(false))
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    return RpcReply::value(&preview);
+                }
+                let state = self.sessions.desktops().watch(chat);
+                Ok(RpcReply::Stream(Box::pin(futures::stream::unfold(
+                    (state, true),
+                    |(mut state, first)| async move {
+                        if !first && state.changed().await.is_err() {
+                            return None;
+                        }
+                        let value = serde_json::to_value(state.borrow_and_update().clone()).ok()?;
+                        Some((value, (state, false)))
+                    },
+                ))))
+            }
+            #[cfg(unix)]
+            methods::DESKTOP_TOOL => {
+                let chat = params["chatId"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("Missing originating chat".into()))?;
+                if !self.workspace.is_host(chat) {
+                    return Err(RpcError::BadParams(
+                        "Desktop tools belong to the chat's execution host".into(),
+                    ));
+                }
+                let name = params["name"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("Missing desktop tool".into()))?;
+                let output = self
+                    .sessions
+                    .desktop_tool(chat, name, params["arguments"].clone())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&output)
+            }
             methods::REQUEST_PRIVATE_OPERATION => {
                 let chat = params["chatId"]
                     .as_str()

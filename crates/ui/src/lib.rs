@@ -34,6 +34,7 @@ pub mod comments;
 pub mod composer;
 mod composer_dock;
 mod composer_markdown;
+pub(crate) mod computer;
 pub mod context_items;
 mod context_usage;
 mod desktop_analytics;
