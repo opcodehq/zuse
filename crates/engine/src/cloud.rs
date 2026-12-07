@@ -114,6 +114,16 @@ fn conflict_message(code: &str) -> Option<&'static str> {
         "cloud_lifecycle_runtime_update_required" | "cloud_delete_runtime_update_required" => {
             "This computer needs an update before it can do that."
         }
+        "cloud_computer_setup_incomplete" => {
+            "This computer never finished setting up. Archive or delete this chat, or start a new one."
+        }
+        "cloud_archive_without_computer" => {
+            "This chat was archived before its computer finished setting up, so there's no computer to bring back. Start a new chat to continue."
+        }
+        "cloud_lifecycle_provider_unsupported" => {
+            "This computer's provider can't pause, archive or wake it."
+        }
+        "cloud_workspace_deleted" => "This computer was deleted.",
         "computer_recreation_in_progress" => {
             "This computer is being recreated. Try again when it finishes."
         }

@@ -9,7 +9,7 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, &job.resource_id).await?;
         recovery::active_job(&mut tx, job).await?;
-        if generation != job.generation || row["desired_state"] != "deleted" {
+        if generation != job.generation || !retiring(&row, job) {
             return Err(fenced());
         }
         let deletion:Value=sqlx::query_scalar("SELECT to_jsonb(d) FROM zuse_rust_deletions d WHERE workspace_id=$1 AND operation_id=$2 AND generation=$3 FOR UPDATE")
@@ -24,9 +24,30 @@ impl RuntimeControl {
         next: &str,
         now: i64,
     ) -> Result<(), ApiError> {
-        let (mut tx, _, deletion) = self.delete_locked(job).await?;
+        let (mut tx, row, deletion) = self.delete_locked(job).await?;
         if deletion["phase"] != "providers" {
             return Err(fenced());
+        }
+        if next == "objects" && archive_retirement(&row, job) {
+            // The archive's computer is gone; its chat, messages and
+            // transcript stay. The deletion record goes too, so a later
+            // Delete of the archived chat starts its own.
+            let mut config = row["request_config"].clone();
+            if let Some(config) = config.as_object_mut() {
+                config.remove("rustDeleteOperation");
+            }
+            sqlx::query("UPDATE api_cloud_workspaces SET state='archived',status_code='archived',provider_sandbox_id=NULL,runtime_state='offline',request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=9007199254740991 WHERE workspace_id=$1")
+                .bind(&job.resource_id).bind(config).bind(now).execute(&mut *tx).await?;
+            sqlx::query(
+                "DELETE FROM zuse_rust_deletions WHERE workspace_id=$1 AND operation_id=$2",
+            )
+            .bind(&job.resource_id)
+            .bind(job.payload["operationId"].as_str())
+            .execute(&mut *tx)
+            .await?;
+            recovery::defer(&mut tx, job, true, now).await?;
+            tx.commit().await?;
+            return Ok(());
         }
         sqlx::query("UPDATE zuse_rust_deletions SET targets=$2,phase=$3 WHERE workspace_id=$1")
             .bind(&job.resource_id)
@@ -35,8 +56,8 @@ impl RuntimeControl {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE api_cloud_workspaces SET status_code=$2,request_config=jsonb_set(request_config,'{rustDeleteOperation}',$3),revision=revision+1,updated_at=GREATEST(updated_at+1,$4) WHERE workspace_id=$1")
-            .bind(&job.resource_id).bind(if next=="objects" {"delete-purging-data"} else {"delete-provider-cleanup"})
-            .bind(json!({"id":deletion["operation_id"],"phase":next})).bind(now).execute(&mut *tx).await?;
+            .bind(&job.resource_id).bind(if archive_retirement(&row, job) {"archive-retiring-computer"} else if next=="objects" {"delete-purging-data"} else {"delete-provider-cleanup"})
+            .bind(if archive_retirement(&row, job) {json!({"id":deletion["operation_id"],"phase":next,"archive":true})} else {json!({"id":deletion["operation_id"],"phase":next})}).bind(now).execute(&mut *tx).await?;
         recovery::defer(&mut tx, job, false, now).await?;
         tx.commit().await?;
         Ok(())

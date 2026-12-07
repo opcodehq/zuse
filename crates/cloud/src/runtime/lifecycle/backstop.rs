@@ -281,7 +281,7 @@ pub(in crate::runtime) async fn force_sleep_tx(
 /// on this computer as lost (`outcome-unknown`, `runtime-process-lost`), as
 /// the next runtime would on its cold start, and tell open apps so each shows
 /// the message for review.
-pub(super) async fn settle_lost_turns_tx(
+pub(in crate::runtime) async fn settle_lost_turns_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
     now: i64,
