@@ -2779,6 +2779,7 @@ mod tests {
         // A computer going offline retains its cached projects and chats beside the others.
         remote.update(cx, |remote, cx| {
             remote.state.update(cx, |state, cx| {
+                state.mark_remote_computer(boot.clone());
                 state.connection = ConnectionStatus::Failed("Disconnected".into());
                 cx.notify();
             })
@@ -2831,6 +2832,15 @@ mod tests {
         assert!(cx.debug_bounds("multi-computer-sidebar-list").is_some());
         assert!(cx.debug_bounds("chat-local-chat").is_some());
         assert!(cx.debug_bounds("chat-server-chat").is_some());
+        // Its main area keeps the cached workspace, its composer saying the
+        // computer is offline, never the full-screen error card.
+        assert!(cx.debug_bounds("composer-tray").is_some());
+        assert!(
+            cx.debug_bounds("tray-device-offline-title Device offline")
+                .or_else(|| cx.debug_bounds("tray-device-offline-title Couldn't connect"))
+                .is_some()
+        );
+        assert!(cx.debug_bounds("retry-engine").is_none());
         // The same controls must survive the device and flat list layouts too.
         for organization in [
             SidebarOrganization::ByDevice,

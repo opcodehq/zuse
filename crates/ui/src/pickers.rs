@@ -1669,6 +1669,10 @@ impl Pickers {
         if let Some(label) = self.selected_model_label(cx) {
             return ModelName::Named(label.into());
         }
+        // An offline computer sends no catalog, so nothing waits on one.
+        if self.state.read(cx).computer_offline() {
+            return ModelName::None { no_agents: false };
+        }
         // A list still from the previous device is loading for this one.
         let catalog_loading = (!self.cloud_models_active(cx) && self.harnesses_stale)
             || matches!(self.harness_catalog(cx), Loadable::Idle | Loadable::Loading);
@@ -7054,9 +7058,12 @@ impl Render for Pickers {
                 ModelName::Loading | ModelName::None { .. } => SharedString::default(),
             }
         };
-        // A list still from the previous device is loading for this one.
-        let catalog_loading = (!self.cloud_models_active(cx) && self.harnesses_stale)
-            || matches!(self.harness_catalog(cx), Loadable::Idle | Loadable::Loading);
+        // A list still from the previous device is loading for this one. An
+        // offline computer sends none, so nothing waits on it.
+        let offline = self.state.read(cx).computer_offline();
+        let catalog_loading = !offline
+            && ((!self.cloud_models_active(cx) && self.harnesses_stale)
+                || matches!(self.harness_catalog(cx), Loadable::Idle | Loadable::Loading));
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.
         let chip_icon_loading = self.title.is_none()
@@ -7065,14 +7072,17 @@ impl Render for Pickers {
             && catalog_loading;
         // Harness known but nothing names the model yet (fresh install, no
         // remembered pick): a ghost label instead of a bare icon.
-        let chip_label_loading = self.title.is_none() && model_name == ModelName::Loading;
+        let chip_label_loading =
+            self.title.is_none() && model_name == ModelName::Loading && !offline;
         let chip_harness = match &self.title {
             Some(title) => title.harness,
             None => self.effective_harness(cx),
         };
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
             Some(harness) => harness_brand_icon(harness),
-            None if self.title.is_some() => (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted)),
+            None if self.title.is_some() || offline => {
+                (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted))
+            }
             None if no_agents => (crate::icons::TERMINAL, Some(theme.text_muted)),
             None => (
                 crate::icons::CLAUDE_MARK,
