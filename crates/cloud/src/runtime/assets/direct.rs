@@ -271,8 +271,7 @@ impl RuntimeControl {
         let current = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
-        if current["request_config"]["sharingPolicy"]
-            != authorized["request_config"]["sharingPolicy"]
+        if !crate::access::WorkspaceChat::from_row(&authorized)?.same_revision(&current)?
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }

@@ -2,7 +2,7 @@
 //! changes sharing. A change rewrites the durable `sharingPolicy` and bumps its
 //! revision, so in-flight operations that captured the previous policy fence.
 use super::*;
-use crate::access::{Audience, Grant, Permission, SharingPolicy};
+use crate::access::{Audience, ChatOperation, Grant, Permission, SharingPolicy, WorkspaceChat};
 use crate::github::native::organizations::{Directory, Member, WorkosDirectory};
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
@@ -431,9 +431,8 @@ async fn update(
         .ok_or_else(|| ApiError::forbidden("chat_sharing_forbidden"))?;
     // Viewers and editors may read the chat but never change who else can.
     let workspace = state.store.workspace(&access, &id).await?;
-    if !access.workspace_creator(&access.owner_id, &workspace.row["request_config"])? {
-        return Err(ApiError::forbidden("chat_sharing_forbidden"));
-    }
+    WorkspaceChat::from_row(&workspace.row)?.authorize(&access, ChatOperation::Share)
+        .map_err(|_| ApiError::forbidden("chat_sharing_forbidden"))?;
     // External roster I/O completes before the workspace row lock.
     let directory = directory(&state)?;
     let roster = directory.members(organization).await?;
@@ -450,9 +449,8 @@ async fn update(
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
     let config = &row["request_config"];
-    if !access.workspace_creator(&access.owner_id, config)? {
-        return Err(ApiError::forbidden("chat_sharing_forbidden"));
-    }
+    WorkspaceChat::from_row(&row)?.authorize(&access, ChatOperation::Share)
+        .map_err(|_| ApiError::forbidden("chat_sharing_forbidden"))?;
     let current = SharingPolicy::parse(config)?;
     let policy = match apply(
         &current,

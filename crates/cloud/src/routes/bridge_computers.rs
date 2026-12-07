@@ -116,6 +116,7 @@ async fn usable_chat(
     chat: &str,
     device: &str,
 ) -> Result<(), ApiError> {
+    super::bridge_approvals::check_edit_revision(tx, who, workspace).await?;
     sqlx::query(
         "SELECT 1 FROM api_cloud_workspaces w JOIN zuse_rust_task_command_sessions s USING(workspace_id)
          JOIN api_bridge_computers c ON c.owner_id=$1
@@ -363,6 +364,7 @@ pub(super) async fn clear_primary_for<'a>(
     let who = who.into();
     let owner = who.person;
     let mut tx = pool.begin().await?;
+    super::bridge_approvals::check_edit_revision(&mut tx, who, workspace).await?;
     let before = match command {
         Some(command) => admitted_at(&mut tx, owner, workspace, chat, command).await?,
         None => i64::MAX,

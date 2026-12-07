@@ -784,6 +784,7 @@ fn member(person: &'static str, name: &'static str) -> Who<'static> {
         person,
         account: TEAM,
         name: Some(name),
+        revision: None,
     }
 }
 

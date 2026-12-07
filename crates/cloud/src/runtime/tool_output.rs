@@ -248,7 +248,7 @@ impl RuntimeControl {
             return Err(invalid());
         }
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), false)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
             .await?;
         let effective = fresh.as_ref().map_or(access, |(access, _)| access);
         let current:Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2").bind(id).bind(&access.owner_id).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
@@ -257,7 +257,7 @@ impl RuntimeControl {
             || current["desired_state"] == "deleted"
             || fresh
                 .as_ref()
-                .is_some_and(|(_, policy)| current["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|(_, policy)| !policy.matches(&current))
         {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }

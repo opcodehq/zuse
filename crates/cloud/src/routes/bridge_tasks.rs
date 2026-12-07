@@ -540,6 +540,7 @@ pub(super) async fn request_for<'a>(
         .ok_or_else(|| ApiError::bad_request("invalid_computer_timeout"))?;
     let id = input.request_id.to_string();
     let mut tx = pool.begin().await?;
+    super::bridge_approvals::check_edit_revision(&mut tx, who, workspace).await?;
     // Serialize retries of the same logical request across API processes.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(&id)
@@ -851,6 +852,7 @@ pub(super) async fn runtime_tasks(
     let member = Member {
         person: sender.person,
         account: sender.account,
+        revision: sender.revision,
         name,
     };
     let owner = member.who();

@@ -232,6 +232,8 @@ impl RuntimeControl {
         self.handoff_schema().await?;
         self.transcript_objects.as_ref().ok_or_else(failed)?;
         let early = self.workspace_asset_authorize(id, access, true).await?;
+        crate::access::WorkspaceChat::from_row(&early)?
+            .authorize(access, crate::access::ChatOperation::Handoff)?;
         let fence = super::mailbox::destruction_fence(&early);
         let digest = self.master.digest_api(
             &format!("chat-handoff:{}", access.owner_id),
@@ -241,7 +243,7 @@ impl RuntimeControl {
         let row = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
-        if row["request_config"]["sharingPolicy"] != early["request_config"]["sharingPolicy"] {
+        if !crate::access::WorkspaceChat::from_row(&early)?.same_revision(&row)? {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
         let existing: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE owner_id=$1 AND idempotency_digest=$2").bind(&access.owner_id).bind(&digest).fetch_optional(&mut *tx).await?;

@@ -348,6 +348,10 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
+        if administrative {
+            crate::access::WorkspaceChat::from_row(&row)?
+                .authorize(access, crate::access::ChatOperation::AdminCleanup)?;
+        }
         if !administrative
             && access.workspace_permission(&access.owner_id, &row["request_config"])?
                 != crate::access::Permission::Edit

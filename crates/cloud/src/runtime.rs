@@ -461,37 +461,25 @@ impl RuntimeControl {
         {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
-        let account = row["account_id"]
-            .as_str()
-            .ok_or_else(|| ApiError::unavailable("cloud_workspace_unavailable"))?
-            .to_owned();
+        let scope = crate::access::WorkspaceChat::from_row(&row)?;
+        let account = scope.owner().to_owned();
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')")
             .bind(id).bind(chat).fetch_one(&mut *tx).await?;
         if !active {
             return Err(ApiError::forbidden("bridge_chat_unavailable"));
         }
-        if !account.starts_with("organization:") {
-            return Ok(BridgeSender {
-                person: account.clone(),
-                account,
-            });
+        if scope.scope() == &crate::access::Scope::Personal {
+            return Ok(BridgeSender { person: account.clone(), account, revision: None });
         }
         let sender = bridge_sender(&mut tx, id, chat)
             .await?
             .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
         tx.rollback().await?;
-        // Checked on every call: a sender who lost Edit (or left) can no
-        // longer have commands run, even for a message sent before.
-        let access = self
-            .scope_actor(&account, &sender)
+        let (access, revision) = self.scope_chat_access(id, Some(&sender), crate::access::ChatOperation::BridgeEdit)
             .await
-            .map_err(|_| ApiError::conflict("computer_sender_cannot_run"))?;
-        crate::access::require_bridge(&access, &account, &row["request_config"], true)
-            .map_err(|_| ApiError::conflict("computer_sender_cannot_run"))?;
-        Ok(BridgeSender {
-            person: sender,
-            account,
-        })
+            .map_err(|_| ApiError::conflict("computer_sender_cannot_run"))?
+            .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
+        Ok(BridgeSender { person: sender, account: access.owner_id, revision: Some(revision) })
     }
 
     /// The account a setup computer's chat configures: the runtime
@@ -1461,7 +1449,7 @@ impl RuntimeControl {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         if let Some((access, policy)) = &scope_access {
-            if row["request_config"]["sharingPolicy"] != *policy {
+            if !policy.matches(&row) {
                 return Err(ApiError::conflict("workspace_policy_changed"));
             }
             let permission = access.workspace_permission(&owner, &row["request_config"])?;
@@ -2007,19 +1995,17 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;
         mailbox::runtime_auth(&row, credential, at)?;
-        let owner = required(&row, "account_id")?.to_owned();
-        let organization = owner.starts_with("organization:");
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        let owner = chat.owner().to_owned();
+        let organization = chat.scope().organization_id().is_some();
         let tenant = if organization {
             owner.clone()
         } else {
             format!("personal:{owner}")
         };
         // A workspace chat also uses its creator's personal plugins.
-        let personal = organization
-            .then(|| row["request_config"]["sharingPolicy"]["creatorSubject"].as_str())
-            .flatten()
-            .filter(|creator| !creator.is_empty())
-            .map(str::to_owned);
+        let personal = chat.revision().ok().flatten()
+            .map(|policy| policy.creator_subject().to_owned());
         tx.commit().await?;
         // Personal plugins follow a current member only: a creator who left
         // (or whose membership changed) contributes none.
@@ -2031,7 +2017,7 @@ impl RuntimeControl {
                 .flatten()
                 .is_some_and(|(access, policy)| {
                     access.membership.as_ref().is_some_and(|member| {
-                        policy["creatorMembershipId"].as_str() == Some(member.id.as_str())
+                        policy.creator_membership() == member.id
                     })
                 })
                 .then_some(creator),
@@ -2127,6 +2113,7 @@ mod fence_reason_tests {
 pub(crate) struct BridgeSender {
     pub person: String,
     pub account: String,
+    pub revision: Option<crate::access::ChatRevision>,
 }
 
 /// Who sent the latest user message (a run or a steer, never a stop, an

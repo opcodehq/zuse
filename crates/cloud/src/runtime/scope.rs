@@ -2,7 +2,7 @@
 //! and during the gateway lease. This module never creates memberships or seats.
 use super::*;
 use crate::{
-    access::{Access, Permission, Scope},
+    access::{Access, ChatOperation, ChatRevision, Scope, WorkspaceChat},
     auth::Identity,
 };
 use std::{
@@ -65,7 +65,17 @@ impl RuntimeControl {
         id: &str,
         actor: Option<&str>,
         edit: bool,
-    ) -> Result<Option<(Access, Value)>, ApiError> {
+    ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
+        let operation = if edit { ChatOperation::Write } else { ChatOperation::Read };
+        self.scope_chat_access(id, actor, operation).await
+    }
+
+    pub(super) async fn scope_chat_access(
+        &self,
+        id: &str,
+        actor: Option<&str>,
+        operation: ChatOperation,
+    ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
         if let Some(authority) = self.scope_authority.get() {
             if authority.personal_workspaces.lock().await.contains(id) {
                 return Ok(None);
@@ -78,8 +88,8 @@ impl RuntimeControl {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
-        let owner = required(&row, "account_id")?;
-        let Some(_org) = owner.strip_prefix("organization:") else {
+        let chat = WorkspaceChat::from_row(&row)?;
+        if chat.scope() == &Scope::Personal {
             if let Some(authority) = self.scope_authority.get() {
                 let mut cache = authority.personal_workspaces.lock().await;
                 if cache.len() >= 100_000 {
@@ -89,23 +99,33 @@ impl RuntimeControl {
             }
             return Ok(None);
         };
-        let actor = actor
-            .or_else(|| row["request_config"]["rustActorId"].as_str())
-            .ok_or_else(|| ApiError::conflict("github_task_actor_migration_required"))?;
-        let access = self.scope_actor(owner, actor).await?;
-        let permission = access.workspace_permission(owner, &row["request_config"])?;
-        if edit && permission != Permission::Edit {
+        let actor = actor.map_or_else(|| chat.runtime_actor(), Ok)?;
+        let access = self.scope_actor(chat.owner(), actor).await?;
+        let revision = chat.authorize_at(&access, operation, None)?
+            .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
+        Ok(Some((access, revision)))
+    }
+
+    pub(super) async fn scope_chat_actor(
+        &self,
+        id: &str,
+        signed: &Access,
+        operation: ChatOperation,
+    ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
+        let current = self.scope_chat_access(id, Some(&signed.actor.account_id), operation).await?;
+        if let Some((fresh, _)) = &current
+            && (signed.owner_id != fresh.owner_id
+                || signed.personal_membership()? != fresh.personal_membership()?)
+        {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
-        Ok(Some((
-            access,
-            row["request_config"]["sharingPolicy"].clone(),
-        )))
+        Ok(current)
     }
+
     /// Admission/upload has no task row yet; it still checks existing membership
     /// and the same GitHub-managed enrollment/revision policy as execution.
     pub(crate) async fn scope_admission(&self, access: &Access) -> Result<(), ApiError> {
-        if let Some(org) = access.owner_id.strip_prefix("organization:") {
+        if let Some(org) = access.scope.organization_id() {
             crate::routes::workspace_administration::require_open(&self.pool, org).await?;
         }
 
@@ -126,8 +146,8 @@ impl RuntimeControl {
         Ok(())
     }
     pub(crate) async fn scope_actor(&self, owner: &str, actor: &str) -> Result<Access, ApiError> {
-        let org = owner
-            .strip_prefix("organization:")
+        let scope = Scope::from_owner(owner)?;
+        let org = scope.organization_id()
             .ok_or_else(|| ApiError::forbidden("organization_access_denied"))?;
         let authority = self
             .scope_authority

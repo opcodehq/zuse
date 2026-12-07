@@ -1,5 +1,6 @@
 //! Owner-only decisions about immutable device command previews.
 use super::*;
+use crate::access::{ChatOperation, ChatRevision, WorkspaceChat};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +28,7 @@ pub(super) struct Who<'a> {
     pub person: &'a str,
     pub account: &'a str,
     pub name: Option<&'a str>,
+    pub revision: Option<&'a ChatRevision>,
 }
 /// A personal chat: the person's own account.
 impl<'a> From<&'a str> for Who<'a> {
@@ -35,6 +37,7 @@ impl<'a> From<&'a str> for Who<'a> {
             person,
             account: person,
             name: None,
+            revision: None,
         }
     }
 }
@@ -45,6 +48,7 @@ pub(super) struct Member {
     pub person: String,
     pub account: String,
     pub name: Option<String>,
+    pub revision: Option<ChatRevision>,
 }
 impl Member {
     pub fn who(&self) -> Who<'_> {
@@ -52,6 +56,7 @@ impl Member {
             person: &self.person,
             account: &self.account,
             name: self.name.as_deref(),
+            revision: self.revision.as_ref(),
         }
     }
 }
@@ -84,15 +89,12 @@ pub(super) async fn chat_member(
     let Some((account, config)) = row else {
         return Err(ApiError::not_found("bridge_chat_unavailable"));
     };
-    if account == person {
-        return Ok(Member {
-            person: account.clone(),
-            account,
-            name: None,
-        });
-    }
-    if !account.starts_with("organization:") {
-        return Err(ApiError::not_found("bridge_chat_unavailable"));
+    let chat = WorkspaceChat::from_config(&account, &config)?;
+    if chat.scope() == &access::Scope::Personal {
+        if account != person {
+            return Err(ApiError::not_found("bridge_chat_unavailable"));
+        }
+        return Ok(Member { person, account, name: None, revision: None });
     }
     // A call made in another workspace's scope never reaches this one.
     if matches!(access.scope, access::Scope::Organization { .. }) && access.owner_id != account {
@@ -105,13 +107,32 @@ pub(super) async fn chat_member(
     } else {
         control.scope_actor(&account, &person).await?
     };
-    access::require_bridge(&member, &account, &config, edit)?;
+    let operation = if edit { ChatOperation::BridgeEdit } else { ChatOperation::BridgeRead };
+    let revision = chat.authorize_at(&member, operation, None)?;
     let name = display_name(state, &person).await;
-    Ok(Member {
-        person,
-        account,
-        name,
-    })
+    Ok(Member { person, account, name, revision })
+}
+
+/// Fence a connector write against the sharing revision verified at admission.
+pub(super) async fn check_edit_revision(
+    tx: &mut sqlx::PgConnection,
+    who: Who<'_>,
+    workspace: &str,
+) -> Result<(), ApiError> {
+    let Some(revision) = who.revision else { return Ok(()) };
+    let row: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(w) FROM api_cloud_workspaces w
+         WHERE workspace_id=$1 AND account_id=$2 FOR SHARE",
+    )
+    .bind(workspace)
+    .bind(who.account)
+    .fetch_optional(tx)
+    .await?
+    .ok_or_else(|| ApiError::not_found("bridge_chat_unavailable"))?;
+    if !revision.matches(&row) {
+        return Err(ApiError::conflict("workspace_sharing_changed"));
+    }
+    Ok(())
 }
 
 /// The person's display name for teammates (never an email); `None` when
@@ -271,6 +292,7 @@ pub(super) async fn decide_for<'a>(
         Decision::Deny => "deny",
     };
     let mut tx = pool.begin().await?;
+    check_edit_revision(&mut tx, who, workspace).await?;
     let device: String = sqlx::query_scalar(&format!(
         "UPDATE api_bridge_requests r SET decision=$5
          WHERE r.owner_id=$1 AND r.workspace_id=$2 AND r.chat_id=$3 AND r.request_id=$6::text::uuid
@@ -348,6 +370,7 @@ pub(super) async fn revoke_always(
         person: &access.actor.account_id,
         account: &access.owner_id,
         name: None,
+        revision: None,
     };
     revoke_always_for(&control.shared_pool(), who, &enrollment).await?;
     control.bridge_changed();

@@ -150,12 +150,12 @@ impl RuntimeControl {
         }
         // External membership lookup is complete before the workspace lock.
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), true)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Write)
             .await?;
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
         if let Some((_, sharing_policy)) = &fresh
-            && row["request_config"]["sharingPolicy"] != *sharing_policy
+            && !sharing_policy.matches(&row)
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -223,10 +223,8 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        let permission = access.workspace_permission(&access.owner_id, &row["request_config"])?;
-        if edit && permission != crate::access::Permission::Edit {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
+        use crate::access::{ChatOperation, WorkspaceChat};
+        WorkspaceChat::from_row(row)?.authorize(access, if edit { ChatOperation::Write } else { ChatOperation::Read })?;
         if !command_mode(row) {
             return Err(error("server_command_admission_update_required"));
         }

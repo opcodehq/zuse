@@ -232,16 +232,15 @@ impl RuntimeControl {
         }
         target_owner(&source, &source)?;
         target_owner(&source, &target)?;
-        if source["request_config"]["sharingPolicy"]
-            != source_snapshot["request_config"]["sharingPolicy"]
+        if !crate::access::WorkspaceChat::from_row(&source_snapshot)?.same_revision(&source)?
             || source["request_config"]["rustActorId"]
                 != source_snapshot["request_config"]["rustActorId"]
             || source_fresh
                 .as_ref()
-                .is_some_and(|(_, policy)| source["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|(_, policy)| !policy.matches(&source))
             || target_fresh
                 .as_ref()
-                .is_some_and(|(_, policy)| target["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|(_, policy)| !policy.matches(&target))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -328,7 +327,7 @@ impl RuntimeControl {
                 .await
             {
                 Ok(Some((fresh, policy))) => {
-                    row["request_config"]["sharingPolicy"] == policy
+                    policy.matches(&row)
                         && fresh
                             .workspace_permission(&access.owner_id, &row["request_config"])
                             .is_ok()

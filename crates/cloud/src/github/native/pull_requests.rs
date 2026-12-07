@@ -110,21 +110,22 @@ impl NativeGithub {
         Ok(())
     }
 
-    async fn chat_permission(
+    async fn authorize_chat(
         connection: &mut sqlx::PgConnection,
         access: &Access,
         workspace: &str,
-    ) -> Result<crate::access::Permission, ApiError> {
+        op: crate::access::ChatOperation,
+    ) -> Result<(), ApiError> {
         let config: Value = sqlx::query_scalar(
             "SELECT COALESCE(to_jsonb(w)->'request_config', 'null'::jsonb) FROM api_cloud_workspaces w
-             WHERE workspace_id=$1 AND account_id=$2 AND desired_state<>'deleted'",
+             WHERE workspace_id=$1 AND account_id=$2 AND desired_state<>'deleted' FOR SHARE",
         )
         .bind(workspace)
         .bind(&access.owner_id)
         .fetch_optional(connection)
         .await?
         .ok_or_else(|| ApiError::forbidden("cloud_workspace_access_denied"))?;
-        access.workspace_permission(&access.owner_id, &config)
+        crate::access::WorkspaceChat::from_config(&access.owner_id, &config)?.authorize(access, op)
     }
 
     /// Make `chat_key` the owner of a pull request. A branch claim never takes
@@ -152,11 +153,7 @@ impl NativeGithub {
         }
         if let Some(workspace) = &request.workspace_id {
             let mut connection = self.pool.acquire().await?;
-            if Self::chat_permission(&mut connection, access, workspace).await?
-                != crate::access::Permission::Edit
-            {
-                return Err(ApiError::forbidden("cloud_workspace_edit_required"));
-            }
+            Self::authorize_chat(&mut connection, access, workspace, crate::access::ChatOperation::Write).await?;
         }
         let grant = self
             .scoped_git(
@@ -203,7 +200,7 @@ impl NativeGithub {
             .await?;
         if let Some(workspace) = &owner.workspace_id {
             let mut connection = self.pool.acquire().await?;
-            Self::chat_permission(&mut connection, access, workspace).await?;
+            Self::authorize_chat(&mut connection, access, workspace, crate::access::ChatOperation::Read).await?;
         }
         Ok(owner)
     }
@@ -240,6 +237,10 @@ impl NativeGithub {
             .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let base_ref = pr["base"]["ref"].as_str().filter(|r| r.len() <= 255);
         let at = now();
+        let mut tx = self.pool.begin().await?;
+        if let Some(workspace) = &request.workspace_id {
+            Self::authorize_chat(&mut tx, access, workspace, crate::access::ChatOperation::Write).await?;
+        }
         // Ownership moves unless this is a branch claim on someone else's pull
         // request; the copy of the pull request is refreshed either way.
         let row = sqlx::query(&format!(
@@ -274,9 +275,14 @@ impl NativeGithub {
         .bind(request.source.takes_over())
         .bind(base_ref)
         .bind(&request.workspace_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
-        owned(&row)
+        let owner = owned(&row)?;
+        if let Some(workspace) = &owner.workspace_id {
+            Self::authorize_chat(&mut tx, access, workspace, crate::access::ChatOperation::Read).await?;
+        }
+        tx.commit().await?;
+        Ok(owner)
     }
 
     pub async fn release_pull_request(
@@ -322,11 +328,8 @@ impl NativeGithub {
             .bind(&access.owner_id).bind(&access.actor.account_id).bind(chat_key).bind(repository).bind(number as i64).bind(policy).bind(now())
             .fetch_optional(&mut *tx).await?.ok_or_else(not_found)?;
         let owner = owned(&row)?;
-        if let Some(workspace) = &owner.workspace_id
-            && Self::chat_permission(&mut tx, access, workspace).await?
-                != crate::access::Permission::Edit
-        {
-            return Err(ApiError::forbidden("cloud_workspace_edit_required"));
+        if let Some(workspace) = &owner.workspace_id {
+            Self::authorize_chat(&mut tx, access, workspace, crate::access::ChatOperation::Write).await?;
         }
         tx.commit().await?;
         Ok(owner)

@@ -146,9 +146,12 @@ impl RuntimeControl {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
         // Deleting a shared chat stays with its creator; Edit does not grant it.
-        if !administrative {
-            access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
-        }
+        let operation = if administrative {
+            crate::access::ChatOperation::AdminCleanup
+        } else {
+            crate::access::ChatOperation::DeleteOrArchive
+        };
+        crate::access::WorkspaceChat::from_row(&row)?.authorize(access, operation)?;
         let ready: bool = crate::db::schema::present_in(
             &mut *tx,
             "SELECT to_regclass('zuse_rust_deletions') IS NOT NULL",

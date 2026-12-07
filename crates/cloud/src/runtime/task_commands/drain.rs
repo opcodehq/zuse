@@ -234,7 +234,7 @@ impl RuntimeControl {
 
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(error("workspace_sharing_changed"));
         }

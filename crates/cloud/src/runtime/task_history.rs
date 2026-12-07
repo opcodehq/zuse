@@ -229,7 +229,7 @@ impl RuntimeControl {
         let fresh = if access.membership.is_some() {
             let native:bool=sqlx::query_scalar("SELECT coalesce(bool_or(request_config->>'commandDeliveryMode'='server-admitted-v2'),false) FROM api_cloud_workspaces WHERE workspace_id=$1 AND account_id=$2").bind(id).bind(&access.owner_id).fetch_one(&self.pool).await?;
             if native {
-                self.scope_access(id, Some(&access.actor.account_id), false)
+                self.scope_chat_actor(id, access, crate::access::ChatOperation::Read)
                     .await?
             } else {
                 None
@@ -247,7 +247,7 @@ impl RuntimeControl {
         access.workspace_permission(&access.owner_id, &row["request_config"])?;
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| row["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&row))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
