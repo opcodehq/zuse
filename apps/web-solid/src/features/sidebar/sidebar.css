@@ -161,7 +161,22 @@
 }
 .sb-row-archive:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .sb-row:hover .sb-row-archive, .sb-row:focus-within .sb-row-archive { opacity: 1; }
-.sb-row:hover .sb-row-trail > :not(.sb-row-archive), .sb-row:focus-within .sb-row-trail > :not(.sb-row-archive) { visibility: hidden; }
+.sb-row:hover .sb-row-trail > :not(.sb-row-archive):not(.sb-row-more), .sb-row:focus-within .sb-row-trail > :not(.sb-row-archive):not(.sb-row-more) { visibility: hidden; }
+/* The actions button is for touch only: desktop opens the same menu with a right click. */
+.sb-row-more {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; display: none; align-items: center; justify-content: center;
+  border-radius: 6px; color: var(--text-muted); pointer-events: auto;
+}
+/* A modal menu blocks pointer events on the body, but this button sets its own, so it must yield while the menu is open:
+   the tap then reaches the menu's outside layer, which closes the menu, and does not move or reopen it. */
+.sb-row[data-expanded] .sb-row-more { pointer-events: none; }
+/* Touch: the selected row swaps its time for the actions button, which holds Archive too. Other rows ignore taps. */
+@media (hover: none), (pointer: coarse) {
+  .sb-row-archive { display: none; }
+  .sb-row[data-selected="true"] .sb-row-more { display: inline-flex; width: 44px; }
+  .sb-row[data-selected="true"] .sb-row-trail { min-width: 44px; }
+  .sb-row[data-selected="true"] .sb-row-trail > :not(.sb-row-more) { visibility: hidden; }
+}
 .sb-diff { display: inline-flex; gap: 4px; white-space: nowrap; flex: none; }
 .sb-diff > .add { color: var(--success); }
 .sb-diff > .del { color: var(--danger); }
