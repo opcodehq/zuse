@@ -47,6 +47,31 @@ pub fn needs_message_attachments_capability(files: usize, held_bytes: usize) -> 
     files > crate::cloud_assets::LEGACY_MAX_ASSETS
         || held_bytes > crate::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
 }
+/// Whether a sent message (a history read's `commandAdmissions` row) may be
+/// missing from the computer's transcript, so the chat shows it from the
+/// server's record: it hasn't finished yet, or its outcome is unknown and
+/// not yet reviewed. A finished message is in the transcript, maybe on a
+/// page that isn't loaded, and never shows from this record.
+pub fn admission_awaits_transcript(row: &serde_json::Value) -> bool {
+    match row["executionState"].as_str() {
+        Some("accepted" | "queued" | "starting" | "running" | "waiting-input") => true,
+        Some("outcome-unknown") => row["unknownReviewed"] != true,
+        _ => false,
+    }
+}
+/// Whether the chat shows a sent message from the server's record (see
+/// [`admission_awaits_transcript`]). When the transcript's earlier entries
+/// aren't loaded (`older_unloaded`), a message sent before the first loaded
+/// entry (`first_loaded_at`, epoch millis) belongs to them and doesn't show.
+pub fn admission_shown(
+    row: &serde_json::Value,
+    older_unloaded: bool,
+    first_loaded_at: Option<i64>,
+) -> bool {
+    let sent_at = row["createdAt"].as_i64().unwrap_or_default();
+    admission_awaits_transcript(row)
+        && !(older_unloaded && first_loaded_at.is_some_and(|first| sent_at < first))
+}
 /// The computer's guest runtime predates something this message needs; only
 /// recreating the computer (onto a current image) updates it.
 pub const RUNTIME_OUTDATED: &str = "cloud_computer_runtime_outdated";

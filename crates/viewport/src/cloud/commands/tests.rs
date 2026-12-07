@@ -20,7 +20,7 @@ fn api_admissions_do_not_enter_guest_delta_indices_or_duplicate_canonical_messag
     });
     window.update(cx,|view,_,_| {
         view.selected=Some(json!({"id":"session","cwd":"."}));
-        let rows=vec![json!({"messageId":"a","text":"already canonical","attachments":[],"createdAt":1}),json!({"messageId":"b","text":"waiting","attachments":[],"createdAt":2})];
+        let rows=vec![json!({"messageId":"a","text":"already canonical","attachments":[],"executionState":"queued","createdAt":1}),json!({"messageId":"b","text":"waiting","attachments":[],"executionState":"queued","createdAt":2})];
         view.messages=serde_json::from_value(json!([{"id":"a","role":"user","parts":[{"id":"canonical","kind":"text","text":"canonical wins"}],"createdAt":1,"deviceId":"runtime"}])).unwrap();
         view.merge_cloud_admissions(&rows);
         assert_eq!(view.messages.len(),2);

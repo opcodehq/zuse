@@ -451,6 +451,113 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].id, "second");
     }
+    /// The chat as the owner's long cloud chat had it: entries alternate
+    /// the user's message and the agent's reply, one second apart.
+    fn chat(range: std::ops::Range<i64>, before: Option<i64>) -> Head {
+        let mut head = head(&[], before);
+        let rows: Vec<zuse_model::SessionMessageEntry> = range
+            .map(|n| {
+                let (role, text) = if n % 2 == 1 {
+                    (zuse_model::MessageRole::User, format!("message {n}"))
+                } else {
+                    (zuse_model::MessageRole::Assistant, format!("reply {n}"))
+                };
+                zuse_model::SessionMessageEntry {
+                    id: format!("entry-{n}"),
+                    role,
+                    parts: vec![zuse_model::MessagePart::Text {
+                        id: format!("text-{n}"),
+                        text,
+                    }],
+                    created_at: n * 1_000_000,
+                    device_id: "cloud:task".into(),
+                    status: None,
+                    continuation_of: None,
+                    duration_ms: None,
+                }
+            })
+            .collect();
+        head.transcript.frame = TranscriptFrame::Reset { reset: rows.into() };
+        head
+    }
+    fn rows(head: &Head) -> Vec<zuse_model::SessionMessageEntry> {
+        let TranscriptFrame::Reset { reset } = &head.transcript.frame else {
+            panic!("reset")
+        };
+        reset.to_vec()
+    }
+    /// The server's record of each user message in `chat`, finished. The
+    /// computer records the first one under its own id.
+    fn sent(range: std::ops::Range<i64>) -> Vec<serde_json::Value> {
+        range
+            .filter(|n| n % 2 == 1)
+            .map(|n| {
+                let id = if n == 1 { "launch".to_owned() } else { format!("entry-{n}") };
+                json!({"commandId":format!("c{n}"),"messageId":id,"text":format!("message {n}"),
+                    "attachments":[],"executionState":if n == 7 { "cancelled" } else { "completed" },
+                    "createdAt":n * 1_000_000 - 500})
+            })
+            .collect()
+    }
+    fn ids(rows: &[zuse_model::SessionMessageEntry]) -> Vec<&str> {
+        rows.iter().map(|row| row.id.as_str()).collect()
+    }
+    /// The first page holds entries 17–48; the user's finished messages
+    /// from entries 1–16 are on the unloaded page and never show after the
+    /// latest turn without their replies.
+    #[test]
+    fn finished_messages_before_the_loaded_page_add_no_bubbles() {
+        let page = chat(17..49, Some(16));
+        let mut admissions = sent(1..49);
+        // Even an unreviewed unknown from that page stays with it.
+        admissions[2]["executionState"] = json!("outcome-unknown");
+        admissions[2]["unknownReviewed"] = json!(false);
+        let shown =
+            crate::cloud_history::CloudHistory::admission_rows(&page, &admissions, rows(&page));
+        assert_eq!(
+            ids(&shown),
+            ids(&rows(&page)),
+            "only the page's own entries"
+        );
+    }
+    /// Loading entries 1–16 shows each message exactly once, including the
+    /// first one the computer recorded under its own id.
+    #[test]
+    fn loading_the_earlier_page_shows_each_message_once() {
+        let mut state = State::default();
+        let first = chat(17..49, Some(16));
+        state.latest(first.clone()).unwrap();
+        let merged = state.older(&first, chat(1..17, None)).unwrap();
+        let admissions = sent(1..49);
+        let shown =
+            crate::cloud_history::CloudHistory::admission_rows(&merged, &admissions, rows(&merged));
+        let expected: Vec<String> = (1..49).map(|n| format!("entry-{n}")).collect();
+        assert_eq!(
+            ids(&shown),
+            expected.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    }
+    /// A message the computer hasn't recorded yet still shows, after the
+    /// latest turn and oldest first, even when the same text was sent before.
+    #[test]
+    fn pending_messages_still_show_at_the_end_in_order() {
+        let page = chat(17..49, Some(16));
+        let mut admissions = sent(1..49);
+        admissions.push(
+            json!({"commandId":"q2","messageId":"queued-later","text":"and this",
+            "attachments":[],"executionState":"queued","createdAt":60_000_000}),
+        );
+        admissions.push(
+            json!({"commandId":"q1","messageId":"running-now","text":"message 47",
+            "attachments":[],"executionState":"running","createdAt":50_000_000}),
+        );
+        let shown =
+            crate::cloud_history::CloudHistory::admission_rows(&page, &admissions, rows(&page));
+        let loaded = rows(&page);
+        let mut expected = ids(&loaded);
+        expected.extend(["running-now", "queued-later"]);
+        assert_eq!(ids(&shown), expected);
+    }
     #[test]
     fn older_page_requires_same_projection_cursor_and_contiguous_unique_range() {
         let current = head(&["tail"], Some(2));
