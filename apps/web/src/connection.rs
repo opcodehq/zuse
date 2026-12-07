@@ -189,10 +189,11 @@ async fn connecting<T>(
     }
 }
 fn mutation(frame: &Value) -> bool {
-    !methods::retryable_read(
+    !methods::request(
         frame["method"].as_str().unwrap_or_default(),
         &frame["params"],
     )
+    .retryable_read()
 }
 
 fn paired_target() -> Result<Option<PairedTarget>, String> {

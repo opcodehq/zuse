@@ -261,6 +261,58 @@
           connectionState = "Connecting…"
         }
       }
+      // `--cloud-startup-preview=<waiting|machine|agent|slow|failed|working|done|waking|
+      // loading>`: a cloud chat that was just created and is coming up, stuck or failed; at work;
+      // finished; waking with its conversation saved here, or without it.
+      if let stage = arguments.first(where: { $0.hasPrefix("--cloud-startup-preview=") })?
+        .dropFirst(24)
+      {
+        let launch: [Substring: (phase: String, seconds: Double)] = [
+          "waiting": ("allocating", 2), "machine": ("booting", 6),
+          "agent": ("syncing-repository", 14),
+          "slow": ("booting", 58), "failed": ("failed", 40),
+        ]
+        projects = [ProjectRow(id: session.projectId, name: "acme/web")]
+        selectedSession = SessionRow(
+          id: session.id, projectId: session.projectId,
+          title: launch[stage] == nil ? "Dark mode for pricing" : "New chat",
+          providerId: session.providerId, model: session.model, worktreeId: nil)
+        transcript = Transcript()
+        switch stage {
+        case _ where launch[stage] != nil:
+          previewLaunch(PreviewConversation.cloudPrompt, sessionID: session.id)
+          let (phase, seconds) = launch[stage] ?? ("booting", 0)
+          previewCloudStartup = .launching(
+            CloudStartupProgress(
+              workspace: .object([
+                "startupPhase": .string(phase == "failed" ? "booting" : phase),
+                "allocationRecovery": phase == "failed"
+                  ? .object([
+                    "state": .string("rejected"), "operationId": .string("op"),
+                    "retryAvailable": .bool(true),
+                  ]) : .null,
+              ]), repository: "acme/web",
+              agent: "Codex"), since: Date(timeIntervalSinceNow: -seconds))
+        case "loading":
+          previewCloudStartup = .waking
+          connectionState = "Synchronizing…"
+        default:
+          var fold = CanonicalTranscript()
+          let working = stage == "working"
+          try fold.apply(
+            .object(["reset": .array(PreviewConversation.cloudEntries(finished: !working))]))
+          transcript.replaceCanonical(
+            fold.messages(sessionID: session.id), interactions: fold.interactions)
+          if working {
+            transcript.applyCanonicalRuntime(
+              .object([
+                "chatId": .string(session.id), "status": .string("working"),
+                "updatedAt": .string(Date().formatted(.iso8601)),
+              ]), sessionID: session.id)
+          }
+          previewCloudStartup = stage == "waking" ? .waking : nil
+        }
+      }
       if ProcessInfo.processInfo.arguments.contains("--model-picker-preview") {
         draft = "Review the changes"
       }

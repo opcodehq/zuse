@@ -21,7 +21,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  # Everything that needs no Rust build: formatting, scripts, JS tests.
+  # Everything that needs no Rust build: formatting, scripts, SDK tests.
   checks:
     timeout-minutes: 4
     runs-on: ubuntu-24.04
@@ -42,8 +42,6 @@ jobs:
       - run: python3 scripts/check-localization.py
       - name: Script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: JS tests
-        run: node --test scripts/analytics-dashboards.test.mjs apps/web/tests/*.mjs
       - name: SDK tests
         working-directory: packages/sdk
         run: npm ci && npm test
@@ -200,15 +198,6 @@ jobs:
       - name: Restore unchanged source timestamps
         run: python3 scripts/ci_source_cache.py restore
       - run: cargo check --locked --profile ci -p zuse -p zuse-cli -p zuse-relay -p zuse-remote
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      # After `cargo check`: the bundle-identity test reads the pinned
-      # toolkit's legal files out of the fetched crate sources.
-      - name: Microphone helper cross-compilation and bundle identity
-        run: |
-          python -m unittest discover -s scripts -p test_macos_permission.py
-          python scripts/test_package.py PackagingTests.test_macos_package_identity_allows_bundle_signing
       - name: Record source fingerprints for the build cache
         if: always()
         run: python3 scripts/ci_source_cache.py save

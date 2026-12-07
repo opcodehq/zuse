@@ -166,7 +166,9 @@ private struct ChatTableStyle: StructuredText.TableStyle {
       .textual.tableOverlay { layout in
         Canvas { context, _ in
           for (index, divider) in layout.horizontalDividers().enumerated() {
-            context.fill(Path(divider), with: .color(.primary.opacity(index == 0 ? 0.16 : 0.08)))
+            // The gap between rows is wider than the rule in it.
+            let rule = CGRect(x: divider.minX, y: divider.midY, width: divider.width, height: 1)
+            context.fill(Path(rule), with: .color(.primary.opacity(index == 0 ? 0.16 : 0.08)))
           }
         }
       }

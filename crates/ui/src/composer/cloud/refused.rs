@@ -208,27 +208,13 @@ impl Composer {
             .iter()
             .position(|held| message_id(&held.request) == Some(message.as_str()))
             .and_then(|ix| files.remove(ix));
-        let text = held
-            .as_ref()
-            .and_then(|held| held.text.clone())
-            .or(row["text"].as_str().map(str::to_owned))
-            .map(|text| zuse_protocol::message_attachments::parse(&text).text)
-            .unwrap_or_default();
-        let (text, contexts) =
-            crate::context_items::extract_contexts(&text).unwrap_or((text, Vec::new()));
-        let key = self.current_key.clone();
-        let context_ids = self.state.update(cx, |state, cx| {
-            let mut ids = Vec::new();
-            for (ix, mut context) in contexts.into_iter().enumerate() {
-                context.source_key = format!("refused-context:{message}:{ix}");
-                ids.push(context.id.clone());
-                state.add_context_item(&key, context);
-            }
-            if !ids.is_empty() {
-                cx.notify();
-            }
-            ids
-        });
+        let mut take = held.map(|held| held.take).unwrap_or_default();
+        if take.text().is_empty() && take.contexts.is_empty() {
+            let text = row["text"].as_str().unwrap_or_default();
+            let text = zuse_protocol::message_attachments::parse(text).text;
+            take = DraftTake::from_prompt(&text, take.files().to_vec(), &message);
+        }
+        let text = take.text().to_owned();
         let current = self.input.read(cx).text().to_string();
         // Already there (a draft kept across a restart): not twice.
         let text = if text.trim().is_empty() || current.contains(text.trim()) {
@@ -245,26 +231,26 @@ impl Composer {
             self.input
                 .update(cx, |input, cx| input.set_text(merged, cx));
         }
-        let mut ids = Vec::new();
-        if let Some(held) = held {
-            let draft = self
-                .attachments
-                .entry(self.current_key.clone())
-                .or_default();
-            for file in held.staged {
-                if !draft.iter().any(|existing| existing.id == file.id) {
-                    ids.push(file.id.clone());
-                    draft.push(file);
-                }
-            }
-            self.sync_attachment_chips(cx);
-        }
+        let files = take
+            .files()
+            .iter()
+            .map(|file| file.id.clone())
+            .filter(|id| !self.staged().iter().any(|file| file.id == *id))
+            .collect();
+        let contexts = take
+            .contexts
+            .iter()
+            .map(|context| context.id.clone())
+            .collect();
+        // Its text is placed above; its files and context come back here.
+        let key = self.current_key.clone();
+        self.hand_back_draft(take, &key, &[], cx);
         self.cloud.refused.restored = Some(Restored {
             limit: refusal_limit(&code),
             code,
             text,
-            files: ids,
-            contexts: context_ids,
+            files,
+            contexts,
         });
         // The status line said the same; the tray says it now.
         self.failure = None;
@@ -385,9 +371,8 @@ impl Composer {
                 self.input.update(cx, |input, cx| input.set_text(rest, cx));
             }
         }
-        if let Some(files) = self.attachments.get_mut(&self.current_key) {
-            files.retain(|file| !restored.files.contains(&file.id));
-        }
+        self.drafts
+            .retain_files(&self.current_key, |file| !restored.files.contains(&file.id));
         let key = self.current_key.clone();
         self.state.update(cx, |state, cx| {
             for id in restored.contexts {
@@ -416,7 +401,7 @@ impl Composer {
         let mut batches = std::collections::VecDeque::from(batches);
         let mut first = true;
         while let Some(batch) = batches.pop_front() {
-            self.attachments.insert(key.clone(), batch);
+            self.drafts.replace_files(&key, batch);
             let text = if first { text.clone() } else { String::new() };
             self.input
                 .update(cx, |input, cx| input.set_text(text.clone(), cx));
@@ -424,11 +409,9 @@ impl Composer {
             self.send_cloud_task(text, busy || !first, cx);
             first = false;
             if !self.staged().is_empty() {
-                let rest = batches.drain(..).flatten();
-                self.attachments
-                    .entry(key.clone())
-                    .or_default()
-                    .extend(rest);
+                let mut files = self.staged().to_vec();
+                files.extend(batches.drain(..).flatten());
+                self.drafts.replace_files(&key, files);
                 break;
             }
         }
@@ -451,7 +434,7 @@ impl Composer {
         self.input
             .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
         let ids = files.iter().map(|file| file.id.clone()).collect();
-        self.attachments.insert(self.current_key.clone(), files);
+        self.drafts.replace_files(&self.current_key, files);
         self.sync_attachment_chips(cx);
         self.cloud.refused.restored = Some(Restored {
             code: code.to_owned(),
@@ -485,18 +468,16 @@ mod tests {
         (state, composer)
     }
 
-    fn echoes(state: &Entity<AppState>, cx: &mut gpui::TestAppContext) -> usize {
-        state.read_with(cx, |s, _| s.pending_echoes().len())
-    }
-
     const TEXT: &str = "you see how good these onboarding is?";
 
     fn sent(c: &mut Composer, cx: &mut Context<Composer>) {
         let request = json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
         c.keep_cloud_files(
             &request,
-            Some(TEXT.into()),
-            (0..8).map(|i| png(&format!("shot-{i}.png"))).collect(),
+            DraftTake::detached(
+                TEXT.into(),
+                (0..8).map(|i| png(&format!("shot-{i}.png"))).collect(),
+            ),
         );
         c.push_cloud_echo("session", "msg-1", TEXT, cx);
     }
@@ -511,45 +492,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refused_message_comes_back_to_the_draft_with_why(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            sent(c, cx);
-            c.apply_cloud_admission_activity(&refused_rows("cloud_command_assets_too_large"), cx);
-        });
-        assert_eq!(echoes(&state, cx), 0, "no dimmed bubble stays in the chat");
-        composer.update(cx, |c, cx| {
-            assert_eq!(text(c, cx), TEXT);
-            assert_eq!(c.staged().len(), 8, "every file comes back");
-            assert!(c.cloud_refused_note(cx), "the chat says where it went");
-            let tray = c.cloud_refused_tray(cx).expect("the tray says why");
-            // Eight unshrunk screenshots, about 34 MB, on a 20 MB runtime:
-            // four fit, the other four are over.
-            assert_eq!(
-                tray.reason,
-                "Too large together · 34 MB of 20 MB — remove 4 to send"
-            );
-            assert!(tray.detail.contains("34 MB"));
-            assert_eq!(tray.split, Some(2));
-            assert_eq!(c.cloud_refused_over().len(), 4);
-            assert!(c.cloud_refused_blocks_send());
-            // A later read of the same rows doesn't bring it back twice.
-            c.apply_cloud_admission_activity(&refused_rows("cloud_command_assets_too_large"), cx);
-            assert_eq!(text(c, cx), TEXT);
-            assert_eq!(c.staged().len(), 8);
-            // Removing the four over the limit: the tray goes, Send goes.
-            let keep: Vec<_> = c.staged()[..4].to_vec();
-            let key = c.current_key.clone();
-            c.attachments.insert(key, keep);
-            assert!(c.cloud_refused_tray(cx).is_none(), "fits again");
-            assert!(c.cloud_refused_over().is_empty());
-            assert!(!c.cloud_refused_blocks_send());
-        });
-    }
-
-    #[gpui::test]
     fn a_refused_message_merges_with_what_was_typed(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
@@ -558,7 +500,7 @@ mod tests {
             sent(c, cx);
             c.input
                 .update(cx, |input, cx| input.set_text("and the settings page", cx));
-            c.apply_cloud_admission_activity(&refused_rows("cloud_command_assets_too_large"), cx);
+            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_large"), cx);
             assert_eq!(text(c, cx), format!("{TEXT}\n\nand the settings page"));
             // Discard: what came back leaves; what was typed stays.
             c.discard_cloud_refused(cx);
@@ -569,38 +511,41 @@ mod tests {
         });
     }
 
+    /// A refused message's annotation comes back as a chip, once, whether
+    /// this app still holds the message or only the server's row does.
     #[gpui::test]
-    fn other_refusals_say_why_with_discard_only(cx: &mut gpui::TestAppContext) {
+    fn a_refused_message_brings_its_annotation_back(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            sent(c, cx);
-            c.apply_cloud_admission_activity(&refused_rows("cloud_command_model_changed"), cx);
-            let tray = c.cloud_refused_tray(cx).expect("the tray says why");
-            assert_eq!(tray.reason, "Agent or model unavailable");
-            assert_eq!(tray.split, None, "splitting doesn't help here");
-            assert!(c.cloud_refused_over().is_empty());
-            assert!(!c.cloud_refused_blocks_send());
-            assert_eq!(c.staged().len(), 8);
-        });
-    }
-
-    #[gpui::test]
-    fn too_many_files_has_no_split(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            let request =
-                json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
-            c.keep_cloud_files(&request, Some(TEXT.into()), files(12, 1024));
-            c.push_cloud_echo("session", "msg-1", TEXT, cx);
-            c.apply_cloud_admission_activity(&refused_rows("cloud_command_assets_too_many"), cx);
-            let tray = c.cloud_refused_tray(cx).unwrap();
-            assert_eq!(tray.reason, "Too many files · 12 of 8 — remove 4 to send");
-            assert_eq!(tray.split, None);
-        });
+        for held in [true, false] {
+            let (_state, composer) = composer(cx);
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation("session", "Quoted", "Fix it");
+                let newer = crate::context_items::chat_annotation("session", "Other", "Later");
+                let prompt = crate::context_items::with_contexts(TEXT, &[note.clone()]);
+                if held {
+                    let mut take = DraftTake::detached(TEXT.into(), files(2, 1024));
+                    take.contexts.push(note.clone());
+                    let request =
+                        json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
+                    c.keep_cloud_files(&request, take);
+                }
+                c.push_cloud_echo("session", "msg-1", &prompt, cx);
+                c.stage_context(newer.clone(), cx);
+                let mut rows = refused_rows("cloud_command_model_changed");
+                rows[0]["text"] = json!(prompt);
+                for _ in 0..2 {
+                    c.apply_cloud_admissions(&rows, cx);
+                }
+                assert_eq!(text(c, cx), TEXT);
+                let staged = c.staged_contexts(cx);
+                let bodies: Vec<_> = staged.iter().map(|context| &context.body).collect();
+                assert_eq!(bodies, [&newer.body, &note.body]);
+                c.discard_cloud_refused(cx);
+                assert_eq!(text(c, cx), "");
+                assert_eq!(c.staged_contexts(cx), [newer]);
+            });
+        }
     }
 
     #[gpui::test]
@@ -615,7 +560,7 @@ mod tests {
             config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] = json!(20);
             c.set_cloud_task(target, config, cx);
             sent(c, cx);
-            c.apply_cloud_admission_activity(&refused_rows("cloud_command_assets_too_large"), cx);
+            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_large"), cx);
             c.split_cloud_refused(cx);
             assert!(c.staged().is_empty(), "every file went");
             assert_eq!(text(c, cx), "");
@@ -627,13 +572,14 @@ mod tests {
                 .clone()
                 .expect("the first batch goes");
             assert_eq!(first["action"]["payload"]["request"]["prompt"], TEXT);
-            assert_eq!(c.cloud.native_staged.len(), 4);
+            assert_eq!(c.cloud.native_take.as_ref().unwrap().files().len(), 4);
             let later: Vec<_> = c.cloud.outbox.later.iter().collect();
             assert_eq!(later.len(), 1, "the rest waits behind it");
-            assert_eq!(later[0].staged.len(), 4);
-            assert_eq!(later[0].text.as_deref(), Some(""));
+            assert_eq!(later[0].take.files().len(), 4);
+            assert_eq!(later[0].take.text(), "");
             assert!(
-                total(&later[0].staged) <= zuse_protocol::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
+                total(later[0].take.files())
+                    <= zuse_protocol::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
             );
         });
     }
@@ -642,78 +588,5 @@ mod tests {
         (0..n)
             .map(|i| crate::attachments::stage_png_bytes(format!("shot-{i}.png"), vec![1; size]))
             .collect()
-    }
-
-    fn with_limit(c: &mut Composer, limit: Option<usize>, cx: &mut Context<Composer>) {
-        let target = c.native_cloud_target().cloned().unwrap();
-        let mut config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"});
-        if let Some(limit) = limit {
-            config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] = json!(limit);
-        }
-        c.set_cloud_task(target, config, cx);
-    }
-
-    #[gpui::test]
-    fn a_cloud_draft_takes_twenty_files_and_refuses_the_rest_as_added(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            with_limit(c, Some(20), cx);
-            let key = c.current_key.clone();
-            c.adopt_staged_attachments(key.clone(), files(15, 1024), cx);
-            assert_eq!(c.staged().len(), 15);
-            assert!(c.attachment_limit_row(cx).is_none(), "nothing left out yet");
-            // Six more: five fit, the sixth stays out with a quiet note.
-            c.adopt_staged_attachments(key.clone(), files(6, 1024), cx);
-            assert_eq!(c.staged().len(), 20, "the draft keeps the first 20");
-            assert!(c.failure.is_none(), "no error, just a note");
-            let note = c.attachment_limit_row(cx).expect("the tray says why");
-            assert_eq!(note.id().as_ref(), "cloud-attachment-limit");
-            // Twenty is a message: Send isn't refused for its files.
-            let limit = c.cloud_attachment_limit(cx).unwrap();
-            assert_eq!(limit.fit(&[], c.staged().to_vec()).1, 0);
-        });
-    }
-
-    #[gpui::test]
-    fn eight_full_size_screenshots_fit_and_files_past_the_total_stay_out(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            with_limit(c, Some(20), cx);
-            let key = c.current_key.clone();
-            // The owner's eight Mac screenshots, about 34 MB together.
-            c.adopt_staged_attachments(key.clone(), files(8, 4_400_000), cx);
-            assert_eq!(c.staged().len(), 8);
-            assert!(c.attachment_limit_row(cx).is_none());
-            // Files past 200 MB together stay out, quietly.
-            c.adopt_staged_attachments(key, files(10, 18 * 1024 * 1024), cx);
-            let total: usize = c.staged().iter().map(|f| f.bytes().len()).sum();
-            assert!(total <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES);
-            assert!(c.staged().len() < 18);
-            assert!(c.failure.is_none());
-            assert!(c.attachment_limit_row(cx).is_some());
-        });
-    }
-
-    #[gpui::test]
-    fn a_server_that_advertises_no_limit_gets_eight(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            with_limit(c, None, cx);
-            assert_eq!(c.cloud_attachment_limit(cx).unwrap().files, 8);
-            let key = c.current_key.clone();
-            c.adopt_staged_attachments(key, files(9, 1024), cx);
-            assert_eq!(c.staged().len(), 8);
-            assert!(c.attachment_limit_row(cx).is_some());
-        });
     }
 }

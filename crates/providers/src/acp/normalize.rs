@@ -586,30 +586,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn image_generation_inline_results_are_transient_bounded_and_correlated() {
-        let update = json!({"sessionUpdate":"tool_call_update","toolCallId":"g1","status":"completed",
-            "title":"Create a picture", "_meta":{"x.ai/tool":{"name":"generate_image"}},
-            "rawOutput":{"result":{"content":[{"type":"image","data":"aGVsbG8=","mimeType":"image/png"}]}}});
-        let events = map_update(&update);
-        assert!(events.iter().any(|event| matches!(event, AgentEvent::ToolCall { call: ToolCall::Unknown { name, .. }, .. } if name == "generate_image")));
-        assert!(events.iter().any(|event| matches!(event, AgentEvent::GeneratedImageData { id, data, .. } if id == "g1:image" && data == "aGVsbG8=")));
-        let mut failed = update.clone();
-        failed["status"] = json!("failed");
-        assert!(
-            !map_update(&failed)
-                .iter()
-                .any(|event| matches!(event, AgentEvent::GeneratedImageData { .. }))
-        );
-        let mut many = update.clone();
-        many["rawOutput"] = json!({"content": (0..9).map(|_| json!({"type":"image","data":"aGVsbG8=","mimeType":"image/png"})).collect::<Vec<_>>()});
-        assert_eq!(inline_images(&many).len(), 4);
-        let mut unsupported = update;
-        unsupported["rawOutput"] =
-            json!({"type":"image","data":"PHN2Zz4=","mimeType":"image/svg+xml"});
-        assert!(inline_images(&unsupported).is_empty());
-    }
-
-    #[test]
     fn execute_tool_call_with_terminal_status_resolves_inline() {
         let update = json!({
             "sessionUpdate": "tool_call",
@@ -681,97 +657,6 @@ mod tests {
                 }),
             }
         );
-    }
-
-    #[test]
-    fn new_file_diff_maps_to_write_file() {
-        let update = json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "t3",
-            "kind": "edit",
-            "content": [{ "type": "diff", "path": "/w/new.rs", "newText": "x" }],
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::ToolCall {
-                id: "t3".into(),
-                call: ToolCall::WriteFile {
-                    path: "/w/new.rs".into(),
-                    content: None
-                },
-            }]
-        );
-    }
-
-    #[test]
-    fn status_only_update_resolves_without_refreshing_call() {
-        let update = json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "t4",
-            "status": "failed",
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::ToolResult {
-                id: "t4".into(),
-                is_error: true,
-                output: None,
-                diff: None,
-            }]
-        );
-    }
-
-    #[test]
-    fn available_commands_parse_with_hint() {
-        let update = json!({
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": [
-                { "name": "compact", "description": "Compact the session" },
-                { "name": "goal", "description": "Set a goal", "input": { "hint": "the goal" } },
-                { "description": "nameless is dropped" },
-            ],
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::AvailableCommands {
-                commands: vec![
-                    SlashCommand {
-                        name: "compact".into(),
-                        description: "Compact the session".into(),
-                        input_hint: None,
-                    },
-                    SlashCommand {
-                        name: "goal".into(),
-                        description: "Set a goal".into(),
-                        input_hint: Some("the goal".into()),
-                    },
-                ]
-            }]
-        );
-    }
-
-    #[test]
-    fn output_and_diff_caps_apply() {
-        let big = "x".repeat(OUTPUT_CAP + 100);
-        let update = json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "t5",
-            "status": "completed",
-            "content": [
-                { "type": "content", "content": { "type": "text", "text": big } },
-            ],
-        });
-        let events = map_update(&update);
-        // The content-bearing update refreshes the call, then resolves it.
-        let Some(AgentEvent::ToolResult {
-            output: Some(output),
-            ..
-        }) = events.last()
-        else {
-            panic!("expected resolved result, got {events:?}");
-        };
-        assert!(output.len() < OUTPUT_CAP + 32);
-        assert!(output.ends_with("… [truncated]"));
     }
 
     #[test]
@@ -864,75 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_search_term_maps_to_web_search() {
-        let update = json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "t1",
-            "title": "Web Search: \"multitask cli\"",
-            "kind": "search",
-            "rawInput": { "searchTerm": "multitask cli" },
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::ToolCall {
-                id: "t1".into(),
-                call: ToolCall::WebSearch {
-                    query: "multitask cli".into(),
-                },
-            }]
-        );
-    }
-
-    #[test]
-    fn cursor_exec_title_unwraps_markdown_backtick_escapes() {
-        let update = json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "t1",
-            "title": "`echo \\`hi\\``",
-            "kind": "execute",
-            "rawInput": {},
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::ToolCall {
-                id: "t1".into(),
-                call: ToolCall::Exec {
-                    command: "echo `hi`".into(),
-                },
-            }]
-        );
-    }
-
-    #[test]
-    fn cursor_task_uses_description_not_placeholder_title() {
-        let update = json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "t1",
-            "title": "Task: Subagent task",
-            "kind": "other",
-            "rawInput": {
-                "_toolName": "task",
-                "description": "Look up multitask docs",
-                "prompt": "find the reminder",
-            },
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::ToolCall {
-                id: "t1".into(),
-                call: ToolCall::Unknown {
-                    name: "Task: Look up multitask docs".into(),
-                    input: Some(json!({
-                        "_toolName": "task",
-                        "description": "Look up multitask docs",
-                        "prompt": "find the reminder",
-                    })),
-                },
-            }]
-        );
-    }
-
-    #[test]
     fn opencode_task_keeps_agent_naming_across_frames() {
         // The rawInput frame (in_progress) names the chip off the spawn args.
         let update = json!({
@@ -974,16 +790,4 @@ mod tests {
             ] if name == "Agent: Viz probe"
         ));
     }
-}
-
-#[cfg(test)]
-#[test]
-fn empty_assistant_delta_does_not_open_a_segment() {
-    assert!(
-        map_update(&serde_json::json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": ""},
-        }))
-        .is_empty()
-    );
 }

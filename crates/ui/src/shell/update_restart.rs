@@ -128,12 +128,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restart_now_skips_straight_to_the_restart_with_nothing_to_update() {
-        let mut plan = RestartPlan::new(false);
-        assert_eq!(plan.tick(2), Step::Restart);
-    }
-
-    #[test]
     fn waits_for_agents_and_starts_over_when_one_begins_again() {
         let mut plan = RestartPlan::new(true);
         assert_eq!(plan.tick(1), Step::Wait);

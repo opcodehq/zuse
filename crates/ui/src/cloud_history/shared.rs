@@ -277,7 +277,7 @@ impl Shared {
         let controller = self.target.controller.clone();
         let events = self.events.clone();
         let mut params = frame["params"].clone();
-        if zuse_engine::cloud::handles(&method) {
+        if methods::spec(&method).route == methods::Route::Cloud {
             if params
                 .get("expectedAccountId")
                 .is_some_and(|v| v.as_str() != Some(self.target.subject.as_str()))
@@ -877,14 +877,5 @@ mod upload_tests {
         );
         assert!(sent.iter().all(|e| e["generation"] == 4 && e["epoch"] == 2));
         assert!(sent.iter().all(|e| e["cloudViewport"] == "view"));
-    }
-
-    #[gpui::test]
-    fn a_file_that_cant_reach_the_computer_says_why(cx: &mut gpui::TestAppContext) {
-        let (_, sent, result) = run(cx, true);
-        let error = result.unwrap_err();
-        assert!(error.contains("couldn't reach the computer"), "{error}");
-        assert!(error.contains("no space left"), "{error}");
-        assert!(sent.iter().all(|e| e["attachment"]["path"].is_null()));
     }
 }

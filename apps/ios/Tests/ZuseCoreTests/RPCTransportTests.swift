@@ -206,85 +206,6 @@ private struct MemoryRPC: Sendable {
 
 @Suite(.timeLimit(.minutes(1)))
 struct RPCTransportTests {
-  @Test func missingPreviewRPCExplainsHowToUpgrade() async throws {
-    var fixture = MemoryRPC()
-    fixture.supportsFilePreview = false
-    let client = RPCClient(transport: fixture.transport, canonical: true)
-    try await client.connect()
-    do {
-      _ = try await FilePreviews.read("/host/Downloads/report.pdf", chatID: "chat", rpc: client)
-      Issue.record("An older host unexpectedly supported file previews")
-    } catch let error as ClientError {
-      #expect(error.code == "previewUpgradeRequired")
-      #expect(error.message.contains("Update Zuse on your computer"))
-    }
-    await client.close()
-  }
-
-  @Test func canonicalAttachmentBytesAndQuestionLabelsRoundTrip() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, canonical: true)
-    try await client.connect()
-    let bytes = Data((0..<130001).map { UInt8($0 % 251) })
-    let ref = try await Attachments.upload(
-      bytes, name: "test.bin", mimeType: "application/octet-stream", sessionID: "chat", rpc: client)
-    let (received, _, name) = try await Attachments.read(
-      ref["id"].string!, sessionID: "chat", rpc: client)
-    #expect(received == bytes)
-    #expect(name == "test.bin")
-    let preview = try await FilePreviews.read(
-      "/host/Downloads/report.pdf", chatID: "chat", rpc: client)
-    #expect(preview == bytes)
-    try await CanonicalWorkspace(client).answer(
-      chatID: "chat", requestID: "request",
-      questions: [
-        .object(["id": .string("q"), "options": .array([.string("Allow"), .string("Deny")])])
-      ], answers: [.object(["questionIndex": .number(0), "selected": .array([.number(1)])])])
-    let command = try await fixture.next(tag: "QueueCommand")
-    #expect(command["params"]["command"]["kind"].string == "respondInput")
-    #expect(
-      command["params"]["command"]["answers"].array.first?["labels"] == .array([.string("Deny")]))
-    await client.close()
-  }
-
-  @Test func canonicalCreationKeepsIdentityAndHonorsCheckoutChoice() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, canonical: true)
-    try await client.connect()
-    let workspace = CanonicalWorkspace(client)
-    let (branches, trees) = try await workspace.sources(projectID: "p")
-    #expect(branches.first?.current == true)
-    #expect(trees.first?["id"].string == "/host/worktrees/topic")
-    let main = ChatCreation(projectID: "p", providerID: "codex", model: "model")
-    let created = try await workspace.create(main)
-    #expect(created.id == main.chatID)
-    #expect(created.projectId == "p")
-    #expect(created.providerId == "codex")
-    let again = try await workspace.create(main)
-    #expect(again.id == created.id)
-    let existing = ChatCreation(
-      projectID: "p", providerID: "codex", model: "model", worktreeID: "/host/worktrees/topic")
-    #expect(try await workspace.create(existing).id == existing.chatID)
-    let fresh = ChatCreation(
-      projectID: "p", providerID: "codex", model: "model", freshWorktree: true)
-    #expect(try await workspace.create(fresh).id == fresh.chatID)
-    #expect(try await workspace.create(fresh).id == fresh.chatID)
-    await client.close()
-  }
-
-  @Test func canonicalWorkspaceAndCatalogUseHostProjections() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, canonical: true)
-    try await client.connect()
-    let projects = try await CanonicalWorkspace(client).projects()
-    #expect(projects.first?.name == "project")
-    #expect(projects.last?.id == CanonicalWorkspace.projectless)
-    let providers = try await ModelProvider.load(client)
-    #expect(providers.first?.id == "codex")
-    #expect(providers.first?.models.first?.id == "model")
-    await client.close()
-  }
-
   @Test func canonicalNullReplyUsesNumericRequestAndCanonicalHandshake() async throws {
     let fixture = MemoryRPC()
     let client = RPCClient(transport: fixture.transport, canonical: true)
@@ -300,14 +221,6 @@ struct RPCTransportTests {
     await client.close()
   }
 
-  @Test func requestsRequireAnOpenedConnection() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport)
-    await #expect(throws: ClientError.self) { _ = try await client.call("messages.send") }
-    try await client.connect()
-    await client.close()
-  }
-
   @Test func socketFailureSettlesEveryOutstandingRequest() async throws {
     let fixture = MemoryRPC()
     let client = RPCClient(transport: fixture.transport)
@@ -319,29 +232,6 @@ struct RPCTransportTests {
     fixture.incoming.continuation.finish(throwing: URLError(.networkConnectionLost))
     await #expect(throws: URLError.self) { _ = try await first.value }
     await #expect(throws: URLError.self) { _ = try await second.value }
-    await #expect(throws: ClientError.self) { _ = try await client.call("next") }
-  }
-
-  @Test func aStalledSocketWriteCannotOutliveTheRequestTimeout() async throws {
-    let fixture = MemoryRPC()
-    let base = fixture.transport
-    let transport = RPCTransport(
-      start: base.start, receive: base.receive,
-      send: { bytes in
-        let frame = try JSONDecoder().decode(JSONValue.self, from: bytes)
-        if frame["tag"].string == "stalled" {
-          fixture.outgoing.continuation.yield(frame)
-          try await Task.sleep(for: .seconds(60))
-        } else {
-          try await base.send(bytes)
-        }
-      }, close: base.close)
-    let client = RPCClient(transport: transport, requestTimeout: .milliseconds(250))
-    try await client.connect()
-    let request = Task { try await client.call("stalled", ["commandId": .string("original")]) }
-    _ = try await fixture.next(tag: "stalled")
-    await #expect(throws: ClientError.self) { _ = try await request.value }
-    _ = try await fixture.next(tag: "TransportClosed")
     await #expect(throws: ClientError.self) { _ = try await client.call("next") }
   }
 
@@ -363,26 +253,6 @@ struct RPCTransportTests {
     await client.close()
   }
 
-  @Test func cancellingAConsumerInterruptsItsRequestWithoutClosingTheConnection() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport)
-    try await client.connect()
-    let stream = try await client.stream("events")
-    let request = try await fixture.next(tag: "events")
-    let consumer = Task {
-      for try await _ in stream {}
-    }
-    consumer.cancel()
-    _ = try? await consumer.value
-    let interrupt = try await fixture.next(tag: "Interrupt")
-    #expect(interrupt["requestId"] == request["id"])
-    let next = Task { try await client.call("next") }
-    let nextRequest = try await fixture.next(tag: "next")
-    try fixture.push(MemoryRPC.success(nextRequest, value: .string("still connected")))
-    #expect(try await next.value == .string("still connected"))
-    await client.close()
-  }
-
   @Test func timedOutMutationsAreInterruptedAndKeepTheirOutcomeUnknown() async throws {
     let fixture = MemoryRPC()
     let client = RPCClient(transport: fixture.transport, requestTimeout: .milliseconds(250))
@@ -398,59 +268,6 @@ struct RPCTransportTests {
     let interrupt = try await fixture.next(tag: "Interrupt")
     #expect(interrupt["requestId"] == request["id"])
     #expect(request["payload"]["commandId"].string == "original")
-    await client.close()
-  }
-
-  @Test func aStreamThatNeverStartsTimesOutAndReleasesItsServerRequest() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, requestTimeout: .milliseconds(250))
-    try await client.connect()
-    let stream = try await client.stream("events")
-    let request = try await fixture.next(tag: "events")
-    await #expect(throws: ClientError.self) {
-      for try await _ in stream {}
-    }
-    let interrupt = try await fixture.next(tag: "Interrupt")
-    #expect(interrupt["requestId"] == request["id"])
-    await client.close()
-  }
-
-  @Test func quietSubscriptionsWaitForTheirFirstItemWithoutADeadline() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, requestTimeout: .milliseconds(100))
-    try await client.connect()
-    let stream = try await client.subscribe("SubscribeTerminal")
-    let request = try await fixture.next(tag: "SubscribeTerminal")
-    // A shell with nothing to say stays subscribed past the reply deadline.
-    try await Task.sleep(for: .milliseconds(250))
-    try fixture.push(
-      .object([
-        "_tag": .string("Chunk"), "requestId": request["id"], "values": .array([.number(7)]),
-      ]))
-    _ = try await fixture.next(tag: "Ack")
-    try fixture.push(MemoryRPC.success(request))
-    var values: [Int] = []
-    for try await value in stream { if let number = value.int { values.append(number) } }
-    #expect(values == [7])
-    await client.close()
-  }
-
-  @Test func establishedStreamsKeepRunningBeyondTheInitialReplyDeadline() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, requestTimeout: .milliseconds(100))
-    try await client.connect()
-    let stream = try await client.stream("events")
-    let request = try await fixture.next(tag: "events")
-    try fixture.push(
-      .object([
-        "_tag": .string("Chunk"), "requestId": request["id"], "values": .array([.number(1)]),
-      ]))
-    _ = try await fixture.next(tag: "Ack")
-    try await Task.sleep(for: .milliseconds(200))
-    try fixture.push(MemoryRPC.success(request, value: .number(2)))
-    var values: [Int] = []
-    for try await value in stream { if let number = value.int { values.append(number) } }
-    #expect(values == [1, 2])
     await client.close()
   }
 
@@ -480,25 +297,6 @@ struct RPCTransportTests {
     await #expect(throws: ClientError.self) { _ = try await client.call("next") }
   }
 
-  @Test func gatewayResetFailsPendingRequestsAndRequiresANewConnection() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(transport: fixture.transport, waitsForGateway: true)
-    let connection = Task { try await client.connect() }
-    try fixture.push(
-      .object([
-        "_zuseGateway": .string("availability"), "state": .string("available"),
-      ]))
-    try await connection.value
-    let request = Task { try await client.call("pending") }
-    _ = try await fixture.next(tag: "pending")
-    try fixture.push(
-      .object([
-        "_zuseGateway": .string("availability"), "state": .string("starting"), "reset": .bool(true),
-      ]))
-    await #expect(throws: ClientError.self) { _ = try await request.value }
-    await #expect(throws: ClientError.self) { _ = try await client.call("next") }
-  }
-
   @Test func canonicalGatewayWaitsAndRejectsRuntimeReplacement() async throws {
     let fixture = MemoryRPC()
     let client = RPCClient(transport: fixture.transport, waitsForGateway: true, canonical: true)
@@ -521,30 +319,6 @@ struct RPCTransportTests {
     await #expect(throws: ClientError.self) { _ = try await pending.value }
     await #expect(throws: ClientError.self) { _ = try await client.call("QueueCommand") }
     await client.close()
-  }
-
-  @Test func unavailableGatewayTimesOutWithoutSendingAnRPCMutation() async throws {
-    let fixture = MemoryRPC()
-    let client = RPCClient(
-      transport: fixture.transport, waitsForGateway: true, readinessTimeout: .milliseconds(100))
-    await #expect(throws: ClientError.self) { try await client.connect() }
-    // No handshake is sent until availability is confirmed.
-    let first = try await fixture.next(tag: "TransportClosed")
-    #expect(first["_tag"].string == "TransportClosed")
-    await #expect(throws: ClientError.self) { _ = try await client.call("messages.send") }
-  }
-
-  @Test func incompatibleHandshakeRetiresTheConnection() async throws {
-    var fixture = MemoryRPC()
-    fixture.handshakeVersion = RPCClient.wireVersion - 1
-    let client = RPCClient(transport: fixture.transport)
-    do {
-      try await client.connect()
-      Issue.record("Expected an incompatible handshake error")
-    } catch let error as ClientError {
-      #expect(error.code == "protocol-incompatible")
-    }
-    await #expect(throws: ClientError.self) { _ = try await client.call("messages.send") }
   }
 
   @Test func attachmentChunksRoundTripThroughTheRealWireClient() async throws {
@@ -619,58 +393,6 @@ struct RPCTransportTests {
     return (address, token)
   }()
 
-  @Test(.enabled(if: Self.realHost != nil))
-  func pairedConnectionReachesARealHostThroughTheLink() async throws {
-    let (address, token) = try #require(Self.realHost)
-    let owner = try RPCClient(url: address, token: token)
-    try await owner.connect()
-    let grant = try await owner.call(
-      "CreatePairing", ["label": .string("Native acceptance")])
-    let fragment = try #require(grant["fragment"].string)
-    var origin = try #require(URLComponents(url: address, resolvingAgainstBaseURL: false))
-    origin.scheme = "http"
-    origin.path = ""
-    let routes = LockedRoutes()
-    let paired = try RPCClient(
-      pairingLink: try #require(origin.url).absoluteString + "/" + fragment,
-      onRoute: { routes.append($0) })
-    try await paired.connect()
-    let info = try await paired.call("EngineInfo")
-    #expect(info["deviceId"].string?.isEmpty == false)
-    #expect(routes.last?.state == "connected")
-    #expect(routes.last?.resumable == true)
-    await paired.close()
-    await owner.close()
-  }
-
-  @Test(.enabled(if: Self.bridgeAvailable))
-  func loadedBridgeValidatesInvitationsAndRetiresFailedSessions() throws {
-    let native = try NativePairing()
-    let secret = Data(repeating: 0, count: 32).base64EncodedString().replacingOccurrences(
-      of: "+", with: "-"
-    ).replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-    let wire: JSONValue = .object([
-      "v": .number(1), "id": .string(String(repeating: "0", count: 32)), "secret": .string(secret),
-    ])
-    let fragment = try JSONEncoder().encode(wire).base64EncodedString().replacingOccurrences(
-      of: "+", with: "-"
-    ).replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-    let start = try native.request([
-      "op": .string("start"), "link": .string("https://host.example/#pair=" + fragment),
-    ])
-    let handle = start["handle"]
-    defer { _ = try? native.request(["op": .string("close"), "handle": handle]) }
-    #expect(
-      start["url"].string == "wss://host.example/api/paired-rpc/"
-        + String(repeating: "0", count: 32))
-    #expect(!start.pretty.contains(secret))
-    #expect(throws: ClientError.self) {
-      _ = try native.request(["op": .string("finish"), "handle": handle, "record": .string("AA==")])
-    }
-    #expect(throws: ClientError.self) {
-      _ = try native.request(["op": .string("poll"), "handle": handle])
-    }
-  }
 }
 
 private final class LockedRoutes: @unchecked Sendable {

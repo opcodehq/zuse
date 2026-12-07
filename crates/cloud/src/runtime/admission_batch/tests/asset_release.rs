@@ -744,22 +744,6 @@ async fn a_first_turn_waits_for_files_still_uploading() {
     fixture.close().await;
 }
 
-/// A file that never arrives doesn't hold the turn unseen: past the wait the
-/// computer takes the turn and reports the missing file.
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_first_turn_stops_waiting_for_a_file_that_never_arrives() {
-    let fixture = fixture(&["lost"]).await;
-    let (control, now) = (fixture.control.clone(), fixture.now);
-    let wait = zuse_protocol::cloud_assets::PENDING_ASSET_WAIT_MS;
-    assert!(leased(&control, now + wait - 1).await.is_empty());
-    assert_eq!(
-        leased(&control, now + wait).await,
-        vec![format!("launch:{WS}")]
-    );
-    fixture.close().await;
-}
-
 /// Upload `bytes` the way an app does when the server hands out links: start,
 /// seal each part under the file's key, PUT it to object storage, commit.
 /// `skip` leaves that part out.

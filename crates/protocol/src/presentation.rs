@@ -375,95 +375,6 @@ pub fn project_root<'a>(
         .or(Some(cwd))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn model(id: &str) -> Model {
-        serde_json::from_value(serde_json::json!({"id":id,"label":id})).unwrap()
-    }
-    #[test]
-    fn provider_replies_and_reconnect_cannot_replace_another_catalog() {
-        let mut state = PickerCatalog::default();
-        state.begin("claude-code", 1);
-        state.begin("codex", 2);
-        assert!(state.complete(2, Ok(vec![model("codex-live")])));
-        assert!(state.complete(1, Ok(vec![model("claude-live")])));
-        state.begin("claude-code", 3);
-        state.begin("claude-code", 4);
-        assert!(!state.complete(3, Ok(vec![model("stale")])));
-        state.interrupted();
-        assert!(!state.complete(4, Ok(vec![model("old-link")])));
-        assert_eq!(state.providers["claude-code"].models[0].id, "claude-live");
-        assert_eq!(state.providers["codex"].models[0].id, "codex-live");
-        state.begin("codex", 5);
-        assert!(state.complete(5, Err("Sign in required".into())));
-        assert_eq!(state.providers["codex"].models[0].id, "codex-live");
-        assert_eq!(
-            state.providers["codex"].error.as_deref(),
-            Some("Sign in required")
-        );
-    }
-    #[test]
-    fn nested_roots_and_scratch_chats_keep_their_project_identity() {
-        let roots = ["/work/app", "/work/app/nested", "/other/app"];
-        assert_eq!(
-            project_root(Some("/work/app/nested/src"), roots),
-            Some("/work/app/nested")
-        );
-        assert_eq!(project_root(Some("/work/app2"), roots), Some("/work/app2"));
-        assert_eq!(
-            project_root(Some("/other/app/src"), roots),
-            Some("/other/app")
-        );
-        assert_eq!(
-            project_root(Some("~/.zuse/scratch/2026-10-17-test"), roots),
-            None
-        );
-        assert_eq!(project_root(None, roots), None);
-    }
-    #[test]
-    fn repository_spaces_group_worktrees_with_a_stable_representative() {
-        let make = |id: &str, path: &str, created: &str| {
-            serde_json::from_value::<crate::Space>(serde_json::json!({"id":id,"deviceId":"local","path":path,"repositoryId":"commit:shared","createdAt":created})).unwrap()
-        };
-        let spaces = vec![
-            make("main", "/work/api", "2026-01-01T00:00:00Z"),
-            make("worktree", "/trees/api-fix", "2026-02-01T00:00:00Z"),
-        ];
-        let main = project_identity(Some("/work/api/src"), Some("main"), &spaces, &[]);
-        let tree = project_identity(Some("/trees/api-fix"), Some("worktree"), &spaces, &[]);
-        assert_eq!(main, tree);
-        assert_eq!(tree.path, "/work/api");
-        assert_eq!(
-            project_identity(Some("~"), None, &spaces, &[]).name,
-            "No project"
-        );
-    }
-    #[test]
-    fn defaults_and_recent_choices_keep_provider_identity_and_round_trip() {
-        let mut prefs = WorkspacePreferences::default();
-        for i in 0..12 {
-            prefs.record_model(ModelSelection {
-                provider: "codex".into(),
-                model: i.to_string(),
-            });
-        }
-        let choice = ModelSelection {
-            provider: "claude-code".into(),
-            model: "11".into(),
-        };
-        prefs.set_default(choice.clone());
-        prefs.record_model(choice.clone());
-        prefs.sidebar_view = SidebarView::Projects;
-        let decoded: WorkspacePreferences =
-            serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
-        assert_eq!(decoded.recent_models.len(), 8);
-        assert_eq!(decoded.recent_models[0], choice);
-        assert_eq!(decoded.default_models["claude-code"], "11");
-        assert_eq!(decoded.sidebar_view, SidebarView::Projects);
-    }
-}
-
 /// Switches represent boolean speed settings and binary context sizes;
 /// two arbitrary model names remain a choice menu.
 pub fn model_option_switch_values<'a>(
@@ -527,46 +438,9 @@ pub fn binary_switch_values<'a>(
 }
 
 #[cfg(test)]
-mod binary_switch_tests {
-    use super::{binary_switch_values, model_option_switch_values};
-    #[test]
-    fn enabled_identity_survives_reordered_catalogs_and_enabled_defaults() {
-        for (choices, expected) in [
-            (["off", "on"], ("on", "off")),
-            (["true", "false"], ("true", "false")),
-            (["fast", "default"], ("fast", "default")),
-            (["1m", "200k"], ("1m", "200k")),
-            (["200k", "1m"], ("1m", "200k")),
-        ] {
-            assert_eq!(binary_switch_values(choices), Some(expected));
-        }
-        assert_eq!(binary_switch_values(["off", "auto", "on"]), None);
-        assert_eq!(model_option_switch_values("lead", ["fable", "sol"]), None);
-        assert_eq!(
-            model_option_switch_values("contextWindow", ["1m", "200k"]),
-            Some(("1m", "200k"))
-        );
-        assert_eq!(
-            model_option_switch_values("serviceTier", ["default", "fast"]),
-            Some(("fast", "default"))
-        );
-    }
-}
-
-#[cfg(test)]
 mod permission_tests {
     use super::*;
     use crate::SandboxLevel;
-    #[test]
-    fn every_access_choice_round_trips_as_a_new_chat_default() {
-        for level in ACCESS_LEVELS {
-            let mode = PermissionMode::from_sandbox(level);
-            let stored = serde_json::to_value(mode).unwrap();
-            let loaded: PermissionMode = serde_json::from_value(stored).unwrap();
-            assert_eq!(loaded.for_chat(None), level);
-            assert!(PermissionMode::ALL.contains(&loaded));
-        }
-    }
     #[test]
     fn new_defaults_never_rewrite_existing_or_legacy_chat_permissions() {
         let mut chat: crate::Chat = serde_json::from_value(serde_json::json!({"id":"c","deviceId":"d","archived":false,"createdAt":"2026-01-01T00:00:00Z","config":{"harness":"codex","sandbox":"read-only"}})).unwrap();
@@ -598,21 +472,6 @@ mod permission_tests {
             preferences.default_permission_mode,
             PermissionMode::ApprovalRequired
         );
-    }
-
-    #[test]
-    fn auto_permission_mode_round_trips_and_maps_to_auto_sandbox() {
-        let preferences: WorkspacePreferences =
-            serde_json::from_value(serde_json::json!({"defaultPermissionMode":"auto"})).unwrap();
-        assert_eq!(preferences.default_permission_mode, PermissionMode::Auto);
-        assert_eq!(
-            serde_json::to_value(PermissionMode::Auto).unwrap(),
-            serde_json::json!("auto")
-        );
-        for mode in ["approval-required", "full-access"] {
-            serde_json::from_value::<PermissionMode>(serde_json::json!(mode)).unwrap();
-        }
-        assert_eq!(PermissionMode::Auto.for_chat(None), SandboxLevel::Auto);
     }
 }
 

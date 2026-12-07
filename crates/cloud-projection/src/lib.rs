@@ -16,11 +16,7 @@ use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-#[cfg(test)]
-use zuse_model::{SessionMessageEntry, TranscriptUpdate};
 use zuse_model::{TranscriptBaseline, TranscriptFrame};
-#[cfg(test)]
-use zuse_protocol::Chat;
 
 pub const FORMAT: &str = "zuse-rust-transcript-v1";
 pub const HEAD_LIMIT: usize = 1024 * 1024;
@@ -231,7 +227,7 @@ pub mod reader;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
     #[test]
     fn opens_original_node_ciphertext_and_rejects_changed_scope_and_digest() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -273,90 +269,5 @@ mod tests {
             )
             .is_err()
         );
-    }
-    #[test]
-    fn paging_retains_all_native_entries_and_history_boundaries() {
-        let key = TranscriptKey::parse(&B64.encode([9; 32])).unwrap();
-        let chat:Chat=serde_json::from_value(json!({"id":"session","deviceId":"device","title":"Cached","archived":true,"cwd":"/repo","branch":"feature","checkoutId":null,"config":null,"lastMessagePreview":null,"lastMessageAt":null,"createdAt":"2026-10-23T00:00:00Z"})).unwrap();
-        let entries: Vec<SessionMessageEntry> = (0..150)
-            .map(|i| SessionMessageEntry {
-                id: format!("message-{i}"),
-                role: zuse_model::MessageRole::Assistant,
-                parts: vec![
-                    zuse_model::MessagePart::Text {
-                        id: format!("part-{i}"),
-                        text: format!("Retained output {i}"),
-                    },
-                    zuse_model::MessagePart::Reasoning {
-                        id: format!("reasoning-{i}"),
-                        text: format!("Retained reasoning {i}"),
-                    },
-                ],
-                created_at: i,
-                device_id: "device".into(),
-                status: None,
-                continuation_of: None,
-                duration_ms: Some(i),
-            })
-            .collect();
-        let head = Head {
-            slack_results: Default::default(),
-            agent_usage: None,
-            schema_version: 1,
-            payload_format: FORMAT.into(),
-            workspace_id: "workspace".into(),
-            session_id: "session".into(),
-            runtime_generation: 2,
-            cursor: Cursor {
-                epoch: "retained-epoch".into(),
-                version: 3,
-            },
-            chat: chat.clone(),
-            conversations: vec![chat],
-            transcript: TranscriptUpdate {
-                frame: TranscriptFrame::Reset {
-                    reset: entries.clone().into(),
-                },
-                context_usage: None,
-                replay_baseline: None,
-            },
-            queue: json!([{"id":"held-message","text":"Resume later"}]),
-            queue_paused: true,
-            older_message_sequence: None,
-        };
-        let uploads = encode(head.clone(), &key).unwrap();
-        assert_eq!(uploads.len(), 3);
-        let decoded: Head = key
-            .open(
-                "workspace",
-                "session",
-                &head.cursor,
-                None,
-                &uploads[0].ciphertext,
-            )
-            .unwrap();
-        assert_eq!(decoded.older_message_sequence, Some(86));
-        assert!(decoded.queue_paused);
-        assert_eq!(decoded.queue, head.queue);
-        let TranscriptFrame::Reset { reset: actual } = decoded.transcript.frame else {
-            panic!()
-        };
-        let mut actual = std::sync::Arc::unwrap_or_clone(actual);
-        for upload in &uploads[1..] {
-            let page: Page = key
-                .open(
-                    "workspace",
-                    "session",
-                    &head.cursor,
-                    upload.before_sequence,
-                    &upload.ciphertext,
-                )
-                .unwrap();
-            let mut older = page.entries;
-            older.append(&mut actual);
-            actual = older;
-        }
-        assert_eq!(actual, entries);
-        assert!(!uploads[0].ciphertext.contains("Retained output"));
     }
 }

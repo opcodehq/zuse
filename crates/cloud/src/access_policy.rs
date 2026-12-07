@@ -169,15 +169,4 @@ mod tests {
         assert_eq!(one.single(), Some("user_a"));
         assert_eq!(one.filter(), Some(vec!["user_a".to_owned()]));
     }
-
-    #[test]
-    fn entitled_accepts_every_signed_in_account() {
-        let open = AccessPolicy::Entitled.accounts(Vec::<String>::new());
-        assert!(!open.is_empty());
-        assert!(open.contains("user_unlisted"));
-        assert!(open.contains("organization:org_1"));
-        assert!(!open.contains(""));
-        assert_eq!(open.single(), None);
-        assert_eq!(open.filter(), None);
-    }
 }

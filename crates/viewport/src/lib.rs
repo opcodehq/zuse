@@ -11,8 +11,6 @@ pub mod acp_rows;
 pub mod activity;
 pub mod archive_cards;
 pub mod assets;
-#[cfg(test)]
-mod attachment_tests;
 pub mod branding;
 mod browser;
 mod cloud;

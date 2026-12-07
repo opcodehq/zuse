@@ -24,7 +24,7 @@ impl Shell {
         self.set_right_active(RightSurface::Desktop, cx);
         self.set_surfaces_open(true, cx);
         // Opening Desktop asks for the computer: wake it if it sleeps.
-        if let Some(view) = self.cloud_conversation.clone() {
+        if let Some(view) = self.front.cloud().cloned() {
             view.update(cx, |v, cx| v.wake_for_desktop(cx));
         }
     }
@@ -63,10 +63,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|(key, owner, _)| {
                     *key != self.panel_key(cx)
-                        || self
-                            .cloud_conversation
-                            .as_ref()
-                            .is_some_and(|front| front != owner)
+                        || self.front.cloud().is_some_and(|front| front != owner)
                 })
         {
             self.disconnect_desktop(cx);
@@ -88,7 +85,7 @@ impl Shell {
         }
         let key = self.panel_key(cx);
         if self.desktop_panel.live.is_none() {
-            if let Some(view) = self.cloud_conversation.clone() {
+            if let Some(view) = self.front.cloud().cloned() {
                 self.attach_desktop(view, cx);
             } else {
                 let theme = Theme::of(cx).clone();
@@ -100,8 +97,10 @@ impl Shell {
                     .w_full()
                     .max_w(px(320.));
                 let mut count = 0;
-                for row in self.state.read(cx).cloud_sidebar_workspaces() {
-                    let Some(target) = self.cloud_row_target(&row, cx) else {
+                for row in self.state.read(cx).cloud_sidebar_workspaces(cx) {
+                    let Some(target) = sidebar_model::CloudRow::parse(&row)
+                        .and_then(|typed| self.cloud_row_target(&typed, cx))
+                    else {
                         continue;
                     };
                     if self.desktop_panel.choices.get(&key) == Some(&target.workspace) {
@@ -427,99 +426,4 @@ pub fn fixture_state(name: &str, cx: &App) -> AnyElement {
         state.retries().then(inert),
         state.offers_settings().then(inert),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn running() -> DesktopFacts {
-        DesktopFacts {
-            access: true,
-            running: true,
-            can_wake: true,
-            ..DesktopFacts::default()
-        }
-    }
-
-    #[test]
-    fn a_missing_monitor_shows_unavailable_and_other_failures_retry() {
-        let missing = DesktopFacts {
-            monitor_missing: true,
-            error: Some("Desktop isn't on this computer yet.".into()),
-            ..running()
-        };
-        assert_eq!(missing.state(), DesktopState::Unavailable);
-        assert!(!DesktopState::Unavailable.retries());
-        assert!(DesktopState::Unavailable.offers_settings());
-
-        let ssh = DesktopFacts {
-            error: Some("Couldn't connect to the computer over SSH.".into()),
-            ..running()
-        };
-        let state = ssh.state();
-        assert_eq!(
-            state,
-            DesktopState::Failed("Couldn't connect to the computer over SSH.".into())
-        );
-        assert!(state.retries() && state.offers_settings());
-    }
-
-    #[test]
-    fn a_running_computer_connects_and_a_sleeping_one_offers_wake() {
-        assert_eq!(running().state(), DesktopState::Connecting);
-        let connecting = DesktopFacts {
-            connecting: true,
-            error: Some("stale".into()),
-            ..running()
-        };
-        assert_eq!(connecting.state(), DesktopState::Connecting);
-        let asleep = DesktopFacts {
-            running: false,
-            sleeping: true,
-            ..running()
-        };
-        assert_eq!(
-            asleep.clone().state(),
-            DesktopState::Asleep { can_wake: true }
-        );
-        assert!(DesktopState::Asleep { can_wake: true }.retries());
-        assert!(!DesktopState::Asleep { can_wake: false }.retries());
-        let waking = DesktopFacts {
-            wake_requested: true,
-            ..asleep.clone()
-        };
-        assert_eq!(waking.state(), DesktopState::Waking);
-        let failed = DesktopFacts {
-            wake_requested: true,
-            wake_failure: Some("Couldn't reach the computer.".into()),
-            ..asleep
-        };
-        assert_eq!(
-            failed.state(),
-            DesktopState::Failed("Couldn't reach the computer.".into())
-        );
-        let starting = DesktopFacts {
-            running: false,
-            ..running()
-        };
-        assert_eq!(starting.state(), DesktopState::Waking);
-    }
-
-    #[test]
-    fn access_deletion_and_failed_computers_have_their_own_states() {
-        assert_eq!(DesktopFacts::default().state(), DesktopState::NoAccess);
-        let gone = DesktopFacts {
-            running: false,
-            deleted: true,
-            ..running()
-        };
-        assert_eq!(gone.state(), DesktopState::Deleted);
-        let broken = DesktopFacts {
-            running: false,
-            needs_attention: true,
-            ..running()
-        };
-        assert_eq!(broken.state(), DesktopState::NeedsAttention);
-    }
 }

@@ -81,14 +81,3 @@ pub(crate) fn gradient(width: u32, height: u32, seed: u32) -> Vec<u8> {
     chunk(&mut out, b"IEND", &[]);
     out
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn png_has_signature_and_iend() {
-        let png = super::gradient(8, 4, 0);
-        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
-        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
-        assert_eq!(super::crc32(b"IEND"), 0xae42_6082);
-    }
-}

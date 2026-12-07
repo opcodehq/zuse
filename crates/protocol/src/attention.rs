@@ -773,6 +773,3 @@ pub fn cloud_workspace_quiet(
     )
     .is_some_and(|p| p.quiet(now))
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

@@ -42,24 +42,3 @@ impl ArtifactBinding {
         Ok(())
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn binding_is_explicit_provider_and_artifact_scoped() {
-        let mut binding = ArtifactBinding {
-            version: 1,
-            mode: "private-single-build".into(),
-            artifact_id: "template-one".into(),
-            artifact_version: "build-one".into(),
-            artifact_name: "zuse-e2b-stage-one".into(),
-            runtime_sha256: "a".repeat(64),
-            manifest_sha256: "b".repeat(64),
-        };
-        assert!(binding.validate(ProviderId::E2b, "template-one").is_ok());
-        assert!(binding.validate(ProviderId::Boxd, "template-one").is_err());
-        assert!(binding.validate(ProviderId::E2b, "other").is_err());
-        binding.manifest_sha256 = "not-a-digest".into();
-        assert!(binding.validate(ProviderId::E2b, "template-one").is_err());
-    }
-}

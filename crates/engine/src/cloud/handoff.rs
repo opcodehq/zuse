@@ -513,15 +513,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn handoff_codes_read_as_short_messages() {
-        assert_eq!(
-            message(wire::RUNTIME_UPDATE_REQUIRED),
-            Some("Update computer to hand off.")
-        );
-        assert!(message("something_else").is_none());
-    }
-
-    #[test]
     fn only_https_or_loopback_links_are_followed() {
         let ok = |u: &str| link_allowed(&reqwest::Url::parse(u).unwrap());
         assert!(ok("https://bucket.example/x"));

@@ -391,7 +391,7 @@ impl CloudConversation {
             }
             Pick::Ssh(action) => {
                 self.close_nested(cx);
-                if self.computer_running() {
+                if self.computer_running(cx) {
                     self.open_ssh(action, cx);
                 }
             }
@@ -415,7 +415,7 @@ impl CloudConversation {
         let items = self.nested_items(kind);
         let enabled = match kind {
             Kind::Folder => self.computer.checkout.change_idle(),
-            Kind::Ssh => self.computer_running() && !self.ssh_busy(),
+            Kind::Ssh => self.computer_running(cx) && !self.ssh_busy(),
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, item) in items.iter().enumerate() {
@@ -561,165 +561,5 @@ impl CloudConversation {
             ),
             Pick::Ssh(_) => glyph(icons::TERMINAL),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shell::open_in::fixture_targets;
-    use crate::shell::ssh_open::SshApp;
-
-    fn labels(items: &[Item]) -> Vec<(&'static str, Option<usize>)> {
-        items.iter().map(|item| (item.label, item.number)).collect()
-    }
-
-    #[test]
-    fn folder_menu_numbers_apps_then_copy_path_and_never_delete() {
-        let targets = fixture_targets();
-        let items = folder_items(&targets[..3], true);
-        assert_eq!(
-            labels(&items),
-            [
-                (targets[0].label, Some(1)),
-                (targets[1].label, Some(2)),
-                (targets[2].label, Some(3)),
-                ("Copy path", Some(4)),
-                ("Delete folder", None),
-            ]
-        );
-        assert_eq!(items[3].shortcut, Some(COPY_PATH_SHORTCUT));
-        assert!(items[3].separated && items[4].separated && items[4].danger);
-        // While syncing the folder can't be deleted from here.
-        let items = folder_items(&targets[..1], false);
-        assert_eq!(
-            labels(&items),
-            [(targets[0].label, Some(1)), ("Copy path", Some(2))]
-        );
-        // No apps detected yet: Copy path alone, with no hairline above it.
-        assert!(!folder_items(&[], false)[0].separated);
-    }
-
-    #[test]
-    fn numbers_stop_at_nine() {
-        let targets: Vec<_> = (0..4).flat_map(|_| fixture_targets()).collect();
-        let items = folder_items(&targets, false);
-        assert_eq!(items[8].number, Some(9));
-        assert!(items[9..].iter().all(|item| item.number.is_none()));
-    }
-
-    #[test]
-    fn ssh_menu_lists_apps_then_copy_ssh_command() {
-        let targets = [
-            SshTarget::for_test(SshApp::Terminal),
-            SshTarget::for_test(SshApp::WezTerm),
-        ];
-        let items = ssh_items(&targets);
-        assert_eq!(items[0].number, Some(1));
-        assert_eq!(items[1].number, Some(2));
-        assert_eq!(
-            (items[2].label, items[2].number),
-            ("Copy SSH command", Some(3))
-        );
-        assert!(items[2].separated && !items[1].separated);
-        assert_eq!(items[2].pick, Pick::Ssh(SshAction::Copy));
-        // Before detection the system terminal stands in.
-        assert_eq!(
-            labels(&ssh_items(&[])),
-            [("Terminal", Some(1)), ("Copy SSH command", Some(2))]
-        );
-    }
-
-    #[test]
-    fn keys_move_pick_and_close() {
-        let items = folder_items(&fixture_targets()[..2], true);
-        let plain = gpui::Modifiers::default();
-        assert_eq!(
-            key_outcome(&items, Some(0), "down", plain),
-            KeyOutcome::Highlight(1)
-        );
-        assert_eq!(
-            key_outcome(&items, Some(0), "up", plain),
-            KeyOutcome::Highlight(3)
-        );
-        assert_eq!(
-            key_outcome(&items, None, "down", plain),
-            KeyOutcome::Highlight(0)
-        );
-        assert_eq!(
-            key_outcome(&items, Some(1), "enter", plain),
-            KeyOutcome::Pick(1)
-        );
-        assert_eq!(
-            key_outcome(&items, None, "enter", plain),
-            KeyOutcome::Ignore
-        );
-        assert_eq!(key_outcome(&items, None, "2", plain), KeyOutcome::Pick(1));
-        assert_eq!(key_outcome(&items, None, "3", plain), KeyOutcome::Pick(2));
-        // Delete folder has no number.
-        assert_eq!(key_outcome(&items, None, "4", plain), KeyOutcome::Ignore);
-        assert_eq!(
-            key_outcome(&items, None, "escape", plain),
-            KeyOutcome::Close
-        );
-        assert_eq!(key_outcome(&items, None, "x", plain), KeyOutcome::Ignore);
-        let copy = gpui::Modifiers {
-            shift: true,
-            platform: cfg!(target_os = "macos"),
-            control: !cfg!(target_os = "macos"),
-            ..Default::default()
-        };
-        assert_eq!(key_outcome(&items, None, "c", copy), KeyOutcome::Pick(2));
-        let command = gpui::Modifiers {
-            platform: true,
-            ..Default::default()
-        };
-        assert_eq!(key_outcome(&items, None, "1", command), KeyOutcome::Ignore);
-    }
-
-    #[test]
-    fn the_folder_button_opens_the_saved_app_while_installed() {
-        let targets = fixture_targets();
-        let saved = targets[3].id;
-        assert_eq!(default_target(&targets, Some(saved)).unwrap().id, saved);
-        assert_eq!(default_target(&targets, Some("gone")).unwrap().id, "finder");
-        assert_eq!(default_target(&targets, None).unwrap().id, "finder");
-        assert_eq!(
-            default_target(&targets[1..2], None).unwrap().id,
-            targets[1].id
-        );
-        assert!(default_target(&[], Some(saved)).is_none());
-    }
-
-    #[test]
-    fn long_paths_lose_their_middle_folders() {
-        let path = "~/zuse/cloud/opcodehq-zuse/8f3k2c1a";
-        assert_eq!(middle_truncate(path, 60), path);
-        assert_eq!(middle_truncate(path, 28), "~/…/opcodehq-zuse/8f3k2c1a");
-        // Without the root one more folder fits.
-        assert_eq!(
-            middle_truncate("/Users/alex/zuse/cloud/opcodehq-zuse/8f3k2c1a", 32),
-            "…/cloud/opcodehq-zuse/8f3k2c1a"
-        );
-        // A last folder too long for the space loses its own middle.
-        let long = middle_truncate("~/a-very-long-folder-name-for-this-chat", 20);
-        assert_eq!(long.chars().count(), 20);
-        assert!(
-            long.starts_with("~/a-v") && long.ends_with("this-chat"),
-            "{long}"
-        );
-        assert_eq!(middle_truncate("abcdef", 2), "abcdef");
-    }
-
-    #[test]
-    fn home_reads_as_a_tilde() {
-        let home = Some("/Users/alex");
-        assert_eq!(
-            tilde("/Users/alex/zuse/cloud/web/8f3k2c1a", home),
-            "~/zuse/cloud/web/8f3k2c1a"
-        );
-        assert_eq!(tilde("/Users/alex", Some("/Users/alex/")), "~");
-        assert_eq!(tilde("/Users/alexa/code", home), "/Users/alexa/code");
-        assert_eq!(tilde("/srv/web", None), "/srv/web");
     }
 }

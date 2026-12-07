@@ -7,6 +7,9 @@ pub(super) async fn exercise(
     access: &crate::access::Access,
     now: i64,
 ) {
+    control
+        .run_queue_scenarios(pool, "crypto", "session:crypto", access, now)
+        .await;
     let request = |cid: &str, action: w::Action| w::Request {
         command_id: cid.into(),
         session_id: "session:crypto".into(),

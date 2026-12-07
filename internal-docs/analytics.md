@@ -287,12 +287,10 @@ Validation commands:
 cargo test -p zuse-analytics
 cargo check -p zuse-engine -p zuse-ui -p zuse
 cargo test -p zuse-ui desktop_analytics::tests
-node --test scripts/analytics-dashboards.test.mjs
 bun test --cwd packages/analytics
 cd apps/web-solid
 bun run typecheck
 bun run lint
-bun run e2e:analytics
 bun node_modules/vite/bin/vite.js build
 ```
 

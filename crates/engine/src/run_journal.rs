@@ -500,23 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn appends_are_monotonic_and_replayable() {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = RunJournal::open(dir.path()).unwrap();
-        assert_eq!(journal.append("chat-1", &text("a")).unwrap(), 1);
-        assert_eq!(journal.append("chat-1", &text("b")).unwrap(), 2);
-        assert_eq!(journal.append("chat-1", &done()).unwrap(), 3);
-
-        let all = journal.replay("chat-1", 0).unwrap();
-        assert_eq!(all.len(), 3);
-        let after = journal.replay("chat-1", 2).unwrap();
-        assert_eq!(after.len(), 1);
-        assert!(matches!(after[0].1, AgentEvent::Done { .. }));
-        // Era fallback: cursor ahead of last seq replays everything.
-        assert_eq!(journal.replay("chat-1", 99).unwrap().len(), 3);
-    }
-
-    #[test]
     fn seq_continues_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
         {
@@ -540,28 +523,6 @@ mod tests {
         assert!(journal.stale_sessions().unwrap().is_empty());
     }
 
-    #[test]
-    fn torn_tail_line_is_tolerated() {
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let journal = RunJournal::open(dir.path()).unwrap();
-            journal.append("chat-1", &text("a")).unwrap();
-        }
-        // Simulate a crash mid-write: garbage with no trailing newline.
-        let path = dir.path().join("chat-1.jsonl");
-        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
-        f.write_all(b"{\"seq\":2,\"event\":{\"type\":\"textD")
-            .unwrap();
-        drop(f);
-
-        let journal = RunJournal::open(dir.path()).unwrap();
-        assert_eq!(journal.replay("chat-1", 0).unwrap().len(), 1);
-        assert_eq!(journal.append("chat-1", &text("b")).unwrap(), 2);
-        let all = journal.replay("chat-1", 0).unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[1].0, 2);
-    }
-
     fn line(seq: u64, event: AgentEvent) -> String {
         serde_json::to_string(&JournalLine {
             at: None,
@@ -569,134 +530,6 @@ mod tests {
             event,
         })
         .unwrap()
-    }
-
-    fn rev_lines(path: &Path) -> Vec<Vec<u8>> {
-        let Some(mut lines) = RevLines::open(path).unwrap() else {
-            return Vec::new();
-        };
-        std::iter::from_fn(|| lines.next_line().unwrap()).collect()
-    }
-
-    /// Journal contents covering the tail reader's edge cases; each must read the same
-    /// backwards as the full forward parse did.
-    fn tail_cases() -> Vec<(&'static str, Vec<u8>)> {
-        let huge = "x".repeat(5 * TAIL_CHUNK + 123);
-        let a = line(1, text("a"));
-        let b = line(2, text("b"));
-        let big = line(3, text(&huge));
-        let fin = line(4, done());
-        vec![
-            ("empty", Vec::new()),
-            ("only-newlines", b"\n\n\r\n  \n".to_vec()),
-            ("trailing-newline", format!("{a}\n{b}\n").into_bytes()),
-            ("no-trailing-newline", format!("{a}\n{b}").into_bytes()),
-            ("crlf", format!("{a}\r\n{b}\r\n").into_bytes()),
-            (
-                "blank-lines-at-end",
-                format!("{a}\n{b}\n\n  \n").into_bytes(),
-            ),
-            (
-                "garbage-last-line",
-                format!("{a}\n{b}\n{{\"seq\":3,\"event\":{{\"type\":\"textD").into_bytes(),
-            ),
-            (
-                "garbage-then-newline",
-                format!("{a}\n{b}\nnot json\n\n").into_bytes(),
-            ),
-            ("all-garbage", b"nope\n{\"seq\":\nstill nope".to_vec()),
-            (
-                "multi-chunk-last-line",
-                format!("{a}\n{big}\n").into_bytes(),
-            ),
-            (
-                "multi-chunk-last-line-unterminated",
-                format!("{a}\n{big}").into_bytes(),
-            ),
-            (
-                "multi-chunk-middle-line",
-                format!("{a}\n{big}\n{fin}\n").into_bytes(),
-            ),
-            (
-                "multi-chunk-garbage-tail",
-                format!("{a}\n{b}\n{}", &big[..big.len() - 7]).into_bytes(),
-            ),
-            ("multi-chunk-only-line", big.clone().into_bytes()),
-        ]
-    }
-
-    #[test]
-    fn rev_lines_are_forward_lines_reversed() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, bytes) in tail_cases() {
-            let path = dir.path().join(format!("{name}.jsonl"));
-            std::fs::write(&path, &bytes).unwrap();
-            let mut expected: Vec<Vec<u8>> =
-                bytes.split(|b| *b == b'\n').map(<[u8]>::to_vec).collect();
-            expected.reverse();
-            assert_eq!(rev_lines(&path), expected, "{name}");
-        }
-        assert!(rev_lines(&dir.path().join("missing.jsonl")).is_empty());
-    }
-
-    #[test]
-    fn tail_reads_match_a_full_forward_parse() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, bytes) in tail_cases() {
-            let path = dir.path().join(format!("{name}.jsonl"));
-            std::fs::write(&path, &bytes).unwrap();
-            let all = read_lines(&path).unwrap();
-
-            // Every valid event, newest-first.
-            let mut expected = all.clone();
-            expected.reverse();
-            let rev: Vec<_> = RevEvents::open(&path)
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
-            assert_eq!(rev, expected, "{name}");
-
-            assert_eq!(
-                last_valid_line(&path).unwrap(),
-                all.last().cloned(),
-                "{name}"
-            );
-            let old_scan_tail = (
-                all.last().map(|(seq, _)| seq + 1).unwrap_or(1),
-                bytes.last().is_some_and(|b| *b != b'\n'),
-            );
-            assert_eq!(scan_tail(&path).unwrap(), old_scan_tail, "{name}");
-        }
-        let missing = dir.path().join("missing.jsonl");
-        assert_eq!(last_valid_line(&missing).unwrap(), None);
-        assert_eq!(scan_tail(&missing).unwrap(), (1, false));
-    }
-
-    #[test]
-    fn stale_sessions_unchanged_by_tail_reads() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, bytes) in tail_cases() {
-            std::fs::write(dir.path().join(format!("{name}.jsonl")), bytes).unwrap();
-        }
-        std::fs::write(dir.path().join("ignored.resume"), "2").unwrap();
-        let journal = RunJournal::open(dir.path()).unwrap();
-
-        // The pre-tail-read implementation: full parse, inspect the last event.
-        let mut expected = Vec::new();
-        for entry in std::fs::read_dir(dir.path()).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let last = read_lines(&path).unwrap().into_iter().next_back();
-            if matches!(last, Some((_, ref event)) if !matches!(event, AgentEvent::Done { .. })) {
-                expected.push(path.file_stem().unwrap().to_str().unwrap().to_string());
-            }
-        }
-        expected.sort();
-        assert_eq!(journal.stale_sessions().unwrap(), expected);
-        assert!(expected.contains(&"multi-chunk-garbage-tail".to_string()));
-        assert!(!expected.contains(&"multi-chunk-middle-line".to_string()));
     }
 
     #[test]

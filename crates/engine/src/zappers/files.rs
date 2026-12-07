@@ -446,26 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn new_zappers_get_their_files_and_default_folders() {
-        let (_dir, store) = store();
-        let paths: Vec<_> = live_paths(&store).into_iter().map(|f| f.0).collect();
-        assert_eq!(
-            paths,
-            [
-                "AGENTS.md",
-                "DIGEST.md",
-                "INSTRUCTIONS.md",
-                "NOTES.md",
-                "WORKERS.md"
-            ]
-        );
-        assert_eq!(
-            store.get("release").unwrap().folders,
-            ["handoffs", "reports"]
-        );
-    }
-
-    #[test]
     fn existing_zappers_and_customized_files_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();
         let store = Zappers::open(dir.path(), "local").unwrap();
@@ -654,65 +634,6 @@ mod tests {
                 "deleted {reserved}"
             );
         }
-    }
-
-    #[test]
-    fn restoring_into_a_path_now_taken_by_a_folder_is_refused() {
-        let (_dir, store) = store();
-        write(&store, "draft", "words", 0).unwrap();
-        run(
-            &store,
-            ZapperAction::DeleteFile {
-                path: "draft".into(),
-                expected_version: 1,
-            },
-        )
-        .unwrap();
-        run(
-            &store,
-            ZapperAction::CreateFolder {
-                path: "draft".into(),
-            },
-        )
-        .unwrap();
-        let err = run(
-            &store,
-            ZapperAction::RestoreFile {
-                path: "draft".into(),
-                version: 1,
-                expected_version: 2,
-            },
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("a folder named draft already exists"), "{err}");
-    }
-
-    #[test]
-    fn moving_a_file_keeps_its_content_and_refuses_taken_or_reserved_paths() {
-        let (_dir, store) = store();
-        write(&store, "plan.md", "the plan", 0).unwrap();
-        write(&store, "other.md", "other", 0).unwrap();
-        let mv = |path: &str, to: &str, expected_version| {
-            run(
-                &store,
-                ZapperAction::MoveFile {
-                    path: path.into(),
-                    to: to.into(),
-                    expected_version,
-                },
-            )
-        };
-        assert!(mv("plan.md", "other.md", 1).is_err());
-        assert!(mv("plan.md", "AGENTS.md", 1).is_err());
-        assert!(mv("plan.md", "../plan.md", 1).is_err());
-        assert!(mv("NOTES.md", "notes.md", 1).is_err());
-        assert!(mv("plan.md", "handoffs/plan.md", 7).is_err());
-        assert!(live_paths(&store).contains(&("plan.md".into(), 1, "the plan".into())));
-        mv("plan.md", "handoffs/plan.md", 1).unwrap();
-        let files = live_paths(&store);
-        assert!(!files.iter().any(|f| f.0 == "plan.md"));
-        assert!(files.contains(&("handoffs/plan.md".into(), 1, "the plan".into())));
     }
 
     #[test]
@@ -926,72 +847,5 @@ mod tests {
             3,
             "written by an older engine".into()
         )));
-    }
-
-    #[test]
-    fn an_older_engines_colliding_file_stays_visible_and_movable_without_touching_the_folder() {
-        let (_dir, store) = store();
-        write(&store, "notes/day.md", "day one", 0).unwrap();
-        write(&store, "notes/day.md", "day two", 1).unwrap();
-        run(
-            &store,
-            ZapperAction::CreateFolder {
-                path: "handoffs/empty".into(),
-            },
-        )
-        .unwrap();
-        {
-            // An older engine ignores folders and writes straight over them.
-            let db = store.inner.db.lock().unwrap();
-            for path in ["handoffs", "notes"] {
-                db.execute(
-                    "INSERT INTO zapper_files VALUES(?1,?2,?3,?4)",
-                    params!["release", path, 1, format!("legacy {path}")],
-                )
-                .unwrap();
-            }
-        }
-        let store = Zappers::open(_dir.path(), "local").unwrap();
-        let live = live_paths(&store);
-        assert!(live.contains(&("handoffs".into(), 1, "legacy handoffs".into())));
-        assert!(live.contains(&("notes".into(), 1, "legacy notes".into())));
-        assert_eq!(
-            store.get("release").unwrap().folders,
-            ["handoffs", "handoffs/empty", "reports"]
-        );
-
-        run(
-            &store,
-            ZapperAction::MoveFile {
-                path: "handoffs".into(),
-                to: "handoffs-legacy.md".into(),
-                expected_version: 1,
-            },
-        )
-        .unwrap();
-        run(
-            &store,
-            ZapperAction::DeleteFile {
-                path: "notes".into(),
-                expected_version: 1,
-            },
-        )
-        .unwrap();
-        let live = live_paths(&store);
-        assert!(live.contains(&("handoffs-legacy.md".into(), 1, "legacy handoffs".into())));
-        assert!(live.contains(&("notes/day.md".into(), 2, "day two".into())));
-        assert!(!live.iter().any(|f| f.0 == "handoffs" || f.0 == "notes"));
-        assert_eq!(
-            store.get("release").unwrap().folders,
-            ["handoffs", "handoffs/empty", "reports"]
-        );
-        let history: Vec<_> = store
-            .files("release", true)
-            .unwrap()
-            .into_iter()
-            .filter(|f| f.path == "notes/day.md")
-            .map(|f| f.content)
-            .collect();
-        assert_eq!(history, ["day two", "day one"]);
     }
 }

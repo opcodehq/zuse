@@ -22,25 +22,6 @@ use zuse_protocol::{
     HomeFolderSearchResult, SearchHomeFoldersRequest, Space,
 };
 
-/// Promote the user's ordered pins above the untouched activity projection.
-/// Every unpinned id keeps exactly the relative order supplied by recency.
-pub(super) fn project_pinned_first(recency_ids: &[String], pinned_ids: &[String]) -> Vec<String> {
-    let active: HashSet<&str> = recency_ids.iter().map(String::as_str).collect();
-    let pinned: HashSet<&str> = pinned_ids.iter().map(String::as_str).collect();
-    let mut seen = HashSet::new();
-    pinned_ids
-        .iter()
-        .filter(|id| active.contains(id.as_str()))
-        .chain(
-            recency_ids
-                .iter()
-                .filter(|id| !pinned.contains(id.as_str())),
-        )
-        .filter(|id| seen.insert(id.as_str()))
-        .cloned()
-        .collect()
-}
-
 /// Move only the dragged pin. Every other pin, including hidden/archived pins,
 /// keeps its relative order; no other position needs to be written.
 pub(super) fn reorder_visible_pins(
@@ -185,11 +166,6 @@ mod pinned_session_tests {
             before: None,
         }
     }
-    use super::{
-        pinned_drag_scroll_delta, pinned_drag_scroll_step, pinned_drag_snapshot_is_valid,
-        project_pinned_first, reorder_visible_pins, retain_known_pins,
-    };
-    use std::collections::HashSet;
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
@@ -245,14 +221,6 @@ mod pinned_session_tests {
         state.sidebar_preferences.initialized = initialized;
     }
 
-    fn pin_test_chat(id: &str) -> zuse_protocol::Chat {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "title": id, "deviceId": "local", "archived": false,
-            "createdAt": chrono::Utc::now(),
-        }))
-        .unwrap()
-    }
-
     /// The next sidebar write on the wire. The engine also sends unrelated
     /// reads (account status and the like) as the shell settles; the tests
     /// below are about the ordering and count of writes only.
@@ -292,220 +260,6 @@ mod pinned_session_tests {
             pinned_session_ids: ids(pins),
             ..Default::default()
         }
-    }
-
-    fn deliver_pin_rpc_reply(
-        runtime: &tokio::runtime::Runtime,
-        replies: &tokio::sync::mpsc::Sender<String>,
-        reply: serde_json::Value,
-    ) {
-        // The current-thread reactor drains the actual RpcClient reader before
-        // GPUI resumes. No wall-clock sleeps or hand-invoked completion handlers.
-        runtime.block_on(async {
-            replies.send(reply.to_string()).await.unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
-                while replies.capacity() < replies.max_capacity() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-        });
-    }
-
-    #[gpui::test]
-    fn sidebar_rpc_replies_dispatch_each_queued_drop_once_and_recover_rejection(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (engine, mut requests, replies) = pin_test_engine();
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, true, true);
-                    state.set_test_engine(engine);
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                shell.apply_sidebar_pin_change(key.clone(), pin_change("first"), cx);
-                shell.apply_sidebar_pin_change(key, pin_change("second"), cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        let first: serde_json::Value =
-            serde_json::from_str(&next_write(&mut requests).unwrap()).unwrap();
-        assert_eq!(
-            first["params"]["change"],
-            serde_json::to_value(pin_change("first")).unwrap()
-        );
-        assert!(next_write(&mut requests).is_err());
-        deliver_pin_rpc_reply(
-            &runtime,
-            &replies,
-            serde_json::json!({"id": first["id"], "ok": {"ok": true, "sidebarPreferences": pin_snapshot(1, &["first"])}}),
-        );
-        cx.run_until_parked();
-        let second: serde_json::Value =
-            serde_json::from_str(&next_write(&mut requests).unwrap()).unwrap();
-        assert_eq!(
-            second["params"]["change"],
-            serde_json::to_value(pin_change("second")).unwrap()
-        );
-        assert!(next_write(&mut requests).is_err());
-        window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["first", "second"]));
-                assert_eq!(
-                    shell.state.read(cx).sidebar_preferences.pinned_session_ids,
-                    ids(&["first"])
-                );
-                shell.state.update(cx, |state, _| {
-                    state.apply_sidebar_preferences(pin_snapshot(3, &["remote"]));
-                });
-            })
-            .unwrap();
-        deliver_pin_rpc_reply(
-            &runtime,
-            &replies,
-            serde_json::json!({"id": second["id"], "err": "rejected by test registry"}),
-        );
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["remote"]));
-                assert!(shell.sidebar_pin_write.is_none());
-                assert!(
-                    shell
-                        .sidebar_notice
-                        .as_deref()
-                        .unwrap()
-                        .contains("rejected by test registry")
-                );
-            })
-            .unwrap();
-        assert!(next_write(&mut requests).is_err());
-    }
-
-    #[gpui::test]
-    fn sidebar_rpc_timeout_blocks_overtaking_until_the_late_reply_arrives(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (engine, mut requests, replies) = pin_test_engine();
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, true, true);
-                    state.set_test_engine(engine);
-                    state.sidebar_preferences = pin_snapshot(1, &["confirmed"]);
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                shell.apply_sidebar_pin_change(key.clone(), pin_change("slow"), cx);
-                shell.apply_sidebar_pin_change(key, pin_change("queued"), cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        let request: serde_json::Value =
-            serde_json::from_str(&next_write(&mut requests).unwrap()).unwrap();
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(21));
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert!(shell.sidebar_pin_write.as_ref().unwrap().unconfirmed);
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["confirmed"]));
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                assert!(!shell.apply_sidebar_pin_change(key, pin_change("overtaking"), cx));
-            })
-            .unwrap();
-        assert!(
-            next_write(&mut requests).is_err(),
-            "queued and fresh drops must not overtake the slow write"
-        );
-        deliver_pin_rpc_reply(
-            &runtime,
-            &replies,
-            serde_json::json!({"id": request["id"], "ok": {"ok": true, "sidebarPreferences": pin_snapshot(2, &["slow"])}}),
-        );
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert!(shell.sidebar_pin_write.is_none());
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["slow"]));
-                assert!(
-                    shell.sidebar_notice.is_none(),
-                    "late success must clear the waiting notice"
-                );
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                assert!(shell.apply_sidebar_pin_change(key, pin_change("after-confirmation"), cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        let next: serde_json::Value =
-            serde_json::from_str(&next_write(&mut requests).unwrap()).unwrap();
-        assert_eq!(
-            next["params"]["change"],
-            serde_json::to_value(pin_change("after-confirmation")).unwrap()
-        );
-        assert!(next_write(&mut requests).is_err());
-    }
-
-    #[gpui::test]
-    fn sidebar_unconfirmed_write_stops_the_queue_without_overwriting_observed_pins(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        // RPC completion (including channel closure during teardown) must wake
-        // GPUI on the deterministic test scheduler's owning thread.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (engine, _requests, _replies) = pin_test_engine();
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, true, true);
-                    state.set_test_engine(engine);
-                    state.sidebar_preferences = pin_snapshot(2, &["confirmed"]);
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                shell.apply_sidebar_pin_change(key.clone(), pin_change("first"), cx);
-                shell.apply_sidebar_pin_change(key, pin_change("second"), cx);
-                let id = shell.sidebar_pin_write.as_ref().unwrap().id;
-                shell.mark_pin_write_unconfirmed(id, cx);
-                assert!(shell.sidebar_pin_write.as_ref().unwrap().unconfirmed);
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["confirmed"]));
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                assert!(!shell.apply_sidebar_pin_change(key, pin_change("third"), cx));
-                assert_eq!(
-                    shell.finish_sidebar_pin_write(id, Err("late error".into()), cx),
-                    None
-                );
-                assert!(shell.sidebar_pin_write.is_none());
-                shell.state.update(cx, |state, _| {
-                    state.apply_sidebar_preferences(pin_snapshot(3, &["first"]));
-                });
-                assert_eq!(
-                    shell.active_sidebar_pins(cx),
-                    ids(&["first"]),
-                    "a timed-out request may still commit and must be reconciled via its watch"
-                );
-            })
-            .unwrap();
     }
 
     #[gpui::test]
@@ -593,52 +347,6 @@ mod pinned_session_tests {
     }
 
     #[gpui::test]
-    fn sidebar_write_acknowledgements_ignore_older_watches_and_previous_operations(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        // RPC completion (including channel closure during teardown) must wake
-        // GPUI on the deterministic test scheduler's owning thread.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (engine, _requests, _replies) = pin_test_engine();
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, true, true);
-                    state.set_test_engine(engine);
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                shell.apply_sidebar_pin_change(key.clone(), pin_change("saved"), cx);
-                let first = shell.sidebar_pin_write.as_ref().unwrap().id;
-                shell.finish_sidebar_pin_write(first, Ok(pin_snapshot(5, &["saved"])), cx);
-                shell.state.update(cx, |state, _| {
-                    assert!(!state.apply_sidebar_preferences(pin_snapshot(4, &["stale"])));
-                });
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["saved"]));
-                shell.apply_sidebar_pin_change(key, pin_change("new-drop"), cx);
-                let second = shell.sidebar_pin_write.as_ref().unwrap().id;
-                shell.finish_sidebar_pin_write(first, Err("late failure".into()), cx);
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["saved", "new-drop"]));
-                shell.state.update(cx, |state, _| {
-                    state.apply_sidebar_preferences(pin_snapshot(8, &["newer-remote"]));
-                });
-                shell.sidebar_notice = Some("Unrelated archive error".into());
-                shell.finish_sidebar_pin_write(second, Ok(pin_snapshot(6, &["new-drop"])), cx);
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["newer-remote"]));
-                assert_eq!(
-                    shell.sidebar_notice.as_deref(),
-                    Some("Unrelated archive error")
-                );
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn sidebar_write_replies_cannot_cross_profile_or_engine_boundaries(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -683,277 +391,6 @@ mod pinned_session_tests {
     }
 
     #[gpui::test]
-    fn sidebar_drop_without_engine_returns_without_an_optimistic_pin(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, window, cx| {
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, false, true);
-                    state.chats = vec![pin_test_chat("normal")];
-                });
-                shell.settings.space_filter = None;
-                let payload = SidebarSessionDrag {
-                    chat_id: "normal".into(),
-                    visible_ids: std::sync::Arc::new(vec![]),
-                    filter: None,
-                    profile_key: shell.active_sidebar_pin_profile_key(cx).unwrap(),
-                };
-                shell.begin_sidebar_session_transfer(
-                    &payload,
-                    gpui::point(px(0.0), px(0.0)),
-                    window,
-                    cx,
-                );
-                shell.finish_sidebar_session_transfer(&payload, SidebarSessionDrop::Pinned(0), cx);
-                assert!(shell.active_sidebar_pins(cx).is_empty());
-                assert!(shell.sidebar_session_return.is_some());
-                assert!(shell.sidebar_pin_write.is_none());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn sidebar_menu_and_drop_both_reject_unknown_remote_preferences(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, window, cx| {
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, false, false);
-                    state.chats = vec![pin_test_chat("normal")];
-                });
-                shell.settings.space_filter = None;
-                shell.set_chat_pinned("normal".into(), true, cx);
-                assert_eq!(
-                    shell.sidebar_notice.as_deref(),
-                    Some("Pins are still syncing")
-                );
-                let payload = SidebarSessionDrag {
-                    chat_id: "normal".into(),
-                    visible_ids: std::sync::Arc::new(vec![]),
-                    filter: None,
-                    profile_key: shell.active_sidebar_pin_profile_key(cx).unwrap(),
-                };
-                shell.begin_sidebar_session_transfer(
-                    &payload,
-                    gpui::point(px(0.0), px(0.0)),
-                    window,
-                    cx,
-                );
-                shell.finish_sidebar_session_transfer(&payload, SidebarSessionDrop::Pinned(0), cx);
-                assert!(shell.active_sidebar_pins(cx).is_empty());
-                assert!(!shell.state.read(cx).sidebar_preferences.initialized);
-                assert_eq!(
-                    shell.sidebar_notice.as_deref(),
-                    Some("Pins are still syncing")
-                );
-                assert!(
-                    shell.sidebar_session_return.is_some(),
-                    "rejected drop returns to its origin"
-                );
-                assert!(shell.mutate_task.is_none());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn sidebar_full_capacity_drop_returns_without_mutating_local_or_remote_pins(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, window, cx| {
-                let saved: Vec<String> = (0..zuse_protocol::MAX_SIDEBAR_PINS)
-                    .map(|n| format!("hidden-{n}"))
-                    .collect();
-                for remote in [false, true] {
-                    shell.state.update(cx, |state, _| {
-                        if remote {
-                            remote_pin_state(state, true, true);
-                            state.sidebar_preferences.pinned_session_ids = saved.clone();
-                        } else {
-                            state.workspace_scope = Some(WorkspaceScope::Local);
-                        }
-                        state.chats = vec![pin_test_chat("normal")];
-                    });
-                    let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                    if !remote {
-                        shell
-                            .settings
-                            .sidebar_pinned_session_ids_by_profile
-                            .insert(key.clone(), saved.clone());
-                    }
-                    shell.settings.space_filter = None;
-                    let payload = SidebarSessionDrag {
-                        chat_id: "normal".into(),
-                        visible_ids: std::sync::Arc::new(vec![]),
-                        filter: None,
-                        profile_key: key,
-                    };
-                    shell.begin_sidebar_session_transfer(
-                        &payload,
-                        gpui::point(px(0.0), px(0.0)),
-                        window,
-                        cx,
-                    );
-                    shell.finish_sidebar_session_transfer(
-                        &payload,
-                        SidebarSessionDrop::Pinned(0),
-                        cx,
-                    );
-                    assert_eq!(shell.active_sidebar_pins(cx), saved);
-                    assert_eq!(
-                        shell.sidebar_notice.as_deref(),
-                        Some("You can pin up to 200 sessions")
-                    );
-                    assert!(shell.sidebar_session_return.is_some());
-                }
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn pinned_drag_validates_the_rendered_computer_with_account_pins(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use super::*;
-        struct PinnedRows {
-            shell: Entity<Shell>,
-            visible_ids: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-        }
-        impl Render for PinnedRows {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.shell.update(cx, |shell, cx| {
-                    let rows = shell.render_active_rows(&Theme::default(), cx);
-                    assert_eq!(rows.pinned_count, 2);
-                    // Capture the drag snapshot from the rendered pinned rows.
-                    *self.visible_ids.borrow_mut() = rows.rows[..rows.pinned_count]
-                        .iter()
-                        .map(|(key, _, _)| key.strip_prefix("c:").unwrap().to_owned())
-                        .collect();
-                    div().children(rows.rows.into_iter().map(|(_, _, element)| element))
-                })
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let owner = pin_test_shell(cx, dir.path());
-        let owner = owner.update(cx, |_, _, cx| cx.entity()).unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                // A child computer shares account pins, but renders its own chats.
-                shell.sidebar_owner = Some(owner.downgrade());
-                shell.settings.space_filter = None;
-                shell.settings.sidebar_organization = SidebarOrganization::InOneList;
-                shell.pinned_open = true;
-                shell.state.update(cx, |state, _| {
-                    remote_pin_state(state, true, true);
-                    state.local_device_id = Some("local".into());
-                    state.sidebar_preferences = pin_snapshot(1, &["local-a", "remote", "local-b"]);
-                    state.chats = ["local-a", "remote", "local-b"]
-                        .into_iter()
-                        .map(|id| {
-                            let mut chat = pin_test_chat(id);
-                            if id == "remote" {
-                                chat.device_id = "other-computer".into();
-                            }
-                            chat
-                        })
-                        .collect();
-                });
-            })
-            .unwrap();
-        let shell = window.update(cx, |_, _, cx| cx.entity()).unwrap();
-        let visible_ids = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let host = cx.add_window(|_, _| PinnedRows {
-            shell,
-            visible_ids: visible_ids.clone(),
-        });
-        cx.update_window(host.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        let visible_ids = visible_ids.borrow().clone();
-        window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(visible_ids, ids(&["local-a", "local-b"]));
-                assert_eq!(
-                    shell.active_sidebar_pins(cx),
-                    ids(&["local-a", "remote", "local-b"])
-                );
-                let payload = SidebarSessionDrag {
-                    chat_id: "local-a".into(),
-                    visible_ids: std::sync::Arc::new(visible_ids),
-                    filter: None,
-                    profile_key: shell.active_sidebar_pin_profile_key(cx).unwrap(),
-                };
-                shell.update_pinned_session_drag(&payload, 1, cx);
-                assert!(
-                    shell.pinned_session_drag_is_valid(cx),
-                    "another computer's pin must not cancel this computer's drag"
-                );
-                shell.state.update(cx, |state, _| {
-                    state.sidebar_preferences = pin_snapshot(2, &["remote", "local-b", "local-a"]);
-                });
-                assert!(
-                    !shell.pinned_session_drag_is_valid(cx),
-                    "reordering visible account pins must still invalidate the snapshot"
-                );
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn sidebar_validation_preserves_offline_edits_and_rejects_stale_profiles(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell
-                    .state
-                    .update(cx, |state, _| remote_pin_state(state, false, true));
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                assert!(shell.validate_sidebar_pin_change(&key, &ids(&["cached"]), cx));
-                assert!(!shell.validate_sidebar_pin_change(
-                    "another-profile",
-                    &ids(&["cached"]),
-                    cx
-                ));
-                assert!(!shell.validate_sidebar_pin_change(
-                    &key,
-                    &ids(&["duplicate", "duplicate"]),
-                    cx
-                ));
-                assert!(!shell.validate_sidebar_pin_change(&key, &ids(&[""]), cx));
-                let saved: Vec<_> = (0..zuse_protocol::MAX_SIDEBAR_PINS)
-                    .map(|n| format!("pin-{n}"))
-                    .collect();
-                let reordered = super::sidebar_session_drop_pins(
-                    &saved,
-                    &saved,
-                    &saved[0],
-                    super::SidebarSessionDrop::Pinned(199),
-                );
-                assert!(shell.validate_sidebar_pin_change(&key, &reordered, cx));
-                let unpinned = super::sidebar_session_drop_pins(
-                    &saved,
-                    &saved,
-                    &saved[0],
-                    super::SidebarSessionDrop::Regular,
-                );
-                assert!(shell.validate_sidebar_pin_change(&key, &unpinned, cx));
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn sidebar_preferences_arriving_before_chats_never_prune_live_pins(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -971,1589 +408,6 @@ mod pinned_session_tests {
                 assert!(shell.mutate_task.is_none());
             })
             .unwrap();
-    }
-
-    #[gpui::test]
-    fn sidebar_project_groups_preserve_pin_order_and_keyboard_order(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.settings.sidebar_organization = SidebarOrganization::ByProject;
-                shell
-                    .settings
-                    .sidebar_pins_mut("local".into())
-                    .push("pin".into());
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.spaces = ["a", "b"].into_iter().map(|id| serde_json::from_value(serde_json::json!({
-                        "id": id, "deviceId": "local", "path": format!("/project/{id}"), "createdAt": Utc::now()
-                    })).unwrap()).collect();
-                    state.chats = [("pin", "a"), ("b-new", "b"), ("a-new", "a"), ("b-old", "b")]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, (id, project))| {
-                            let mut chat = pin_test_chat(id);
-                            chat.space_id = Some(project.into());
-                            chat.created_at = Utc::now() - chrono::Duration::minutes(ix as i64);
-                            chat
-                        })
-                        .collect();
-                });
-                assert_eq!(
-                    shell.sidebar_visible_order(cx),
-                    ids(&["pin", "b-new", "b-old", "a-new"])
-                );
-                shell.settings.space_filter = Some("a".into());
-                assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "a-new"]));
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn activity_shortcuts_follow_shelves_and_rename_reveals_quiet_rows(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use super::*;
-        use zuse_protocol::{
-            AttentionEntry, AttentionPolicy, AttentionTarget,
-            activity::{ActivityShelf, SidebarLayout, Signal},
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window.update(cx, |shell, _, cx| {
-            shell.settings.sidebar_layout = SidebarLayout::Activity;
-            shell.settings.sidebar_pins_mut("local".into()).push("pin".into());
-            let now = Utc::now();
-            shell.state.update(cx, |state, _| {
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                state.apply_chats(["pin", "active", "running", "later", "settled"].into_iter().enumerate().map(|(i, id)| {
-                    let mut chat = pin_test_chat(id);
-                    chat.created_at = now - chrono::Duration::minutes(i as i64 + 1);
-                    chat
-                }).collect());
-                state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
-                    initialized: true,
-                    attention: vec![
-                        AttentionEntry { target: AttentionTarget::thread("later"), policy: AttentionPolicy::Snoozed { change_id: "s".into(), until: now + chrono::Duration::hours(1), since: Some(now) } },
-                        AttentionEntry { target: AttentionTarget::thread("settled"), policy: AttentionPolicy::Settled { change_id: "q".into() } },
-                    ], ..Default::default()
-                });
-                state.apply_sessions(vec![serde_json::from_value(serde_json::json!({"chatId":"running","deviceId":"local","status":"working","updatedAt":now})).unwrap()]);
-            });
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active"]));
-            shell.state.update(cx, |state, _| { state.selected_chat = Some("active".into()); });
-            shell.toggle_activity_shelf(ActivityShelf::Active, cx);
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin"]));
-            assert!(shell.settings.sidebar_collapsed_shelves.iter().any(|key| key == "active"));
-            shell.toggle_activity_shelf(ActivityShelf::Active, cx);
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active"]));
-            assert_eq!(
-                shell.sidebar_visible_order_for_projects(true, cx),
-                ids(&["pin", "active", "running"])
-            );
-            shell.state.update(cx, |state, _| { state.selected_chat = Some("later".into()); });
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active", "later"]));
-            assert!(shell.reveal_sidebar_chat("settled", cx));
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active", "later", "settled"]));
-            shell.toggle_activity_shelf(ActivityShelf::Working, cx);
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "active", "running", "later", "settled"]));
-            // A returned entry leads Active even after selection/read changes.
-            shell.activity_entries(cx);
-            shell.activity_tracker.observe("running", Signal { running: false, urgent: true }, now);
-            shell.state.update(cx, |state, _| { state.sessions.clear(); });
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["pin", "running", "active", "later", "settled"]));
-        }).unwrap();
-        cx.run_until_parked();
-    }
-
-    /// Standard lists no row for a quiet root, so its rename is refused with
-    /// the attention reason, not a project filter nobody set.
-    #[gpui::test]
-    fn standard_rename_of_a_quiet_thread_names_its_attention_state(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        use zuse_protocol::{AttentionEntry, AttentionPolicy, AttentionTarget};
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.settings.space_filter = None;
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.apply_chats(vec![pin_test_chat("settled"), pin_test_chat("active")]);
-                    state.apply_sidebar_preferences(zuse_protocol::SidebarPreferencesState {
-                        initialized: true,
-                        attention: vec![AttentionEntry {
-                            target: AttentionTarget::thread("settled"),
-                            policy: AttentionPolicy::Settled {
-                                change_id: "q".into(),
-                            },
-                        }],
-                        ..Default::default()
-                    });
-                });
-                assert!(!shell.reveal_sidebar_chat("settled", cx));
-                assert_eq!(
-                    shell.sidebar_notice.as_deref(),
-                    Some("This session is settled. Reopen it to rename it")
-                );
-                assert!(shell.reveal_sidebar_chat("active", cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    /// The custom Snooze dialog is modal over the thread it captured: session
-    /// cycling, jumps and Archive stay quiet until it closes.
-    #[gpui::test]
-    fn snooze_dialog_owns_the_keyboard_over_session_navigation(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, window, cx| {
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.apply_chats(vec![pin_test_chat("a"), pin_test_chat("b")]);
-                    state.selected_chat = Some("a".into());
-                });
-                assert!(!shell.overlay_owns_keyboard(cx));
-                shell.open_snooze_dialog(zuse_protocol::AttentionTarget::thread("a"), window, cx);
-                assert!(
-                    shell.overlay_owns_keyboard(cx),
-                    "jump and Archive check this before acting"
-                );
-                shell.cycle_session(true, cx);
-                assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
-                // Once it closes, the same shortcut moves on.
-                shell.snooze_dialog = None;
-                shell.cycle_session(true, cx);
-                assert_ne!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn activity_settled_pages_keep_the_selected_thread_reachable(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        use zuse_protocol::{
-            AttentionEntry, AttentionPolicy, AttentionTarget, SidebarPreferencesState,
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.settings.sidebar_layout = zuse_protocol::activity::SidebarLayout::Activity;
-                shell.settings.sidebar_collapsed_shelves.clear();
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.apply_chats(
-                        (0..40)
-                            .map(|index| {
-                                let mut chat = pin_test_chat(&format!("quiet-{index:02}"));
-                                chat.created_at = Utc::now() - chrono::Duration::minutes(index);
-                                chat
-                            })
-                            .collect(),
-                    );
-                    state.apply_sidebar_preferences(SidebarPreferencesState {
-                        initialized: true,
-                        attention: (0..40)
-                            .map(|index| AttentionEntry {
-                                target: AttentionTarget::thread(format!("quiet-{index:02}")),
-                                policy: AttentionPolicy::Settled {
-                                    change_id: format!("settled-{index}"),
-                                },
-                            })
-                            .collect(),
-                        ..Default::default()
-                    });
-                    state.selected_chat = Some("quiet-39".into());
-                });
-                let order = shell.activity_visible_order(cx);
-                assert_eq!(order.len(), 11);
-                assert!(order.contains(&"quiet-39".to_owned()));
-                shell.activity_settled_limit += 25;
-                assert_eq!(shell.activity_visible_order(cx).len(), 36);
-                shell.activity_settled_limit += 25;
-                assert_eq!(shell.activity_visible_order(cx).len(), 40);
-                shell
-                    .settings
-                    .sidebar_collapsed_shelves
-                    .push("settled".into());
-                assert_eq!(shell.activity_visible_order(cx), vec!["quiet-39"]);
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    /// The project filter only narrows what Activity shows: a thread it hides
-    /// is still tracked, so a finish while hidden keeps its Working grace.
-    #[gpui::test]
-    fn activity_tracks_threads_the_project_filter_hides(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        use zuse_protocol::activity::SidebarLayout;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window.update(cx, |shell, _, cx| {
-            shell.settings.sidebar_layout = SidebarLayout::Activity;
-            let now = Utc::now();
-            shell.state.update(cx, |state, _| {
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                state.apply_chats(vec![pin_test_chat("running")]);
-                state.apply_sessions(vec![serde_json::from_value(serde_json::json!({"chatId":"running","deviceId":"local","status":"working","updatedAt":now})).unwrap()]);
-            });
-            assert_eq!(shell.activity_entries(cx).len(), 1);
-            shell.settings.space_filter = Some("elsewhere".into());
-            shell.state.update(cx, |state, _| state.sessions.clear());
-            assert!(shell.activity_entries(cx).is_empty(), "the filter hides it");
-            assert!(
-                shell.activity_tracker.next_wake(Utc::now() - chrono::Duration::seconds(1)).is_some(),
-                "its stop was seen while hidden and keeps the grace"
-            );
-            shell.settings.space_filter = None;
-            let entries = shell.activity_entries(cx);
-            assert_eq!(entries[0].shelf, zuse_protocol::activity::ActivityShelf::Working);
-            shell.settings.sidebar_show_working = false;
-            assert_eq!(shell.activity_entries(cx)[0].shelf, zuse_protocol::activity::ActivityShelf::Active);
-        }).unwrap();
-        cx.run_until_parked();
-    }
-
-    /// A shelf drop from a drag that began under another account or
-    /// organization cancels the transfer and changes neither profile.
-    #[gpui::test]
-    fn activity_shelf_drop_from_a_stale_profile_changes_nothing(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        use zuse_protocol::activity::{ActivityShelf, SidebarLayout};
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.settings.sidebar_layout = SidebarLayout::Activity;
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.apply_chats(vec![pin_test_chat("a")]);
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                let drag = |profile_key: &str| SidebarSessionDrag {
-                    chat_id: "a".into(),
-                    visible_ids: Default::default(),
-                    filter: None,
-                    profile_key: profile_key.into(),
-                };
-                for shelf in [ActivityShelf::Pinned, ActivityShelf::Settled] {
-                    shell.drop_payload_on_activity_shelf(&drag("another-profile"), shelf, cx);
-                }
-                assert!(shell.active_sidebar_pins(cx).is_empty());
-                assert!(
-                    shell
-                        .settings
-                        .sidebar_pinned_session_ids_by_profile
-                        .values()
-                        .all(Vec::is_empty)
-                );
-                assert!(shell.sidebar_notice.is_none(), "no Settle was attempted");
-                shell.drop_payload_on_activity_shelf(&drag(&key), ActivityShelf::Pinned, cx);
-                assert_eq!(shell.active_sidebar_pins(cx), ["a"]);
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn activity_layout_menu_switch_preserves_standard_preferences(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        use zuse_protocol::activity::SidebarLayout;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.settings.sidebar_organization = SidebarOrganization::ByDevice;
-                shell.settings.sidebar_sort = SidebarSort::Created;
-                shell
-                    .settings
-                    .sidebar_sections_by_profile
-                    .insert("local".into(), vec![]);
-                let sections =
-                    serde_json::to_value(&shell.settings.sidebar_sections_by_profile).unwrap();
-                let compact = shell.settings.sidebar_compact;
-                shell.activate_sidebar_view_row(SidebarViewRow::LayoutActivity, cx);
-                assert_eq!(sidebar_view_item_count(shell.settings.sidebar_layout), 3);
-                shell.activate_sidebar_view_row(SidebarViewRow::LayoutStandard, cx);
-                assert_eq!(shell.settings.sidebar_layout, SidebarLayout::Standard);
-                assert_eq!(sidebar_view_item_count(shell.settings.sidebar_layout), 9);
-                assert_eq!(
-                    shell.settings.sidebar_organization,
-                    SidebarOrganization::ByDevice
-                );
-                assert_eq!(shell.settings.sidebar_sort, SidebarSort::Created);
-                assert_eq!(shell.settings.sidebar_compact, compact);
-                assert_eq!(
-                    serde_json::to_value(&shell.settings.sidebar_sections_by_profile).unwrap(),
-                    sections
-                );
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    #[test]
-    fn density_takes_the_compact_toggles_place_in_projects_and_devices() {
-        use super::*;
-        let compact = SIDEBAR_VIEW_ITEMS
-            .iter()
-            .position(|item| matches!(item, SidebarViewItem::Row(SidebarViewRow::Compact)))
-            .unwrap();
-        for organization in [
-            SidebarOrganization::ByProject,
-            SidebarOrganization::ByDevice,
-        ] {
-            assert!(matches!(
-                sidebar_view_item(
-                    compact,
-                    organization,
-                    zuse_protocol::activity::SidebarLayout::Standard
-                ),
-                Some(SidebarViewItem::Group(SIDEBAR_VIEW_DENSITY_GROUP))
-            ));
-        }
-        let (label, range) = sidebar_view_group(
-            compact,
-            SidebarOrganization::ByProject,
-            zuse_protocol::activity::SidebarLayout::Standard,
-        )
-        .unwrap();
-        assert_eq!(*label, "Density");
-        assert!(matches!(
-            SIDEBAR_VIEW_ROWS[range.clone()],
-            [
-                SidebarViewRow::DensityCompact,
-                SidebarViewRow::DensityDetailed
-            ]
-        ));
-        assert!(matches!(
-            sidebar_view_item(
-                compact,
-                SidebarOrganization::InOneList,
-                zuse_protocol::activity::SidebarLayout::Standard
-            ),
-            Some(SidebarViewItem::Row(SidebarViewRow::Compact))
-        ));
-        assert!(
-            sidebar_view_group(
-                compact,
-                SidebarOrganization::InOneList,
-                zuse_protocol::activity::SidebarLayout::Standard
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn only_the_filtered_project_keeps_an_empty_sidebar_group() {
-        use super::*;
-        let mut state = AppState::new();
-        state.spaces = ["a", "empty"]
-            .into_iter()
-            .map(|id| {
-                serde_json::from_value(serde_json::json!({
-                    "id": id, "deviceId": "local", "path": format!("/project/{id}"),
-                    "name": id, "createdAt": Utc::now()
-                }))
-                .unwrap()
-            })
-            .collect();
-        assert_eq!(filtered_project_group(&state, None), None);
-        assert_eq!(
-            filtered_project_group(&state, Some("empty")),
-            Some(("empty".into(), "empty".into()))
-        );
-        assert_eq!(filtered_project_group(&state, Some("missing")), None);
-    }
-
-    #[gpui::test]
-    fn sidebar_projects_sharing_a_repository_group_only_by_project(cx: &mut gpui::TestAppContext) {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.settings.sidebar_organization = SidebarOrganization::ByProject;
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.local_device_id = Some("local".into());
-                    // The same repository on this device and on another,
-                    // plus an unrelated local project.
-                    state.spaces = [
-                        ("remote-clone", "remote", Some("github.com/o/r"), 0),
-                        ("local-clone", "local", Some("github.com/o/r"), 1),
-                        ("other", "local", None, 2),
-                    ]
-                    .into_iter()
-                    .map(|(id, device, repository, minutes)| {
-                        serde_json::from_value(serde_json::json!({
-                            "id": id, "deviceId": device, "path": format!("/{device}/{id}"),
-                            "name": id, "repositoryId": repository,
-                            "createdAt": Utc::now() - chrono::Duration::minutes(10 - minutes),
-                        }))
-                        .unwrap()
-                    })
-                    .collect();
-                    state.chats = [
-                        ("remote-new", "remote-clone", "remote"),
-                        ("other-mid", "other", "local"),
-                        ("local-old", "local-clone", "local"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, (id, space, device))| {
-                        let mut chat = pin_test_chat(id);
-                        chat.space_id = Some(space.into());
-                        chat.device_id = device.into();
-                        chat.created_at = Utc::now() - chrono::Duration::minutes(ix as i64);
-                        chat
-                    })
-                    .collect();
-                });
-                assert_eq!(
-                    shell.sidebar_visible_order(cx),
-                    ids(&["remote-new", "local-old", "other-mid"])
-                );
-                // The oldest clone names the group on every device; this
-                // device's checkout leads the project's members.
-                let state = shell.state.read(cx);
-                let local_chat = state.chats.iter().find(|c| c.id == "local-old").unwrap();
-                assert_eq!(
-                    sidebar_project_group(state, local_chat),
-                    ("repo:github.com/o/r".into(), "remote-clone".into())
-                );
-                let local_space = state.space_row("local-clone").unwrap();
-                assert_eq!(state.representative_space(local_space).id, "remote-clone");
-                let members: Vec<&str> = state
-                    .project_members(local_space)
-                    .into_iter()
-                    .map(|space| space.id.as_str())
-                    .collect();
-                assert_eq!(members, ["local-clone", "remote-clone"]);
-
-                shell.settings.sidebar_organization = SidebarOrganization::ByDevice;
-                assert_eq!(
-                    shell.sidebar_visible_order(cx),
-                    ids(&["other-mid", "local-old", "remote-new"])
-                );
-            })
-            .unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn sidebar_remote_pins_ignore_old_local_preferences(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    state.apply_chats(vec![]);
-                    remote_pin_state(state, true, false);
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                shell
-                    .settings
-                    .sidebar_pinned_session_ids_by_profile
-                    .insert(key.clone(), ids(&["live-remote"]));
-                shell.on_state_changed(&shell.state.clone(), cx);
-                assert_eq!(shell.settings.sidebar_pins(&key), ids(&["live-remote"]));
-                assert!(!shell.state.read(cx).sidebar_preferences.initialized);
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn pins_lead_without_changing_unpinned_recency() {
-        let recency = ids(&["newest", "p2", "middle", "p1", "oldest"]);
-        assert_eq!(
-            project_pinned_first(&recency, &ids(&["p1", "p2"])),
-            ids(&["p1", "p2", "newest", "middle", "oldest"])
-        );
-    }
-
-    #[test]
-    fn inline_session_slide_retargets_and_returns_without_a_ghost() {
-        use super::*;
-        let mut slide = SidebarSessionSlide {
-            from: 0.0,
-            to: SIDEBAR_SESSION_SLOT,
-            epoch: 1,
-            started: std::time::Instant::now() - TAB_SLIDE.total(),
-        };
-        slide.retarget(2.0 * SIDEBAR_SESSION_SLOT);
-        assert_eq!(slide.from, SIDEBAR_SESSION_SLOT);
-        assert_eq!(slide.to, 2.0 * SIDEBAR_SESSION_SLOT);
-        assert_eq!(slide.epoch, 2);
-        slide.retarget(2.0 * SIDEBAR_SESSION_SLOT);
-        assert_eq!(slide.epoch, 2);
-        slide.started -= TAB_SLIDE.total();
-        slide.retarget(0.0);
-        assert_eq!(slide.from, 2.0 * SIDEBAR_SESSION_SLOT);
-        assert_eq!(slide.to, 0.0);
-    }
-
-    #[test]
-    fn session_layout_reverses_from_its_current_height() {
-        use super::*;
-        let mut slide = SidebarSessionSlide {
-            from: 0.0,
-            to: SIDEBAR_SESSION_SLOT,
-            epoch: 0,
-            started: std::time::Instant::now() - TAB_SLIDE.total() / 2,
-        };
-        let halfway = slide.current();
-        assert!(halfway > 0.0 && halfway < SIDEBAR_SESSION_SLOT);
-        slide.retarget(0.0);
-        assert!((slide.from - halfway).abs() < 0.5);
-        assert_eq!(slide.to, 0.0);
-        slide.started -= TAB_SLIDE.total();
-        assert_eq!(slide.current(), 0.0);
-    }
-
-    #[test]
-    fn transfer_gaps_shift_neighbors_without_reordering_data() {
-        use super::sidebar_gap_offset;
-        // Entering from another section opens a full slot at the destination.
-        assert_eq!(sidebar_gap_offset(0, None, 1, 63.0), 0.0);
-        assert_eq!(sidebar_gap_offset(1, None, 1, 63.0), 63.0);
-        assert_eq!(sidebar_gap_offset(2, None, 1, 63.0), 63.0);
-        // Within a normal group, its original vacant slot is reused.
-        assert_eq!(sidebar_gap_offset(0, Some(2), 0, 63.0), 63.0);
-        assert_eq!(sidebar_gap_offset(1, Some(2), 0, 63.0), 63.0);
-        assert_eq!(sidebar_gap_offset(2, Some(2), 0, 63.0), 0.0);
-        assert_eq!(sidebar_gap_offset(1, Some(0), 3, 63.0), -63.0);
-        assert_eq!(sidebar_gap_offset(3, Some(0), 3, 63.0), 0.0);
-    }
-
-    #[gpui::test]
-    fn pinned_disclosure_click_collapses_and_restores_rows(cx: &mut gpui::TestAppContext) {
-        use super::*;
-
-        struct PinnedHost(Entity<Shell>);
-        impl Render for PinnedHost {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    let items = (0..2)
-                        .map(|_| div().h(px(61.0)).into_any_element())
-                        .collect();
-                    div()
-                        .w(px(280.0))
-                        .flex()
-                        .flex_col()
-                        .child(shell.render_pinned_section(items, 128.0, &Theme::default(), cx))
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            PinnedHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Development);
-                    state.sidebar_preferences.pinned_session_ids = vec!["pin".into()];
-                    state.chats = ["pin", "regular"]
-                        .into_iter()
-                        .map(|id| {
-                            serde_json::from_value(serde_json::json!({
-                                "id": id, "deviceId": "local", "archived": false,
-                                "createdAt": Utc::now(),
-                            }))
-                            .unwrap()
-                        })
-                        .collect();
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        for open in [true, false, true] {
-            if !open || !shell.read_with(cx, |shell, _| shell.pinned_open) {
-                let toggle = cx.debug_bounds("pinned-toggle").unwrap().center();
-                cx.simulate_mouse_down(toggle, MouseButton::Left, gpui::Modifiers::default());
-                cx.simulate_mouse_up(toggle, MouseButton::Left, gpui::Modifiers::default());
-            }
-            shell.update(cx, |shell, cx| {
-                assert_eq!(shell.pinned_open, open);
-                let expected = if open {
-                    vec!["pin", "regular"]
-                } else {
-                    vec!["regular"]
-                };
-                assert_eq!(shell.sidebar_visible_order(cx), expected);
-                assert_eq!(shell.active_sidebar_pins(cx), ["pin"]);
-                // Finish the tween to assert settled layout without wall-clock sleeps.
-                shell.sidebar_disclosure_motion.clear();
-                cx.notify();
-            });
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
-            let bounds = cx.debug_bounds("sidebar-pinned-section").unwrap();
-            assert_eq!(
-                f32::from(bounds.size.height),
-                if open { 156.0 } else { 28.0 }
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn shared_project_drag_keeps_its_row_visible_and_restores_an_outside_release(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        exercise_shared_project_outside_release(cx, true);
-    }
-
-    #[gpui::test]
-    fn shared_project_drag_keeps_its_returning_row_visible(cx: &mut gpui::TestAppContext) {
-        exercise_shared_project_outside_release(cx, false);
-    }
-
-    fn exercise_shared_project_outside_release(
-        cx: &mut gpui::TestAppContext,
-        reduced_motion: bool,
-    ) {
-        use super::*;
-
-        struct SharedSidebar(Entity<Shell>);
-        impl Render for SharedSidebar {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    div()
-                        .w(px(280.))
-                        .h(px(800.))
-                        .child(shell.render_multi_computer_sidebar(&Theme::default(), cx))
-                })
-            }
-        }
-
-        cx.update(|cx| crate::motion::set_reduced_motion(cx, reduced_motion));
-        let dir = tempfile::tempdir().unwrap();
-        let window = pin_test_shell(cx, dir.path());
-        let shell = window.update(cx, |_, _, cx| cx.entity()).unwrap();
-        shell.update(cx, |shell, cx| {
-            shell.settings.sidebar_organization = SidebarOrganization::ByProject;
-            shell.settings.sidebar_project_density = SidebarDensity::Compact;
-            shell.state.update(cx, |state, _| {
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                state.local_device_id = Some("local".into());
-                state.spaces = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": "project", "deviceId": "local", "path": "/project",
-                        "createdAt": Utc::now(),
-                    }))
-                    .unwrap(),
-                ];
-                state.chats = ["first", "middle", "last"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, id)| {
-                        let mut chat = pin_test_chat(id);
-                        chat.device_id = "local".into();
-                        chat.space_id = Some("project".into());
-                        chat.created_at = Utc::now() - chrono::Duration::minutes(index as i64);
-                        chat
-                    })
-                    .collect();
-            });
-        });
-        let (_, cx) = cx.add_window_view(|_, _| SharedSidebar(shell.clone()));
-        let original = cx.debug_bounds("chat-middle").expect("middle row");
-        let from = original.center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(10.), px(0.)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        shell.read_with(cx, |shell, _| {
-            assert!(shell.sidebar_session_transfer.is_some())
-        });
-        assert!(
-            cx.debug_bounds("session-slot-middle").is_some(),
-            "keep its layout slot"
-        );
-        assert!(
-            cx.debug_bounds("chat-middle").is_some(),
-            "the lifted row must be painted too"
-        );
-
-        // No sidebar drop handler runs for a release outside its bounds.
-        let outside = gpui::point(px(500.), from.y);
-        cx.simulate_mouse_move(outside, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(outside, MouseButton::Left, gpui::Modifiers::default());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
-        shell.read_with(cx, |shell, cx| {
-            assert!(
-                shell.sidebar_session_transfer.is_none(),
-                "ended drags must release their spacer"
-            );
-            assert_eq!(shell.sidebar_session_return.is_none(), reduced_motion);
-            assert_eq!(shell.state.read(cx).chats.len(), 3);
-        });
-        if reduced_motion {
-            assert!(cx.debug_bounds("sidebar-lifted-session").is_none());
-            assert_eq!(cx.debug_bounds("chat-middle"), Some(original));
-        } else {
-            assert!(cx.debug_bounds("sidebar-lifted-session").is_some());
-            assert!(
-                cx.debug_bounds("chat-middle").is_some(),
-                "paint the return, not only its spacer"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn session_section_drops_preserve_live_activity_order(cx: &mut gpui::TestAppContext) {
-        exercise_session_section_drops(cx, false, true);
-    }
-
-    #[gpui::test]
-    fn compact_sidebar_section_drops_follow_pointer(cx: &mut gpui::TestAppContext) {
-        exercise_session_section_drops(cx, true, false);
-    }
-
-    fn exercise_session_section_drops(
-        cx: &mut gpui::TestAppContext,
-        compact: bool,
-        show_label: bool,
-    ) {
-        use super::*;
-
-        struct SidebarHost(Entity<Shell>);
-        impl Render for SidebarHost {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    div()
-                        .w(px(280.0))
-                        .h(px(800.0))
-                        .on_drag_move::<SidebarSessionDrag>(
-                            cx.listener(Shell::contain_pinned_session_drag),
-                        )
-                        .on_drop::<SidebarSessionDrag>(
-                            cx.listener(|shell, _, _, cx| {
-                                shell.cancel_sidebar_session_transfer(cx)
-                            }),
-                        )
-                        .child(shell.render_chat_sidebar(&Theme::default(), cx))
-                })
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            SidebarHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig { target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.settings.sidebar_organization = SidebarOrganization::InOneList;
-                shell.settings.sidebar_show_branch = true;
-                shell.settings.sidebar_compact = compact;
-                shell.settings.sidebar_show_project_label = show_label;
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.local_device_id = Some("local".into());
-                    state.chats = ["older", "newer"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, id)| {
-                            serde_json::from_value(serde_json::json!({
-                                "id": id, "title": id, "deviceId": "local", "archived": false,
-                                "sourceContext": {
-                                    "checkoutId": "checkout", "repoRoot": "/project", "cwd": "/project",
-                                    "branch": "feature/sidebar-drag", "observedAt": Utc::now(),
-                                },
-                                "createdAt": Utc::now() - chrono::Duration::minutes(10 - ix as i64),
-                            }))
-                            .unwrap()
-                        })
-                        .collect();
-                    let mut archived = state.chats[0].clone();
-                    archived.id = "archived".into();
-                    archived.archived = true;
-                    state.chats.push(archived);
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        // Rows glide on wall-clock time, so bounds read mid-motion go stale
-        // before the pointer arrives: on a slow machine a press aimed at one
-        // row lands on another. Finish every glide before measuring.
-        fn settle_sidebar_motion(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
-            for _ in 0..2 {
-                shell.update(cx, |shell, cx| {
-                    shell.sidebar_session_return = None;
-                    shell.sidebar_resort.clear();
-                    shell.sidebar_new_keys.clear();
-                    shell.sidebar_disclosure_motion.clear();
-                    cx.notify();
-                });
-                cx.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear();
-                });
-            }
-        }
-
-        // Archived sessions never show in the sidebar, and its rename is
-        // refused rather than revealing a shelf.
-        assert!(cx.debug_bounds("chat-older").is_some());
-        assert!(cx.debug_bounds("chat-archived").is_none());
-        assert!(cx.debug_bounds("archived-toggle").is_none());
-        shell.update(cx, |shell, cx| {
-            assert!(!shell.reveal_sidebar_chat("archived", cx));
-        });
-        // The Threads view is one list: no Sessions heading over its rows,
-        // which keep their keyboard traversal.
-        assert!(cx.debug_bounds("sessions-toggle").is_none());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["newer", "older"]));
-        });
-        if compact {
-            // Idle rows wear no status glyph; activity leads the title.
-            let status = cx.debug_bounds("chat-status-older");
-            let time = cx.debug_bounds("chat-time-older").unwrap();
-            assert!(status.is_none_or(|status| status.right() < time.left()));
-            let row = cx.debug_bounds("chat-older").unwrap();
-            let title = cx.debug_bounds("chat-title-older").unwrap();
-            cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
-            // Hover puts Archive just left of More without overlapping it.
-            // The title gives up only that room, and the corner keeps its
-            // right edge and status column.
-            assert!(cx.debug_bounds("chat-title-older").unwrap().size.width <= title.size.width);
-            let more = cx.debug_bounds("chat-more-older").unwrap();
-            let archive = cx.debug_bounds("chat-archive-older").unwrap();
-            assert!(archive.right() + px(SIDEBAR_ROW_ACTION_GAP) <= more.left());
-            assert_eq!(cx.debug_bounds("chat-status-older"), status);
-            assert_eq!(
-                cx.debug_bounds("chat-time-older").unwrap().right(),
-                time.right()
-            );
-        }
-
-        // Dragging a regular session over another regular session is a no-op.
-        let source_bounds = cx.debug_bounds("chat-older").unwrap();
-        let from = source_bounds.center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let dragged_card = cx.debug_bounds("chat-older").unwrap();
-        assert!(cx.debug_bounds("drag-chat-older").is_none());
-        assert_eq!(dragged_card.size, source_bounds.size);
-        assert_eq!(dragged_card.origin.x, source_bounds.origin.x);
-        assert_eq!(
-            f32::from(dragged_card.size.height),
-            // The flat Threads list keeps two-line rows whatever Compact says.
-            super::super::sidebar_row_height(false, true, false)
-        );
-        // Even a sub-row move follows the pointer immediately, before a drop slot changes.
-        let pointer = from + gpui::point(px(8.0), px(7.0));
-        cx.simulate_mouse_move(pointer, Some(MouseButton::Left), gpui::Modifiers::default());
-        let moving = cx.debug_bounds("chat-older").unwrap();
-        assert!((f32::from(moving.origin.y - source_bounds.origin.y) - 7.0).abs() < 1.0);
-        let slot = cx.debug_bounds("session-slot-newer").unwrap();
-        let target = gpui::point(slot.center().x, slot.top() + px(3.0));
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| {
-            let drag = shell.sidebar_session_transfer.as_ref().unwrap();
-            assert_eq!(drag.preview.as_ref().unwrap().group, "regular");
-            assert!(drag.siblings["newer"].to > 0.0);
-            assert!(shell.active_sidebar_pins(cx).is_empty());
-        });
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        let returning_card = cx.debug_bounds("chat-older").unwrap();
-        assert_eq!(returning_card.size, source_bounds.size);
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), Vec::<String>::new());
-            assert!(shell.sidebar_session_return.is_some());
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["newer", "older"]));
-            shell.sidebar_session_return = None;
-            cx.notify();
-        });
-
-        // The transient empty Pinned header accepts the first pin.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-older").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let target = cx.debug_bounds("pinned-toggle").unwrap().center();
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            let drag = shell.sidebar_session_transfer.as_mut().unwrap();
-            assert_eq!(drag.source_collapse.to, drag.row_height + SIDEBAR_LIST_GAP);
-            drag.source_collapse.started -= TAB_SLIDE.total();
-            for gap in drag.section_gaps.values_mut() {
-                gap.started -= TAB_SLIDE.total();
-            }
-            cx.notify();
-        });
-        assert_eq!(
-            cx.debug_bounds("session-slot-older").unwrap().size.height,
-            px(0.0)
-        );
-        // Only the surviving row (and minimum list spacing) remains, not a
-        // second card-sized vacancy at the source.
-        assert!(
-            cx.debug_bounds("sidebar-regular-sessions")
-                .unwrap()
-                .size
-                .height
-                <= cx.debug_bounds("session-slot-newer").unwrap().size.height
-                    + px(SIDEBAR_LIST_GAP)
-        );
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["older"]));
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["older", "newer"]));
-            assert!(
-                shell.sidebar_resort.is_empty(),
-                "successful pin must not replay the movement"
-            );
-            assert!(shell.sidebar_new_keys.is_empty());
-            cx.notify();
-        });
-
-        // A single pin can leave Pinned and returns to its activity position.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-older").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let slot = cx.debug_bounds("session-slot-newer").unwrap();
-        let target = gpui::point(slot.center().x, slot.top() + px(3.0));
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| {
-            assert!(shell.sidebar_transfer_extra_gap("regular") > 0.0);
-            assert!(shell.sidebar_session_transfer.as_ref().unwrap().siblings["newer"].to > 0.0);
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["older"]));
-        });
-        shell.update(cx, |shell, cx| {
-            let drag = shell.sidebar_session_transfer.as_mut().unwrap();
-            assert_eq!(drag.source_collapse.to, drag.row_height);
-            drag.source_collapse.started -= TAB_SLIDE.total();
-            for gap in drag.section_gaps.values_mut() {
-                gap.started -= TAB_SLIDE.total();
-            }
-            cx.notify();
-        });
-        assert_eq!(
-            cx.debug_bounds("session-slot-older").unwrap().size.height,
-            px(0.0)
-        );
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert!(shell.active_sidebar_pins(cx).is_empty());
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["newer", "older"]));
-            assert!(
-                shell.sidebar_resort.is_empty(),
-                "successful unpin must not replay the movement"
-            );
-            assert!(shell.sidebar_new_keys.is_empty());
-            cx.notify();
-        });
-
-        // A live activity update still wins while the normal session is dragged.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-older").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        shell.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| {
-                state
-                    .chats
-                    .iter_mut()
-                    .find(|chat| chat.id == "older")
-                    .unwrap()
-                    .last_message_at = Some(Utc::now());
-            });
-            cx.notify();
-        });
-        let target = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert!(shell.active_sidebar_pins(cx).is_empty());
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["older", "newer"]));
-            assert!(shell.sidebar_session_return.is_some());
-        });
-
-        // A closed Pinned header remains a valid target and opens on success.
-        shell.update(cx, |shell, cx| {
-            shell.pinned_open = false;
-            cx.notify();
-        });
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let target = cx.debug_bounds("pinned-toggle").unwrap().center();
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert!(shell.pinned_open);
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["newer"]));
-            assert!(shell.sidebar_resort.is_empty());
-            assert!(shell.sidebar_new_keys.is_empty());
-            cx.notify();
-        });
-
-        // Dropping outside the sections cancels; it must not unpin the source.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let regular = cx.debug_bounds("session-slot-older").unwrap().center();
-        cx.simulate_mouse_move(regular, Some(MouseButton::Left), gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            let drag = shell.sidebar_session_transfer.as_mut().unwrap();
-            assert!(drag.source_collapse.to > 0.0);
-            drag.source_collapse.started -= TAB_SLIDE.total() / 2;
-            for gap in drag.section_gaps.values_mut() {
-                gap.started -= TAB_SLIDE.total() / 2;
-            }
-            cx.notify();
-        });
-        let outside = gpui::point(px(275.0), px(790.0));
-        cx.simulate_mouse_move(outside, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(outside, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["newer"]));
-            assert!(shell.sidebar_session_transfer.is_none());
-            let returning = shell.sidebar_session_return.as_ref().unwrap();
-            assert!(returning.transfer.source_collapse.from > 0.0);
-            assert_eq!(returning.transfer.source_collapse.to, 0.0);
-            assert!(
-                returning
-                    .transfer
-                    .section_gaps
-                    .values()
-                    .all(|gap| gap.to == 0.0)
-            );
-        });
-
-        // Remote pin changes invalidate an in-flight snapshot instead of being overwritten.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-older").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        shell.update(cx, |shell, cx| {
-            let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-            shell
-                .settings
-                .sidebar_pinned_session_ids_by_profile
-                .insert(key, ids(&["older", "newer"]));
-            cx.notify();
-        });
-        let target = cx.debug_bounds("pinned-toggle").unwrap().center();
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["older", "newer"]));
-            shell.sidebar_resort.clear();
-            shell.sidebar_new_keys.clear();
-            shell.reduced_motion = true;
-            cx.notify();
-        });
-
-        // Even with no regular rows, a temporary destination can unpin one.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let target = cx
-            .debug_bounds("sidebar-regular-sessions")
-            .unwrap()
-            .center();
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["older"]));
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["older", "newer"]));
-            assert!(shell.sidebar_resort.is_empty());
-            assert!(shell.sidebar_new_keys.is_empty());
-            cx.notify();
-        });
-
-        // Dropping in the lower half of a pinned row inserts after that row.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let row = cx.debug_bounds("chat-older").unwrap();
-        let target = gpui::point(row.center().x, row.bottom() - px(3.0));
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| {
-            assert!(shell.sidebar_transfer_extra_gap("pinned") > 0.0);
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["older"]));
-        });
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["older", "newer"]));
-            assert!(shell.sidebar_resort.is_empty());
-            assert!(shell.sidebar_new_keys.is_empty());
-            cx.notify();
-        });
-
-        // Existing pin-to-pin reordering still works with the shared payload.
-        shell.update(cx, |shell, cx| {
-            shell.reduced_motion = false;
-            cx.notify();
-        });
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let row = cx.debug_bounds("chat-older").unwrap();
-        let target = gpui::point(row.center().x, row.top() + px(3.0));
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.active_sidebar_pins(cx), ids(&["newer", "older"]));
-            assert!(
-                shell.sidebar_resort.is_empty(),
-                "successful reorder must not replay the movement"
-            );
-            assert!(shell.sidebar_new_keys.is_empty());
-            assert!(shell.sidebar_session_transfer.is_none());
-            assert!(shell.sidebar_session_return.is_none());
-        });
-
-        // Suppressing a completed drag must not disable later activity-driven glides.
-        shell.update(cx, |shell, cx| {
-            let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-            for id in shell.active_sidebar_pins(cx) {
-                shell.apply_sidebar_pin_change(
-                    key.clone(),
-                    zuse_protocol::SidebarPinChange::Unpin { session_id: id },
-                    cx,
-                );
-            }
-            cx.notify();
-        });
-        let epoch = shell.update(cx, |shell, cx| {
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["older", "newer"]));
-            shell.resort_epoch
-        });
-        shell.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| {
-                state
-                    .chats
-                    .iter_mut()
-                    .find(|chat| chat.id == "newer")
-                    .unwrap()
-                    .last_message_at = Some(Utc::now() + chrono::Duration::seconds(1));
-            });
-            cx.notify();
-        });
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.sidebar_visible_order(cx), ids(&["newer", "older"]));
-            assert!(shell.resort_epoch > epoch);
-            assert!(!shell.sidebar_resort.is_empty());
-        });
-        // The unpinned rows, headingless, remain an unpin target.
-        shell.update(cx, |shell, cx| {
-            let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-            *shell.settings.sidebar_pins_mut(key) = ids(&["older"]);
-            shell.sidebar_session_return = None;
-            shell.sidebar_resort.clear();
-            shell.sidebar_disclosure_motion.clear();
-            cx.notify();
-        });
-        // The pin moves "older" above "newer", which starts the rows' resort
-        // glide: aim only once it has settled.
-        settle_sidebar_motion(&shell, cx);
-        let from = cx.debug_bounds("chat-older").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        let target = cx.debug_bounds("chat-newer").unwrap().center();
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| {
-            assert!(shell.active_sidebar_pins(cx).is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn archive_pill_follows_a_still_pointer_down_the_list(cx: &mut gpui::TestAppContext) {
-        use super::*;
-
-        struct SidebarHost(Entity<Shell>);
-        impl Render for SidebarHost {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    div()
-                        .w(px(280.0))
-                        .h(px(800.0))
-                        .child(shell.render_chat_sidebar(&Theme::default(), cx))
-                })
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            SidebarHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.settings.sidebar_organization = SidebarOrganization::InOneList;
-                shell.reduced_motion = true;
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Local);
-                    state.local_device_id = Some("local".into());
-                    state.chats = ["a", "b", "c"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, id)| {
-                            serde_json::from_value(serde_json::json!({
-                                "id": id, "title": id, "deviceId": "local", "archived": false,
-                                "createdAt": Utc::now() - chrono::Duration::minutes(ix as i64),
-                            }))
-                            .unwrap()
-                        })
-                        .collect();
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        let order = shell.update(cx, |shell, cx| shell.sidebar_visible_order(cx));
-        assert_eq!(order, ids(&["a", "b", "c"]));
-        let state = shell.read_with(cx, |shell, _| shell.state.clone());
-
-        let row = cx.debug_bounds("chat-a").unwrap();
-        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
-        // Cards offer Archive at the end of their metadata line on hover.
-        let pointer = cx.debug_bounds("chat-archive-a").unwrap().center();
-        cx.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
-        for (archived, next) in [
-            ("a", Some(("b", "chat-archive-b"))),
-            ("b", Some(("c", "chat-archive-c"))),
-        ] {
-            cx.simulate_click(pointer, gpui::Modifiers::default());
-            shell.read_with(cx, |shell, _| {
-                assert!(shell.chat_hover_resync);
-                assert_eq!(
-                    shell.chat_status_hover.as_deref(),
-                    Some(format!("chat-{archived}").as_str())
-                );
-            });
-            // The engine round-trip lands; the next row slides up under the
-            // unmoved pointer.
-            state.update(cx, |state, cx| {
-                state
-                    .chats
-                    .iter_mut()
-                    .find(|chat| chat.id == archived)
-                    .unwrap()
-                    .archived = true;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            shell.update(cx, |shell, cx| {
-                shell.sidebar_resort.clear();
-                shell.sidebar_new_keys.clear();
-                cx.notify();
-            });
-            cx.run_until_parked();
-            // The archived row leaves the sidebar; its wash must not stay lit.
-            assert_eq!(
-                crate::motion::hover_t(&format!("chat-{archived}-hover")),
-                0.0
-            );
-            let expected = next.map(|(next, _)| format!("chat-{next}"));
-            shell.read_with(cx, |shell, _| {
-                assert_eq!(shell.chat_status_hover, expected);
-            });
-            if let Some((_, corner)) = next {
-                assert!(cx.debug_bounds(corner).unwrap().contains(&pointer));
-            }
-        }
-
-        // Real pointer movement hands hover back to gpui's own tracking.
-        let row = cx.debug_bounds("chat-c").unwrap();
-        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| assert!(!shell.chat_hover_resync));
-    }
-
-    #[test]
-    fn missing_duplicate_and_archived_pins_do_not_disturb_regular_rows() {
-        let recency = ids(&["b", "a", "c"]);
-        assert_eq!(
-            project_pinned_first(&recency, &ids(&["archived", "a", "a"])),
-            ids(&["a", "b", "c"])
-        );
-    }
-
-    #[test]
-    fn filtered_pin_reorder_preserves_every_other_pins_relative_order() {
-        let saved = ids(&["a1", "b1", "a2", "archived", "b2"]);
-        let visible = ids(&["a1", "a2"]);
-        assert_eq!(
-            reorder_visible_pins(&saved, &visible, 0, 1),
-            ids(&["b1", "a2", "a1", "archived", "b2"])
-        );
-    }
-
-    #[test]
-    fn pin_reorder_rejects_invalid_or_noop_moves() {
-        let saved = ids(&["a", "b"]);
-        assert_eq!(reorder_visible_pins(&saved, &saved, 0, 0), saved);
-        assert_eq!(reorder_visible_pins(&saved, &saved, 8, 0), saved);
-    }
-
-    #[test]
-    fn pin_cleanup_retains_archived_and_prunes_deleted() {
-        let mut saved = ids(&["active", "archived", "deleted", "active"]);
-        let known = HashSet::from(["active".to_string(), "archived".to_string()]);
-        assert!(retain_known_pins(&mut saved, &known));
-        assert_eq!(saved, ids(&["active", "archived"]));
-        assert!(!retain_known_pins(&mut saved, &known));
-    }
-
-    #[test]
-    fn pin_cleanup_for_one_profile_leaves_other_profiles_untouched() {
-        let mut settings = crate::settings::UiSettings::default();
-        settings
-            .sidebar_pins_mut("local".to_string())
-            .extend(ids(&["local-active", "local-deleted"]));
-        settings
-            .sidebar_pins_mut("synced:org-1:user-1".to_string())
-            .push("synced-pin".to_string());
-
-        let known = HashSet::from(["local-active".to_string()]);
-        assert!(retain_known_pins(
-            settings.sidebar_pins_mut("local".to_string()),
-            &known,
-        ));
-        assert_eq!(settings.sidebar_pins("local"), ["local-active"]);
-        assert_eq!(settings.sidebar_pins("synced:org-1:user-1"), ["synced-pin"]);
-    }
-
-    #[test]
-    fn sidebar_hit_testing_uses_compact_and_mixed_row_heights() {
-        assert_eq!(super::row_drop_index(31.0, &[29.0, 29.0], false), Some(1));
-        assert_eq!(super::row_drop_index(61.0, &[29.0, 29.0], false), None);
-        assert_eq!(super::row_drop_index(48.0, &[45.0, 63.0], false), Some(1));
-        assert_eq!(super::row_drop_index(-1.0, &[29.0], false), None);
-        assert_eq!(super::row_drop_index(-1.0, &[29.0], true), Some(0));
-        assert_eq!(super::row_drop_index(500.0, &[29.0, 45.0], true), Some(1));
-    }
-
-    #[test]
-    fn pinned_drag_accounts_for_disclosure_header_and_scroll() {
-        // The first row starts 36px below the scroll viewport: 4px list
-        // padding, 28px header, and 4px body inset.
-        let viewport_top = 100.0;
-        let row_top = 136.0;
-        assert_eq!(
-            super::pinned_session_pointer_y(row_top, viewport_top, 0.0),
-            0.0
-        );
-        let rows = [61.0; 3];
-        assert_eq!(
-            super::row_drop_index(
-                super::pinned_session_pointer_y(125.0, viewport_top, 0.0),
-                &rows,
-                false
-            ),
-            None,
-        );
-        assert_eq!(
-            super::row_drop_index(
-                super::pinned_session_pointer_y(row_top, viewport_top, 63.0),
-                &rows,
-                false
-            ),
-            Some(1),
-        );
-    }
-
-    #[test]
-    fn session_transfers_only_change_pin_membership_and_order() {
-        use super::{SidebarSessionDrop, sidebar_session_drop_pins};
-        let saved = ids(&["hidden", "a", "b", "hidden-tail"]);
-        let visible = ids(&["a", "b"]);
-        assert_eq!(
-            sidebar_session_drop_pins(&saved, &visible, "normal", SidebarSessionDrop::Regular),
-            saved
-        );
-        assert_eq!(
-            sidebar_session_drop_pins(&saved, &visible, "normal", SidebarSessionDrop::Pinned(1)),
-            ids(&["hidden", "a", "normal", "b", "hidden-tail"])
-        );
-        assert_eq!(
-            sidebar_session_drop_pins(&saved, &visible, "normal", SidebarSessionDrop::Pinned(2)),
-            ids(&["hidden", "a", "b", "normal", "hidden-tail"])
-        );
-        assert_eq!(
-            sidebar_session_drop_pins(&saved, &visible, "a", SidebarSessionDrop::Regular),
-            ids(&["hidden", "b", "hidden-tail"])
-        );
-        assert_eq!(
-            sidebar_session_drop_pins(&saved, &visible, "a", SidebarSessionDrop::Pinned(1)),
-            ids(&["hidden", "b", "a", "hidden-tail"])
-        );
-        assert_eq!(
-            sidebar_session_drop_pins(&[], &[], "first", SidebarSessionDrop::Pinned(0)),
-            ids(&["first"])
-        );
-        assert!(
-            sidebar_session_drop_pins(
-                &ids(&["only"]),
-                &ids(&["only"]),
-                "only",
-                SidebarSessionDrop::Regular
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn pinned_edge_scroll_is_proportional_and_lifecycle_bound() {
-        let top = 100.0;
-        let bottom = 300.0;
-        assert_eq!(pinned_drag_scroll_delta(200.0, top, bottom), 0.0);
-        assert_eq!(pinned_drag_scroll_delta(124.0, top, bottom), -6.0);
-        assert_eq!(pinned_drag_scroll_delta(276.0, top, bottom), 6.0);
-        assert_eq!(
-            pinned_drag_scroll_step(true, 4, 4, 20.0, 100.0, 6.0),
-            Some(26.0)
-        );
-        assert_eq!(pinned_drag_scroll_step(false, 4, 4, 20.0, 100.0, 6.0), None);
-        assert_eq!(pinned_drag_scroll_step(true, 3, 4, 20.0, 100.0, 6.0), None);
-    }
-
-    #[test]
-    fn pinned_drag_snapshot_requires_the_same_remote_order() {
-        let snapshot = ids(&["a", "b"]);
-        assert!(pinned_drag_snapshot_is_valid("a", &snapshot, &snapshot));
-        assert!(!pinned_drag_snapshot_is_valid(
-            "a",
-            &snapshot,
-            &ids(&["b", "a"])
-        ));
-        assert!(!pinned_drag_snapshot_is_valid("a", &snapshot, &ids(&["a"])));
     }
 }
 
@@ -2586,37 +440,12 @@ pub(super) struct ActiveChatRow {
     pub(super) folder: String,
     pub(super) branch: Option<String>,
     pub(super) change_request: Option<zuse_protocol::ChangeRequestSummary>,
-    group: Option<(String, String)>,
 }
 
-/// Threads a project shows before "Show more".
-pub(super) const PROJECT_THREAD_PREVIEW: usize = 4;
 /// Threads the single list shows before its first measure; after that it
 /// shows as many as fit above the sidebar footer ([`super::sidebar_fit`]).
 const ALL_THREAD_PREVIEW: usize = 7;
-const ALL_THREADS_KEY: &str = "all";
 pub(super) const SHOW_MORE_THREADS_HEIGHT: f32 = 32.0;
-
-fn cloud_thread_sort_time(sort: SidebarSort, row: &serde_json::Value) -> i64 {
-    let field = match sort {
-        SidebarSort::Created => "createdAt",
-        SidebarSort::LastUpdated => "updatedAt",
-    };
-    row[field]
-        .as_i64()
-        .or_else(|| row["createdAt"].as_i64())
-        .unwrap_or_default()
-}
-
-type CloudThreadGroups<'a> = std::collections::HashMap<Option<&'a str>, Vec<&'a serde_json::Value>>;
-
-pub(super) struct SidebarThreadPage<'a> {
-    pub(super) local_count: usize,
-    pub(super) clouds: Vec<&'a serde_json::Value>,
-    /// The list's key and whether it is expanded, when it is long enough
-    /// to offer "Show more" / "Show less".
-    pub(super) toggle: Option<(String, bool)>,
-}
 
 /// The time a chat sorts by in the sidebar, in epoch milliseconds.
 fn sidebar_sort_time(sort: SidebarSort, chat: &zuse_protocol::Chat) -> i64 {
@@ -2627,19 +456,14 @@ fn sidebar_sort_time(sort: SidebarSort, chat: &zuse_protocol::Chat) -> i64 {
     .timestamp_millis()
 }
 
-pub(super) fn compare_sidebar_chats(
-    sort: SidebarSort,
-    left: &zuse_protocol::Chat,
-    right: &zuse_protocol::Chat,
-) -> std::cmp::Ordering {
-    let primary = match sort {
-        SidebarSort::Created => right.created_at.cmp(&left.created_at),
-        SidebarSort::LastUpdated => right
-            .last_message_at
-            .unwrap_or(right.created_at)
-            .cmp(&left.last_message_at.unwrap_or(left.created_at)),
-    };
-    primary.then_with(|| left.id.cmp(&right.id))
+/// What the Standard sidebar lists: its [`sidebar_model::Model`] and the
+/// chats and cloud rows the model names.
+pub(super) struct SidebarListing {
+    pub(super) model: sidebar_model::Model,
+    pub(super) chats: std::collections::HashMap<String, (ChatIndicator, zuse_protocol::Chat)>,
+    pub(super) clouds: std::collections::HashMap<RowId, sidebar_model::CloudRow>,
+    pub(super) cloud_groups: Vec<super::cloud_sidebar::CloudSidebarGroup>,
+    pub(super) sections: Vec<zuse_protocol::SidebarSection>,
 }
 
 /// The space-filter dropdown, `Some` while open. The same searchable-menu
@@ -2754,41 +578,6 @@ const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 10] = [
     SidebarViewRow::DensityDetailed,
 ];
 
-/// The top-level row at `item` for this view. Projects and Devices shape
-/// their rows with the Density submenu; Threads keeps the Compact toggle.
-#[test]
-fn activity_view_menu_keeps_layout_and_working_choices() {
-    use zuse_protocol::activity::SidebarLayout;
-    assert_eq!(sidebar_view_item_count(SidebarLayout::Activity), 3);
-    for organization in [
-        SidebarOrganization::ByProject,
-        SidebarOrganization::InOneList,
-        SidebarOrganization::ByDevice,
-    ] {
-        for index in 0..2 {
-            assert!(matches!(
-                sidebar_view_item(index, organization, SidebarLayout::Activity),
-                Some(SidebarViewItem::Row(
-                    SidebarViewRow::LayoutStandard | SidebarViewRow::LayoutActivity
-                ))
-            ));
-        }
-        assert!(matches!(
-            sidebar_view_item(2, organization, SidebarLayout::Activity),
-            Some(SidebarViewItem::Row(SidebarViewRow::ShowWorking))
-        ));
-        assert_eq!(sidebar_view_item_count(SidebarLayout::Standard), 9);
-        assert!(matches!(
-            sidebar_view_item(0, organization, SidebarLayout::Standard),
-            Some(SidebarViewItem::Row(SidebarViewRow::ByProject))
-        ));
-        assert!(matches!(
-            sidebar_view_item(8, organization, SidebarLayout::Standard),
-            Some(SidebarViewItem::CreateSection)
-        ));
-    }
-}
-
 fn sidebar_view_item_count(layout: zuse_protocol::activity::SidebarLayout) -> usize {
     if layout == zuse_protocol::activity::SidebarLayout::Activity {
         3
@@ -2852,29 +641,6 @@ fn organization_for(row: SidebarViewRow) -> SidebarOrganization {
         SidebarViewRow::ByDevice => SidebarOrganization::ByDevice,
         SidebarViewRow::InOneList => SidebarOrganization::InOneList,
         _ => SidebarOrganization::ByProject,
-    }
-}
-
-/// Put this machine's device group first without disturbing the recency-based
-/// order of any remote groups. A targeted promotion is more truthful than a
-/// full name sort: local context leads, then the user's chosen chat sort wins.
-fn promote_local_device_group<T>(
-    groups: &mut Vec<(Option<(String, String)>, Vec<T>)>,
-    local_device_id: Option<&str>,
-) {
-    let Some(local_device_id) = local_device_id else {
-        return;
-    };
-    let Some(index) = groups.iter().position(|(group, _)| {
-        group
-            .as_ref()
-            .is_some_and(|(device_id, _)| device_id == local_device_id)
-    }) else {
-        return;
-    };
-    if index > 0 {
-        let local = groups.remove(index);
-        groups.insert(0, local);
     }
 }
 
@@ -3714,7 +1480,7 @@ impl Shell {
     }
 
     fn apply_canvas_project_filter(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_conversation.is_some() || self.state.read(cx).selected_chat.is_some() {
+        if !self.canvas_in_front(cx) {
             return;
         }
         let Some(filter) = self.settings.space_filter.clone() else {
@@ -3775,12 +1541,12 @@ impl Shell {
                 .space_row(&space_id)
                 .map(remote_workspaces::project_filter_id);
         }
-        self.nav.push(NavEntry::Chat(String::new()));
         self.settings.last_space_id = Some(space_id.clone());
-        self.state.update(cx, |s, cx| {
-            s.select_space(Some(space_id), cx);
-            s.select_chat(None, cx);
-        });
+        // The canvas first: leaving a chat puts its own target back, which
+        // the new project then replaces.
+        self.show_front(super::front_conversation::Front::Canvas, cx);
+        self.state
+            .update(cx, |s, cx| s.select_space(Some(space_id), cx));
         self.schedule_save(cx);
         cx.notify();
     }
@@ -4323,12 +2089,18 @@ impl Shell {
             .filter(|gap| gap.group == group && !section.collapsed);
         let (after, before) = match gap {
             Some(gap) => {
-                let visible: HashSet<String> = self.sidebar_visible_order(cx).into_iter().collect();
-                let shown: Vec<&String> = section
-                    .session_ids
-                    .iter()
-                    .filter(|member| visible.contains(*member))
-                    .collect();
+                let model = self.sidebar_listing(None, cx).model;
+                let shown: Vec<String> = model
+                    .section(id)
+                    .map(|section| {
+                        section
+                            .rows
+                            .iter()
+                            .filter_map(|row| row.id.chat().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let shown: Vec<&String> = shown.iter().collect();
                 let mut index = gap.index;
                 if let Some(source) = shown.iter().position(|member| *member == chat)
                     && index > source
@@ -5982,149 +3754,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn sidebar_cloud_thread_groups<'a>(
-        &self,
-        groups: &'a [super::cloud_sidebar::CloudSidebarGroup],
-        cx: &App,
-    ) -> CloudThreadGroups<'a> {
-        let mut indexed = CloudThreadGroups::new();
-        for group in groups {
-            let key = group.group.as_ref().map(|(key, _)| key.as_str());
-            indexed
-                .entry(key)
-                .or_default()
-                .extend(group.rows.iter().filter(|row| {
-                    row["pendingLaunch"].is_string() || self.cloud_row_target(row, cx).is_some()
-                }));
-        }
-        indexed
-    }
-
-    /// The rows a thread list shows: a short preview of the combined
-    /// local/cloud order, or all of it once expanded. Each source keeps a
-    /// prefix of its own sorted rows, so drag indices don't change.
-    fn sidebar_thread_page<'a, 'b>(
-        &self,
-        key: Option<&str>,
-        local: impl IntoIterator<Item = (i64, &'b str)>,
-        cloud: &[&'a serde_json::Value],
-        cx: &App,
-    ) -> SidebarThreadPage<'a> {
-        let page = match self.settings.sidebar_organization {
-            SidebarOrganization::InOneList => Some((
-                ALL_THREADS_KEY.to_owned(),
-                self.sidebar_fit.limit(ALL_THREAD_PREVIEW),
-            )),
-            // Projects and devices preview their first few threads.
-            SidebarOrganization::ByProject | SidebarOrganization::ByDevice => {
-                key.map(|key| (self.sidebar_group_collapse_key(key), PROJECT_THREAD_PREVIEW))
-            }
-        };
-        self.thread_page_with(page, local, cloud, cx)
-    }
-
-    /// [`Self::sidebar_thread_page`] for an explicit `(list key, preview
-    /// size)`; `None` shows every row with no toggle.
-    pub(super) fn thread_page_with<'a, 'b>(
-        &self,
-        page: Option<(String, usize)>,
-        local: impl IntoIterator<Item = (i64, &'b str)>,
-        cloud: &[&'a serde_json::Value],
-        cx: &App,
-    ) -> SidebarThreadPage<'a> {
-        let fit_list = page.as_ref().is_some_and(|(key, _)| key == ALL_THREADS_KEY);
-        let mut clouds = cloud.to_vec();
-        clouds.sort_by_key(|row| {
-            std::cmp::Reverse(cloud_thread_sort_time(self.settings.sidebar_sort, row))
-        });
-        let local = local.into_iter().collect::<Vec<_>>();
-        let total = local.len() + clouds.len();
-        let (key, limit) = match page {
-            Some((key, limit)) if total > limit => (key, limit),
-            _ => {
-                if fit_list {
-                    self.sidebar_fit.record(total, total, false);
-                }
-                return SidebarThreadPage {
-                    local_count: local.len(),
-                    clouds,
-                    toggle: None,
-                };
-            }
-        };
-        if self.sidebar_threads_expanded.contains(&key) {
-            if fit_list {
-                self.sidebar_fit.record(total, total, true);
-            }
-            return SidebarThreadPage {
-                local_count: local.len(),
-                clouds,
-                toggle: Some((key, true)),
-            };
-        }
-
-        let state = self.state.read(cx);
-        let selected = state.selected_chat_row().map(|chat| chat.thread_id());
-        let drag = self
-            .sidebar_session_transfer
-            .as_ref()
-            .or_else(|| {
-                self.sidebar_session_return
-                    .as_ref()
-                    .map(|ret| &ret.transfer)
-            })
-            .map(|drag| drag.payload.chat_id.as_str());
-        let rename = self
-            .chat_rename
-            .as_ref()
-            .map(|rename| rename.chat_id.as_str());
-        let keep_local = |id: &str| [selected, drag, rename].contains(&Some(id));
-
-        let mut merged = local.iter().peekable();
-        let mut remote = clouds.iter().peekable();
-        let mut local_count = 0;
-        let mut cloud_count = 0;
-        let mut shown = limit;
-        for index in 0..total {
-            let next_local = match (merged.peek(), remote.peek()) {
-                (Some((time, _)), Some(row)) => {
-                    *time >= cloud_thread_sort_time(self.settings.sidebar_sort, row)
-                }
-                (Some(_), None) => true,
-                _ => false,
-            };
-            let keep = if next_local {
-                let &(_, id) = merged.next().expect("local row");
-                keep_local(id)
-            } else {
-                let row = remote.next().expect("cloud row");
-                self.cloud_row_selected(row, cx)
-            };
-            if index < shown {
-                if next_local {
-                    local_count += 1;
-                } else {
-                    cloud_count += 1;
-                }
-            } else if keep {
-                // Include the whole prefix so other rows stay in place when
-                // search, keyboard navigation or a drag reveals an older chat.
-                shown = index + 1;
-                local_count = local.len() - merged.len();
-                cloud_count = shown - local_count;
-            }
-        }
-        clouds.truncate(cloud_count);
-        if fit_list {
-            self.sidebar_fit.record(shown.min(total), total, false);
-        }
-        SidebarThreadPage {
-            local_count,
-            clouds,
-            toggle: (shown < total).then_some((key, false)),
-        }
-    }
-
     pub(super) fn render_sidebar_show_more(
         &self,
         key: String,
@@ -6167,168 +3796,175 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Flat top-to-bottom chat ids exactly as [`Self::render_active_rows`]
-    /// draws them: pins first, then the user's sort, device grouping,
-    /// and local-device promotion. Jump shortcuts and session cycling read
-    /// this projection so keyboard order never drifts from the screen.
-    pub(super) fn sidebar_visible_order(&self, cx: &Context<Self>) -> Vec<String> {
-        if self.sidebar_activity() {
-            return self.activity_visible_order(cx);
-        }
-        self.sidebar_visible_order_for_projects(false, cx)
-    }
-
-    pub(super) fn sidebar_visible_order_for_projects(
-        &self,
-        shared: bool,
-        cx: &Context<Self>,
-    ) -> Vec<String> {
-        let filter = self.settings.space_filter.clone();
+    /// The pin order a pinned row's drag froze, while that drag lasts in
+    /// the same filter and profile.
+    fn frozen_sidebar_pins(&self, cx: &App) -> Option<std::sync::Arc<Vec<String>>> {
         let profile_key = self.active_sidebar_pin_profile_key(cx);
-        let saved_pins = self.active_sidebar_pins(cx);
-        let frozen_pinned = self
-            .pinned_session_drag
+        self.pinned_session_drag
             .as_ref()
             .filter(|drag| {
-                drag.filter == filter && profile_key.as_deref() == Some(&drag.profile_key)
+                drag.filter == self.settings.space_filter
+                    && profile_key.as_deref() == Some(&drag.profile_key)
             })
-            .map(|drag| drag.visible_ids.clone());
-        let pinned_order = frozen_pinned
-            .as_ref()
-            .map_or(saved_pins.as_slice(), |ids| ids.as_slice());
-        let state = self.state.read(cx);
-        let mut chats: Vec<&zuse_protocol::Chat> = self
-            .computer_sidebar_chats(state, Utc::now(), filter.as_deref(), cx)
-            .into_iter()
-            .map(|(_, chat)| chat)
-            .collect();
-        chats.sort_by(|left, right| compare_sidebar_chats(self.settings.sidebar_sort, left, right));
-        let (pinned_chats, chats): (Vec<_>, Vec<_>) = chats
-            .into_iter()
-            .partition(|chat| pinned_order.contains(&chat.id));
-        let custom_sections = self.active_sidebar_sections(cx);
-        let mut custom_order = Vec::new();
-        let listed: HashSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
-        for section in &custom_sections {
-            if !section.collapsed {
-                custom_order.extend(
-                    section
-                        .session_ids
-                        .iter()
-                        .filter(|id| listed.contains(id.as_str()))
-                        .cloned(),
-                );
-            }
-        }
-        let chats: Vec<_> = chats
-            .into_iter()
-            .filter(|chat| {
-                !custom_sections
-                    .iter()
-                    .any(|section| section.session_ids.contains(&chat.id))
-            })
-            .collect();
-        let cloud_groups = self.cloud_sidebar_groups(cx);
-        let cloud = self.sidebar_cloud_thread_groups(&cloud_groups, cx);
-        let mut groups: Vec<(Option<(String, String)>, Vec<&zuse_protocol::Chat>)> = Vec::new();
-        let mut indices = std::collections::HashMap::new();
-        for chat in chats {
-            let group = self.sidebar_group_key(state, chat);
-            let index = *indices.entry(group.clone()).or_insert_with(|| {
-                let index = groups.len();
-                groups.push((group.map(|key| (key, String::new())), Vec::new()));
-                index
-            });
-            groups[index].1.push(chat);
-        }
-        // Groups holding only cloud threads follow, as the sidebar draws them.
-        for cloud_group in &cloud_groups {
-            let key = cloud_group.group.as_ref().map(|(key, _)| key.clone());
-            let openable = cloud
-                .get(&key.as_deref())
-                .is_some_and(|rows| !rows.is_empty());
-            if openable && !indices.contains_key(&key) {
-                indices.insert(key.clone(), groups.len());
-                groups.push((key.map(|key| (key, String::new())), Vec::new()));
-            }
-        }
-        if self.settings.sidebar_organization == SidebarOrganization::ByDevice {
-            promote_local_device_group(&mut groups, state.local_device_id.as_deref());
-        }
-        let ordered = groups.into_iter().flat_map(|(group, rows)| {
-            let key = group.as_ref().map(|(key, _)| key.as_str());
-            if !shared
-                && key.is_some_and(|key| {
-                    self.sidebar_collapsed_groups
-                        .contains(&self.sidebar_group_collapse_key(key))
-                })
-            {
-                return Vec::new();
-            }
-            let page = self.sidebar_thread_page(
-                key,
-                rows.iter().map(|chat| {
-                    (
-                        sidebar_sort_time(self.settings.sidebar_sort, chat),
-                        chat.id.as_str(),
-                    )
-                }),
-                cloud.get(&key).map_or(&[], Vec::as_slice),
-                cx,
-            );
-            // Local and cloud rows interleave by time, as the group draws them.
-            let sort = self.settings.sidebar_sort;
-            let mut ids: Vec<(i64, String)> = rows
-                .into_iter()
-                .take(page.local_count)
-                .map(|chat| (sidebar_sort_time(sort, chat), chat.id.clone()))
-                .collect();
-            ids.extend(page.clouds.iter().filter_map(|row| {
-                let workspace = row["workspaceId"].as_str()?;
-                Some((
-                    cloud_thread_sort_time(sort, row),
-                    format!("{CLOUD_ROW_PREFIX}{workspace}"),
-                ))
-            }));
-            ids.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-            ids.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
-        });
-        let ordered = pinned_chats
-            .into_iter()
-            .map(|chat| chat.id.clone())
-            .chain(custom_order.iter().cloned())
-            .chain(ordered)
-            .collect::<Vec<_>>();
-        let mut visible = project_pinned_first(&ordered, pinned_order);
-        if !self.pinned_open {
-            let pins: HashSet<&str> = pinned_order.iter().map(String::as_str).collect();
-            visible.retain(|id| !pins.contains(id.as_str()));
-        }
-        visible
+            .map(|drag| drag.visible_ids.clone())
     }
 
-    /// The group a chat's row sits under when the sidebar groups by device or
-    /// by project; `None` in one list.
-    pub(super) fn sidebar_group_key(
+    /// The group a chat's row sits under, as (key, label), when the sidebar
+    /// groups by device or by project; `None` in one list.
+    pub(super) fn sidebar_group(
         &self,
         state: &AppState,
         chat: &zuse_protocol::Chat,
-    ) -> Option<String> {
+    ) -> Option<(String, String)> {
         match self.settings.sidebar_organization {
-            SidebarOrganization::ByDevice => Some(chat.device_id.clone()),
-            SidebarOrganization::ByProject => Some(sidebar_project_group(state, chat).0),
+            SidebarOrganization::ByDevice => Some((
+                chat.device_id.clone(),
+                state
+                    .device_name(&chat.device_id)
+                    .unwrap_or("Unknown device")
+                    .to_owned(),
+            )),
+            SidebarOrganization::ByProject => Some(sidebar_project_group(state, chat)),
             SidebarOrganization::InOneList => None,
         }
     }
 
+    /// What the Standard sidebar lists, in order. `shared` is the
+    /// multi-computer project layout's collapsed and expanded projects.
+    pub(super) fn sidebar_listing(
+        &self,
+        shared: Option<SharedProjectView<'_>>,
+        cx: &App,
+    ) -> SidebarListing {
+        use sidebar_model::Entry;
+        let now = Utc::now();
+        let sort = self.settings.sidebar_sort;
+        let organization = self.settings.sidebar_organization;
+        let filter = self.settings.space_filter.clone();
+        let pins = self.active_sidebar_pins(cx);
+        let frozen_pins = self.frozen_sidebar_pins(cx);
+        let sections = self.active_sidebar_sections(cx);
+        let cloud_groups = self.cloud_sidebar_groups(cx);
+        let state = self.state.read(cx);
+        let mut chats = std::collections::HashMap::new();
+        let mut entries = Vec::new();
+        for (status, chat) in self.computer_sidebar_chats(state, now, filter.as_deref(), cx) {
+            entries.push(Entry {
+                id: RowId::Chat(chat.id.clone()),
+                time: sidebar_sort_time(sort, chat),
+                status,
+                group: self.sidebar_group(state, chat),
+            });
+            chats.insert(chat.id.clone(), (status, chat.clone()));
+        }
+        let mut clouds = std::collections::HashMap::new();
+        let mut cloud_entries = Vec::new();
+        for group in &cloud_groups {
+            // A cloud project with no chats to open stays out of the
+            // sidebar, like a local project without sessions.
+            for row in group
+                .rows
+                .iter()
+                .filter(|row| row.launch().is_some() || self.cloud_row_target(row, cx).is_some())
+            {
+                cloud_entries.push(Entry {
+                    id: row.id.clone(),
+                    time: row.sort_time(sort),
+                    status: self.cloud_row_status(row, cx),
+                    group: group.group.clone(),
+                });
+                clouds.insert(row.id.clone(), row.clone());
+            }
+        }
+        let drag = self
+            .sidebar_session_transfer
+            .as_ref()
+            .or_else(|| {
+                self.sidebar_session_return
+                    .as_ref()
+                    .map(|ret| &ret.transfer)
+            })
+            .map(|drag| drag.payload.chat_id.clone());
+        let mut keep: HashSet<RowId> = state
+            .selected_chat_row()
+            .map(|chat| chat.thread_id().to_owned())
+            .into_iter()
+            .chain(drag)
+            .chain(
+                self.chat_rename
+                    .as_ref()
+                    .map(|rename| rename.chat_id.clone()),
+            )
+            .map(RowId::Chat)
+            .collect();
+        keep.extend(
+            clouds
+                .values()
+                .filter(|row| self.cloud_row_selected(row, cx))
+                .map(|row| row.id.clone()),
+        );
+        let filtered_group = (organization == SidebarOrganization::ByProject)
+            .then(|| filtered_project_group(state, filter.as_deref()))
+            .flatten();
+        let (collapsed, expanded) = match shared {
+            Some(view) => (view.collapsed, view.expanded),
+            None => (
+                &self.sidebar_collapsed_groups,
+                &self.sidebar_threads_expanded,
+            ),
+        };
+        let shared_expanded = shared.map(|view| {
+            entries
+                .iter()
+                .chain(&cloud_entries)
+                .filter_map(|entry| entry.group.as_ref().map(|(key, _)| key))
+                .chain(filtered_group.as_ref().map(|(key, _)| key))
+                .filter(|key| {
+                    view.expanded.contains(&format!(
+                        "shared:{}",
+                        remote_workspaces::merged_project_key(state, key)
+                    ))
+                })
+                .cloned()
+                .collect::<HashSet<_>>()
+        });
+        let model = sidebar_model::Model::new(sidebar_model::Input {
+            organization,
+            chats: entries,
+            clouds: cloud_entries,
+            pins: &pins,
+            frozen_pins: frozen_pins.as_deref().map(Vec::as_slice),
+            pinned_open: self.pinned_open,
+            sections: &sections,
+            collapsed,
+            expanded,
+            list_limit: self.sidebar_fit.limit(ALL_THREAD_PREVIEW),
+            keep: &keep,
+            local_device: state.local_device_id.as_deref(),
+            filtered_group,
+            shared: shared_expanded.as_ref(),
+        });
+        SidebarListing {
+            model,
+            chats,
+            clouds,
+            cloud_groups,
+            sections,
+        }
+    }
+
+    /// Every row a jump or cycle reaches, top to bottom, exactly as the
+    /// sidebar draws them.
+    pub(super) fn sidebar_visible_order(&self, cx: &App) -> Vec<RowId> {
+        if self.sidebar_activity() {
+            return self.activity_visible_order(cx);
+        }
+        self.sidebar_listing(None, cx).model.navigation()
+    }
+
     /// A device/project group's key in `sidebar_collapsed_groups`.
     pub(super) fn sidebar_group_collapse_key(&self, group: &str) -> String {
-        let organization = match self.settings.sidebar_organization {
-            SidebarOrganization::ByDevice => "device",
-            SidebarOrganization::ByProject => "project",
-            SidebarOrganization::InOneList => "list",
-        };
-        format!("{organization}:{group}")
+        sidebar_model::collapse_key(self.settings.sidebar_organization, group)
     }
 
     /// Open whatever hides `chat_id`'s sidebar row — the sidebar itself, the
@@ -6398,7 +4034,7 @@ impl Shell {
                 }
                 self.queue_sidebar_reveal(&format!("custom:{}", section.id));
             }
-        } else if let Some(group) = self.sidebar_group_key(self.state.read(cx), &chat) {
+        } else if let Some((group, _)) = self.sidebar_group(self.state.read(cx), &chat) {
             let collapse_key = self.sidebar_group_collapse_key(&group);
             if self.sidebar_collapsed_groups.remove(&collapse_key) {
                 self.queue_sidebar_reveal(&format!("group:{collapse_key}"));
@@ -6469,18 +4105,12 @@ impl Shell {
             .change_request_for_chat(&chat)
             .cloned()
             .filter(|_| self.settings.sidebar_show_pull_request);
-        let group = match self.settings.sidebar_organization {
-            SidebarOrganization::ByDevice => Some((chat.device_id.clone(), device)),
-            SidebarOrganization::ByProject => Some(sidebar_project_group(state, &chat)),
-            SidebarOrganization::InOneList => None,
-        };
         ActiveChatRow {
             status,
-            chat: chat.clone(),
+            chat,
             folder,
             branch,
             change_request,
-            group,
         }
     }
 
@@ -6516,57 +4146,25 @@ impl Shell {
             return self.render_activity_rows(theme, cx);
         }
         let mut projects = std::collections::HashMap::new();
-        let cloud_groups = self.cloud_sidebar_groups(cx);
+        let SidebarListing {
+            model,
+            mut chats,
+            clouds,
+            cloud_groups,
+            sections: custom_sections,
+            ..
+        } = self.sidebar_listing(shared_projects, cx);
         let group_labels = {
             let state = self.state.read(cx);
-            state.project_labels(&state.cloud_sidebar_projects())
+            state.project_labels(&state.cloud_sidebar_projects(cx))
         };
+        let organization = self.settings.sidebar_organization;
         let now = Utc::now();
         let filter = self.settings.space_filter.clone();
         let profile_key = self.active_sidebar_pin_profile_key(cx);
-        let saved_pins = self.active_sidebar_pins(cx);
-        let frozen_pinned = self
-            .pinned_session_drag
-            .as_ref()
-            .filter(|drag| {
-                drag.filter == filter && profile_key.as_deref() == Some(&drag.profile_key)
-            })
-            .map(|drag| drag.visible_ids.clone());
-        let mut rows = {
-            let state = self.state.read(cx);
-            let mut chats = self.computer_sidebar_chats(state, now, filter.as_deref(), cx);
-            chats.sort_by(|left, right| {
-                compare_sidebar_chats(self.settings.sidebar_sort, &left.1, &right.1)
-            });
-            chats
-                .into_iter()
-                .map(|(status, chat)| self.sidebar_chat_data(status, chat.clone(), state))
-                .collect::<Vec<_>>()
-        };
-        let pinned_order = frozen_pinned
-            .as_ref()
-            .map_or(saved_pins.as_slice(), |ids| ids.as_slice());
-        let base_ids: Vec<String> = rows.iter().map(|row| row.chat.id.clone()).collect();
-        let ordered_ids = project_pinned_first(&base_ids, pinned_order);
-        let rank: std::collections::HashMap<&str, usize> = ordered_ids
-            .iter()
-            .enumerate()
-            .map(|(ix, id)| (id.as_str(), ix))
-            .collect();
-        rows.sort_by_key(|row| {
-            rank.get(row.chat.id.as_str())
-                .copied()
-                .unwrap_or(usize::MAX)
-        });
-        let active: HashSet<&str> = base_ids.iter().map(String::as_str).collect();
-        let pinned_count = pinned_order
-            .iter()
-            .filter(|id| active.contains(id.as_str()))
-            .collect::<HashSet<_>>()
-            .len();
-        let regular_rows = rows.split_off(pinned_count);
-        let pinned_rows = rows;
-        self.sidebar_pinned_heights = pinned_rows
+        let pinned_count = model.pinned.len();
+        self.sidebar_pinned_heights = model
+            .pinned
             .iter()
             .map(|_| {
                 sidebar_row_height(
@@ -6577,85 +4175,53 @@ impl Shell {
             })
             .collect();
         let visible_pinned_ids = std::sync::Arc::new(
-            pinned_rows
+            model
+                .pinned
                 .iter()
-                .map(|row| row.chat.id.clone())
+                .filter_map(|row| row.id.chat().map(str::to_owned))
                 .collect::<Vec<_>>(),
         );
-
-        let custom_sections = self.active_sidebar_sections(cx);
         let custom_count = custom_sections.len();
-        let mut custom_groups: Vec<_> = custom_sections
-            .iter()
-            .map(|section| {
-                (
-                    Some((format!("section:{}", section.id), section.name.clone())),
-                    Vec::new(),
-                )
-            })
-            .collect();
-        let mut regular_groups: Vec<(Option<(String, String)>, Vec<ActiveChatRow>)> = Vec::new();
-        for row in regular_rows {
-            if let Some(index) = custom_sections
-                .iter()
-                .position(|section| section.session_ids.contains(&row.chat.id))
-            {
-                custom_groups[index].1.push(row);
-                continue;
-            }
-            if let Some((_, existing)) = regular_groups
-                .iter_mut()
-                .find(|(group, _)| group == &row.group)
-            {
-                existing.push(row);
-            } else {
-                regular_groups.push((row.group.clone(), vec![row]));
-            }
+
+        // Pinned, then the user's sections, then the groups, as the model
+        // orders them.
+        struct Part<'m> {
+            drag_group: String,
+            pinned: bool,
+            section: Option<usize>,
+            group: Option<&'m sidebar_model::Group>,
+            rows: &'m [sidebar_model::Row],
         }
-        // A cloud project with no chats to open stays out of the sidebar, like
-        // a local project without sessions; the project pickers still list it.
-        let cloud_by_group = self.sidebar_cloud_thread_groups(&cloud_groups, cx);
-        for cloud in &cloud_groups {
-            let key = cloud.group.as_ref().map(|(key, _)| key.as_str());
-            if cloud_by_group
-                .get(&key)
-                .is_some_and(|rows| !rows.is_empty())
-                && !regular_groups
-                    .iter()
-                    .any(|(group, _)| match (group, &cloud.group) {
-                        (Some((a, _)), Some((b, _))) => a == b,
-                        (None, None) => true,
-                        _ => false,
-                    })
-            {
-                regular_groups.push((cloud.group.clone(), Vec::new()));
-            }
+        let mut parts = Vec::new();
+        if pinned_count > 0 {
+            parts.push(Part {
+                drag_group: "pinned".into(),
+                pinned: true,
+                section: None,
+                group: None,
+                rows: &model.pinned,
+            });
         }
-        if self.settings.sidebar_organization == SidebarOrganization::ByProject {
-            let state = self.state.read(cx);
-            // A filtered project's heading remains visible even without chats.
-            if let Some((key, name)) = filtered_project_group(state, filter.as_deref())
-                && !regular_groups
-                    .iter()
-                    .any(|(existing, _)| existing.as_ref().is_some_and(|(id, _)| id == &key))
-            {
-                regular_groups.push((Some((key, name)), Vec::new()));
-            }
+        for (index, section) in model.sections.iter().enumerate() {
+            parts.push(Part {
+                drag_group: format!("regular:section:{}", section.id),
+                pinned: false,
+                section: Some(index),
+                group: None,
+                rows: &section.rows,
+            });
         }
-        // Sections keep their placed order, as Pinned does, not activity order.
-        for ((_, rows), section) in custom_groups.iter_mut().zip(&custom_sections) {
-            rows.sort_by_key(|row| section.session_ids.iter().position(|id| id == &row.chat.id));
+        for group in &model.groups {
+            parts.push(Part {
+                drag_group: group
+                    .name()
+                    .map_or_else(|| "regular".into(), |key| format!("regular:{key}")),
+                pinned: false,
+                section: None,
+                group: Some(group),
+                rows: &group.rows,
+            });
         }
-        if self.settings.sidebar_organization == SidebarOrganization::ByDevice {
-            let local_device_id = self.state.read(cx).local_device_id.clone();
-            promote_local_device_group(&mut regular_groups, local_device_id.as_deref());
-        }
-        let mut sections = Vec::with_capacity(regular_groups.len() + usize::from(pinned_count > 0));
-        if !pinned_rows.is_empty() {
-            sections.push((None, pinned_rows));
-        }
-        sections.extend(custom_groups);
-        sections.extend(regular_groups);
 
         let returning = self.sidebar_session_transfer.is_none();
         let (flat_compact, nested_compact) = (
@@ -6669,26 +4235,21 @@ impl Shell {
                 .map(|state| &mut state.transfer)
         });
         if let Some(drag) = transfer {
-            for (section_index, (group, rows)) in sections.iter().enumerate() {
-                let Some(index) = rows
+            let dragged = RowId::Chat(drag.payload.chat_id.clone());
+            for part in &parts {
+                // Drag indices count a group's local chats only.
+                let Some(index) = part
+                    .rows
                     .iter()
-                    .position(|row| row.chat.id == drag.payload.chat_id)
+                    .filter(|row| row.id.chat().is_some())
+                    .position(|row| row.id == dragged)
                 else {
                     continue;
                 };
-                drag.source_group = if section_index == 0 && pinned_count > 0 {
-                    "pinned".into()
-                } else {
-                    group
-                        .as_ref()
-                        .map_or_else(|| "regular".into(), |(key, _)| format!("regular:{key}"))
-                };
+                drag.source_group = part.drag_group.clone();
                 drag.source_index = index;
-                let nested = !(section_index == 0 && pinned_count > 0)
-                    && self.settings.sidebar_organization != SidebarOrganization::InOneList
-                    && group
-                        .as_ref()
-                        .is_some_and(|(key, _)| !key.starts_with("section:"));
+                let nested = part.group.is_some_and(|group| group.key.is_some())
+                    && organization != SidebarOrganization::InOneList;
                 let compact = if nested { nested_compact } else { flat_compact };
                 drag.row_height = sidebar_row_height(compact, project_labels, nested);
                 // Move the vacant slot to the destination instead of keeping two
@@ -6700,7 +4261,7 @@ impl Shell {
                         .is_some_and(|gap| gap.group != drag.source_group);
                 let target = if collapse {
                     drag.row_height
-                        + if rows.len() > 1 {
+                        + if part.rows.len() > 1 {
                             SIDEBAR_LIST_GAP
                         } else {
                             0.0
@@ -6765,100 +4326,82 @@ impl Shell {
         // not on the next modifier event — the jumps are suppressed under it.
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let keymap = self.settings.keymap.clone();
-        // Flat top-to-bottom slot across groups: the same order
-        // `sidebar_visible_order` hands the jump shortcuts and cycling, so a
-        // chip always names the key that opens its row.
-        let visible_slots: std::collections::HashMap<_, _> = if jump_hints {
-            self.computer_jump_slots.clone().unwrap_or_else(|| {
-                self.sidebar_visible_order(cx)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, id)| (id, index))
-                    .collect()
-            })
+        // A chip names the key that opens its row: the model's navigation
+        // order, or the slot the multi-computer sidebar handed down.
+        let visible_slots: std::collections::HashMap<RowId, usize> = if jump_hints {
+            self.computer_jump_slots
+                .clone()
+                .unwrap_or_else(|| sidebar_model::jump_slots(&model.navigation()))
         } else {
             Default::default()
+        };
+        let jump_label = |slot: Option<usize>| -> Option<SharedString> {
+            let slot = slot?;
+            let combo = keymap.get(ShortcutId::JumpSession(slot));
+            (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
+                .then(|| badge_combo(combo).into())
         };
         let mut slot = 0usize;
         let mut rendered = Vec::new();
         let mut moving_row = None;
-        for (section_index, (group, rows)) in sections.into_iter().enumerate() {
-            let pinned_group = section_index == 0 && pinned_count > 0;
-            let drag_group = if pinned_group {
-                "pinned".to_owned()
-            } else {
-                group
-                    .as_ref()
-                    .map_or_else(|| "regular".to_owned(), |(key, _)| format!("regular:{key}"))
-            };
+        for part in &parts {
+            let pinned_group = part.pinned;
+            let drag_group = part.drag_group.clone();
+            let group = part.group.and_then(|group| group.key.clone());
+            let key = group.as_ref().map(|(key, _)| key.as_str());
             // A project group wears the project icon on its header instead
             // of repeating it on every row.
-            let project_group = self.settings.sidebar_organization
-                == SidebarOrganization::ByProject
-                && group
-                    .as_ref()
-                    .is_some_and(|(key, _)| !key.starts_with("section:"));
+            let project_group = organization == SidebarOrganization::ByProject
+                && part.group.is_some()
+                && key.is_some();
             // Rows under a project or device heading share one shape; only
             // project headings carry the avatar and actions.
-            let nested_rows = (project_group
-                || self.settings.sidebar_organization == SidebarOrganization::ByDevice)
-                && group
-                    .as_ref()
-                    .is_some_and(|(key, _)| !key.starts_with("section:"));
+            let nested_rows = part.group.is_some()
+                && key.is_some()
+                && (project_group || organization == SidebarOrganization::ByDevice);
             let header_icon_chat = (project_group && self.settings.sidebar_show_project_icon)
-                .then(|| rows.first().map(|row| row.chat.id.clone()))
-                .flatten();
-            let key = group.as_ref().map(|(key, _)| key.as_str());
-            let custom = key.is_some_and(|key| key.starts_with("section:"));
-            let page = (!pinned_group && !custom).then(|| {
-                let shared = shared_projects.filter(|_| project_group).map(|view| {
-                    let shared_key = self
-                        .state
-                        .read(cx)
-                        .spaces
+                .then(|| {
+                    part.rows
                         .iter()
-                        .find(|space| Some(zuse_protocol::view::project_key(space).as_str()) == key)
-                        .map(super::remote_workspaces::shared_project_key)
-                        .unwrap_or_else(|| key.unwrap_or_default().to_owned());
-                    let expanded = view.expanded.contains(&format!("shared:{shared_key}"));
-                    (!expanded).then(|| ("shared-preview".to_owned(), PROJECT_THREAD_PREVIEW))
-                });
-                let page = shared.unwrap_or_else(|| match self.settings.sidebar_organization {
-                    SidebarOrganization::InOneList => Some((
-                        ALL_THREADS_KEY.to_owned(),
-                        self.sidebar_fit.limit(ALL_THREAD_PREVIEW),
-                    )),
-                    _ => key
-                        .map(|key| (self.sidebar_group_collapse_key(key), PROJECT_THREAD_PREVIEW)),
-                });
-                self.thread_page_with(
-                    page,
-                    rows.iter().map(|row| {
-                        (
-                            sidebar_sort_time(self.settings.sidebar_sort, &row.chat),
-                            row.chat.id.as_str(),
-                        )
-                    }),
-                    cloud_by_group.get(&key).map_or(&[], Vec::as_slice),
-                    cx,
-                )
-            });
-            let total_rows = rows.len()
-                + cloud_by_group
-                    .get(&key)
-                    .filter(|_| page.is_some())
-                    .map_or(0, Vec::len);
-            let local_count = page.as_ref().map_or(rows.len(), |page| page.local_count);
-            let mut rendered_rows = Vec::with_capacity(local_count);
-            for (group_index, row) in rows.into_iter().take(local_count).enumerate() {
+                        .find_map(|row| row.id.chat().map(str::to_owned))
+                })
+                .flatten();
+            let total_rows = part.group.map_or(part.rows.len(), |group| group.total);
+            let mut rendered_rows: Vec<SidebarKeyedRow> = Vec::with_capacity(part.rows.len());
+            let mut row_ids: Vec<RowId> = Vec::with_capacity(part.rows.len());
+            let mut group_index = 0;
+            for model_row in part.rows {
+                let RowId::Chat(chat_id) = &model_row.id else {
+                    let Some(cloud) = clouds.get(&model_row.id) else {
+                        continue;
+                    };
+                    let label = jump_label(visible_slots.get(&model_row.id).copied());
+                    if let Some(row) = self.render_cloud_sidebar_row(
+                        cloud,
+                        model_row.status,
+                        label,
+                        None,
+                        theme,
+                        cx,
+                    ) {
+                        rendered_rows.push(row);
+                        row_ids.push(model_row.id.clone());
+                    }
+                    continue;
+                };
+                let Some((status, chat)) = chats.remove(chat_id) else {
+                    continue;
+                };
                 let ActiveChatRow {
                     status,
                     chat,
                     folder,
                     branch,
                     change_request,
-                    group: _,
-                } = row;
+                } = {
+                    let state = self.state.read(cx);
+                    self.sidebar_chat_data(status, chat, state)
+                };
                 let time_ago: SharedString =
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now).into();
                 let is_selected = selected.as_deref() == Some(chat.id.as_str());
@@ -6886,13 +4429,7 @@ impl Shell {
                 );
                 // Only rows a jump slot can reach wear a chip; row 10 onward
                 // keeps its time-ago.
-                let jump_slot = visible_slots.get(&chat.id).copied();
-                let jump_label: Option<SharedString> = if jump_hints && let Some(slot) = jump_slot {
-                    let combo = keymap.get(ShortcutId::JumpSession(slot));
-                    (slot < JUMP_SLOTS && !combo.is_empty()).then(|| badge_combo(combo).into())
-                } else {
-                    None
-                };
+                let jump_label = jump_label(visible_slots.get(&model_row.id).copied());
                 let drag = (self.pinned_open || slot >= pinned_count)
                     .then(|| {
                         profile_key.as_ref().map(|profile_key| SidebarSessionDrag {
@@ -6970,6 +4507,7 @@ impl Shell {
                 // The hit region stays at the natural slot while its content slides;
                 // preview movement must not move its own insertion thresholds.
                 let target_group = drag_group.clone();
+                let row_index = group_index;
                 let element = div()
                     .id(SharedString::from(format!("session-slot-{}", chat.id)))
                     .debug_selector({
@@ -6993,7 +4531,7 @@ impl Shell {
                                 return;
                             };
                             let after = event.event.position.y >= event.bounds.center().y;
-                            let index = group_index + usize::from(after);
+                            let index = row_index + usize::from(after);
                             let mut top = f32::from(
                                 if after {
                                     event.bounds.bottom() + px(SIDEBAR_LIST_GAP)
@@ -7014,55 +4552,56 @@ impl Shell {
                         },
                     ))
                     .into_any_element();
-                rendered_rows.push((
-                    sidebar_sort_time(self.settings.sidebar_sort, &chat),
-                    (format!("c:{}", chat.id), slot_height, element),
-                ));
+                group_index += 1;
+                rendered_rows.push((format!("c:{}", chat.id), slot_height, element));
+                row_ids.push(model_row.id.clone());
             }
-            let mut show_more = None;
-            if let Some(page) = page {
-                for row in page.clouds {
-                    let jump_label = row["workspaceId"].as_str().and_then(|workspace| {
-                        let slot = visible_slots
-                            .get(&format!("{CLOUD_ROW_PREFIX}{workspace}"))
-                            .copied()?;
-                        let combo = keymap.get(ShortcutId::JumpSession(slot));
-                        (jump_hints && slot < JUMP_SLOTS && !combo.is_empty())
-                            .then(|| badge_combo(combo).into())
+            if let Some(group) = part.group
+                && organization == SidebarOrganization::InOneList
+                && group.key.is_none()
+            {
+                self.sidebar_fit.record(
+                    group.rows.len(),
+                    group.total,
+                    group.toggle.as_ref().is_some_and(|(_, expanded)| *expanded),
+                );
+            }
+            let show_more =
+                part.group
+                    .and_then(|group| group.toggle.clone())
+                    .map(|(key, expanded)| {
+                        // The single list's collapsed button sits on the footer line.
+                        let margin = if key == sidebar_model::ALL_THREADS_KEY && !expanded {
+                            self.sidebar_fit.toggle_margin()
+                        } else {
+                            0.
+                        };
+                        (
+                            format!("more:{key}"),
+                            SHOW_MORE_THREADS_HEIGHT + margin,
+                            div()
+                                .w_full()
+                                .pt(px(margin))
+                                .child(self.render_sidebar_show_more(key, expanded, theme, cx))
+                                .into_any_element(),
+                        )
                     });
-                    if let Some(row_element) =
-                        self.render_cloud_sidebar_row(row, jump_label, theme, cx)
-                    {
-                        rendered_rows.push((
-                            cloud_thread_sort_time(self.settings.sidebar_sort, row),
-                            row_element,
-                        ));
-                    }
+            if let Some(index) = part.section {
+                let section = &custom_sections[index];
+                // A section emptied only by snoozed/settled members hides
+                // its heading; membership and order stay for their return.
+                if rendered_rows.is_empty() && self.section_hidden_by_attention(section, cx) {
+                    continue;
                 }
-                rendered_rows.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-                show_more = page.toggle.map(|(key, expanded)| {
-                    // The single list's collapsed button sits on the footer line.
-                    let margin = if key == ALL_THREADS_KEY && !expanded {
-                        self.sidebar_fit.toggle_margin()
-                    } else {
-                        0.
-                    };
-                    (
-                        format!("more:{key}"),
-                        SHOW_MORE_THREADS_HEIGHT + margin,
-                        div()
-                            .w_full()
-                            .pt(px(margin))
-                            .child(self.render_sidebar_show_more(key, expanded, theme, cx))
-                            .into_any_element(),
-                    )
-                });
+                rendered.push(self.render_custom_sidebar_section(
+                    section.clone(),
+                    rendered_rows,
+                    drag_group,
+                    theme,
+                    cx,
+                ));
+                continue;
             }
-            let row_times: std::collections::HashMap<_, _> = rendered_rows
-                .iter()
-                .map(|(time, (id, _, _))| (id.clone(), *time))
-                .collect();
-            let mut rendered_rows: Vec<_> = rendered_rows.into_iter().map(|(_, row)| row).collect();
             rendered_rows.extend(show_more);
             // Two repositories with one name read as `owner/repo`.
             let group = group.map(|(key, label)| {
@@ -7087,23 +4626,6 @@ impl Shell {
                 }
                 continue;
             };
-            if let Some(id) = key.strip_prefix("section:") {
-                if let Some(section) = custom_sections.iter().find(|section| section.id == id) {
-                    // A section emptied only by snoozed/settled members hides
-                    // its heading; membership and order stay for their return.
-                    if rendered_rows.is_empty() && self.section_hidden_by_attention(section, cx) {
-                        continue;
-                    }
-                    rendered.push(self.render_custom_sidebar_section(
-                        section.clone(),
-                        rendered_rows,
-                        drag_group,
-                        theme,
-                        cx,
-                    ));
-                    continue;
-                }
-            }
             let collapse_key = self.sidebar_group_collapse_key(&key);
             let motion_key = format!("group:{collapse_key}");
             let collapsed = !(shared_projects.is_some() && project_group)
@@ -7118,8 +4640,15 @@ impl Shell {
                     .sum::<f32>()
                 + SIDEBAR_LIST_GAP * row_count.saturating_sub(1) as f32;
             self.begin_queued_sidebar_reveal(&motion_key, !collapsed, body_height);
-            let shared_rows = (shared_projects.is_some() && project_group)
-                .then(|| std::mem::take(&mut rendered_rows));
+            // The multi-computer layout draws the rows under its merged
+            // project, and its own "Show more".
+            let shared_rows = (shared_projects.is_some() && project_group).then(|| {
+                row_ids
+                    .into_iter()
+                    .zip(std::mem::take(&mut rendered_rows))
+                    .map(|(id, (_, _, element))| (id, element))
+                    .collect::<Vec<_>>()
+            });
             let body = div()
                 .w_full()
                 .flex()
@@ -7135,14 +4664,7 @@ impl Shell {
                             .mb(px((extra_gap - SIDEBAR_LIST_GAP).min(0.0))),
                     )
                 });
-            let shared_key = self
-                .state
-                .read(cx)
-                .spaces
-                .iter()
-                .find(|space| zuse_protocol::view::project_key(space) == key)
-                .map(super::remote_workspaces::shared_project_key)
-                .unwrap_or_else(|| key.clone());
+            let shared_key = remote_workspaces::merged_project_key(self.state.read(cx), &key);
             let header_collapsed = shared_projects.map_or(collapsed, |groups| {
                 groups.collapsed.contains(&format!("shared:{shared_key}"))
             });
@@ -7336,11 +4858,7 @@ impl Shell {
                         key: shared_key,
                         title: label.clone(),
                         header: header.into_any_element(),
-                        rows: shared_rows
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|row| (row_times.get(&row.0).copied().unwrap_or(i64::MIN), row))
-                            .collect(),
+                        rows: shared_rows.unwrap_or_default(),
                     },
                 );
                 rendered.push((
@@ -7382,6 +4900,7 @@ impl Shell {
             rows: rendered,
             pinned_count,
             moving_row,
+            model,
         }
     }
 
@@ -9288,77 +6807,6 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use chrono::{TimeZone as _, Utc};
-
-    use super::{compare_sidebar_chats, promote_local_device_group};
-    use crate::settings::SidebarSort;
-
-    fn group(device: &str, value: u8) -> (Option<(String, String)>, Vec<u8>) {
-        (Some((device.into(), device.into())), vec![value])
-    }
-
-    fn chat(id: &str) -> zuse_protocol::Chat {
-        zuse_protocol::Chat {
-            id: id.into(),
-            device_id: "device".into(),
-            title: None,
-            archived: false,
-            cwd: None,
-            branch: None,
-            checkout_id: None,
-            source_context: None,
-            config: None,
-            last_message_preview: None,
-            last_message_at: Some(Utc.timestamp_opt(10, 0).unwrap()),
-            created_at: Utc.timestamp_opt(5, 0).unwrap(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            parent_chat_id: None,
-            thread_id: None,
-            space_id: None,
-            last_seen_at: None,
-            room_gen: None,
-        }
-    }
-
-    #[test]
-    fn equal_sidebar_timestamps_sort_by_stable_chat_id() {
-        let alpha = chat("alpha");
-        let beta = chat("beta");
-        assert!(compare_sidebar_chats(SidebarSort::Created, &alpha, &beta).is_lt());
-        assert!(compare_sidebar_chats(SidebarSort::LastUpdated, &alpha, &beta).is_lt());
-    }
-
-    #[test]
-    fn current_device_is_promoted_without_resorting_remote_groups() {
-        let mut groups = vec![
-            group("recent-remote", 1),
-            group("local", 2),
-            group("older-remote", 3),
-        ];
-
-        promote_local_device_group(&mut groups, Some("local"));
-
-        let order: Vec<_> = groups
-            .iter()
-            .map(|(group, _)| group.as_ref().unwrap().0.as_str())
-            .collect();
-        assert_eq!(order, ["local", "recent-remote", "older-remote"]);
-    }
-
-    #[test]
-    fn missing_current_device_leaves_group_order_untouched() {
-        let mut groups = vec![group("first", 1), group("second", 2)];
-        let before = groups.clone();
-
-        promote_local_device_group(&mut groups, Some("not-present"));
-
-        assert_eq!(groups, before);
-    }
-}
-
 /// Synthetic responses for the isolated native screenshot fixture only.
 #[cfg(feature = "project-palette-fixture")]
 impl Shell {
@@ -9420,691 +6868,5 @@ impl Shell {
             );
             cx.notify();
         }
-    }
-}
-
-#[cfg(test)]
-mod project_flow_tests {
-    use super::*;
-
-    #[test]
-    fn deep_crumb_trails_fold_all_but_the_deepest_folders() {
-        let mut short = vec!["a", "b", "c"];
-        assert!(fold_crumb_folders(&mut short).is_empty());
-        assert_eq!(short, ["a", "b", "c"]);
-        let mut deep = vec!["a", "b", "c", "d", "e"];
-        assert_eq!(fold_crumb_folders(&mut deep), ["a", "b", "c"]);
-        assert_eq!(deep, ["d", "e"]);
-    }
-
-    #[test]
-    fn path_under_handles_posix_and_windows_drive_paths() {
-        assert!(path_under("/media/a", "/"));
-        assert!(path_under("/media/a", "/media"));
-        assert!(!path_under("/media/ab", "/media/a"));
-        // A drive-root crumb hides itself, not a sibling drive.
-        assert!(path_under(r"D:\", r"D:\"));
-        assert!(path_under(r"D:\Random", r"D:\"));
-        assert!(!path_under(r"D:\Random2", r"D:\Random"));
-        assert!(!path_under(r"C:\Random", r"D:\"));
-        assert!(path_under(r"c:\Random\repo", r"C:\Random"));
-        assert!(!path_under(r"C:\random\repo", r"C:\Random"));
-        assert!(path_under(r"\\?\D:\Random", r"D:\"));
-        assert!(path_under(r"D:\Random", r"\\?\D:\"));
-        assert!(path_under(r"\\?\UNC\server\share\repo", r"\\server\share\"));
-        assert!(!path_under(r"\\server\share2\repo", r"\\server\share\"));
-        assert!(!path_under(r"\\other\share\repo", r"\\server\share\"));
-    }
-
-    #[gpui::test]
-    fn devices_locations_folders_and_back_clear_stale_state(cx: &mut gpui::TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let shell = cx.new(|cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.devices = serde_json::from_value(serde_json::json!([
-                    {"id":"local","name":"Studio","platform":"macos","lastSeenAt":null},
-                    {"id":"remote","name":"Server","platform":"linux","lastSeenAt":null}
-                ]))
-                .unwrap();
-                state
-            });
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: data.path().into(),
-                    ipc_port: 0,
-                    edge_url: String::new(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        shell.update(cx, |shell, cx| {
-            shell.open_add_space_browser(cx);
-            assert_eq!(shell.add_space.as_ref().unwrap().step, ProjectStep::Devices);
-            assert!(shell.add_space.as_ref().unwrap().device.is_none());
-            let search = shell.add_space.as_ref().unwrap().search.clone();
-            search.update(cx, |input, cx| input.set_text("server", cx));
-            assert_eq!(shell.add_space_devices(cx).len(), 1);
-            shell.add_space_open_active(cx);
-            let flow = shell.add_space.as_mut().unwrap();
-            assert_eq!(flow.step, ProjectStep::Locations);
-            assert_eq!(flow.device.as_ref().unwrap().id, "remote");
-            assert!(flow.search.read(cx).is_empty());
-            flow.drives = Loadable::Ready(vec![DriveEntry {
-                name: "Projects".into(),
-                path: "/projects".into(),
-            }]);
-            search.update(cx, |input, cx| input.set_text("projects", cx));
-            shell.add_space_open_active(cx);
-            let flow = shell.add_space.as_mut().unwrap();
-            assert_eq!(flow.step, ProjectStep::Folders);
-            assert_eq!(flow.browser_path.as_deref(), Some("/projects"));
-            flow.browser = Loadable::Ready(FolderListing {
-                path: "/projects".into(),
-                entries: Vec::new(),
-                truncated: false,
-            });
-            shell.add_space_go_up(cx);
-            assert_eq!(
-                shell.add_space.as_ref().unwrap().step,
-                ProjectStep::Locations
-            );
-            assert!(shell.add_space.as_ref().unwrap().browser.ready().is_none());
-            shell.add_space_go_up(cx);
-            let flow = shell.add_space.as_ref().unwrap();
-            assert_eq!(flow.step, ProjectStep::Devices);
-            assert!(flow.device.is_none());
-            assert!(flow.drives.ready().is_none());
-            assert!(flow.search.read(cx).is_empty());
-            // Slash navigation only applies to folders, never device search.
-            search.update(cx, |input, cx| input.set_text("/projects/", cx));
-            assert!(!shell.add_space_slash_descend(cx));
-        });
-    }
-}
-
-#[cfg(test)]
-mod home_folder_search_tests {
-    use super::*;
-    use gpui::TestAppContext;
-
-    /// The engine side of a shell under test. ListFolders answers with
-    /// `listing`; methods not being awaited answer `{}`.
-    struct FakeEngine {
-        runtime: tokio::runtime::Runtime,
-        requests: tokio::sync::mpsc::Receiver<String>,
-        replies: tokio::sync::mpsc::Sender<String>,
-        listing: serde_json::Value,
-    }
-
-    impl FakeEngine {
-        fn take(&mut self, method: &str, cx: &mut TestAppContext) -> Vec<serde_json::Value> {
-            let mut found = Vec::new();
-            loop {
-                cx.run_until_parked();
-                let Ok(request) = self.requests.try_recv() else {
-                    return found;
-                };
-                let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-                if request["method"] == method {
-                    found.push(request);
-                } else if request["method"] == methods::LIST_FOLDERS {
-                    let mut listing = self.listing.clone();
-                    if let Some(path) = request["params"]["path"].as_str() {
-                        listing["path"] = path.into();
-                        listing["entries"] = serde_json::json!([]);
-                    }
-                    self.reply(&request, listing);
-                } else {
-                    self.reply(&request, serde_json::json!({}));
-                }
-            }
-        }
-
-        fn reply(&self, request: &serde_json::Value, ok: serde_json::Value) {
-            self.send(serde_json::json!({ "id": request["id"], "ok": ok }));
-        }
-
-        fn fail(&self, request: &serde_json::Value, err: &str) {
-            self.send(serde_json::json!({ "id": request["id"], "err": err }));
-        }
-
-        fn send(&self, reply: serde_json::Value) {
-            // The client's reader task runs on this runtime: let it drain.
-            self.runtime.block_on(async {
-                self.replies.send(reply.to_string()).await.unwrap();
-                while self.replies.capacity() < self.replies.max_capacity() {
-                    tokio::task::yield_now().await;
-                }
-            });
-        }
-    }
-
-    fn device(id: &str) -> Device {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "name": id, "platform": "linux", "lastSeenAt": null,
-        }))
-        .unwrap()
-    }
-
-    /// A shell with the new-project picker open on `device` (local: "local").
-    fn picker(
-        cx: &mut TestAppContext,
-        device_id: &str,
-    ) -> (gpui::WindowHandle<Shell>, tempfile::TempDir, FakeEngine) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let (out, requests) = tokio::sync::mpsc::channel(64);
-        let (replies, inbound) = tokio::sync::mpsc::channel(64);
-        let engine = {
-            let _guard = runtime.enter();
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound))
-        };
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let data_dir = dir.path().to_path_buf();
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| crate::state::AppState::new());
-            Shell::new(
-                state,
-                crate::EngineBootConfig {
-                    target: None,
-                    data_dir,
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let picked = device(device_id);
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    state.local_device_id = Some("local".into());
-                    state.devices = vec![picked.clone()];
-                    state.set_test_engine(engine);
-                });
-                shell.open_add_space_browser(cx);
-                shell.add_space_pick_device(picked, cx);
-            })
-            .unwrap();
-        let fake = FakeEngine {
-            runtime,
-            requests,
-            replies,
-            listing: serde_json::json!({
-                "path": "/home/me",
-                "entries": [{ "name": "code", "isDir": true, "isRepo": false }],
-            }),
-        };
-        (window, dir, fake)
-    }
-
-    fn go_home(window: gpui::WindowHandle<Shell>, cx: &mut TestAppContext) {
-        window
-            .update(cx, |shell, _, cx| {
-                shell.add_space_goto_location("Home".into(), None, cx)
-            })
-            .unwrap();
-    }
-
-    fn type_query(window: gpui::WindowHandle<Shell>, query: &str, cx: &mut TestAppContext) {
-        window
-            .update(cx, |shell, _, cx| {
-                let search = shell.add_space.as_ref().unwrap().search.clone();
-                search.update(cx, |input, cx| input.set_text(query, cx));
-            })
-            .unwrap();
-    }
-
-    fn rows(window: gpui::WindowHandle<Shell>, cx: &mut TestAppContext) -> Vec<FolderRow> {
-        window
-            .read_with(cx, |shell, cx| shell.add_space_folder_rows(cx))
-            .unwrap()
-    }
-
-    fn found(path: &str, relative: &str, is_repo: bool) -> serde_json::Value {
-        serde_json::json!({ "path": path, "relative": relative, "isRepo": is_repo })
-    }
-
-    fn begin_home_search(
-        cx: &mut TestAppContext,
-    ) -> (
-        gpui::WindowHandle<Shell>,
-        tempfile::TempDir,
-        FakeEngine,
-        serde_json::Value,
-    ) {
-        let (window, dir, mut engine) = picker(cx, "remote");
-        go_home(window, cx);
-        let warm = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(warm.len(), 1);
-        engine.reply(
-            &warm[0],
-            serde_json::json!({ "matches": [], "indexing": true }),
-        );
-        cx.run_until_parked();
-        // Merely warming Home must not start polling an empty query.
-        cx.executor().advance_clock(Duration::from_secs(10));
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-        type_query(window, "zuse", cx);
-        let request = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(request.len(), 1);
-        (window, dir, engine, request.into_iter().next().unwrap())
-    }
-
-    #[gpui::test]
-    fn home_search_refreshes_with_capped_backoff_and_no_overlapping_requests(
-        cx: &mut TestAppContext,
-    ) {
-        let (window, _dir, mut engine, first) = begin_home_search(cx);
-        engine.reply(
-            &first,
-            serde_json::json!({ "matches": [], "indexing": true }),
-        );
-        cx.run_until_parked();
-        assert!(rows(window, cx).is_empty());
-        let zuse = found("/home/me/dev/zuse", "dev/zuse", true);
-        for (round, millis) in [500, 1000, 2000, 2000].into_iter().enumerate() {
-            cx.executor()
-                .advance_clock(Duration::from_millis(millis - 1));
-            assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-            cx.executor().advance_clock(Duration::from_millis(1));
-            let requests = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0]["params"], first["params"]);
-            assert_eq!(requests[0]["params"]["targetDeviceId"], "remote");
-            // A slow response does not queue more requests or erase rows.
-            let partial = rows(window, cx);
-            cx.executor().advance_clock(Duration::from_secs(10));
-            assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-            assert_eq!(rows(window, cx), partial);
-            let matches = if round == 0 {
-                vec![zuse.clone()]
-            } else {
-                vec![found("/home/me/new/zuse", "new/zuse", true), zuse.clone()]
-            };
-            engine.reply(
-                &requests[0],
-                serde_json::json!({
-                    "matches": matches, "indexing": round < 3,
-                }),
-            );
-            cx.run_until_parked();
-            window
-                .read_with(cx, |shell, cx| {
-                    let flow = shell.add_space.as_ref().unwrap();
-                    assert_eq!(flow.home_search.indexing, round < 3);
-                    assert!(!flow.home_search.loading);
-                    // The original selected folder survives result reordering.
-                    assert!(matches!(
-                        &shell.add_space_folder_rows(cx)[flow.active],
-                        FolderRow::Home(found) if found.relative == "dev/zuse"
-                    ));
-                })
-                .unwrap();
-        }
-        assert_eq!(rows(window, cx).len(), 2);
-        cx.executor().advance_clock(Duration::from_secs(10));
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn home_search_cancels_retries_on_edits_navigation_and_close(cx: &mut TestAppContext) {
-        for action in ["clear", "short", "path", "drive", "device", "close"] {
-            let (window, _dir, mut engine, first) = begin_home_search(cx);
-            engine.reply(
-                &first,
-                serde_json::json!({ "matches": [], "indexing": true }),
-            );
-            cx.run_until_parked();
-            match action {
-                "clear" => type_query(window, "", cx),
-                "short" => type_query(window, "c", cx),
-                "path" => type_query(window, "/mnt/data", cx),
-                _ => window
-                    .update(cx, |shell, _, cx| match action {
-                        "drive" => shell.add_space_goto_location(
-                            "Data".into(),
-                            Some("/mnt/data".into()),
-                            cx,
-                        ),
-                        "device" => {
-                            shell.add_space_back_to(ProjectStep::Devices, cx);
-                            shell.add_space_pick_device(device("local"), cx);
-                        }
-                        "close" => shell.close_add_space(cx),
-                        _ => unreachable!(),
-                    })
-                    .unwrap(),
-            }
-            cx.executor().advance_clock(Duration::from_secs(10));
-            assert!(
-                engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty(),
-                "{action}"
-            );
-            window
-                .read_with(cx, |shell, _| {
-                    assert!(
-                        !shell
-                            .add_space
-                            .as_ref()
-                            .is_some_and(|flow| flow.home_search.indexing)
-                    );
-                })
-                .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn new_home_query_resets_backoff_and_ignores_in_flight_answers(cx: &mut TestAppContext) {
-        let (window, _dir, mut engine, first) = begin_home_search(cx);
-        engine.reply(
-            &first,
-            serde_json::json!({ "matches": [], "indexing": true }),
-        );
-        cx.run_until_parked();
-        cx.executor().advance_clock(HOME_FOLDER_INDEX_RETRY);
-        let stale = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(stale.len(), 1);
-        type_query(window, "updated", cx);
-        let updated = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(updated.len(), 1);
-        assert_eq!(updated[0]["params"]["query"], "updated");
-        engine.reply(
-            &updated[0],
-            serde_json::json!({ "matches": [], "indexing": true }),
-        );
-        engine.reply(
-            &stale[0],
-            serde_json::json!({
-                "matches": [found("/home/me/dev/zuse", "dev/zuse", true)], "indexing": true,
-            }),
-        );
-        cx.run_until_parked();
-        assert!(rows(window, cx).is_empty());
-        cx.executor()
-            .advance_clock(HOME_FOLDER_INDEX_RETRY - Duration::from_millis(1));
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-        cx.executor().advance_clock(Duration::from_millis(1));
-        let retry = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(retry.len(), 1);
-        assert_eq!(retry[0]["params"], updated[0]["params"]);
-        engine.reply(
-            &retry[0],
-            serde_json::json!({ "matches": [], "indexing": false }),
-        );
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(10));
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn home_search_stops_retrying_after_errors(cx: &mut TestAppContext) {
-        for error in ["failed", "unsupported", "decode"] {
-            let (window, _dir, mut engine, first) = begin_home_search(cx);
-            engine.reply(
-                &first,
-                serde_json::json!({ "matches": [], "indexing": true }),
-            );
-            cx.run_until_parked();
-            cx.executor().advance_clock(HOME_FOLDER_INDEX_RETRY);
-            let retry = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-            assert_eq!(retry.len(), 1);
-            match error {
-                "failed" => engine.fail(&retry[0], "search failed"),
-                "unsupported" => engine.fail(&retry[0], "unknown method: SearchHomeFolders"),
-                "decode" => engine.reply(&retry[0], serde_json::json!({})),
-                _ => unreachable!(),
-            }
-            cx.run_until_parked();
-            window
-                .read_with(cx, |shell, _| {
-                    let search = &shell.add_space.as_ref().unwrap().home_search;
-                    assert!(!search.indexing);
-                    assert!(!search.loading);
-                })
-                .unwrap();
-            cx.executor().advance_clock(Duration::from_secs(10));
-            assert!(
-                engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty(),
-                "{error}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn home_warms_on_entry_and_lists_matches_below_the_open_folder(cx: &mut TestAppContext) {
-        let (window, _dir, mut engine) = picker(cx, "local");
-        go_home(window, cx);
-        let warm = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(warm.len(), 1);
-        assert_eq!(warm[0]["params"]["query"], "");
-        assert!(warm[0]["params"].get("targetDeviceId").is_none());
-        engine.reply(
-            &warm[0],
-            serde_json::json!({ "matches": [], "indexing": true }),
-        );
-
-        type_query(window, "c", cx);
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-        type_query(window, "co", cx);
-        let search = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(search[0]["params"]["query"], "co");
-        engine.reply(
-            &search[0],
-            serde_json::json!({
-                "matches": [
-                    found("/home/me/code", "code", false),
-                    found("/home/me/dev/zuse", "dev/zuse", true),
-                ],
-                "indexing": false,
-            }),
-        );
-        cx.run_until_parked();
-        // The open folder's own `code` is listed once, as a local row.
-        let rows = rows(window, cx);
-        assert_eq!(rows.len(), 2);
-        assert!(matches!(&rows[0], FolderRow::Local(entry) if entry.name == "code"));
-        assert!(matches!(&rows[1], FolderRow::Home(m) if m.relative == "dev/zuse" && m.is_repo));
-    }
-
-    #[gpui::test]
-    fn remote_windows_home_matches_navigate_and_reuse_existing_spaces(cx: &mut TestAppContext) {
-        for (home, extended_home) in [
-            (r"C:\Users\Ana", r"\\?\C:\Users\Ana"),
-            (r"\\server\share\Ana", r"\\?\UNC\server\share\Ana"),
-        ] {
-            let (window, _dir, mut engine) = picker(cx, "remote");
-            cx.update(|cx| {
-                crate::history::init(
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    cx,
-                );
-            });
-            engine.listing["path"] = home.into();
-            go_home(window, cx);
-            let warm = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-            engine.reply(
-                &warm[0],
-                serde_json::json!({ "matches": [], "indexing": false }),
-            );
-            type_query(window, "co", cx);
-            let search = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-            let code = format!("{extended_home}\\code");
-            let zuse = format!("{code}\\zuse");
-            engine.reply(
-                &search[0],
-                serde_json::json!({
-                    "matches": [found(&code, "code", false), found(&zuse, "code/zuse", true)],
-                    "indexing": false,
-                }),
-            );
-            cx.run_until_parked();
-            // Plain ListFolders and extended SearchHomeFolders paths refer
-            // to the same local row; only the nested match is added.
-            let listed = rows(window, cx);
-            assert_eq!(listed.len(), 2);
-            assert!(matches!(&listed[0], FolderRow::Local(entry) if entry.name == "code"));
-            window
-                .update(cx, |shell, _, cx| {
-                    shell.add_space.as_mut().unwrap().active = 1;
-                    shell.add_space_open_active(cx);
-                })
-                .unwrap();
-            let browse = engine.take(methods::LIST_FOLDERS, cx);
-            assert_eq!(browse[0]["params"]["path"], zuse);
-            assert_eq!(browse[0]["params"]["targetDeviceId"], "remote");
-            engine.reply(
-                &browse[0],
-                serde_json::json!({
-                    "path": zuse,
-                    "entries": [{ "name": "src", "isDir": true, "isRepo": false }],
-                }),
-            );
-            cx.run_until_parked();
-            window
-                .update(cx, |shell, _, cx| shell.add_space_open_active(cx))
-                .unwrap();
-            let child = engine.take(methods::LIST_FOLDERS, cx);
-            assert_eq!(child[0]["params"]["path"], format!("{zuse}\\src"));
-            engine.reply(
-                &child[0],
-                serde_json::json!({ "path": format!("{zuse}\\src"), "entries": [] }),
-            );
-            cx.run_until_parked();
-            window
-                .update(cx, |shell, _, cx| shell.add_space_go_up(cx))
-                .unwrap();
-            let parent = engine.take(methods::LIST_FOLDERS, cx);
-            assert_eq!(parent[0]["params"]["path"], zuse);
-            engine.reply(
-                &parent[0],
-                serde_json::json!({ "path": zuse, "entries": [] }),
-            );
-            cx.run_until_parked();
-            window.update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    state.spaces.push(serde_json::from_value(serde_json::json!({
-                        "id": "existing", "deviceId": "remote", "path": format!("{home}\\code\\zuse"),
-                        "gitDetected": true, "createdAt": "2026-09-20T00:00:00Z",
-                    })).unwrap());
-                });
-                shell.submit_add_space(cx);
-                assert!(shell.add_space.is_none());
-                assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("existing"));
-                assert_eq!(shell.state.read(cx).spaces.len(), 1);
-            }).unwrap();
-            assert!(engine.take(methods::MUTATE, cx).is_empty());
-        }
-    }
-
-    #[gpui::test]
-    fn opening_a_home_match_browses_it(cx: &mut TestAppContext) {
-        let (window, _dir, mut engine) = picker(cx, "local");
-        go_home(window, cx);
-        engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        type_query(window, "zuse", cx);
-        let search = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        engine.reply(
-            &search[0],
-            serde_json::json!({
-                "matches": [found("/home/me/dev/zuse", "dev/zuse", true)],
-                "indexing": false,
-            }),
-        );
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| shell.add_space_open_active(cx))
-            .unwrap();
-        let browse = engine.take(methods::LIST_FOLDERS, cx);
-        assert_eq!(browse[0]["params"]["path"], "/home/me/dev/zuse");
-        window
-            .read_with(cx, |shell, _| {
-                let flow = shell.add_space.as_ref().unwrap();
-                assert!(flow.browser_repo);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn closing_or_leaving_home_releases_the_index(cx: &mut TestAppContext) {
-        let (window, _dir, mut engine) = picker(cx, "remote");
-        go_home(window, cx);
-        let warm = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        assert_eq!(warm[0]["params"]["targetDeviceId"], "remote");
-        // A drive location neither searches nor keeps the home index.
-        window
-            .update(cx, |shell, _, cx| {
-                shell.add_space_goto_location("Data".into(), Some("/mnt/data".into()), cx)
-            })
-            .unwrap();
-        let released = engine.take(methods::RELEASE_HOME_FOLDER_SEARCH, cx);
-        assert_eq!(released.len(), 1);
-        assert_eq!(released[0]["params"]["targetDeviceId"], "remote");
-        type_query(window, "zuse", cx);
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-
-        go_home(window, cx);
-        engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        window
-            .update(cx, |shell, _, cx| shell.close_add_space(cx))
-            .unwrap();
-        assert_eq!(
-            engine.take(methods::RELEASE_HOME_FOLDER_SEARCH, cx).len(),
-            1
-        );
-        // Nothing left to release.
-        window
-            .update(cx, |shell, _, cx| shell.close_add_space(cx))
-            .unwrap();
-        assert!(
-            engine
-                .take(methods::RELEASE_HOME_FOLDER_SEARCH, cx)
-                .is_empty()
-        );
-    }
-
-    #[gpui::test]
-    fn an_older_host_is_not_asked_again(cx: &mut TestAppContext) {
-        let (window, _dir, mut engine) = picker(cx, "local");
-        go_home(window, cx);
-        let warm = engine.take(methods::SEARCH_HOME_FOLDERS, cx);
-        engine.fail(&warm[0], "unknown method: SearchHomeFolders");
-        cx.run_until_parked();
-        type_query(window, "zuse", cx);
-        assert!(engine.take(methods::SEARCH_HOME_FOLDERS, cx).is_empty());
-        window
-            .update(cx, |shell, _, cx| shell.close_add_space(cx))
-            .unwrap();
-        assert!(
-            engine
-                .take(methods::RELEASE_HOME_FOLDER_SEARCH, cx)
-                .is_empty()
-        );
     }
 }

@@ -1,0 +1,664 @@
+//! What a send decides before any transport runs: whether the message may
+//! go at all (and if not, the one reason shown and where it shows), and
+//! whether it starts a turn, steers the running one or waits in the queue.
+//! The local engine, a cloud chat and a cloud launch then deliver it their
+//! own way. A send that fails after the draft was taken returns it through
+//! [`Composer::return_draft`], which decides where its text goes.
+
+use gpui::{App, Context, SharedString};
+
+use super::Composer;
+use super::cloud::AttachmentLimit;
+use super::draft_store::DraftTake;
+use crate::localization::message as tr;
+use zuse_i18n::messages as msg;
+
+/// How a message goes out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendKind {
+    /// The agent is idle: the message starts the next turn.
+    Run,
+    /// Into the running turn, without interrupting it.
+    Steer,
+    /// Behind the running turn.
+    Queue,
+}
+
+/// Where the message goes, with what that target knows about itself.
+#[derive(Clone, Debug)]
+pub(crate) enum Target {
+    /// A chat run by an engine; `new` for the new-chat canvas.
+    Engine {
+        new: bool,
+        archived: bool,
+        /// The chat's saved access choices haven't been confirmed.
+        access_unconfirmed: bool,
+        /// The host reads file, command and skill references.
+        references: bool,
+        connected: bool,
+        /// The engine and host queue messages, and queue them with files.
+        queues: bool,
+        queues_files: bool,
+    },
+    /// A cloud chat.
+    CloudChat {
+        /// The files one message may carry.
+        limit: AttachmentLimit,
+        /// The server saves the chosen agent with a queued message.
+        queue_keeps_choice: bool,
+        /// The agent reads messages between steps of its turn.
+        steers_mid_turn: bool,
+    },
+    /// The first message of a new cloud chat.
+    CloudLaunch { limit: AttachmentLimit },
+}
+
+/// The message being sent.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Outgoing<'a> {
+    pub text: &'a str,
+    /// The agent runs or waits on the user.
+    pub busy: bool,
+    /// The gesture asked to steer into the running turn.
+    pub steer: bool,
+    pub files: usize,
+    /// The files' bytes together.
+    pub file_bytes: usize,
+    pub captures: usize,
+}
+
+/// Why a send didn't go. The draft stays where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Archived,
+    AccessUnconfirmed,
+    ReferencesNeedUpdate,
+    EngineOffline,
+    QueueNeedsUpdate,
+    /// Captures can't go to a cloud chat, started or not.
+    CaptureToCloud,
+    /// More files than one cloud message carries, with that limit.
+    TooManyCloudFiles(usize),
+    /// Files too large together for one cloud message.
+    CloudFilesTooLarge,
+    CloudQueueDropsChoice,
+    CloudChoiceLoading,
+    CloudChoiceIncomplete,
+    NoAgents,
+    LaunchStarting,
+    LaunchInOtherProject,
+    /// Cloud models aren't ready; the picker's notice when it has one.
+    CloudModelsUnavailable(Option<String>),
+    CloudModelMissing,
+    SignedOut,
+    AccountChanged,
+    AgentOrModelMissing,
+    PlanUnavailable,
+    ConnectionMissing,
+    /// The cloud destination can't take the launch, for the stated reason.
+    LaunchBlocked(String),
+}
+
+const PRESERVED: &str = "Your draft is preserved.";
+
+/// The engine-offline notice; the tray shows it as its own state.
+pub(crate) const ENGINE_OFFLINE: &str = "Engine not connected";
+
+impl Refusal {
+    pub(crate) fn reason(&self, cx: &App) -> SharedString {
+        let text = match self {
+            Self::Archived => "Unarchive this thread before sending another message.".into(),
+            Self::AccessUnconfirmed => "Confirm this chat’s saved choices before sending. Open the access menu to refresh them.".into(),
+            Self::ReferencesNeedUpdate => format!("Update the selected device’s Zuse to send file, command, or skill references. {PRESERVED}"),
+            Self::EngineOffline => ENGINE_OFFLINE.into(),
+            Self::QueueNeedsUpdate => format!("Update the chat's engine to queue messages during a response. {PRESERVED}"),
+            Self::CaptureToCloud => format!("Attach the capture as a file for this cloud conversation. {PRESERVED}"),
+            Self::TooManyCloudFiles(limit) => format!(
+                "{} {PRESERVED}",
+                zuse_protocol::cloud_assets::too_many_message(*limit)
+            ),
+            Self::CloudFilesTooLarge => {
+                format!("{} {PRESERVED}", zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE)
+            }
+            Self::CloudQueueDropsChoice => format!("This server cannot save the selected agent with queued messages yet. {PRESERVED} Wait for this turn to finish, then Send."),
+            Self::CloudChoiceLoading => format!("This task's saved agent settings are not available yet. {PRESERVED}"),
+            Self::CloudChoiceIncomplete => format!("Choose an available agent and model for this task. {PRESERVED}"),
+            Self::NoAgents => "No coding agent is available. Install or enable one in Settings → Coding agents.".into(),
+            Self::LaunchStarting => format!("This tab is still starting a cloud thread. Check or retry that request before sending another. {PRESERVED}"),
+            Self::LaunchInOtherProject => format!("A previous cloud request belongs to another project. Check that computer or retry from its original project before starting different work. {PRESERVED}"),
+            Self::CloudModelsUnavailable(Some(notice)) => notice.clone(),
+            Self::CloudModelsUnavailable(None) => format!("Cloud models are still loading for this repository. Try again in a moment. {PRESERVED}"),
+            Self::CloudModelMissing => format!("Choose an available Cloud model before starting. {PRESERVED}"),
+            Self::SignedOut => format!("Sign in to your Zuse account to start a cloud thread. {PRESERVED}"),
+            Self::AccountChanged => "The account or organization changed. Select the cloud destination again.".into(),
+            Self::AgentOrModelMissing => format!("Choose a coding agent and model before starting. {PRESERVED}"),
+            Self::PlanUnavailable => return tr(cx, msg::native::composer_cloud_plan_unavailable).into(),
+            Self::ConnectionMissing => format!("This agent needs one usable connection. Check its connection in Settings → Coding agents. {PRESERVED}"),
+            Self::LaunchBlocked(reason) => format!("Draft saved · not queued. {reason}"),
+        };
+        text.into()
+    }
+
+    /// Shown on every chat rather than only the draft it refused.
+    fn everywhere(&self) -> bool {
+        matches!(self, Self::EngineOffline)
+    }
+}
+
+impl SendKind {
+    /// A busy agent takes a message into its turn only when the gesture asks
+    /// to steer and the message carries no files, which only an interrupt
+    /// can deliver; anything else sent while busy waits in the queue.
+    fn of(busy: bool, steer: bool, has_files: bool) -> Self {
+        if !busy {
+            Self::Run
+        } else if steer && !has_files {
+            Self::Steer
+        } else {
+            Self::Queue
+        }
+    }
+}
+
+/// Decide how `message` goes to `target`, or why it can't.
+pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refusal> {
+    let has_files = message.files + message.captures > 0;
+    match *target {
+        Target::Engine {
+            new,
+            archived,
+            access_unconfirmed,
+            references,
+            connected,
+            queues,
+            queues_files,
+        } => {
+            if archived {
+                return Err(Refusal::Archived);
+            }
+            if access_unconfirmed {
+                return Err(Refusal::AccessUnconfirmed);
+            }
+            if super::references_require_update(message.text, references) {
+                return Err(Refusal::ReferencesNeedUpdate);
+            }
+            if !connected {
+                return Err(Refusal::EngineOffline);
+            }
+            // A new chat has no turn to queue behind.
+            let kind = SendKind::of(message.busy && !new, message.steer, has_files);
+            // A steer is queued first and then taken into the turn.
+            let queue_ok = if has_files { queues_files } else { queues };
+            if kind != SendKind::Run && !queue_ok {
+                return Err(Refusal::QueueNeedsUpdate);
+            }
+            Ok(kind)
+        }
+        Target::CloudChat {
+            limit,
+            queue_keeps_choice,
+            steers_mid_turn,
+        } => {
+            cloud_files(limit, message)?;
+            let kind = match SendKind::of(message.busy, message.steer, has_files) {
+                // An agent that reads messages only at the turn's end
+                // gets it from the queue.
+                SendKind::Steer if !steers_mid_turn => SendKind::Queue,
+                kind => kind,
+            };
+            if kind == SendKind::Queue && !queue_keeps_choice {
+                return Err(Refusal::CloudQueueDropsChoice);
+            }
+            Ok(kind)
+        }
+        Target::CloudLaunch { limit } => {
+            cloud_files(limit, message)?;
+            Ok(SendKind::Run)
+        }
+    }
+}
+
+/// What a cloud message may carry. Adding files already stops at the limit;
+/// a draft written before its chat's limit was known can still hold more.
+fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal> {
+    if message.captures > 0 {
+        Err(Refusal::CaptureToCloud)
+    } else if message.files > limit.files {
+        Err(Refusal::TooManyCloudFiles(limit.files))
+    } else if message.file_bytes > limit.bytes {
+        Err(Refusal::CloudFilesTooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+impl Composer {
+    /// Show (and log) why a send didn't go, under the draft it refused.
+    pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+        // An offline computer's tray row already says so: the draft stays put
+        // without a second notice.
+        if refusal == Refusal::EngineOffline && self.state.read(cx).computer_offline() {
+            cx.notify();
+            return;
+        }
+        let reason = refusal.reason(cx);
+        tracing::warn!(%reason, "composer send refused");
+        self.failure = Some(reason);
+        self.failure_key = (!refusal.everywhere()).then(|| self.current_key.clone());
+        cx.notify();
+    }
+
+    /// Return a failed send's draft to `to` (files staged on `drain` since
+    /// join it). Its text goes into the editor when `to` is in front and the
+    /// editor is empty, into `to`'s saved draft when that is empty, and
+    /// otherwise into the failure notice, so a newer draft is never
+    /// overwritten. `reason` is the failure shown under `to`. Returns
+    /// whether the text found a place in a draft.
+    pub(crate) fn return_draft(
+        &mut self,
+        take: DraftTake,
+        to: &str,
+        drain: &[&str],
+        reason: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = self.hand_back_draft(take, to, drain, cx);
+        let placed = if text.is_empty() {
+            true
+        } else if to == self.current_key {
+            let empty = self.input.read(cx).text().is_empty();
+            if empty {
+                self.input
+                    .update(cx, |input, cx| input.set_text(text.clone(), cx));
+            }
+            empty
+        } else if self.drafts.text(to).is_empty() {
+            self.drafts.save_text(to, text.clone());
+            true
+        } else {
+            false
+        };
+        let unsent = (!placed).then(|| format!("This message wasn't sent: “{text}”"));
+        let failure = match (reason, unsent) {
+            (Some(reason), Some(unsent)) => Some(format!("{reason} {unsent}").into()),
+            (reason, unsent) => reason.or(unsent.map(SharedString::from)),
+        };
+        if let Some(failure) = failure {
+            self.failure = Some(failure);
+            self.failure_key = Some(to.to_owned());
+        }
+        cx.notify();
+        placed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    fn engine() -> Target {
+        Target::Engine {
+            new: false,
+            archived: false,
+            access_unconfirmed: false,
+            references: true,
+            connected: true,
+            queues: true,
+            queues_files: true,
+        }
+    }
+
+    fn cloud_chat() -> Target {
+        Target::CloudChat {
+            limit: AttachmentLimit::new(20),
+            queue_keeps_choice: true,
+            steers_mid_turn: true,
+        }
+    }
+
+    fn cloud_launch() -> Target {
+        Target::CloudLaunch {
+            limit: AttachmentLimit::new(8),
+        }
+    }
+
+    fn message(text: &str) -> Outgoing<'_> {
+        Outgoing {
+            text,
+            busy: false,
+            steer: false,
+            files: 0,
+            file_bytes: 0,
+            captures: 0,
+        }
+    }
+
+    fn with(target: Target, change: impl FnOnce(&mut Target)) -> Target {
+        let mut target = target;
+        change(&mut target);
+        target
+    }
+
+    #[test]
+    fn each_target_refuses_what_it_cannot_deliver() {
+        let reference = zuse_protocol::invocation::Invocation::Command {
+            name: "compact".into(),
+        }
+        .link();
+        let busy = Outgoing {
+            busy: true,
+            ..message("next")
+        };
+        let busy_file = Outgoing { files: 1, ..busy };
+        let capture = Outgoing {
+            captures: 1,
+            ..message("look")
+        };
+        let cases: Vec<(&str, Target, Outgoing, Refusal)> = vec![
+            (
+                "archived chat",
+                with(engine(), |t| {
+                    if let Target::Engine { archived, .. } = t {
+                        *archived = true
+                    }
+                }),
+                message("hi"),
+                Refusal::Archived,
+            ),
+            (
+                "unconfirmed access",
+                with(engine(), |t| {
+                    if let Target::Engine {
+                        access_unconfirmed, ..
+                    } = t
+                    {
+                        *access_unconfirmed = true
+                    }
+                }),
+                message("hi"),
+                Refusal::AccessUnconfirmed,
+            ),
+            (
+                "references to an old host",
+                with(engine(), |t| {
+                    if let Target::Engine { references, .. } = t {
+                        *references = false
+                    }
+                }),
+                message(&reference),
+                Refusal::ReferencesNeedUpdate,
+            ),
+            (
+                "no engine",
+                with(engine(), |t| {
+                    if let Target::Engine { connected, .. } = t {
+                        *connected = false
+                    }
+                }),
+                message("hi"),
+                Refusal::EngineOffline,
+            ),
+            (
+                "busy chat on an engine that can't queue",
+                with(engine(), |t| {
+                    if let Target::Engine { queues, .. } = t {
+                        *queues = false
+                    }
+                }),
+                busy,
+                Refusal::QueueNeedsUpdate,
+            ),
+            (
+                "a steer is queued first, so it needs the queue too",
+                with(engine(), |t| {
+                    if let Target::Engine { queues, .. } = t {
+                        *queues = false
+                    }
+                }),
+                Outgoing {
+                    steer: true,
+                    ..busy
+                },
+                Refusal::QueueNeedsUpdate,
+            ),
+            (
+                "files queued on an engine that queues only text",
+                with(engine(), |t| {
+                    if let Target::Engine { queues_files, .. } = t {
+                        *queues_files = false
+                    }
+                }),
+                busy_file,
+                Refusal::QueueNeedsUpdate,
+            ),
+            (
+                "capture to a cloud chat",
+                cloud_chat(),
+                capture,
+                Refusal::CaptureToCloud,
+            ),
+            (
+                "capture to a cloud launch",
+                cloud_launch(),
+                capture,
+                Refusal::CaptureToCloud,
+            ),
+            (
+                "twenty-one files to a chat that takes twenty",
+                cloud_chat(),
+                Outgoing {
+                    files: 21,
+                    ..message("files")
+                },
+                Refusal::TooManyCloudFiles(20),
+            ),
+            (
+                "nine files to a new computer that takes eight",
+                cloud_launch(),
+                Outgoing {
+                    files: 9,
+                    ..message("files")
+                },
+                Refusal::TooManyCloudFiles(8),
+            ),
+            (
+                "files past 200 MB together",
+                cloud_chat(),
+                Outgoing {
+                    files: 2,
+                    file_bytes: zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES + 1,
+                    ..message("files")
+                },
+                Refusal::CloudFilesTooLarge,
+            ),
+            (
+                "queued on a server that drops the agent choice",
+                with(cloud_chat(), |t| {
+                    if let Target::CloudChat {
+                        queue_keeps_choice, ..
+                    } = t
+                    {
+                        *queue_keeps_choice = false
+                    }
+                }),
+                busy,
+                Refusal::CloudQueueDropsChoice,
+            ),
+            (
+                "a steer an end-of-turn agent reads from the queue",
+                with(cloud_chat(), |t| {
+                    if let Target::CloudChat {
+                        queue_keeps_choice,
+                        steers_mid_turn,
+                        ..
+                    } = t
+                    {
+                        *queue_keeps_choice = false;
+                        *steers_mid_turn = false;
+                    }
+                }),
+                Outgoing {
+                    steer: true,
+                    ..busy
+                },
+                Refusal::CloudQueueDropsChoice,
+            ),
+        ];
+        for (case, target, outgoing, refusal) in cases {
+            assert_eq!(plan(&target, &outgoing), Err(refusal), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_message_runs_steers_or_queues_the_same_way_on_every_target() {
+        let idle = message("go");
+        let busy = Outgoing { busy: true, ..idle };
+        let steer = Outgoing {
+            steer: true,
+            ..busy
+        };
+        let steer_file = Outgoing { files: 1, ..steer };
+        let steer_capture = Outgoing {
+            captures: 1,
+            ..steer
+        };
+        let new_chat = with(engine(), |t| {
+            if let Target::Engine { new, .. } = t {
+                *new = true
+            }
+        });
+        let end_of_turn = with(cloud_chat(), |t| {
+            if let Target::CloudChat {
+                steers_mid_turn, ..
+            } = t
+            {
+                *steers_mid_turn = false
+            }
+        });
+        let old_server = with(cloud_chat(), |t| {
+            if let Target::CloudChat {
+                queue_keeps_choice, ..
+            } = t
+            {
+                *queue_keeps_choice = false
+            }
+        });
+        let cases: Vec<(&str, Target, Outgoing, SendKind)> = vec![
+            ("idle engine chat", engine(), idle, SendKind::Run),
+            (
+                "idle steer just sends",
+                engine(),
+                Outgoing {
+                    steer: true,
+                    ..idle
+                },
+                SendKind::Run,
+            ),
+            ("busy engine chat", engine(), busy, SendKind::Queue),
+            (
+                "steer into an engine chat",
+                engine(),
+                steer,
+                SendKind::Steer,
+            ),
+            (
+                "files wait in the queue",
+                engine(),
+                steer_file,
+                SendKind::Queue,
+            ),
+            (
+                "a capture is a file",
+                engine(),
+                steer_capture,
+                SendKind::Queue,
+            ),
+            ("a new chat never queues", new_chat, steer, SendKind::Run),
+            ("idle cloud chat", cloud_chat(), idle, SendKind::Run),
+            ("busy cloud chat", cloud_chat(), busy, SendKind::Queue),
+            (
+                "steer into a cloud chat",
+                cloud_chat(),
+                steer,
+                SendKind::Steer,
+            ),
+            (
+                "cloud files wait in the queue",
+                cloud_chat(),
+                steer_file,
+                SendKind::Queue,
+            ),
+            ("end-of-turn agent", end_of_turn, steer, SendKind::Queue),
+            (
+                "a steer needs no queued choice",
+                old_server,
+                steer,
+                SendKind::Steer,
+            ),
+            (
+                "a launch starts the chat",
+                cloud_launch(),
+                busy,
+                SendKind::Run,
+            ),
+        ];
+        for (case, target, outgoing, kind) in cases {
+            assert_eq!(plan(&target, &outgoing), Ok(kind), "{case}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_refusal_shows_under_the_draft_it_refused(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| crate::state::AppState::new());
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        composer.update(cx, |c, cx| {
+            // An earlier failure belongs to another chat.
+            c.current_key = "chat-a".into();
+            c.show_error("Couldn't upload", cx);
+            c.current_key = "chat-b".into();
+            c.refuse(Refusal::QueueNeedsUpdate, cx);
+            assert!(
+                c.visible_failure()
+                    .is_some_and(|failure| failure.contains("queue messages")),
+                "the refusal is not hidden under the earlier chat's key"
+            );
+            c.refuse(Refusal::EngineOffline, cx);
+            c.current_key = "chat-c".into();
+            assert_eq!(c.visible_failure().as_deref(), Some(ENGINE_OFFLINE));
+        });
+    }
+
+    #[gpui::test]
+    fn a_returned_draft_never_overwrites_a_newer_one(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| crate::state::AppState::new());
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        composer.update(cx, |c, cx| {
+            c.current_key = "chat-a".into();
+            let take = c.take_draft("first".into(), false, cx);
+            c.input.update(cx, |input, cx| input.set_text("newer", cx));
+            let placed = c.return_draft(take, "chat-a", &[], Some("Send failed.".into()), cx);
+            assert!(!placed);
+            assert_eq!(c.input.read(cx).text(), "newer");
+            assert_eq!(
+                c.visible_failure().as_deref(),
+                Some("Send failed. This message wasn't sent: “first”")
+            );
+
+            // The user moved on: the text waits in its own chat's draft,
+            // never in the chat in front.
+            let take = c.take_draft("second".into(), false, cx);
+            c.current_key = "chat-b".into();
+            c.input.update(cx, |input, cx| input.set_text("", cx));
+            assert!(c.return_draft(take, "chat-a", &[], None, cx));
+            assert_eq!(c.input.read(cx).text(), "");
+            assert_eq!(c.drafts.text("chat-a"), "second");
+
+            // In front with an empty editor: back in the editor.
+            c.current_key = "chat-a".into();
+            let take = c.take_draft("third".into(), false, cx);
+            assert!(c.return_draft(take, "chat-a", &[], None, cx));
+            assert_eq!(c.input.read(cx).text(), "third");
+        });
+    }
+}

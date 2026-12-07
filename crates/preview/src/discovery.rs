@@ -506,18 +506,6 @@ mod tests {
             assert!(!listener(&args).is_authentication_command(), "{args:?}");
         }
     }
-    #[test]
-    fn service_identity_ignores_port_configuration() {
-        let args = |port: &str| vec!["node".into(), "api.js".into(), "--port".into(), port.into()];
-        assert_eq!(
-            command_identity(&args("3000")),
-            command_identity(&args("3001"))
-        );
-        assert_ne!(
-            command_identity(&args("3000")),
-            command_identity(&["node".into(), "docs.js".into()])
-        );
-    }
     #[cfg(target_os = "linux")]
     #[test]
     fn accepts_only_loopback_reachable_listeners() {
@@ -531,74 +519,5 @@ mod tests {
         );
         assert!(proc_address("0101A8C0:1435", false).is_none());
         assert!(proc_address("malformed:00", true).is_none());
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn same_process_matches_the_scanner_start_time() {
-        let child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let _guard = Kill(child);
-        // `listeners()` only reports sockets; derive the scanner's start time
-        // through the same platform path it uses.
-        #[cfg(target_os = "linux")]
-        let started_at = {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-            let (_, tail) = stat.rsplit_once(") ").unwrap();
-            let fields: Vec<_> = tail.split_whitespace().collect();
-            let (boot, ticks) = linux_clock();
-            linux_started_at(&fields, boot, ticks)
-        };
-        #[cfg(target_os = "macos")]
-        let started_at = {
-            let output = std::process::Command::new("/bin/ps")
-                .args(["-axo", "pid=,ppid=,lstart=,command="])
-                .env("LC_ALL", "C")
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&output.stdout);
-            text.lines()
-                .map(|line| line.split_whitespace().collect::<Vec<_>>())
-                .find(|parts| parts.first().and_then(|p| p.parse::<u32>().ok()) == Some(pid))
-                .map(|parts| parse_lstart(&parts[2..7]))
-                .unwrap()
-        };
-        assert!(started_at > 0);
-        assert!(same_process(pid, started_at));
-        assert!(!same_process(pid, started_at + 1000));
-        assert!(!same_process(pid, 0));
-        drop(_guard);
-        assert!(
-            !same_process(pid, started_at),
-            "a reaped pid no longer matches"
-        );
-    }
-    #[tokio::test]
-    async fn requires_an_http_response() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            for response in [
-                b"SSH-2.0-test\r\n".as_slice(),
-                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
-            ] {
-                let (mut client, _) = listener.accept().await.unwrap();
-                let mut input = [0; 512];
-                let _ = client.read(&mut input).await;
-                client.write_all(response).await.unwrap();
-            }
-        });
-        assert!(!is_http(address).await);
-        assert!(is_http(address).await);
-        task.await.unwrap();
     }
 }

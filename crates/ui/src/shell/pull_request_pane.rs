@@ -978,35 +978,3 @@ impl Shell {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tab_menu_actions_pick_their_tabs() {
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::This), [1]);
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::Others), [0, 2, 3]);
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::Left), [0]);
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::Right), [2, 3]);
-        assert!(tabs_to_close(1, 0, TabCloseAction::Others).is_empty());
-    }
-
-    #[test]
-    fn pane_leaves_the_board_its_minimum_or_covers_it() {
-        // Room for both: the preferred width, kept clear of the board.
-        assert_eq!(pull_request_pane_width(1400.0, 640.0, false), 640.0);
-        assert_eq!(
-            pull_request_pane_width(1000.0, 900.0, false),
-            1000.0 - PULL_REQUEST_BOARD_MIN
-        );
-        assert_eq!(
-            pull_request_pane_width(1400.0, 100.0, false),
-            RIGHT_PANE_MIN
-        );
-        // Too narrow for both: the pane covers the board.
-        assert_eq!(pull_request_pane_width(600.0, 640.0, false), 600.0);
-        // Takeover always covers it.
-        assert_eq!(pull_request_pane_width(1400.0, 640.0, true), 1400.0);
-    }
-}

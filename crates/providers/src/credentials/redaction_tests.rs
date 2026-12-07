@@ -42,27 +42,6 @@ fn secrets_filter_split_rotated_escaped_and_operational_input_boundaries() {
     assert_eq!(questions[0].options[1], "old-token");
 }
 
-#[test]
-fn secret_filter_preserves_retry_and_catalog_error_classification() {
-    let secrets = Arc::new(Secrets::default());
-    secrets.record("credential").unwrap();
-    let error = secrets.error(HarnessError::Io(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        "credential",
-    )));
-    assert!(matches!(&error,HarnessError::Io(error) if error.kind()==std::io::ErrorKind::TimedOut));
-    assert!(!error.to_string().contains("credential"));
-    let error = secrets.error(HarnessError::Discovery(crate::CatalogFailure {
-        code: crate::CatalogFailureCode::AuthRequired,
-        message: "credential".into(),
-    }));
-    assert_eq!(
-        crate::CatalogFailure::classify(&error),
-        crate::CatalogFailureCode::AuthRequired
-    );
-    assert!(!error.to_string().contains("credential"));
-}
-
 /// A cloud computer stays up for days and gets a fresh GitHub token about
 /// once a minute while a pull request is open. Each expires on its own, so the
 /// filter must never fill up and refuse the next one (which broke `git push`

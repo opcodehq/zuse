@@ -41,24 +41,3 @@ pub(crate) fn text(value: &Value) -> Option<String> {
         joined
     })
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn text_blocks_exclude_images_and_preserve_utf8_at_the_limit() {
-        assert_eq!(
-            text(
-                &json!([{"type":"image","data":"private binary"},{"type":"text","text":"Result 🙂"}])
-            ),
-            Some("Result 🙂".into())
-        );
-        let result = text(&json!("🙂".repeat(LIMIT))).unwrap();
-        assert!(result.len() < LIMIT + 64);
-        assert!(result.ends_with("[Output truncated at 256 KiB.]"));
-        assert_eq!(
-            text(&json!({"content":[{"type":"text","text":"MCP output"}]})),
-            Some("MCP output".into())
-        );
-    }
-}

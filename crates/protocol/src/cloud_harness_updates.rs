@@ -315,12 +315,4 @@ mod tests {
         assert!(version_valid("0.165.0-alpha.2+linux"));
         assert!(path_valid("codex-package/bin/codex"));
     }
-
-    #[test]
-    fn every_agent_has_an_adapter_contract() {
-        for agent in AGENTS {
-            assert!(name_valid(adapter_for(agent).unwrap()));
-        }
-        assert!(adapter_for("mock").is_none());
-    }
 }

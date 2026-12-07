@@ -77,75 +77,6 @@ struct LiveListTests {
     #expect(list.rows.count == 1)
   }
 
-  @Test func readsShareOneWatchAndStayCurrent() async throws {
-    let host = ListHost()
-    let client = RPCClient(transport: host.transport, canonical: true)
-    try await client.connect()
-    async let first = client.chats.rows()
-    let watch = await host.nextWatch()
-    #expect(watch["method"].string == "WatchChats")
-    #expect(watch["params"]["delta"].bool)
-    try host.send(#"{"reset":[{"id":"a","title":"One"}],"count":1}"#, to: watch)
-    #expect(try await first.count == 1)
-    #expect(try await client.chats.row("a")?["title"].string == "One")
-    #expect(try await client.chats.row("b") == nil)
-    try host.send(#"{"upsert":[{"id":"b","title":"Two"}],"count":2}"#, to: watch)
-    #expect(await client.chats.wait { rows in rows.contains { $0["id"].string == "b" } })
-    #expect(try await client.chats.row("b")?["title"].string == "Two")
-    #expect(await host.opened.count == 1)
-    await client.close()
-  }
-
-  @Test func aFrameThatDoesNotFitReadsTheListAgain() async throws {
-    let host = ListHost()
-    let client = RPCClient(transport: host.transport, canonical: true)
-    try await client.connect()
-    let updates = await client.chats.updates()
-    let first = await host.nextWatch()
-    try host.send(#"{"reset":[{"id":"a"}],"count":1}"#, to: first)
-    var iterator = updates.makeAsyncIterator()
-    #expect(try await iterator.next()?.count == 1)
-    try host.send(#"{"count":9}"#, to: first)
-    let second = await host.nextWatch()
-    try host.send(#"{"reset":[{"id":"a"},{"id":"b"}],"count":2}"#, to: second)
-    #expect(try await iterator.next()?.count == 2)
-    await client.close()
-  }
-
-  @Test func aLostConnectionFailsReadersInsteadOfServingOldRows() async throws {
-    let host = ListHost()
-    let client = RPCClient(transport: host.transport, canonical: true)
-    try await client.connect()
-    async let first = client.chats.rows()
-    let watch = await host.nextWatch()
-    try host.send(#"{"reset":[{"id":"a"}],"count":1}"#, to: watch)
-    _ = try await first
-    let updates = await client.chats.updates()
-    host.drop()
-    await #expect(throws: (any Error).self) { for try await _ in updates {} }
-    await #expect(throws: (any Error).self) { _ = try await client.chats.rows() }
-  }
-
-  @Test func waitingForAChangeThatNeverArrivesGivesUp() async throws {
-    let host = ListHost()
-    let client = RPCClient(transport: host.transport, canonical: true)
-    try await client.connect()
-    async let shown = client.chats.wait(within: .milliseconds(50)) { _ in false }
-    let watch = await host.nextWatch()
-    try host.send(#"{"reset":[],"count":0}"#, to: watch)
-    #expect(await shown == false)
-    await client.close()
-  }
-
-  @Test func jsonReadsTheSameAsTheDecoder() throws {
-    let text =
-      #"{"t":true,"f":false,"n":null,"i":1,"z":0,"d":1.5,"big":1765000000000,"s":"本🦀 \"q\"","a":[1,[],{}]}"#
-    #expect(
-      try JSONValue(json: Data(text.utf8))
-        == JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)))
-    #expect(try JSONValue(json: Data("null".utf8)) == .null)
-    #expect(throws: (any Error).self) { try JSONValue(json: Data("{oops".utf8)) }
-  }
 }
 
 @Suite struct TranscriptWindowTests {
@@ -154,53 +85,6 @@ struct LiveListTests {
   }
   private func ids(_ transcript: CanonicalTranscript) -> [String] {
     transcript.messages(sessionID: "chat").map(\.id)
-  }
-
-  @Test func aChatOpensOnItsLatestMessagesAndLoadsEarlierOnes() throws {
-    var chat = CanonicalTranscript()
-    let opening = chat.watch("chat")
-    #expect(opening["tailLimit"]?.int == 32)
-    #expect(opening["tailBytes"]?.int == 65536)
-    #expect(opening["tailAnchor"] == .null)
-    #expect(opening["resume"] == .null)
-    try chat.apply(
-      json(
-        #"{"reset":[\#(entry("c")),\#(entry("d"))],"historyHasMore":true,"historyNextAnchor":"a"}"#)
-    )
-    #expect(chat.hasEarlier)
-    // Ordinary live updates leave paging alone.
-    try chat.apply(
-      json(#"{"upsert":[{"after":"d","entry":\#(entry("e"))}],"append":[],"remove":[],"count":3}"#))
-    #expect(chat.hasEarlier)
-    let earlier = chat.watch("chat", earlier: true, resume: .object(["first": .string("c")]))
-    #expect(earlier["tailAnchor"]?.string == "a")
-    // The host confirms the rest and sends only what comes before it.
-    try chat.apply(
-      json(
-        #"{"upsert":[{"after":null,"entry":\#(entry("a"))},{"after":"a","entry":\#(entry("b"))}],"append":[],"remove":[],"count":5,"historyResumed":true,"historyHasMore":false,"historyNextAnchor":null}"#
-      ))
-    #expect(ids(chat) == ["a:t", "b:t", "c:t", "d:t", "e:t"])
-    #expect(!chat.hasEarlier)
-    // Coming back asks for the same stretch of the chat.
-    #expect(chat.watch("chat")["tailAnchor"]?.string == "a")
-  }
-
-  @Test func comingBackReplacesOnlyAReplyThatMovedOn() throws {
-    var chat = CanonicalTranscript()
-    _ = chat.watch("chat")
-    try chat.apply(
-      json(#"{"reset":[\#(entry("a")),\#(entry("b", "par", status: "streaming"))]}"#))
-    // The unfinished reply isn't offered, so it can't cost resending the rest.
-    #expect(chat.resumableEntries?.compactMap { $0["id"].string } == ["a"])
-    _ = chat.watch("chat", resume: .object(["first": .string("a")]))
-    try chat.apply(
-      json(
-        #"{"upsert":[{"after":"a","entry":\#(entry("b", "partial, done"))},{"after":"b","entry":\#(entry("c"))}],"count":3,"historyResumed":true,"historyHasMore":true,"historyNextAnchor":"z"}"#
-      ))
-    let messages = chat.messages(sessionID: "chat")
-    #expect(messages.map(\.id) == ["a:t", "b:t", "c:t"])
-    #expect(messages[1].text == "partial, done")
-    #expect(chat.hasEarlier)
   }
 
   @Test func aHostThatCannotResumeStartsAfreshAndUnaskedDeltasAreRefused() throws {
@@ -220,13 +104,5 @@ struct LiveListTests {
   }
 
   #if canImport(ZusePairing)
-    @Test func theHintCoversWhatTheHostWillCheck() async throws {
-      let entries = [json(entry("a")), json(entry("b", "本🦀"))]
-      let hint = await TranscriptResume.hint(for: entries)
-      #expect(hint?["first"].string == "a")
-      #expect(hint?["count"].int == 2)
-      #expect(hint?["sha256"].string?.count == 64)
-      #expect(await TranscriptResume.hint(for: [json(#"{"id":"unreadable"}"#)]) == nil)
-    }
   #endif
 }

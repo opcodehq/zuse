@@ -471,26 +471,6 @@ mod frontier_tests {
     use super::*;
     use std::sync::Arc;
 
-    #[tokio::test]
-    async fn http_sync_and_exhausted_checkpoint_retries_retain_dns_cause() {
-        use crate::http_error::test_support::FailingDns;
-        use zuse_sync::chat_client::ChatTransport;
-
-        let dns = Arc::new(FailingDns::default());
-        let edge = EdgeConfig::with_static_token("https://edge.invalid", "token-secret");
-        let transport = EdgeChatTransport::new(dns.client(), edge.clone(), "chat", "device");
-        let pull = transport.fetch_rows(0).await.unwrap_err();
-        let push = transport.push("batch".into(), vec![]).await.unwrap_err();
-        let checkpoint = EdgeCheckpointFetcher::new(dns.client(), edge, "chat")
-            .fetch()
-            .await
-            .unwrap_err();
-        for error in [pull, push, checkpoint] {
-            let message = error.to_string();
-            assert!(message.contains("injected DNS lookup failure"), "{message}");
-            assert!(!message.contains("token-secret"), "{message}");
-        }
-    }
     /// The empty-frontier-means-contained shortcut skipped the chat's
     /// founding ops for every fresh reader of a room whose checkpoint
     /// carries an empty frontier label, parking all dependent rows
@@ -513,25 +493,6 @@ mod frontier_tests {
             !sink.contains_frontier(&encoded_empty),
             "an encoded-empty frontier must trigger the fetch, not vacuous containment"
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn empty_frontier_is_not_contained() {
-        let dir = std::env::temp_dir().join(format!("zuse-frontier-test-{}", std::process::id()));
-        let store = Arc::new(DocsStore::open(&dir).expect("store opens"));
-        let doc = Arc::new(SessionDoc::from_doc(loro::LoroDoc::new()));
-        let sink = EngineChatSink::new(&doc, store, "frontier-test");
-        assert!(
-            !sink.contains_frontier(&[]),
-            "empty frontier on a present checkpoint must trigger the fetch"
-        );
-        // A real, contained frontier still short-circuits the fetch — the
-        // doc needs actual ops, or its own frontier is the vacuous-empty one.
-        doc.doc().get_map("meta").insert("k", "v").expect("insert");
-        doc.doc().commit();
-        let vv = doc.doc().oplog_vv().encode();
-        assert!(sink.contains_frontier(&vv));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -112,7 +112,7 @@ impl Transcript {
         let mut matches = Vec::new();
         let mut live = HashSet::new();
         if !find.needle.is_empty() {
-            for (row_ix, row) in self.rows.iter().enumerate() {
+            for (row_ix, row) in self.row_model.rows().iter().enumerate() {
                 let Some(identity) = FindBar::row_identity(row) else {
                     continue;
                 };
@@ -316,18 +316,6 @@ impl Transcript {
                 .child(bar)
                 .into_any_element(),
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn bulk_tool_details(&self) -> Option<bool> {
-        self.bulk_tool_details
-    }
-
-    #[cfg(test)]
-    pub(crate) fn find_state(&self) -> Option<(usize, Option<usize>)> {
-        self.find
-            .as_ref()
-            .map(|find| (find.matches.len(), find.active))
     }
 
     #[cfg(any(test, feature = "browser-fixture"))]

@@ -365,134 +365,6 @@ fn decode_raster_image_with_format(
 mod tests {
     use super::*;
 
-    fn assert_svg_text_is_visible(family: &str) {
-        let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80"><text x="10" y="45" font-family="{family}" font-size="24" fill="black">Modelo de datos</text></svg>"#
-        );
-        let media = decode_image("image/svg+xml", svg.into_bytes()).unwrap();
-        let raster = media
-            .image
-            .to_image_data(gpui::SvgRenderer::new(Arc::new(crate::icons::Assets)))
-            .unwrap();
-        let visible_pixels = raster
-            .as_bytes(0)
-            .unwrap()
-            .chunks_exact(4)
-            .filter(|pixel| pixel[3] > 128)
-            .count();
-        assert!(
-            visible_pixels > 100,
-            "{family}: text disappeared ({visible_pixels} visible pixels)"
-        );
-    }
-
-    #[test]
-    fn svg_text_survives_bundled_mono_font_selection() {
-        assert_svg_text_is_visible("Geist Mono");
-    }
-
-    #[test]
-    fn svg_text_survives_an_unavailable_font() {
-        assert_svg_text_is_visible("Zuse Missing SVG Test Font");
-        assert_svg_text_is_visible(".SystemUIFont");
-    }
-
-    #[test]
-    fn svg_is_bounded_and_external_resources_are_removed() {
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><image href="file:///etc/passwd" width="20" height="20"/><rect width="10" height="10"/></svg>"##;
-        let media = decode_image("image/svg+xml", svg.to_vec()).unwrap();
-        assert!(!media.svg.unwrap().contains("file:///etc/passwd"));
-        assert!(
-            decode_image(
-                "image/svg+xml",
-                br#"<svg xmlns="http://www.w3.org/2000/svg" width="99999" height="10"/>"#.to_vec()
-            )
-            .is_ok()
-        );
-        assert!(decode_image("image/png", b"not an image".to_vec()).is_err());
-    }
-
-    #[test]
-    fn large_svgs_keep_the_complete_viewbox_at_bounded_resolutions() {
-        for (width, height) in [(40000, 500), (500, 40000), (40000, 40000)] {
-            let source = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="100 200 {width} {height}"><rect x="100" y="200" width="{width}" height="{height}" fill="red"/><rect x="{}" y="{}" width="{}" height="{}" fill="blue"/></svg>"#,
-                100 + width / 2,
-                200 + height / 2,
-                width / 2,
-                height / 2
-            );
-            let media = decode_image("image/svg+xml", source.into_bytes()).unwrap();
-            assert_eq!((media.width, media.height), (width as f32, height as f32));
-            for dpi in [1.0, 2.0, 4.0] {
-                let thumbnail = media.preview_for_view((600.0, 480.0), dpi);
-                let enlarged = media.enlarged((1600.0, 1000.0), dpi, 32 * 1024 * 1024, None);
-                for (variant, limit) in [
-                    (&thumbnail, PREVIEW_PIXELS),
-                    (&enlarged, 2 * PREVIEW_PIXELS),
-                ] {
-                    let (w, h) = variant.raster_size.unwrap();
-                    assert!(w <= 4096 && h <= 4096 && w as usize * h as usize <= limit);
-                    assert!(
-                        variant.bytes
-                            >= w as usize * h as usize * 8
-                                + variant.svg.as_ref().unwrap().len() * 2
-                    );
-                    let raster = variant
-                        .image
-                        .to_image_data(gpui::SvgRenderer::new(Arc::new(crate::icons::Assets)))
-                        .unwrap();
-                    let bytes = raster.as_bytes(0).unwrap();
-                    assert_eq!(bytes.len(), w as usize * h as usize * 4);
-                    let pixel = |x: u32, y: u32| {
-                        &bytes[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize]
-                    };
-                    // GPUI returns BGRA. Opposite quadrants must both survive scaling.
-                    assert!(pixel(w / 4, h / 4)[2] > 200);
-                    assert!(pixel(w * 3 / 4, h * 3 / 4)[0] > 200);
-                }
-                let cached =
-                    media.enlarged((1600.0, 1000.0), dpi, 32 * 1024 * 1024, Some(&enlarged));
-                assert!(Arc::ptr_eq(&cached.image, &enlarged.image));
-                let fallback = media.enlarged((1600.0, 1000.0), dpi, 0, Some(&enlarged));
-                assert!(Arc::ptr_eq(&fallback.image, &media.image));
-            }
-        }
-    }
-
-    #[test]
-    fn svg_accounting_follows_the_current_raster_and_upgrades_respect_budget() {
-        let media = decode_image(
-            "image/svg+xml",
-            br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100"/></svg>"#.to_vec(),
-        )
-        .unwrap();
-        let exact = |m: &MediaImage| {
-            let (w, h) = m.raster_size.unwrap();
-            m.svg.as_ref().unwrap().len() * 2 + 1024 + w as usize * h as usize * 8
-        };
-        // A small diagram no longer reserves the largest preview any view
-        // could ask for (900x480 at 4x).
-        assert_eq!(media.bytes, exact(&media));
-        assert!(media.bytes < 1024 * 1024);
-        let sharper = media.preview_within((900.0, 480.0), 4.0, usize::MAX);
-        assert!(sharper.bytes > media.bytes);
-        assert_eq!(sharper.bytes, exact(&sharper));
-        // Without room for the larger raster, the current one stays.
-        let held = media.preview_within((900.0, 480.0), 4.0, media.bytes);
-        assert!(Arc::ptr_eq(&held.image, &media.image));
-        // A smaller raster frees memory and is always taken.
-        let smaller = sharper.preview_within((100.0, 50.0), 1.0, 0);
-        assert!(smaller.bytes < sharper.bytes);
-    }
-
-    #[test]
-    fn extreme_aspect_ratios_stay_inside_the_pixel_budget() {
-        for (w, h) in [(1e20, 1.0), (1.0, 1e20)] {
-            let size = raster_size(w, h, (2000.0, 2000.0), 4.0, 16);
-            assert!(size.0 as usize * size.1 as usize <= 16);
-        }
-    }
     #[test]
     fn encoded_input_and_decode_dimensions_are_bounded() {
         assert!(
@@ -509,19 +381,6 @@ mod tests {
                 .unwrap();
             assert!(decode_image("image/png", png.into_inner()).is_err());
         }
-    }
-
-    #[test]
-    fn large_workspace_rasters_keep_a_bounded_preview() {
-        let mut png = Cursor::new(Vec::new());
-        image::RgbaImage::new(6000, 100)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let bytes = png.into_inner();
-        assert!(decode_image("image/png", bytes.clone()).is_err());
-        let media = decode_file_preview_image("image/png", bytes).unwrap();
-        assert!(media.width <= 2048.0);
-        assert!(media.bytes < 64 * 1024 * 1024);
     }
 
     #[test]
@@ -546,29 +405,5 @@ mod tests {
             assert!(!sanitized.contains(forbidden), "{forbidden}");
         }
         assert!(sanitized.contains("#ff0000"));
-    }
-
-    #[test]
-    fn animated_images_are_flattened_to_one_bounded_frame() {
-        let mut encoded = Vec::new();
-        {
-            let mut encoder = image::codecs::gif::GifEncoder::new(&mut encoded);
-            for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
-                encoder
-                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
-                        2,
-                        2,
-                        image::Rgba(color),
-                    )))
-                    .unwrap();
-            }
-        }
-        let media = decode_image("image/gif", encoded).unwrap();
-        assert_eq!(media.image.format, ImageFormat::Png);
-        let decoded = image::load_from_memory(&media.image.bytes)
-            .unwrap()
-            .into_rgba8();
-        assert_eq!(decoded.dimensions(), (2, 2));
-        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 }

@@ -152,53 +152,14 @@ sudo apt-get install -y build-essential cmake clang libclang-dev pkg-config libs
 
 The SDK model transport additionally requires Node.js 22 or newer. Individual agent CLIs require their own installation and provider login.
 
-### Linux native browser scenario
-
-`bash scripts/test-native-browser-linux.sh` builds the native browser fixture and runs the production shell with real WebKitGTK in an isolated Xvfb display. Install `xvfb xauth xdotool imagemagick dbus-x11 mesa-vulkan-drivers fonts-dejavu-core` for this scenario. It needs no provider credentials, uses temporary profile storage and a loopback website, and saves its log, PNGs and result JSON under a new `.context/native-browser-linux-*` directory.
-
-Pass `--binary /absolute/path/to/browser-fixture` to reuse a completed build, or `--output /path/to/empty-directory` to select the evidence directory. The run has a five-minute external deadline; an independent heartbeat fails sooner if an animated page starves GPUI's main executor. Failure preserves evidence and prints the log tail. The scenario covers native browser input/compositing with synthetic conversation data, not real agent execution, physical input devices, OS portals or hardware-GPU performance.
-
 ## Validation policy
 
 Use `cargo check` for integration feedback. Keep tests centered on observable behavior and run relevant suites at milestones. Run native and browser acceptance separately: a web screenshot does not verify platform-specific desktop integration.
 
-### Browser input conformance
-
-The opt-in input fixture renders the production single-line editors without an
-engine connection. Build it into a separate directory:
-
-```sh
-bash scripts/build-web.sh --wasm --features browser-input-fixture \
-  --dist ../../.context/browser-input-fixture-dist
-```
-
-With a dedicated Chromium session running with WebGPU enabled, pass its
-`DevToolsActivePort` file to the regression runner (Node.js 22+):
-
-```sh
-node scripts/test-browser-input.mjs --assets .context/browser-input-fixture-dist \
-  --devtools-file /path/to/chrome-profile/DevToolsActivePort
-```
-
-The runner serves the fixture on loopback, creates and closes its own isolated
-browser context, and checks editor contents and submit events. Cases cover
-paste/composition immediately after focus changes, Unicode preedit replacement
-and cancellation, stale composition events after editor/window/DOM blur,
-keyboard paste, and IME confirmation versus normal Enter submission. It uses
-both DOM events and trusted Chromium input commands. Physical IME candidate
-windows, OS clipboard menus and macOS/Linux hardware input remain separate
-acceptance gates. Build the ordinary browser application with
-`bash scripts/build-web.sh`.
-
 `bash scripts/build-web.sh --release` builds the DOM client into `dist/web`, the
 same assets packaged with desktop and the standalone command. The build refuses
 to reuse stale encrypted-transport output after a compile failure. Use
-`bash scripts/build-web.sh --check` for its typecheck. `bun run e2e:desktop` in
-`apps/web-solid` checks the titlebar, sidebar and tab metrics against desktop
-source, relocated branch controls, the global pull-request destination, and
-dark, light and narrow layouts. `node e2e/desktop-packaged.mjs` checks both owner
-sessions and fresh encrypted pairing against the packaged assets and a
-disposable engine; set `ZUSE_SERVER` and `ZUSE_CHROME` to their executables.
+`bash scripts/build-web.sh --check` for its typecheck.
 
 Browser color roles are generated from `zuse-theme`, including the terminal and
 syntax palettes. After changing the desktop palette, run
@@ -247,8 +208,7 @@ account and relay links retain their existing framing. RPC responses are not
 cached by this feature.
 
 Run `cargo test -p zuse-serve` for transport, upload, authorization and asset
-delivery regressions, and `node --test apps/web/tests/initializer.mjs` for startup
-progress and recovery. For real browser acceptance, build the matching engine
+delivery regressions. For real browser acceptance, build the matching engine
 with `cargo build -p zuse-cli`, then use Node.js 22+:
 
 ```sh

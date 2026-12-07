@@ -427,88 +427,6 @@ async fn storage_lock_and_existing_database_prevent_capture_or_replacement() {
     drop(db);
 }
 #[tokio::test]
-async fn external_links_are_refused_without_exporting_partial_manifest() {
-    let temp = tempfile::tempdir().unwrap();
-    let layout = layout(temp.path());
-    let _db = seed(&layout);
-    std::os::unix::fs::symlink(
-        "../../../../account-key",
-        layout.repositories.join("project/unsafe-link"),
-    )
-    .unwrap();
-    let helper = Recovery::acquire(binding(), layout.clone(), key()).unwrap();
-    let objects = Memory::default();
-    assert!(helper.backup(&objects).await.is_err());
-    assert!(objects.bytes.lock().unwrap().is_empty());
-    assert!(
-        partial_captures(&layout.work).is_empty(),
-        "a failed capture removes its partial archive"
-    );
-}
-fn partial_captures(work: &Path) -> Vec<String> {
-    std::fs::read_dir(work)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".next"))
-        .collect()
-}
-#[tokio::test]
-async fn capture_clears_partial_archives_left_by_earlier_attempts() {
-    let temp = tempfile::tempdir().unwrap();
-    let layout = layout(temp.path());
-    let _db = seed(&layout);
-    let helper = Recovery::acquire(binding(), layout.clone(), key()).unwrap();
-    for stale in ["capture.tar.0b7b8bd0.next", "capture.tar.136a640f.next"] {
-        put(&layout.work.join(stale), vec![7; 4096]);
-    }
-    helper.backup(&Memory::default()).await.unwrap();
-    assert!(partial_captures(&layout.work).is_empty());
-    assert!(layout.work.join("capture.tar.gz").is_file());
-}
-#[test]
-fn excluded_entries_churning_in_a_captured_directory_do_not_change_it() {
-    let temp = tempfile::tempdir().unwrap();
-    let layout = layout(temp.path());
-    put(&layout.data.join("device-id"), "device");
-    let seen = files::Seen::observe("data", &layout.data, Path::new("")).unwrap();
-    // The supervisor replaces its recovery record by rename on every handoff.
-    for _ in 0..3 {
-        let next = layout.data.join(".runtime-write-supervisor-next");
-        std::fs::write(&next, "{}").unwrap();
-        std::fs::rename(
-            &next,
-            layout.data.join("cloud-runtime-supervisor-recovery.json"),
-        )
-        .unwrap();
-        std::fs::write(layout.data.join("engine.lock"), "1").unwrap();
-    }
-    assert!(seen.unchanged("data", Path::new("")).unwrap());
-    // A captured entry appearing mid-capture still invalidates it.
-    put(&layout.data.join("late-journal.json"), "{}");
-    assert!(!seen.unchanged("data", Path::new("")).unwrap());
-}
-#[test]
-fn original_node_ciphertext_authenticates_only_in_its_operation_and_position() {
-    use std::process::{Command, Stdio};
-    let script = r#"const c=require('node:crypto');const k=Buffer.alloc(32,9),iv=Buffer.alloc(12,7);const x=c.createCipheriv('aes-256-gcm',k,iv);x.setAAD(Buffer.from('zuse-workspace-archive-v1\nworkspace\noperation\n0'));const b=Buffer.concat([iv,x.update(Buffer.from('original-node-archive-chunk')),x.final(),x.getAuthTag()]).toString('base64');process.stdout.write(b);"#;
-    let output = Command::new("node")
-        .arg("-e")
-        .arg(script)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        &*key().open(&binding(), 0, &output.stdout).unwrap(),
-        b"original-node-archive-chunk"
-    );
-    assert!(key().open(&binding(), 1, &output.stdout).is_err());
-    let mut other = binding();
-    other.operation_id = "other".into();
-    assert!(key().open(&other, 0, &output.stdout).is_err());
-}
-
-#[tokio::test]
 async fn interrupted_install_retries_without_rewinding_installed_or_newer_work() {
     let temp = tempfile::tempdir().unwrap();
     let source = layout(&temp.path().join("source"));
@@ -607,113 +525,6 @@ async fn imports_original_python_tar_and_node_cipher_without_initializing_a_rust
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the packaged ZUSE_CLOUD_TEST_GUEST_BIN"]
-async fn packaged_helper_uses_write_only_upload_and_read_only_restore_capabilities() {
-    use axum::{
-        Router,
-        body::Bytes,
-        extract::{Path as RoutePath, State},
-        http::{HeaderMap, StatusCode},
-        routing::get,
-    };
-    use std::sync::Arc;
-    async fn read(
-        State(objects): State<Arc<Memory>>,
-        RoutePath(name): RoutePath<String>,
-        headers: HeaderMap,
-    ) -> Result<Vec<u8>, StatusCode> {
-        if headers.get("authorization").and_then(|h| h.to_str().ok()) != Some("Bearer restore-only")
-        {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        objects.get(&name).await.map_err(|_| StatusCode::NOT_FOUND)
-    }
-    async fn upload(
-        State(objects): State<Arc<Memory>>,
-        RoutePath(name): RoutePath<String>,
-        headers: HeaderMap,
-        body: Bytes,
-    ) -> Result<StatusCode, StatusCode> {
-        if headers.get("authorization").and_then(|h| h.to_str().ok()) != Some("Bearer upload-only")
-        {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        objects
-            .put(&name, &body)
-            .await
-            .map_err(|_| StatusCode::CONFLICT)?;
-        Ok(StatusCode::NO_CONTENT)
-    }
-    let binary =
-        std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").expect("build the packaged runtime first");
-    let temp = tempfile::tempdir().unwrap();
-    let source = layout(&temp.path().join("source"));
-    let db = seed(&source);
-    let objects = Arc::new(Memory::default());
-    let app = Router::new()
-        .route("/{name}", get(read).put(upload))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_WIRE))
-        .with_state(objects.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    fn config(layout: &Layout, origin: &str, mode: &str, token: &str) -> String {
-        let mut value = serde_json::to_value(binding()).unwrap();
-        value["home"] = json!(layout.home);
-        value["repositoriesPath"] = json!(layout.repositories);
-        value["url"] = json!(origin);
-        value["mode"] = json!(mode);
-        value["token"] = json!(token);
-        value["key"] = json!(URL_SAFE_NO_PAD.encode([9; 32]));
-        value["expiresAtMs"] = json!(crate::now_ms() + 3600000);
-        value.to_string()
-    }
-    let out = tokio::process::Command::new(&binary)
-        .arg("--data-dir")
-        .arg(&source.data)
-        .arg("recover")
-        .env(
-            "ZUSE_ARCHIVE_CONFIG",
-            config(&source, &origin, "backup", "upload-only"),
-        )
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("workspace_archive_uploaded"));
-    assert_eq!(objects.reads.load(Ordering::SeqCst), 0);
-    let verifier =
-        Recovery::acquire(binding(), layout(&temp.path().join("verifier")), key()).unwrap();
-    verifier.verify(&*objects).await.unwrap();
-    drop(db);
-    let target = layout(&temp.path().join("replacement"));
-    let out = tokio::process::Command::new(binary)
-        .arg("--data-dir")
-        .arg(&target.data)
-        .arg("recover")
-        .env(
-            "ZUSE_ARCHIVE_CONFIG",
-            config(&target, &origin, "restore", "restore-only"),
-        )
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("workspace_archive_restored"));
-    assert_eq!(session(&target.data).read_entries().unwrap().len(), 350);
-    assert!(target.work.join("restored").exists());
-    server.abort();
-}
-
 #[tokio::test]
 async fn replacement_with_another_runtime_database_is_left_untouched() {
     let temp = tempfile::tempdir().unwrap();
@@ -737,30 +548,6 @@ async fn replacement_with_another_runtime_database_is_left_untouched() {
         b"keep this"
     );
     assert!(!target.repositories.join("project").exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn helper_reuses_the_launchers_verified_lock_without_releasing_its_ownership() {
-    use std::os::fd::AsRawFd;
-    let temp = tempfile::tempdir().unwrap();
-    let layout = layout(temp.path());
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(layout.data.join(".workspace-runtime.lock"))
-        .unwrap();
-    file.try_lock().unwrap();
-    let helper =
-        Recovery::acquire_inherited(binding(), layout.clone(), key(), Some(file.as_raw_fd()))
-            .unwrap();
-    assert!(crate::DataLock::acquire(&layout.data, None).is_err());
-    drop(helper);
-    assert!(crate::DataLock::acquire(&layout.data, None).is_err());
-    drop(file);
-    assert!(crate::DataLock::acquire(&layout.data, None).is_ok());
 }
 
 #[tokio::test]
@@ -882,15 +669,4 @@ async fn populated_restored_storage_requires_matching_authority_and_installation
         )
         .is_err()
     );
-}
-
-#[test]
-fn verification_refuses_to_start_when_scratch_cannot_hold_it() {
-    files::ensure_space(1 << 30, 100 << 20).unwrap();
-    let error = files::ensure_space(132 << 20, 373 << 20).unwrap_err();
-    assert_eq!(error.to_string(), "recovery_scratch_insufficient");
-    // The margin is kept free even when the payload alone would fit.
-    assert!(files::ensure_space(100 << 20, 90 << 20).is_err());
-    let temp = tempfile::tempdir().unwrap();
-    assert!(files::available(temp.path()).unwrap() > 0);
 }

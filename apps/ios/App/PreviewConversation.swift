@@ -150,6 +150,48 @@
       return entries
     }
 
+    static let cloudPrompt = "Add a dark mode to the pricing page and open a pull request"
+
+    /// The sample cloud chat once its computer is up: working, or finished.
+    static func cloudEntries(now: Date = Date(), finished: Bool) -> [JSONValue] {
+      let start = Int(now.timeIntervalSince1970 * 1000) - (finished ? 96_000 : 12_000)
+      let diff: [String: JSONValue] = [
+        "diffStats": .array([
+          .object([
+            "path": .string("src/styles/theme.css"), "additions": .number(38),
+            "deletions": .number(4),
+          ])
+        ])
+      ]
+      var parts = [
+        text("n1", "I’ll look at how the page gets its colors first."),
+        tool(
+          "s1", ["kind": .string("search"), "pattern": .string("--color")], output: "14 matches"),
+        tool(
+          "f1", ["kind": .string("readFile"), "path": .string("src/pages/pricing.tsx")],
+          output: "168 lines"),
+        tool(
+          "e1", ["kind": .string("editFile"), "path": .string("src/styles/theme.css")],
+          resolved: finished, extra: finished ? diff : [:]),
+      ]
+      if finished {
+        parts += [
+          tool(
+            "x1", ["kind": .string("exec"), "command": .string("bun test")], output: "42 passed"),
+          text(
+            "a1",
+            "The pricing page now follows your device’s light or dark setting, and the pull request is open.\n\n- The plan cards, table and buttons all have dark colors\n- Text contrast passes on every plan\n- All **42 tests** pass"
+          ),
+        ]
+      }
+      return [
+        entry("cloud-1", "user", at: start, [text("t0", cloudPrompt)]),
+        entry(
+          "cloud-2", "assistant", at: start + 1_000, duration: finished ? 84_000 : nil,
+          status: finished ? "complete" : "streaming", parts),
+      ]
+    }
+
     private static func entry(
       _ id: String, _ role: String, at created: Int, duration: Int? = nil,
       status: String = "complete", _ parts: [JSONValue]

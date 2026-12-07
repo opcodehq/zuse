@@ -16,6 +16,24 @@ Before writing or keeping a test, name the bug it catches:
 
 If you cannot fill the blank with a realistic mistake, delete the test.
 
+## What we keep
+
+We deleted about 8,300 tests in December 2026, because most of them guarded
+things nobody would notice breaking. Add a test only if breaking the code it
+covers would:
+
+- lose or corrupt a user's messages, drafts, files, git work or database rows
+- break auth, permissions, account isolation or secret handling
+- charge someone wrongly
+- break a format that released clients, older runtimes or stored data read
+- break sending, running or stopping a turn, connecting, waking a cloud
+  computer or installing an update
+- let hostile input crash or hang the app
+
+Layout, animation, menus, copy, settings toggles and formatting don't get
+tests. Neither does anything that waits on a real clock, unless it is the only
+guard for data, security or money.
+
 ## Tests worth having
 
 - **Regression tests for bugs we actually shipped.** Reproduce the report

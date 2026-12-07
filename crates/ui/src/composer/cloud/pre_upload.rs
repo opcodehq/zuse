@@ -128,10 +128,8 @@ impl Composer {
         // Every draft's files, including one set aside while a queued
         // message is edited.
         let live: std::collections::HashSet<&str> = self
-            .attachments
-            .values()
-            .flatten()
-            .chain(self.queue_edit_draft.iter().flat_map(|(_, files, _)| files))
+            .drafts
+            .all_files()
             .map(|file| file.id.as_str())
             .collect();
         let draft: std::collections::HashSet<&str> =
@@ -157,7 +155,7 @@ impl Composer {
             }
         }
         // A queued message being edited keeps its own files.
-        let editing_queue = self.queue_edit_draft.is_some() || self.queue_edit_saving.is_some();
+        let editing_queue = self.drafts.editor_borrowed() || self.queue_edit_saving.is_some();
         if let Some(target) = target
             && !self.cloud.registering
             && !editing_queue

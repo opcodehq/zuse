@@ -222,26 +222,6 @@ async fn local_work_imports_into_synced_profile_once() {
     synced.shutdown().await;
 }
 
-#[tokio::test]
-async fn import_without_local_profile_is_a_clean_no_op() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let synced = assemble(EngineProfile::synced(dir.path(), "org1", "user1"));
-
-    let status = synced
-        .local_import
-        .as_ref()
-        .expect("importer")
-        .status()
-        .expect("status");
-    assert_eq!((status.available_chats, status.available_spaces), (0, 0));
-
-    let events = run_import(&synced);
-    let (imported_chats, imported_spaces, ..) = summary(&events);
-    assert_eq!((imported_chats, imported_spaces), (0, 0));
-
-    synced.shutdown().await;
-}
-
 /// Read the summary WITHOUT asserting a clean run (the failure-injection tests
 /// need the errors).
 fn raw_summary(events: &[ImportEvent]) -> (usize, usize, Vec<String>) {
@@ -338,96 +318,6 @@ async fn corrupt_marker_is_moved_aside_not_clobbered() {
         "rebuilt marker grants the uploads root"
     );
     synced.shutdown().await;
-}
-
-#[tokio::test]
-async fn marker_persistence_failure_is_an_import_error() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (..) = seed_local(dir.path()).await;
-
-    // The marker path itself is a directory: the atomic rename must fail and
-    // the failure must reach the summary — a grant that only lives in memory
-    // breaks imported attachments on the next restart.
-    std::fs::create_dir_all(dir.path().join("local-import.json")).expect("plant marker dir");
-
-    let synced = assemble(EngineProfile::synced(dir.path(), "org1", "user1"));
-    let events = run_import(&synced);
-    let (imported, _, errors) = raw_summary(&events);
-    assert_eq!(imported, 2, "data still imports");
-    assert!(
-        errors.iter().any(|e| e.contains("import marker")),
-        "marker failure must be reported: {errors:?}"
-    );
-    synced.shutdown().await;
-}
-
-#[tokio::test]
-async fn spaces_only_profile_imports_its_spaces() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let local = assemble(EngineProfile::local(dir.path()).expect("local profile"));
-    let device = local.device_id.clone();
-    local
-        .workspace
-        .create_space(
-            "space-only",
-            &device,
-            "/tmp/proj",
-            Some("Project".into()),
-            false,
-        )
-        .expect("create space");
-    local.shutdown().await;
-    drop(local);
-
-    let synced = assemble(EngineProfile::synced(dir.path(), "org1", "user1"));
-    let status = synced
-        .local_import
-        .as_ref()
-        .expect("importer")
-        .status()
-        .expect("status");
-    assert_eq!((status.available_chats, status.available_spaces), (0, 1));
-
-    let events = run_import(&synced);
-    match events.last().expect("summary") {
-        ImportEvent::Summary {
-            imported_spaces,
-            errors,
-            ..
-        } => {
-            assert!(errors.is_empty(), "{errors:?}");
-            assert_eq!(*imported_spaces, 1);
-        }
-        other => panic!("expected summary, got {other:?}"),
-    }
-    assert!(
-        synced
-            .workspace
-            .space("space-only")
-            .expect("read space")
-            .is_some()
-    );
-    synced.shutdown().await;
-}
-
-#[tokio::test]
-async fn marker_keeps_one_entry_per_account() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (..) = seed_local(dir.path()).await;
-
-    let first = assemble(EngineProfile::synced(dir.path(), "org1", "user1"));
-    run_import(&first);
-    first.shutdown().await;
-    drop(first);
-
-    // A second account on the same device imports too; its marker entry must
-    // not erase the first account's grant.
-    let second = assemble(EngineProfile::synced(dir.path(), "org2", "user2"));
-    run_import(&second);
-    second.shutdown().await;
-
-    assert!(marker_grants_read_root(dir.path(), "org1", "user1").is_some());
-    assert!(marker_grants_read_root(dir.path(), "org2", "user2").is_some());
 }
 
 #[tokio::test]

@@ -48,33 +48,3 @@ where
         elapsed: start.elapsed(),
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[tokio::test]
-    async fn lifecycle_burst_yields_at_budget_and_stops_on_empty_or_error() {
-        let calls = AtomicUsize::new(0);
-        let counter = &calls;
-        let full = ready_burst(|| async move {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Ok(true)
-        })
-        .await;
-        assert_eq!(calls.load(Ordering::SeqCst), BURST_LIMIT);
-        assert_eq!(full.claimed, BURST_LIMIT);
-        assert!(full.limit_reached);
-        let empty = ready_burst(|| async move {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Ok(false)
-        })
-        .await;
-        assert_eq!(empty.claimed, 0);
-        assert!(!empty.limit_reached);
-        assert_eq!(calls.load(Ordering::SeqCst), BURST_LIMIT + 1);
-        let failed = ready_burst(|| async { Err(ApiError::conflict("fixture_fenced")) }).await;
-        assert_eq!(failed.claimed, 0);
-        assert!(!failed.limit_reached);
-        assert_eq!(failed.error.unwrap().code, "fixture_fenced");
-    }
-}

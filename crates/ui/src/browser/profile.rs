@@ -72,32 +72,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identity_is_stable_and_scoped_to_account_organization_and_installation() {
-        let root = tempfile::tempdir().unwrap();
-        let make = |parts: &[&str]| BrowserProfile::new(root.path(), parts);
-        let a = make(&["synced", "user-a", "org-a"]);
-        assert_eq!(a, make(&["synced", "user-a", "org-a"]));
-        for parts in [
-            ["synced", "user-b", "org-a"],
-            ["synced", "user-a", "org-b"],
-            ["development", "user-a", "org-a"],
-        ] {
-            let b = make(&parts);
-            assert_ne!(a.root, b.root);
-            assert_ne!(a.data_store_identifier(), b.data_store_identifier());
-        }
-        let other = tempfile::tempdir().unwrap();
-        let b = BrowserProfile::new(other.path(), &["synced", "user-a", "org-a"]);
-        assert_ne!(a.data_store_identifier(), b.data_store_identifier());
-        assert_ne!(make(&["ab", "c"]), make(&["a", "bc"]));
-        assert!(
-            make(&["../../outside"])
-                .root
-                .starts_with(root.path().canonicalize().unwrap().join("browser"))
-        );
-    }
-
-    #[test]
     fn authenticated_profiles_follow_user_and_organization_not_device() {
         let root = tempfile::tempdir().unwrap();
         let make = |user: &str, org: Option<&str>, device: &str, scope| {

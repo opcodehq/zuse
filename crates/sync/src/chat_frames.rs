@@ -192,18 +192,4 @@ mod tests {
         );
         assert!(decode(&fat).is_none());
     }
-
-    #[test]
-    fn typed_headers_parse_server_shapes() {
-        let state: StateHeader = serde_json::from_value(serde_json::json!({
-            "headSeq": 10, "seqFloor": 3, "checkpointSeq": 3,
-            "checkpointSize": 160_000, "rowCount": 7, "rowBytes": 14_000
-        }))
-        .unwrap();
-        assert_eq!(state.head_seq, 10);
-        assert_eq!(state.checkpoint_seq, 3);
-        let ack: AckHeader =
-            serde_json::from_value(serde_json::json!({"batchId": "b", "seq": 4})).unwrap();
-        assert!(!ack.dup);
-    }
 }

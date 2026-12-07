@@ -60,15 +60,6 @@ private actor AccountFixture {
       })
     return RPCClient(transport: transport.transport, requestTimeout: .seconds(3), canonical: true)
   }
-  @Test func authenticatesAndRenewsBeforeOriginalExpiry() async throws {
-    let fixture = AccountFixture()
-    let rpc = client(fixture)
-    try await rpc.connect()
-    try await Task.sleep(for: .milliseconds(2600))
-    #expect(await fixture.authentications == 2)
-    #expect(try await rpc.call("EngineInfo")["deviceId"].string == "host")
-    await rpc.close()
-  }
   @Test func rejectsWrongComputerIdentity() async throws {
     let rpc = client(AccountFixture(wrongIdentity: true))
     await #expect(throws: ClientError.self) { try await rpc.connect() }

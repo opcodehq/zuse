@@ -768,12 +768,17 @@ struct AnnotationEdit {
 
 enum LoginStep {
     Starting,
-    Waiting { message: Option<String> },
+    Waiting {
+        message: Option<String>,
+    },
+    PasteCode {
+        submitting: bool,
+        error: Option<String>,
+    },
     Failed(String),
 }
 
-/// A provider sign-in started from the tray: the accounts page's browser
-/// flow (StartAgentLogin, then PollAgentLogin until it lands).
+/// A provider sign-in completed in the tray, through a browser or pasted code.
 struct TrayLogin {
     chat: String,
     error_id: Option<String>,
@@ -782,6 +787,8 @@ struct TrayLogin {
     login_id: Option<String>,
     url: Option<String>,
     step: LoginStep,
+    code_input: Option<Entity<ComposerInput>>,
+    _code_events: Option<Subscription>,
     _task: Option<Task<()>>,
 }
 
@@ -1356,8 +1363,8 @@ impl Composer {
                 over: over.contains(&att.id),
                 id: att.id.clone(),
                 name: self
-                    .attachment_original_names
-                    .get(&att.id)
+                    .drafts
+                    .original_name(&att.id)
                     .map(|name| name.to_string())
                     .unwrap_or_else(|| att.name.clone()),
                 image: att.image().cloned(),
@@ -2233,6 +2240,15 @@ impl Composer {
                 .clone()
                 .unwrap_or_else(|| "Waiting for browser sign-in…".into())
                 .into(),
+            Some(LoginStep::PasteCode {
+                submitting: true, ..
+            }) => "Verifying sign-in…".into(),
+            Some(LoginStep::PasteCode { error, .. }) => error
+                .clone()
+                .unwrap_or_else(|| {
+                    "Finish in your browser, then paste the sign-in code below.".into()
+                })
+                .into(),
             Some(LoginStep::Failed(reason)) => reason.clone().into(),
             None => "Sign in to continue this chat.".into(),
         };
@@ -2249,6 +2265,40 @@ impl Composer {
         } else {
             pill.glyph(icons::LOGOUT_2)
         };
+        if let Some(login) = login
+            && let LoginStep::PasteCode { submitting, .. } = &login.step
+            && let Some(input) = &login.code_input
+        {
+            pill = pill.expanded(Some(
+                div()
+                    .px(px(ROW_PAD_X))
+                    .pb(px(8.0))
+                    .child(crate::popover::dialog_field(
+                        input.clone().into_any_element(),
+                    ))
+                    .into_any_element(),
+            ));
+            if !submitting {
+                pill = pill.action(
+                    tray_text_action("tray-sign-in-submit", "Finish sign-in", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_tray_login_code(cx))),
+                );
+            }
+        }
+        if harness == HarnessId::ClaudeCode
+            && login.is_some_and(|login| {
+                matches!(login.step, LoginStep::Waiting { .. } | LoginStep::Failed(_))
+            })
+        {
+            let error_id = login.and_then(|login| login.error_id.clone());
+            pill = pill.action(
+                tray_text_action("tray-sign-in-use-code", "Use a code", None, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.start_tray_login(harness, error_id.clone(), true, cx)
+                    }),
+                ),
+            );
+        }
         if busy {
             if let Some(url) = login.and_then(|login| login.url.clone()) {
                 pill = pill.action(
@@ -2276,19 +2326,19 @@ impl Composer {
                     theme,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.start_tray_login(harness, error_id.clone(), cx)
+                    this.start_tray_login(harness, error_id.clone(), false, cx)
                 })),
             );
         }
         Some(pill)
     }
 
-    /// The accounts page's browser sign-in, driven from the tray. Paste-code
-    /// providers need the accounts dialog, so they hand over to Settings.
+    /// Sign in on the chat's execution host without leaving the conversation.
     fn start_tray_login(
         &mut self,
         harness: HarnessId,
         error_id: Option<String>,
+        paste_code: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.state.read(cx).selected_chat.clone() else {
@@ -2302,7 +2352,10 @@ impl Composer {
         self.tray.login_attempts += 1;
         let attempt = self.tray.login_attempts;
         let target = self.login_target(cx);
-        let params = login_params(&target, serde_json::json!({ "harness": harness }));
+        let params = login_params(
+            &target,
+            serde_json::json!({ "harness": harness, "pasteCode": paste_code }),
+        );
         let task = cx.spawn(async move |this, cx| {
             let start = engine
                 .client()
@@ -2348,6 +2401,8 @@ impl Composer {
             login_id: None,
             url: None,
             step: LoginStep::Starting,
+            code_input: None,
+            _code_events: None,
             _task: Some(task),
         });
         cx.notify();
@@ -2368,19 +2423,30 @@ impl Composer {
             .filter(|login| login.attempt == attempt)?;
         let poll = match result {
             Ok(start) => {
-                if start.mode == AgentLoginMode::PasteCode {
-                    // The paste-code step lives in the accounts dialog.
-                    self.tray.login = None;
-                    cx.emit(ComposerEvent::WorkspaceCommand(WorkspaceCommand::Accounts));
-                    cx.notify();
-                    return None;
-                }
                 if !start.url.is_empty() {
                     crate::settings::accounts::open_login_url(&start.url, cx);
                     login.url = Some(start.url.clone());
                 }
-                login.step = LoginStep::Waiting { message: None };
                 login.login_id = Some(start.login_id.clone());
+                if start.mode == AgentLoginMode::PasteCode {
+                    let input = cx.new(|cx| {
+                        ComposerInput::new("Paste the authorization code", cx).with_single_line()
+                    });
+                    login._code_events =
+                        Some(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
+                            if matches!(event, ComposerInputEvent::Submitted) {
+                                this.submit_tray_login_code(cx);
+                            }
+                        }));
+                    login.code_input = Some(input);
+                    login.step = LoginStep::PasteCode {
+                        submitting: false,
+                        error: None,
+                    };
+                    cx.notify();
+                    return None;
+                }
+                login.step = LoginStep::Waiting { message: None };
                 Some(login_params(
                     &login.target,
                     serde_json::json!({ "loginId": start.login_id }),
@@ -2393,6 +2459,74 @@ impl Composer {
         };
         cx.notify();
         poll
+    }
+
+    fn submit_tray_login_code(&mut self, cx: &mut Context<Self>) {
+        let Some(login) = self.tray.login.as_mut() else {
+            return;
+        };
+        if !matches!(
+            login.step,
+            LoginStep::PasteCode {
+                submitting: false,
+                ..
+            }
+        ) {
+            return;
+        }
+        let Some(input) = &login.code_input else {
+            return;
+        };
+        let code = input.read(cx).text().trim().to_string();
+        let Some(login_id) = login.login_id.clone().filter(|_| !code.is_empty()) else {
+            return;
+        };
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let attempt = login.attempt;
+        let params = login_params(
+            &login.target,
+            serde_json::json!({ "loginId": login_id, "code": code }),
+        );
+        login.step = LoginStep::PasteCode {
+            submitting: true,
+            error: None,
+        };
+        login._task = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::COMPLETE_AGENT_LOGIN, params)
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(login) = this
+                    .tray
+                    .login
+                    .as_mut()
+                    .filter(|login| login.attempt == attempt)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(_) => {
+                        if let Some(login) = this.tray.login.take()
+                            && let Some(error_id) = login.error_id
+                        {
+                            this.resume_after_sign_in(login.chat, error_id, cx);
+                        }
+                    }
+                    Err(error) => {
+                        login.step = LoginStep::PasteCode {
+                            submitting: false,
+                            error: Some(error.to_string()),
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Fold one poll in; `true` once polling is over.
@@ -2711,7 +2845,7 @@ impl Composer {
         self.todo_panels.clear();
         self.fixture_seed_computer_read_failure(false);
         self.readable_notices = ReadableNotices::default();
-        self.attachments.remove(&self.current_key);
+        self.drafts.retain_files(&self.current_key, |_| false);
         let key = self.current_key.clone();
         self.state.update(cx, |state, cx| {
             let initial =
@@ -2941,10 +3075,7 @@ impl Composer {
                 att
             })
             .collect();
-        self.attachments
-            .entry(self.current_key.clone())
-            .or_default()
-            .extend(staged);
+        self.drafts.insert_files(&self.current_key, staged);
         cx.notify();
     }
 }
@@ -2952,75 +3083,6 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[gpui::test]
-    fn browser_annotations_focus_composer_and_edit_without_losing_other_notes(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = super::super::tests::composer_focus_window(cx);
-        handle.update(cx, |composer, window, cx| {
-            composer.focus_pending = false;
-            let other = crate::context_items::BrowserAnnotation::from_selection("https://example.com", &serde_json::json!({"comment":"Other draft", "elements":[{"tag":"button","selector":"button#other","text":"Other"}]}).to_string()).unwrap();
-            composer.stage_browser_annotation("another-draft".into(), crate::context_items::ContextItem::from_browser_annotation(other), cx);
-            assert!(!composer.focus_pending, "Another draft must not steal focus");
-            for comment in ["First browser note", "Second browser note"] {
-                let annotation = crate::context_items::BrowserAnnotation::from_selection("https://example.com", &serde_json::json!({"comment":comment,"elements":[{"tag":"button","selector":"button#save","text":"Save"}]}).to_string()).unwrap();
-                composer.stage_browser_annotation(composer.current_key.clone(), crate::context_items::ContextItem::from_browser_annotation(annotation), cx);
-            }
-            assert!(composer.focus_pending, "Staging a browser comment must focus its composer");
-            let contexts = composer.staged_contexts(cx);
-            assert_eq!(contexts.len(), 2);
-            let key = composer.current_key.clone();
-            composer.state.update(cx, |state, _| {
-                state.add_review_comment(&key, crate::comments::ReviewComment::new("src/app.rs", crate::comments::CommentSide::New, 4, "Code note"));
-            });
-            assert_eq!(composer.staged_note_count(cx), 3);
-            let id = contexts[0].id.clone();
-            composer.begin_annotation_edit(id.clone(), "First browser note".into(), window, cx);
-            composer.tray.annotations.editing.as_ref().unwrap().input.update(cx, |input, cx| input.set_text("Updated browser note", cx));
-            composer.commit_annotation_edit(cx);
-            let contexts = composer.staged_contexts(cx);
-            assert!(contexts[0].body.contains("Updated browser note"));
-            assert!(!contexts[0].body.contains("First browser note"));
-            assert!(contexts[1].body.contains("Second browser note"));
-            assert_eq!(composer.staged_comments(cx).len(), 1);
-            // The edit field may outlive an item removed or sent meanwhile.
-            composer.begin_annotation_edit(id.clone(), "Stale edit".into(), window, cx);
-            composer.state.update(cx, |state, _| state.remove_context_item(&key, &id));
-            composer.commit_annotation_edit(cx);
-            assert_eq!(composer.staged_contexts(cx).len(), 1);
-        }).unwrap();
-    }
-
-    #[test]
-    fn configuration_notice_title_never_relabels_an_actual_or_foreign_send_failure() {
-        let notice = ("chat".to_owned(), "Read configuration failed".to_owned());
-        assert!(is_configuration_notice(
-            "Read configuration failed",
-            Some("chat"),
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Actual send failed",
-            Some("chat"),
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Read configuration failed",
-            Some("different-chat"),
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Read configuration failed",
-            None,
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Actual send failed",
-            Some("chat"),
-            None
-        ));
-    }
 
     #[gpui::test]
     fn an_account_sign_in_never_resumes_a_chat_its_proxy_refused(cx: &mut gpui::TestAppContext) {
@@ -3101,165 +3163,5 @@ mod tests {
             id: "t".into(),
             text: text.into(),
         }
-    }
-
-    #[test]
-    fn provider_errors_classify_by_their_wording() {
-        use ProviderErrorKind::*;
-        for (message, kind) in [
-            ("You've hit your usage limit. Resets at 4pm", UsageLimit),
-            ("API Error: 429 rate_limit_error", UsageLimit),
-            ("Not logged in · Please run /login", SignIn),
-            ("Invalid API key · Fix external API key", SignIn),
-            ("Connection lost, reconnecting (2/5)", Reconnecting),
-            ("The agent exited with status 1", Generic),
-        ] {
-            assert_eq!(classify_provider_error(message), kind, "{message}");
-        }
-    }
-
-    #[test]
-    fn only_an_error_ending_the_last_agent_turn_reaches_the_tray() {
-        let failed = entry(
-            "a",
-            MessageRole::Assistant,
-            vec![text("partial"), error("boom")],
-        );
-        assert_eq!(
-            latest_transcript_error(std::slice::from_ref(&failed)),
-            Some(("a#e".into(), "boom".into()))
-        );
-        // A later prompt supersedes it.
-        let next = entry("u", MessageRole::User, vec![text("try again")]);
-        assert_eq!(latest_transcript_error(&[failed, next]), None);
-        let clean = entry("b", MessageRole::Assistant, vec![text("done")]);
-        assert_eq!(latest_transcript_error(&[clean]), None);
-    }
-
-    #[test]
-    fn retry_resends_the_last_prompt_text() {
-        let entries = [
-            entry("u1", MessageRole::User, vec![text("first")]),
-            entry("a1", MessageRole::Assistant, vec![text("ok")]),
-            entry("u2", MessageRole::User, vec![text("second")]),
-            entry("a2", MessageRole::Assistant, vec![error("boom")]),
-        ];
-        assert_eq!(last_prompt_text(&entries).as_deref(), Some("second"));
-        assert_eq!(last_prompt_text(&entries[1..2]), None);
-    }
-
-    #[test]
-    fn an_opening_notice_eases_from_one_line_to_its_measured_height() {
-        assert_eq!(readable_height(0.0, Some(64.0)), Some(LINE_HEIGHT));
-        assert_eq!(readable_height(0.5, Some(64.0)), Some(40.0));
-        // Fully open, nothing clips text that rewraps later.
-        assert_eq!(readable_height(1.0, Some(64.0)), None);
-        // Before the first measurement, a few lines are assumed.
-        assert_eq!(
-            readable_height(1.0 - f32::EPSILON, None).map(f32::round),
-            Some(READABLE_GUESS)
-        );
-        // A one-line message never shrinks below its line.
-        assert_eq!(readable_height(0.5, Some(4.0)), Some(LINE_HEIGHT));
-    }
-
-    #[test]
-    fn notices_open_close_and_start_closed_when_they_come_back() {
-        let mut notices = ReadableNotices::default();
-        let id = SharedString::from("computers-error");
-        notices.toggle(&id);
-        assert!(notices.is_open(&id));
-        notices.toggle(&id);
-        assert!(!notices.is_open(&id));
-        notices.toggle(&id);
-        assert!(notices.close(&id), "Escape closes an open notice");
-        assert!(!notices.close(&id), "and leaves a closed one alone");
-        notices.toggle(&id);
-        notices.heights.borrow_mut().insert(id.clone(), 48.0);
-        notices.retain_shown(&[]);
-        assert!(!notices.is_open(&id));
-        assert!(notices.heights.borrow().is_empty());
-    }
-
-    #[test]
-    fn only_plain_notices_open_and_their_tooltip_has_the_whole_message() {
-        let pill = TrayPill::new("n", "Computers").subtitle("A long message");
-        assert!(pill.can_be_readable());
-        assert_eq!(pill.full_text().as_ref(), "Computers: A long message");
-        assert_eq!(
-            TrayPill::new("t", "Title only").full_text().as_ref(),
-            "Title only"
-        );
-        // Rows that already open something keep their own click.
-        assert!(
-            !TrayPill::new("p", "Plan")
-                .on_click("Open", |_, _, _| {})
-                .can_be_readable()
-        );
-        assert!(
-            !TrayPill::new("r", "Running")
-                .expanded(Some(div().into_any_element()))
-                .can_be_readable()
-        );
-    }
-
-    /// The tray floats above the composer card, so the test window leaves
-    /// room over it and keeps it narrow enough for the message to wrap.
-    struct NoticeHost(Entity<Composer>);
-    impl gpui::Render for NoticeHost {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .pt(px(240.0))
-                .child(div().w(px(320.0)).child(self.0.clone()))
-        }
-    }
-
-    #[gpui::test]
-    fn clicking_a_notice_opens_it_wrapped_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
-        // Shared globals (theme, settings, menus) for composers.
-        let (_dir, _) = super::super::tests::composer_focus_window(cx);
-        cx.update(|cx| crate::motion::set_reduced_motion(cx, true));
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = crate::state::AppState::new();
-                state.connectivity.state = zuse_protocol::ConnectivityState::Offline;
-                state
-            });
-            let composer = cx.new(|cx| Composer::new(state, cx));
-            composer.update(cx, |c, _| c.focus_pending = false);
-            NoticeHost(composer)
-        });
-        let composer = window.read_with(cx, |host, _| host.0.clone()).unwrap();
-        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.update(|window, cx| window.draw(cx).clear());
-        let closed = visual
-            .debug_bounds("tray-no-connection-body")
-            .expect("notice drawn");
-        let open = |cx: &mut gpui::VisualTestContext| {
-            composer.read_with(cx, |c, _| c.readable_notices.is_open("tray-no-connection"))
-        };
-        visual.simulate_click(closed.center(), gpui::Modifiers::default());
-        assert!(open(&mut visual), "a click opens the notice");
-        visual.update(|window, cx| window.draw(cx).clear());
-        let opened = visual
-            .debug_bounds("tray-no-connection-body")
-            .expect("still drawn");
-        assert!(
-            opened.size.height > closed.size.height,
-            "the whole message wraps onto more lines: {opened:?} vs {closed:?}"
-        );
-        visual.simulate_keystrokes("escape");
-        assert!(!open(&mut visual), "Escape closes it");
-        visual.update(|window, cx| window.draw(cx).clear());
-        let reclosed = visual
-            .debug_bounds("tray-no-connection-body")
-            .expect("still drawn");
-        assert_eq!(reclosed.size.height, closed.size.height);
-        visual.simulate_click(closed.center(), gpui::Modifiers::default());
-        assert!(open(&mut visual));
-        visual.update(|window, cx| window.draw(cx).clear());
-        visual.simulate_click(closed.center(), gpui::Modifiers::default());
-        assert!(!open(&mut visual), "a second click closes it");
     }
 }

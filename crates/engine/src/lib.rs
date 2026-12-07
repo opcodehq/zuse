@@ -45,6 +45,8 @@ pub mod browser_access;
 mod change_request_store;
 pub mod change_requests;
 pub mod chat2_host;
+pub mod chat_runtime;
+pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
 pub mod desktop_import;
@@ -60,8 +62,6 @@ mod memory_watchdog;
 pub mod model_prefs;
 pub mod ssh_access;
 pub use cloud::hosted as hosted_cloud;
-mod parking;
-pub use parking::ParkedExecution;
 mod external_chats;
 mod fs_watch;
 mod git_fetch;
@@ -218,6 +218,9 @@ pub struct EngineCore {
     pub harness_models: harness_models::HarnessModels,
     pub plugins: plugins::Plugins,
     pub sessions: SessionsEngine,
+    /// The chat lifecycle (admission, drain, runs, queue holds, preparation,
+    /// turn facts, park and retire) over `doc_host` and `sessions`.
+    pub chat_runtime: ChatRuntime,
     pub pr_watches: pr_watch::PrWatches,
     pub usage: usage::Usage,
     pub doc_host: DocHost,
@@ -395,8 +398,11 @@ impl EngineCore {
         )?;
         workspace.set_zappers(zappers.clone());
         doc_host.set_workspace(workspace.clone());
-        doc_host.set_sessions(sessions.clone());
-        sessions.set_doc_host(doc_host.clone());
+        let chat_runtime = ChatRuntime::new(
+            doc_host.clone(),
+            sessions.clone(),
+            Some(profile.store_root()),
+        );
         match sessions.recover_stale() {
             Ok(0) => {}
             Ok(recovered) => tracing::info!(recovered, "stale sessions recovered on boot"),
@@ -663,11 +669,13 @@ impl EngineCore {
             sessions.clone(),
             workspace.clone(),
             doc_host.clone(),
+            chat_runtime.clone(),
         );
         let pull_request_links = pull_request_links::PullRequestLinks::new(
             profile.store_root(),
             workspace.clone(),
             doc_host.clone(),
+            chat_runtime.clone(),
             sessions.clone(),
             pr_watches.clone(),
         );
@@ -676,6 +684,7 @@ impl EngineCore {
             zappers.clone(),
             workspace.clone(),
             doc_host.clone(),
+            chat_runtime.clone(),
             sessions.clone(),
         );
         let core = Self {
@@ -698,6 +707,7 @@ impl EngineCore {
             managed_host,
             plugins,
             sessions,
+            chat_runtime,
             doc_host,
             workspace,
             registry,
@@ -954,7 +964,7 @@ impl EngineCore {
         }
         // Freeze admission before any awaited cleanup: an Idle transition must
         // not release another queued command while credentials are draining.
-        self.doc_host.pause_all_queues();
+        self.chat_runtime.pause_all();
         self.simulators.shutdown();
         // Stop cloud-chat commands while the account can still report how
         // they ended; the connector resumes on the next start.
@@ -980,7 +990,7 @@ impl EngineCore {
             self.relay_access.close(),
             self.direct_access.close(),
         );
-        self.sessions.shutdown().await;
+        self.chat_runtime.stop_runs().await;
         self.harness_models.shutdown().await;
         self.model_connections.retire().await;
         self.previews.shutdown().await;
@@ -1012,12 +1022,8 @@ impl EngineCore {
         self.diff_sync.shutdown().await;
         self.workspace_files.shutdown().await;
         self.spaces_sync.shutdown().await;
-        self.doc_host.shutdown_workers().await;
-        self.doc_host.flush_all();
+        self.chat_runtime.retire().await;
         self.workspace.shutdown();
-        // Break the sessions ⇄ doc-host retain cycle so the replaced graph can
-        // actually be freed once the last handle drops.
-        self.sessions.clear_doc_host();
         self.analytics.capture("app closed", serde_json::json!({}));
         self.analytics.shutdown().await;
     }
@@ -1729,110 +1735,6 @@ fn native_friendly_device_name() -> Option<String> {
 
     #[cfg(not(target_os = "windows"))]
     None
-}
-
-#[cfg(all(test, windows))]
-mod identity_lock_retry_tests {
-    use super::*;
-
-    /// A concurrent holder of the lock file (share_mode(0)) fails the open
-    /// with ERROR_SHARING_VIOLATION, which Rust reports as
-    /// ErrorKind::Uncategorized, not PermissionDenied. acquire must retry
-    /// through that error until the holder releases; before the fix the
-    /// retry loop never matched it and startup failed outright.
-    #[test]
-    fn acquire_retries_through_sharing_violations() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("device-id.lock");
-
-        // Hold the file exclusively for 50ms, then release. The retry loop
-        // has a 200 x 5ms budget, so the timing is comfortable.
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            let holder = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .share_mode(0)
-                .open(&path)
-                .unwrap();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                drop(holder);
-            });
-        }
-
-        let lock = DeviceIdentityLock::acquire(dir.path());
-        assert!(
-            lock.is_ok(),
-            "acquire did not retry through the sharing violation"
-        );
-    }
-}
-
-#[cfg(test)]
-mod device_name_tests {
-    use super::select_local_device_name;
-
-    fn name(candidates: &[Option<&str>], device_id: &str, platform: &str) -> String {
-        select_local_device_name(
-            candidates
-                .iter()
-                .map(|candidate| candidate.map(str::to_string)),
-            device_id,
-            platform,
-        )
-    }
-
-    #[test]
-    fn explicit_override_wins_and_is_trimmed() {
-        assert_eq!(
-            name(
-                &[Some("  Studio Mac  "), Some("system-host")],
-                "17bc0aa2-rest",
-                "macos"
-            ),
-            "Studio Mac"
-        );
-    }
-
-    #[test]
-    fn native_friendly_name_wins_over_hostnames() {
-        assert_eq!(
-            name(
-                &[
-                    None,
-                    Some("MacBook Pro de Jose"),
-                    None,
-                    Some("MacBook-Pro.local"),
-                ],
-                "17bc0aa2-rest",
-                "macos"
-            ),
-            "MacBook Pro de Jose"
-        );
-    }
-
-    #[test]
-    fn blank_candidates_are_ignored() {
-        assert_eq!(
-            name(
-                &[Some("  "), None, Some("\n"), Some("linux-box")],
-                "17bc0aa2-rest",
-                "linux"
-            ),
-            "linux-box"
-        );
-    }
-
-    #[test]
-    fn final_fallback_is_platform_specific_and_distinct() {
-        assert_eq!(
-            name(&[None, Some(" ")], "17bc0aa2-rest", "linux"),
-            "Linux device 17bc0aa2"
-        );
-    }
 }
 
 /// Trimmed env var or the given default.

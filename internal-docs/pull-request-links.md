@@ -24,12 +24,14 @@ GitHub webhook and the account event socket, never by polling GitHub.
   every delivery. It only acts on installation and membership events, so
   pull request events are dropped.
 - Slack thread links (`crates/cloud/src/slack/links.rs`,
-  `crates/engine/src/slack_links.rs`) are the pattern to follow:
+  `crates/engine/src/slack_links.rs`) are the pattern to follow on the
+  cloud side:
   - a cloud link table with a reverse lookup;
   - a database-only intercept in the webhook;
-  - a sealed inbox;
-  - delivery to the chat as an identified, queued `Run` tagged with a
-    `MessageSource`.
+  - a sealed inbox.
+
+  On the engine side both deliver through the shared chat delivery module
+  (`ChatRuntime::deliver`, see "Delivery"), not a copy of each other.
 
 ## Model
 
@@ -154,11 +156,16 @@ From there it reaches the chat with no polling:
   it. It reads the inbox on its own only while the socket is down
   (`Feed::live` is false), which is the same fallback every feed reader
   has.
-- **Engine delivery:** generalise `slack_links::deliver` into a shared
-  `inbound::deliver(chat, source, text, idempotency_key)`. It pushes a
-  user `SessionMessageEntry` with `MessagePart::MessageSource` and queues
-  an identified `Run`. A **context** event pushes the entry but queues no
-  run.
+- **Engine delivery:** `ChatRuntime::deliver(chat, Delivery)`
+  (`crates/engine/src/chat_runtime/delivery.rs`) is the one path for
+  messages from outside a chat: Slack replies, pull request activity and
+  Zapper turns. A source only builds a `Delivery`: an idempotency key
+  (the message and command id), the text, an instruction added when it
+  wakes, its `MessageSource` and a wake rule (`Always`, `WhileFollowed`
+  or `Never`). The module pushes the attributed user entry once, applies
+  the archived rule and the loop guard, keeps context for the next prompt
+  and queues an identified `Run`. A **context** event pushes the entry but
+  queues no run.
 
 New variant in `crates/protocol/src/slack.rs`:
 
@@ -287,8 +294,9 @@ to claim it automatically when the chat pushed that branch.
   - Delivers events as one `MessageSource::GitHub` message per chat.
     Feedback waits for 20 seconds of quiet. The loop guard, stale-chat rule
     and archived rule apply.
-  - Keeps context events for the chat's next prompt, through the
-    `SessionsEngine::set_prompt_context` hook.
+  - Delivers through `ChatRuntime::deliver`, which keeps context events
+    for the chat's next prompt (`chat-context.json`) and hands them over
+    through the `SessionsEngine::set_prompt_context` hook.
   - Claims a pull request when a turn runs `gh pr create`, or runs
     `git push` on a branch with an open pull request.
   - **Mentions** start a chat in a project on this computer whose `origin`
@@ -320,4 +328,11 @@ Known limits:
 - A message queued into a cloud chat resumes that chat's queue if someone
   had stopped it, as a typed message would.
 - The worker's delivery to cloud chats is not covered by a test, because it
-  needs the cloud chat command runtime.
+  needs the cloud chat command runtime. It builds its own task command
+  instead of a `Delivery`; the engine never delivers into cloud chats, so
+  the shared module has only the local adapter.
+- CI repair (`DocHost::dispatch_ci_repair`) still dispatches directly and
+  attaches no `MessageSource`: its idle check, attempt reservation and
+  dispatch run under the chat's drain locks, so a Stop or queued message
+  sent in between is never overtaken, and a queued run would thaw a
+  paused queue.

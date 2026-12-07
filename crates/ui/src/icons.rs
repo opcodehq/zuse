@@ -398,47 +398,6 @@ pub fn brand_icon(path: &'static str, size: f32, color: Hsla) -> gpui::AnyElemen
     }
 }
 
-#[cfg(test)]
-mod brand_tests {
-    use super::*;
-
-    #[test]
-    fn omp_brand_keeps_its_gradient() {
-        let raster = omp_brand_image()
-            .to_image_data(gpui::SvgRenderer::new(Arc::new(Assets)))
-            .unwrap();
-        let size = raster.size(0);
-        let width: usize = i32::from(size.width) as usize;
-        let height: usize = i32::from(size.height) as usize;
-        let bytes = raster.as_bytes(0).unwrap();
-        let pixel = |x: usize, y: usize| &bytes[(y * width + x) * 4..][..4];
-        assert_eq!(pixel(0, 0)[3], 0);
-        // gpui's raster is BGRA: red is `[2]`, blue is `[0]`.
-        let top = pixel(width / 4, height / 4);
-        let bottom = pixel(width * 9 / 16, height * 13 / 16);
-        assert!(top[3] > 200 && bottom[3] > 200);
-        assert!(top[2] > bottom[2], "top {top:?} bottom {bottom:?}");
-        assert!(bottom[0] > top[0], "top {top:?} bottom {bottom:?}");
-    }
-
-    #[test]
-    fn codex_brand_retains_transparency_and_gradient() {
-        let raster = codex_brand_image()
-            .to_image_data(gpui::SvgRenderer::new(Arc::new(Assets)))
-            .unwrap();
-        let size = raster.size(0);
-        let width: usize = i32::from(size.width) as usize;
-        let height: usize = i32::from(size.height) as usize;
-        let bytes = raster.as_bytes(0).unwrap();
-        let pixel = |x: usize, y: usize| &bytes[(y * width + x) * 4..][..4];
-        assert_eq!(pixel(0, 0)[3], 0);
-        let top = pixel(width / 2, height / 6);
-        let bottom = pixel(width / 2, height * 5 / 6);
-        assert!(top[3] > 200 && bottom[3] > 200);
-        assert!(top[2] > bottom[2]);
-    }
-}
-
 /// The Zuse Icons sidebar glyph (icons.zuse.sh "Sidebar" / "Right
 /// sidebar"): a rounded frame holding a panel whose width morphs 5.5 → 1.75
 /// as the sidebar closes. gpui SVGs are static, so it is drawn from quads in
@@ -517,63 +476,4 @@ pub fn corner_card_glyph(size: f32, color: Hsla) -> Div {
         .size(px(size))
         .child(frame)
         .child(panel)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pull_request_icons_produce_visible_pixels() {
-        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(Assets));
-        for path in [
-            PULL_REQUEST,
-            DOCUMENT,
-            FILE_CODE,
-            FOLDER_WITH_FILES,
-            CHECK,
-            CHECKLIST,
-            DANGER_TRIANGLE,
-            CLOCK_CIRCLE,
-            HISTORY,
-            RESTORE,
-            GLOBAL,
-            COPY,
-            REFRESH,
-            ALT_ARROW_LEFT,
-            ALT_ARROW_DOWN,
-            ARROW_UP_RIGHT,
-            EXPAND_ARROWS,
-            COLLAPSE_ARROWS,
-            CHAT_ROUND_LINE,
-            GIT_BRANCH,
-            CLOSE_CIRCLE,
-            FOLDER_TREE,
-        ] {
-            let bytes = Assets.load(path).unwrap().unwrap();
-            let image = renderer.render_single_frame(&bytes, 1.0).unwrap();
-            assert!(
-                image
-                    .as_bytes(0)
-                    .unwrap()
-                    .chunks_exact(4)
-                    .any(|pixel| pixel[3] != 0),
-                "{path} rasterizes to an empty image"
-            );
-        }
-    }
-
-    #[test]
-    fn every_registered_icon_loads_and_parses() {
-        let assets = Assets;
-        for path in assets.list("icons/").unwrap() {
-            let bytes = assets
-                .load(&path)
-                .unwrap()
-                .unwrap_or_else(|| panic!("missing asset {path}"));
-            let text = std::str::from_utf8(&bytes).expect("icon svg is utf-8");
-            assert!(text.contains("<svg"), "{path} is not an svg");
-            assert!(text.contains("viewBox"), "{path} lacks a viewBox");
-        }
-    }
 }

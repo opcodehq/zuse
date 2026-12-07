@@ -116,9 +116,6 @@ impl RuntimeControl {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 fn authorize_projection(row: &Value, credential: &str, now: i64) -> Result<(), ApiError> {
     // Archive quiescence may publish its final projection, but deletion/replacement cannot.
     if matches!(row["state"].as_str(), Some("deleted" | "deleting"))

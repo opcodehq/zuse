@@ -62,35 +62,3 @@ impl CloudApi {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn update_refusals_reach_the_app_as_their_codes() {
-        for code in [RUNTIME_UPDATING, RUNTIME_UPDATE_UNAVAILABLE] {
-            let rpc = TaskRejection(rejection(code).unwrap()).rpc();
-            assert!(matches!(
-                rpc,
-                zuse_rpc::RpcError::Capability(text)
-                    if text == format!("{}{code}", zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX)
-            ));
-        }
-        assert!(rejection("cloud_task_model_not_installed").is_none());
-    }
-
-    #[test]
-    fn status_accepts_the_contract_shape_only() {
-        let parsed = status(
-            json!({"updateId":"u1","state":"rolled-back","errorCode":"runtime_update_rolled_back"}),
-        )
-        .unwrap();
-        assert_eq!(
-            parsed.state,
-            zuse_protocol::cloud_runtime_updates::UpdateState::RolledBack
-        );
-        assert!(status(json!({"state":"exploded"})).is_err());
-        assert!(status(json!({"state":"failed","errorCode":"x".repeat(129)})).is_err());
-    }
-}

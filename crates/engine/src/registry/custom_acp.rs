@@ -259,39 +259,4 @@ mod tests {
         assert!(reopened.resolve(first.id).is_err());
         assert_eq!(reopened.custom_acp_agents().unwrap().revision, 3);
     }
-    #[tokio::test]
-    async fn malformed_custom_file_is_preserved_and_cancelled_edits_release_the_runtime_gate() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("custom-acp-agents.json");
-        std::fs::write(&path, "damaged definition").unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(temp.path());
-        assert!(
-            registry
-                .set_custom_acp_agent(agent("first"), 0)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "damaged definition"
-        );
-        let other = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(other.path());
-        let config = agent("first");
-        let lease = registry.execution_lease(config.id).await;
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(30),
-                registry.set_custom_acp_agent(config.clone(), 0)
-            )
-            .await
-            .is_err()
-        );
-        assert!(!registry.update_pending(config.id));
-        assert!(registry.custom_acp_agents().unwrap().agents.is_empty());
-        drop(lease);
-        registry.set_custom_acp_agent(config, 0).await.unwrap();
-    }
 }

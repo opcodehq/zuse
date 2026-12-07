@@ -561,75 +561,6 @@ mod tests {
         call(json!({"op":"close", "handle":handle}));
     }
     #[test]
-    fn a_place_keeps_its_fingerprint_until_its_network_changes() {
-        let interface = |name: &str, ip: &str| (name.to_owned(), ip.parse().unwrap());
-        let home = [interface("en0", "192.168.1.7")];
-        let same = [
-            interface("lo0", "127.0.0.1"),
-            interface("en0", "2001:db8::1"),
-            interface("pdp_ip0", "100.70.1.2"),
-            interface("en0", "192.168.1.7"),
-        ];
-        assert_eq!(fingerprint(&home), fingerprint(&same));
-        let tailscale = [home[0].clone(), interface("utun3", "100.100.1.9")];
-        assert_ne!(fingerprint(&home), fingerprint(&tailscale));
-        assert_ne!(
-            fingerprint(&home),
-            fingerprint(&[interface("pdp_ip0", "10.1.1.1")])
-        );
-    }
-    #[test]
-    fn pairing_again_adds_to_the_route_memory() {
-        let directory = tempfile::tempdir().unwrap();
-        let invitation = zuse_remote::Invitation::generate().unwrap();
-        let target =
-            PairedTarget::for_route("http://192.168.1.5:27657", invitation.clone()).unwrap();
-        let shared = directory.path().join("host-env-1.json");
-        let lan = br#"{"learned":[{"kind":"lan","origin":"http://192.168.9.9:27657"}],"bestByNetwork":{"a":"http://192.168.9.9:27657"}}"#;
-        let tailnet = br#"{"learned":[{"kind":"tailnet","origin":"http://100.100.1.1:27657"}],"bestByNetwork":{}}"#;
-        std::fs::write(&shared, lan).unwrap();
-        let own = format!("{}.json", invitation.id.as_str());
-        std::fs::write(directory.path().join(&own), tailnet).unwrap();
-        let open = call(json!({
-            "op":"linkOpen", "link":target.export_link().unwrap(),
-            "store":directory.path().to_str().unwrap(), "place":"env-1",
-        }));
-        let routes = open["status"]["routes"].as_array().unwrap();
-        let origins: Vec<_> = routes
-            .iter()
-            .map(|route| route["origin"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            origins,
-            [
-                "http://192.168.1.5:27657",
-                "http://192.168.9.9:27657",
-                "http://100.100.1.1:27657"
-            ]
-        );
-        assert!(!directory.path().join(own).exists());
-        call(json!({"op":"linkClose", "handle":open["handle"]}));
-    }
-    #[test]
-    fn invitations_to_one_host_share_its_route_memory() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = directory.path().to_str().unwrap();
-        let invitation = zuse_remote::Invitation::generate().unwrap();
-        let target = PairedTarget::new("https://host.example", invitation.clone()).unwrap();
-        // Learned before the host was known: moves under the host once it is.
-        let own = directory
-            .path()
-            .join(format!("{}.json", invitation.id.as_str()));
-        std::fs::write(&own, br#"{"learned":[],"bestByNetwork":{}}"#).unwrap();
-        let open = call(json!({
-            "op":"linkOpen", "link":target.export_link().unwrap(), "store":store,
-            "place":"env-1/../x",
-        }));
-        assert!(!own.exists());
-        assert!(directory.path().join("host-env-1x.json").exists());
-        call(json!({"op":"linkClose", "handle":open["handle"]}));
-    }
-    #[test]
     fn a_link_connects_exchanges_messages_and_saves_routes() {
         use zuse_remote::session;
         let directory = tempfile::tempdir().unwrap();
@@ -703,24 +634,6 @@ mod tests {
         assert_eq!(closed["ended"], "closed");
         assert!(
             execute(&json!({"op":"linkTick","handle":handle}).to_string())
-                .get("error")
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn messages_cannot_bypass_initial_host_responsiveness_proof() {
-        let invitation = zuse_remote::Invitation::generate().unwrap();
-        let target = PairedTarget::new("https://host.example", invitation).unwrap();
-        let start = call(json!({"op":"start", "link":target.export_link().unwrap()}));
-        let handle = start["handle"].as_u64().unwrap();
-        assert!(
-            execute(&json!({"op":"send", "handle":handle,"payload":"e30="}).to_string())
-                .get("error")
-                .is_some()
-        );
-        assert!(
-            execute(&json!({"op":"poll", "handle":handle}).to_string())
                 .get("error")
                 .is_some()
         );

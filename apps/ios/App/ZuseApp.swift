@@ -574,7 +574,10 @@ struct WorkspaceView: View {
         section = .settings
       }
       if arguments.contains("--new-chat-preview") {
-        openNewChat(cloud: false, focus: arguments.contains("--focus-composer"))
+        openNewChat(
+          cloud: false,
+          prompt: arguments.first { $0.hasPrefix("--draft=") }.map { String($0.dropFirst(8)) }
+            ?? "", focus: arguments.contains("--focus-composer"))
       }
       if arguments.contains(where: { $0.hasPrefix("--computer-preview=") }), launchTab == nil {
         showComputers = true
@@ -1163,8 +1166,10 @@ struct WorkspaceView: View {
         ChatHeaderTitle(
           title: session.title.isEmpty ? "Chat" : session.title,
           subtitle: [
-            workspace.projects.first { $0.id == session.projectId }?.name, branchName,
+            workspace.projects.first { $0.id == session.projectId }?.name
+              ?? workspace.openCloudChat?.repositoryName, branchName,
           ].compactMap { $0 }.joined(separator: " · "),
+          status: workspace.cloudStartupHeading,
           pullRequest: chatPullRequest,
           openPullRequest: { openPullRequestLink($0.url) },
           pages: (deck.pageIDs.count, deck.focusIndex),
@@ -1190,10 +1195,6 @@ struct WorkspaceView: View {
     ChatColumn {
       composer
     } conversation: { composerHeight in
-      if let status = workspace.cloudStartupStatus {
-        CloudStartupBanner(status: status)
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
       if workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
           Task { await workspace.loadOlder() }
@@ -1212,6 +1213,7 @@ struct WorkspaceView: View {
         messages: workspace.transcript.messages, sending: workspace.sendingMessages,
         sessionID: session.id, rpc: workspace.rpc,
         running: workspace.transcript.activeTurnID != nil,
+        starting: workspace.cloudStartup?.inline,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 44,
         hasEarlier: workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
@@ -1224,6 +1226,9 @@ struct WorkspaceView: View {
           paneContext(session).open(.filePreview, target: target.identity, title: name)
         }
       )
+      .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      // With no rows yet the list has no width of its own.
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay {
         if workspace.transcript.messages.isEmpty && workspace.sendingMessages.isEmpty
           && workspace.transcript.activeTurnID == nil
@@ -1291,7 +1296,9 @@ struct WorkspaceView: View {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
   private var composerPlaceholder: String {
-    if workspace.connectionIssue { return "Reconnecting to your computer…" }
+    if workspace.connectionIssue, !workspace.isCloudActive {
+      return "Reconnecting to your computer…"
+    }
     return workspace.transcript.activeTurnID != nil ? "Send a follow-up…" : "Ask Zuse"
   }
   private var hasDraft: Bool {
@@ -1388,7 +1395,7 @@ struct WorkspaceView: View {
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(.ultraThinMaterial, in: Capsule())
         .frame(maxWidth: .infinity, alignment: .leading)
-    } else if workspace.connectionIssue {
+    } else if workspace.connectionIssue, !workspace.cloudStartFailed {
       HStack(spacing: 8) {
         Circle().fill(.orange).frame(width: 6, height: 6)
         Text(
@@ -1522,6 +1529,8 @@ extension JSONValue {
 private struct ChatHeaderTitle: View {
   let title: String
   let subtitle: String
+  /// Takes the subtitle's place while the chat is getting ready.
+  var status: String?
   var pullRequest: PullRequestCheckoutSummary?
   var openPullRequest: (PullRequestCheckoutSummary) -> Void = { _ in }
   /// How many pages the chat has and which is in front, drawn as dots.
@@ -1530,7 +1539,10 @@ private struct ChatHeaderTitle: View {
   var body: some View {
     VStack(spacing: 1) {
       Text(title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-      if !subtitle.isEmpty || pullRequest != nil {
+      if let status {
+        ShimmerText(text: status, size: 13).lineLimit(1).transition(.opacity)
+          .accessibilityIdentifier("cloud-startup-status")
+      } else if !subtitle.isEmpty || pullRequest != nil {
         HStack(spacing: 5) {
           if !subtitle.isEmpty {
             Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
@@ -1557,28 +1569,9 @@ private struct ChatHeaderTitle: View {
         ChatPageDots(count: pages.count, index: pages.index, action: openPanes).padding(.top, 2)
       }
     }
+    .animation(.easeOut(duration: 0.25), value: status)
     .frame(maxWidth: 240)
     .accessibilityElement(children: pullRequest == nil && openPanes == nil ? .combine : .contain)
     .accessibilityAddTraits(.isHeader)
-  }
-}
-
-/// A thin, non-blocking status bar shown at the top of a cloud chat while its computer boots in
-/// the background, so the launch drops straight into the thread instead of a setup screen.
-/// Reconnect and failure states are handled by `connectionNotice`, not here.
-private struct CloudStartupBanner: View {
-  let status: CloudStartupStatus
-  var body: some View {
-    HStack(spacing: 10) {
-      ProgressView().controlSize(.small)
-      Text("\(status.detail)…").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-      Spacer(minLength: 0)
-    }
-    .padding(.horizontal, 16).padding(.vertical, 9)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(AppTheme.card)
-    .overlay(alignment: .bottom) { Divider() }
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("cloud-startup-banner")
   }
 }

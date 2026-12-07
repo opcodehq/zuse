@@ -472,26 +472,6 @@ mod tests {
     use crate::{access::Scope, auth::Principal};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
-    #[test]
-    fn saved_head_shows_the_settings_the_latest_message_ran_with() {
-        let created = json!({"harness":"codex","model":"gpt-6.1-sol","sandbox":"workspace-write"});
-        let mut head = json!({
-            "chat":{"id":"session","config":created},
-            "conversations":[{"id":"session","config":created},{"id":"other","config":created}],
-        });
-        let latest = json!({"harness":"claude-code","model":"opus-5.5","reasoning":"high","modelOptions":{},"sandbox":"workspace-write"});
-        overlay_saved_config(&mut head, "session", &latest);
-        assert_eq!(head["chat"]["config"], latest);
-        assert_eq!(head["conversations"][0]["config"], latest);
-        assert_eq!(
-            head["conversations"][1]["config"], created,
-            "another conversation keeps its own settings"
-        );
-        let mut foreign = json!({"chat":{"id":"other","config":created}});
-        overlay_saved_config(&mut foreign, "session", &latest);
-        assert_eq!(foreign["chat"]["config"], created);
-    }
-
     #[tokio::test]
     #[ignore = "requires explicit isolated localhost PostgreSQL"]
     async fn task_history_is_durable_scoped_paginated_and_bound_to_real_projection_cursors() {

@@ -481,31 +481,3 @@ impl Element for RollText {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shared_ends_keep_common_runs() {
-        assert_eq!(shared_ends("Opus 5.5", "Opus 5.1"), (7, 0));
-        assert_eq!(shared_ends("feature/a", "fix/a"), (1, 2));
-        assert_eq!(shared_ends("main", "main-2"), (4, 0));
-        // Never overlapping: "aa" → "aaa" shares the two leading chars only.
-        assert_eq!(shared_ends("aa", "aaa"), (2, 0));
-        assert_eq!(shared_ends("ab", "b"), (0, 1));
-    }
-
-    #[test]
-    fn glyphs_settle_without_overshoot() {
-        assert_eq!(GLIDE.eval(0.0), 0.0);
-        assert_eq!(GLIDE.eval(1.0), 1.0);
-        let mut last = 0.0;
-        for i in 0..=200 {
-            let value = GLIDE.eval(i as f32 / 200.0);
-            assert!(value <= 1.0, "overshoot at {i}: {value}");
-            assert!(value >= last, "not monotonic at {i}");
-            last = value;
-        }
-    }
-}

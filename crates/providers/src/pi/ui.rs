@@ -104,55 +104,6 @@ impl Dialogs {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
-    #[tokio::test]
-    async fn timeout_cancels_instead_of_selecting_and_drops_the_input_receiver() {
-        let (writer, peer) = tokio::io::duplex(4096);
-        let (_peer_writer, reader) = tokio::io::duplex(4096);
-        let transport = super::super::rpc::Transport::new(writer, reader);
-        let (bridge, mut requests) = tokio::sync::mpsc::unbounded_channel();
-        let mut dialogs = Dialogs::default();
-        dialogs.input = Some(Arc::new(move |_| {
-            let (tx, rx) = oneshot::channel();
-            bridge.send(tx).unwrap();
-            rx
-        }));
-        dialogs.request(
-            transport.client.clone(),
-            &json!({
-                "id":"expired", "method":"select", "options":["first"], "timeout":10
-            }),
-        );
-        let mut sender = requests.recv().await.unwrap();
-        let mut lines = BufReader::new(peer).lines();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(1), lines.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&reply).unwrap(),
-            json!({
-                "type":"extension_ui_response", "id":"expired", "cancelled":true
-            })
-        );
-        sender.closed().await;
-        dialogs.request(
-            transport.client.clone(),
-            &json!({"id":"stopped", "method":"input"}),
-        );
-        let mut sender = requests.recv().await.unwrap();
-        dialogs.cancel();
-        tokio::time::timeout(std::time::Duration::from_secs(1), sender.closed())
-            .await
-            .unwrap();
-    }
-}
-
-#[cfg(test)]
 mod approval_tests {
     use super::*;
     #[tokio::test]

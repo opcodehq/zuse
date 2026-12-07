@@ -14,6 +14,13 @@ pub struct CloudTarget {
     pub initial_session: String,
 }
 impl CloudTarget {
+    /// The same conversation of the same account's computer.
+    pub(crate) fn same_conversation(&self, other: &CloudTarget) -> bool {
+        self.subject == other.subject
+            && self.organization == other.organization
+            && self.workspace == other.workspace
+            && self.initial_session == other.initial_session
+    }
     /// Cloud deletion belongs to the account control plane, never guest Mutate.
     pub(crate) async fn delete_session(
         &self,
@@ -280,13 +287,10 @@ async fn forward(
         return;
     };
     // Authentication, account scope and cloud administration belong to the controller.
-    let authority = AuthRpc::handles(&method)
-        || matches!(
-            method.as_str(),
-            methods::CLOUD_ACCOUNT_STATUS
-                | methods::CLOUD_ACCOUNT_SIGN_IN
-                | methods::CLOUD_ACCOUNT_SIGN_OUT
-        );
+    let authority = matches!(
+        methods::spec(&method).route,
+        methods::Route::Cloud | methods::Route::Auth | methods::Route::Account
+    );
     let local_chat = frame.params["targetDeviceId"]
         .as_str()
         .and_then(|s| s.strip_prefix(crate::terminal::panel::LOCAL_MIRROR_PREFIX));
