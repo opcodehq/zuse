@@ -603,6 +603,10 @@ private struct StepRow: View {
     self.rpc = rpc
     self.resize = resize
   }
+  private struct DetailRequest: Equatable {
+    let rpc: ObjectIdentifier?
+    let content: JSONValue
+  }
   /// The step as the chat loaded it.
   private let summary: TimelineStep
   let first: Bool
@@ -613,7 +617,10 @@ private struct StepRow: View {
   /// The rest of a step that loaded in short, once it has been opened.
   @State private var detail: JSONValue?
   @State private var detailError: String?
-  private var step: TimelineStep { detail.map(summary.detailed) ?? summary }
+  private var step: TimelineStep {
+    guard summary.summarized, let detail else { return summary }
+    return summary.detailed(detail)
+  }
   /// Where step text starts: past the glyph column.
   static let textInset: CGFloat = 26
   private static let glyph: CGFloat = 16
@@ -738,8 +745,9 @@ private struct StepRow: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(AppTheme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     .padding(.bottom, 4)
-    // Again on a new connection, for a step opened while there was none.
-    .task(id: rpc.map(ObjectIdentifier.init)) { await loadDetail() }
+    // Again on a new connection, for a step opened while there was none, and if it changes.
+    .task(id: DetailRequest(rpc: rpc.map(ObjectIdentifier.init), content: summary.message.content))
+    { await loadDetail() }
   }
   private func loadDetail() async {
     guard let rpc else {
@@ -749,6 +757,7 @@ private struct StepRow: View {
     detailError = nil
     do {
       let part = try await MessagePart.read(summary.message, rpc: rpc)
+      guard !Task.isCancelled else { return }
       change { detail = part }
     } catch {
       guard !Task.isCancelled else { return }

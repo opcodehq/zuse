@@ -156,12 +156,8 @@ struct ChatBottomFade: View {
   /// view in the same pass as its content, which neither stops a fling nor shows a jump.
   @MainActor private final class ScrollKeeper {
     var following = true
-    /// Content that grows now is going in above.
-    private var addingAbove = false
-    private var addingTask: Task<Void, Never>?
     private weak var scroll: UIScrollView?
     private var observations: [NSKeyValueObservation] = []
-    private var height: CGFloat = 0
     private var size = CGSize.zero
 
     func attach(_ view: UIView) {
@@ -169,11 +165,10 @@ struct ChatBottomFade: View {
       while let next = parent, !(next is UIScrollView) { parent = next.superview }
       guard let found = parent as? UIScrollView, found !== scroll else { return }
       scroll = found
-      height = found.contentSize.height
       size = found.bounds.size
       observations = [
         found.observe(\.contentSize) { [weak self] _, _ in
-          MainActor.assumeIsolated { self?.contentChanged() }
+          MainActor.assumeIsolated { self?.follow() }
         },
         found.observe(\.contentInset) { [weak self] _, _ in
           MainActor.assumeIsolated { self?.follow() }
@@ -189,31 +184,16 @@ struct ChatBottomFade: View {
       ]
       follow()
     }
-    private func contentChanged() {
-      guard let scroll else { return }
-      let change = scroll.contentSize.height - height
-      height = scroll.contentSize.height
-      guard change != 0 else { return }
-      if following {
-        follow()
-      } else if addingAbove {
-        scroll.contentOffset.y += change
-      }
+    /// Moves with a message that moved, so it stays where it is on screen.
+    func shift(by distance: CGFloat) {
+      guard !following, let scroll, distance != 0 else { return }
+      scroll.contentOffset.y += distance
     }
     func follow() {
       guard following, let scroll, !scroll.isTracking else { return }
       let inset = scroll.adjustedContentInset
       let end = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
       if abs(scroll.contentOffset.y - end) > 0.5 { scroll.contentOffset.y = end }
-    }
-    /// Rows take a moment to reach their full height after they appear.
-    func addAbove() {
-      addingAbove = true
-      addingTask?.cancel()
-      addingTask = Task { [weak self] in
-        try? await Task.sleep(for: .milliseconds(800))
-        if !Task.isCancelled { self?.addingAbove = false }
-      }
     }
   }
   /// Finds the scroll view it is in.
@@ -287,6 +267,9 @@ struct ChatBottomFade: View {
     /// Within a couple of screens of the oldest message shown.
     @State private var nearTop = false
     @State private var keeper = ScrollKeeper()
+    /// A message to hold in place while earlier ones are added above it.
+    @State private var held: String?
+    private static let rows = "transcript-rows"
 
     var body: some View {
       ScrollView {
@@ -308,8 +291,14 @@ struct ChatBottomFade: View {
               openFile: openFile
             )
             .equatable()
+            .onGeometryChange(for: CGFloat?.self) { [held] geometry in
+              held == item.id ? geometry.frame(in: .named(Self.rows)).minY : nil
+            } action: { old, new in
+              if let old, let new { keeper.shift(by: new - old) }
+            }
           }
         }
+        .coordinateSpace(.named(Self.rows))
         .background(alignment: .top) { ScrollKeeperAnchor(keeper: keeper).frame(height: 1) }
       }
       .defaultScrollAnchor(
@@ -395,8 +384,23 @@ struct ChatBottomFade: View {
     }
 
     private func revealEarlier() {
-      keeper.addAbove()
-      showEarlier()
+      // What opens a partly loaded turn changes identity once the rest of it arrives; its
+      // messages don't.
+      let message = items.first {
+        switch $0 {
+        case .user, .reply: true
+        default: false
+        }
+      }
+      held = (message ?? items.first)?.id
+      Task { @MainActor [held] in
+        // Its place is known before anything goes in above it.
+        await Task.yield()
+        showEarlier()
+        // Rows take a moment to reach their full height after they appear.
+        try? await Task.sleep(for: .seconds(1))
+        if self.held == held { self.held = nil }
+      }
     }
     private func showEarlierIfNear() {
       guard nearTop, !following, hasEarlier, !loadingEarlier else { return }
