@@ -1204,7 +1204,8 @@ struct WorkspaceView: View {
         }
       #endif
       TranscriptView(
-        messages: workspace.transcript.messages, sessionID: session.id, rpc: workspace.rpc,
+        messages: workspace.transcript.messages, sending: workspace.sendingMessages,
+        sessionID: session.id, rpc: workspace.rpc,
         running: workspace.transcript.activeTurnID != nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 20,
@@ -1219,7 +1220,9 @@ struct WorkspaceView: View {
         }
       )
       .overlay {
-        if workspace.transcript.messages.isEmpty && workspace.transcript.activeTurnID == nil {
+        if workspace.transcript.messages.isEmpty && workspace.sendingMessages.isEmpty
+          && workspace.transcript.activeTurnID == nil
+        {
           ChatEmptyState(
             zapper: coordinatedBy(session),
             loading: (!workspace.sessionReady || workspace.openingTranscript)
@@ -1229,10 +1232,10 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if !workspace.outbox.isEmpty {
+      if !workspace.waitingMessages.isEmpty {
         ScrollView(.horizontal) {
           HStack {
-            ForEach(workspace.outbox) { message in
+            ForEach(workspace.waitingMessages) { message in
               VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).lineLimit(2)
                 HStack {

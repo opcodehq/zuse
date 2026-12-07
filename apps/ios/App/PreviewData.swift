@@ -103,6 +103,8 @@
       let arguments = ProcessInfo.processInfo.arguments
       // Long transcripts use the legacy record shape, which older hosts still send.
       let count = arguments.contains("--large-transcript") ? 10_000 : 0
+      // Replies many screens tall, among questions of a line.
+      let tall = arguments.contains("--tall-replies")
       var messages: [JSONValue] = (0..<count).map { index in
         let user = index % 3 == 0
         let text =
@@ -125,7 +127,11 @@
         return .object([
           "id": .string("preview-\(index)"), "sessionId": .string(session.id),
           "role": .string(user ? "user" : "assistant"),
-          "content": .object(["_tag": .string(user ? "user" : "assistant"), "text": .string(text)]),
+          "content": .object([
+            "_tag": .string(user ? "user" : "assistant"),
+            "text": .string(
+              tall && !user ? Array(repeating: text, count: 8).joined(separator: "\n\n") : text),
+          ]),
           "createdAt": .string("2026-10-18T00:00:00Z"),
         ])
       }

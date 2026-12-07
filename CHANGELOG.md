@@ -11,6 +11,7 @@
 
 ### Changed
 
+- iPhone: chats open on the conversation. What finished commands and edits ran and printed loads when you tap them, so more messages fit in the first load. Older messages load before you reach the top, messages you send appear at once, and pull requests are only looked up when you open them. Needs this version on the computer too.
 - Zapper characters keep their retro pixel art on desktop and web, and their pixel faces now show what the Zapper is doing: idle, working, threads working, needs you, a failed turn, done, paused or offline. Every expression changes whole pixels, idle faces hold still between blinks and glances, and reduced motion shows a still face for each state. The web app now draws the same characters as desktop instead of its older sprites.
 - The desktop transcript's agent activity is back to the live layout: the group header names and shimmers the step running now ("Running command…") instead of a static "Ran 1 command", and the "Working for…" / "Worked for…" line above replies is gone. Thoughts show a brain icon; commands read "Running" / "Ran".
 - Desktop read, edit and write rows show the file in a soft pill with its file-type icon and `+N −N`; patches across several files read "Edited N files". File types the tree icon set lacks (`.toml`, `.env`, …) use the full theme's icon instead of a blank page.
@@ -19,6 +20,7 @@
 
 ### Fixed
 
+- iPhone: scrolling back through a chat with very long replies no longer freezes the app.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.

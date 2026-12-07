@@ -152,6 +152,7 @@ struct PullRequestListView: View {
     .background(AppTheme.surface)
     .navigationTitle("Pull requests")
     .compactNavigationTitle()
+    .task(id: store.connection) { await store.prepare() }
     .task(id: "\(filterRaw)|\(repository ?? "")|\(store.repositories.map(\.slug))") {
       await model.load(filter: filter, repository: repository)
       updateOpenCount()

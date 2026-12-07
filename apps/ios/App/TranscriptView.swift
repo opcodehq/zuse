@@ -12,6 +12,8 @@ import ZuseCore
   /// only while the reader is at the latest message; scrolled back, what they read stays put.
   struct TranscriptView: View {
     let messages: [ChatMessage]
+    /// Just sent: shown after `messages` until they arrive there.
+    var sending: [ChatMessage] = []
     let sessionID: String
     let rpc: RPCClient?
     /// The host reports a turn in progress.
@@ -30,19 +32,29 @@ import ZuseCore
     /// that window, so opening is fast; scrolling back reveals what's already loaded, then asks the
     /// computer for more.
     @State private var window = Self.initialWindow
+    /// The oldest message shown, while more is fetched ahead of the reader: what arrives waits
+    /// above it, so nothing on screen moves until they reach the top.
+    @State private var oldestShown: String?
     private static let initialWindow = 80
     private static let windowStep = 160
     var body: some View {
       let total = messages.count
-      let start = ChatTimeline.windowStart(messages, keeping: window)
+      let start = ChatTimeline.windowStart(messages, keeping: window, from: oldestShown)
       let windowed = start > 0 ? Array(messages[start...]) : messages
       TranscriptScroll(
-        sessionID: sessionID, items: ChatTimeline.project(windowed, running: running),
+        sessionID: sessionID,
+        items: ChatTimeline.project(windowed, running: running, sending: sending),
         hasEarlier: start > 0 || hasEarlier, loadingEarlier: start == 0 && loadingEarlier,
         showEarlier: {
+          oldestShown = nil
           // From what is shown, which a turn boundary may have made longer than the window.
           window = total - start + Self.windowStep
           if start == 0 { loadEarlier() }
+        },
+        fetchAhead: {
+          guard start < Self.windowStep / 2, hasEarlier, !loadingEarlier else { return }
+          oldestShown = windowed.first?.id
+          loadEarlier()
         },
         rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
         openFile: openFile
@@ -50,7 +62,10 @@ import ZuseCore
       // Each chat keeps its own scroll state and opens at its latest message.
       .id(sessionID)
       // Reopen each chat on its tail rather than wherever the last one was expanded to.
-      .task(id: sessionID) { window = Self.initialWindow }
+      .task(id: sessionID) {
+        window = Self.initialWindow
+        oldestShown = nil
+      }
     }
   }
 
@@ -120,13 +135,17 @@ import ZuseCore
     var hasEarlier = false
     var loadingEarlier = false
     var showEarlier: () -> Void = {}
+    /// Gets more messages ready before the reader reaches the top.
+    var fetchAhead: () -> Void = {}
     let rpc: RPCClient?
     let bottomInset: CGFloat
     let respond: ((ChatMessage, String) async throws -> Void)?
     let openChanges: (() -> Void)?
     let openFile: OpenChatFile?
-    @State private var position = ScrollPosition(
-      edge: TranscriptPreviewFlags.startAtTop ? .top : .bottom)
+    /// Names everything in the list, to scroll to its end. Scrolling goes through a reader rather
+    /// than a bound `ScrollPosition`: with one, a tall row coming into view can set the lazy list
+    /// measuring back and forth forever, which freezes the app.
+    private static let content = "transcript-content"
     /// Whether new content scrolls into view: true at the latest message, false once the reader
     /// takes hold of the list, and true again when they let go at the bottom.
     @State private var following = !TranscriptPreviewFlags.startAtTop
@@ -143,6 +162,9 @@ import ZuseCore
     @State private var earlierTop: String?
 
     var body: some View {
+      ScrollViewReader { proxy in list(proxy) }
+    }
+    private func list(_ proxy: ScrollViewProxy) -> some View {
       ScrollView {
         VStack(spacing: 0) {
           // Outside the lazy stack on purpose: a lazy stack guesses the height of rows it hasn't
@@ -168,10 +190,9 @@ import ZuseCore
               .equatable()
             }
           }
-          .scrollTargetLayout()
         }
+        .id(Self.content)
       }
-      .scrollPosition($position)
       .defaultScrollAnchor(
         TranscriptPreviewFlags.startAtTop ? .top : .bottom, for: .initialOffset
       )
@@ -192,7 +213,7 @@ import ZuseCore
         TranscriptLog.note("past end at rest with \(items.count) rows; returning to the latest")
         following = true
         atLatest = true
-        scrollToEnd()
+        scrollToEnd(proxy)
       }
       .onScrollPhaseChange { old, phase, context in
         scrolling = phase != .idle
@@ -205,11 +226,13 @@ import ZuseCore
           following = Self.isAtLatest(context.geometry)
           withAnimation(.easeOut(duration: 0.2)) { atLatest = following }
           // Scrolling back to the top brings earlier messages in.
-          if !following, Self.isAtOldest(context.geometry) { revealEarlier() }
+          if !following {
+            if Self.isAtOldest(context.geometry) { revealEarlier() } else { fetchAhead() }
+          }
         }
       }
       // While following, new content and a resized composer bring the end into view exactly.
-      .onChange(of: items.last) { followLatest() }
+      .onChange(of: items.last) { followLatest(proxy) }
       .onChange(of: items.count) { old, new in
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
@@ -221,7 +244,7 @@ import ZuseCore
           let scrollToAnchor = {
             var quiet = Transaction()
             quiet.disablesAnimations = true
-            withTransaction(quiet) { position.scrollTo(id: anchor, anchor: .top) }
+            withTransaction(quiet) { proxy.scrollTo(anchor, anchor: .top) }
           }
           scrollToAnchor()
           Task { @MainActor in
@@ -234,11 +257,11 @@ import ZuseCore
         // catching up — land on the latest message once they have measured, over several
         // passes. Re-pinning on every growth (not only large jumps) stops an estimate that
         // shrinks from leaving the list resting past the end showing a blank screen.
-        if new > old { settleAtEnd() }
+        if new > old { settleAtEnd(proxy) }
       }
       // The composer and keyboard resize over a short animation; settle across it so opening the
       // composer re-pins to the latest message instead of resting past the end on a blank screen.
-      .onChange(of: bottomInset) { settleAtEnd() }
+      .onChange(of: bottomInset) { settleAtEnd(proxy) }
       .accessibilityIdentifier("chat-transcript")
       .overlay(alignment: .top) {
         // Messages dissolve into the top edge instead of cutting off hard under the navigation
@@ -253,17 +276,18 @@ import ZuseCore
         // Only once the reader has scrolled away: while following, a growing reply can be
         // briefly short of the end without needing the button.
         if !following && !atLatest && !items.isEmpty {
-          ScrollToLatestButton { jumpToLatest() }
+          ScrollToLatestButton { jumpToLatest(proxy) }
             .padding(.bottom, bottomInset + 10)
             .transition(.opacity.combined(with: .scale(scale: 0.85)))
         }
       }
       // Opening, rows measure and the composer settles after the first layout.
-      .task { settleAtEnd() }
+      .task { settleAtEnd(proxy) }
     }
 
     private func revealEarlier() {
-      guard hasEarlier, !loadingEarlier else { return }
+      // While they load, asking once marks where the reader is; asking again changes nothing.
+      guard hasEarlier, !loadingEarlier || earlierAnchor == nil else { return }
       earlierTop = items.first?.id
       // What opens a partly loaded turn changes identity once the rest of it arrives; its
       // messages don't.
@@ -276,41 +300,41 @@ import ZuseCore
       earlierAnchor = (message ?? items.first)?.id
       showEarlier()
     }
-    private func followLatest() {
+    private func followLatest(_ proxy: ScrollViewProxy) {
       guard following, !TranscriptPreviewFlags.startAtTop else { return }
-      scrollToEnd()
+      scrollToEnd(proxy)
       // A row that just appeared is placed by an estimate; once it has measured (the next
       // layout pass, and shortly after for text that lays out late), the end is set again.
       Task { @MainActor in
         await Task.yield()
-        if following { scrollToEnd() }
+        if following { scrollToEnd(proxy) }
         try? await Task.sleep(for: .milliseconds(50))
-        if following { scrollToEnd() }
+        if following { scrollToEnd(proxy) }
       }
     }
     /// Sets the end again over the next ~0.7 s while rows replace their estimated heights with
     /// measured ones, so a chat lands exactly on its latest message rather than near it.
-    private func settleAtEnd() {
+    private func settleAtEnd(_ proxy: ScrollViewProxy) {
       guard following, !TranscriptPreviewFlags.startAtTop else { return }
-      scrollToEnd()
+      scrollToEnd(proxy)
       Task { @MainActor in
         for delay in [30, 60, 100, 150, 150, 200] {
           try? await Task.sleep(for: .milliseconds(delay))
           guard following else { return }
-          scrollToEnd()
+          scrollToEnd(proxy)
         }
       }
     }
     /// The button: back to the latest message, following it again.
-    private func jumpToLatest() {
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
       following = true
       withAnimation(.easeOut(duration: 0.2)) { atLatest = true }
-      settleAtEnd()
+      settleAtEnd(proxy)
     }
-    private func scrollToEnd() {
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
       var quiet = Transaction()
       quiet.disablesAnimations = true
-      withTransaction(quiet) { position.scrollTo(edge: .bottom) }
+      withTransaction(quiet) { proxy.scrollTo(Self.content, anchor: .bottom) }
     }
     /// Resting beyond the last row by more than a bounce: nothing on screen.
     private static func isPastEnd(_ geometry: ScrollGeometry) -> Bool {
@@ -341,6 +365,8 @@ import ZuseCore
   /// AppKit recycles hosting cells and estimates offscreen row heights.
   struct TranscriptView: NSViewControllerRepresentable {
     let messages: [ChatMessage]
+    /// Just sent: shown after `messages` until they arrive there.
+    var sending: [ChatMessage] = []
     let sessionID: String
     let rpc: RPCClient?
     /// The host reports a turn in progress.
@@ -357,7 +383,8 @@ import ZuseCore
     }
     func updateNSViewController(_ controller: MacTranscriptController, context: Context) {
       controller.update(
-        ChatTimeline.project(messages, running: running), sessionID: sessionID, rpc: rpc,
+        ChatTimeline.project(messages, running: running, sending: sending), sessionID: sessionID,
+        rpc: rpc,
         respond: respond, openChanges: openChanges, openFile: openFile)
     }
   }

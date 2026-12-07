@@ -15,7 +15,8 @@ struct PullRequestRepository: Hashable, Identifiable {
   /// Whether the open computer can list pull requests (a canonical engine).
   private(set) var available = false
   private(set) var repositories: [PullRequestRepository] = []
-  private(set) var resolvingRepositories = false
+  /// The repositories are being found, or are about to be.
+  private(set) var resolvingRepositories = true
   /// Open pull requests across every repository, once counted.
   private(set) var openCount: Int?
   private(set) var preview = false
@@ -34,25 +35,47 @@ struct PullRequestRepository: Hashable, Identifiable {
   /// Reads through this client from now on. What is known stays until it answers, so a
   /// reconnect doesn't empty the screen.
   func attach(_ client: RPCClient) {
-    for task in tasks { task.cancel() }
-    tasks = []
+    stop()
     rpc = client
     tasks.append(
       Task { [weak self] in
         guard await client.canonical else { return }
         guard let self, self.rpc === client else { return }
         self.available = true
-        await self.resolveRepositories()
-        await self.refreshOpenCount(cached: true)
+        self.connection += 1
       })
   }
+  /// Changes with each connection, for screens to `prepare` again.
+  private(set) var connection = 0
+  /// The connection the repositories were last found over.
+  private var resolvedConnection = 0
+  /// Finds the computer's repositories, once per connection. Asking costs a lookup per project,
+  /// so only a screen that shows pull requests asks.
+  func prepare() async {
+    guard available, !preview, resolvedConnection != connection else { return }
+    // Shared by the screens that ask, and kept going when one of them closes.
+    if resolving == nil {
+      resolving = Task { [weak self] in
+        await self?.resolveRepositories()
+        if !Task.isCancelled { self?.resolving = nil }
+      }
+    }
+    await resolving?.value
+  }
+  private var resolving: Task<Void, Never>?
 
-  func detach() {
+  private func stop() {
     for task in tasks { task.cancel() }
     tasks = []
+    resolving?.cancel()
+    resolving = nil
+  }
+  func detach() {
+    stop()
     rpc = nil
     guard !preview else { return }
     available = false
+    resolvingRepositories = true
     repositories = []
     openCount = nil
   }
@@ -84,8 +107,9 @@ struct PullRequestRepository: Hashable, Identifiable {
             slug: slug,
             project: space["name"].string ?? URL(fileURLWithPath: path).lastPathComponent))
       }
-      guard self.rpc === rpc else { return }
+      guard self.rpc === rpc, !Task.isCancelled else { return }
       repositories = found
+      resolvedConnection = connection
     } catch {
       // Projects stay unknown; the list explains how to add one.
     }

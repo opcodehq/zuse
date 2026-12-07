@@ -568,8 +568,7 @@ import ZuseCore
       }
     }
   }
-  /// Attaches what reads from this computer beyond its lists. Pull requests cost a lookup per
-  /// project, so only a computer in focus has them read.
+  /// Attaches what reads from this computer beyond its lists.
   func attachStores(pullRequests wantsPullRequests: Bool) {
     guard let rpc else { return }
     if zappersClient !== rpc {

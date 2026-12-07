@@ -14,6 +14,8 @@ public struct CanonicalTranscript: Sendable {
   private var earlierAnchor: String?
   /// The host has older messages than these.
   public private(set) var hasEarlier = false
+  /// The host sent finished tool calls in short; `MessagePart` reads one in full.
+  private var stepsSummarized = false
   public init() {}
 
   public var isEmpty: Bool { entries.isEmpty }
@@ -38,6 +40,8 @@ public struct CanonicalTranscript: Sendable {
       "tailBytes": .number(Double(Self.openingBytes)),
       "tailAnchor": anchor.map(JSONValue.string) ?? .null,
       "resume": resume ?? .null,
+      // The conversation first: what a finished tool call ran and printed loads when opened.
+      "summarizeSteps": .bool(true),
     ]
   }
   /// The settled messages to hash into a resume hint, unless there is nothing or too much to be
@@ -100,6 +104,7 @@ public struct CanonicalTranscript: Sendable {
       }
     }
     entries = next
+    if !initialized { stepsSummarized = update["stepsSummarized"].bool }
     // Sent with a watch's first frame and whenever it changes.
     if case .bool(let more) = update["historyHasMore"] {
       hasEarlier = more
@@ -140,16 +145,10 @@ public struct CanonicalTranscript: Sendable {
         content["_durationMs"] = entry["durationMs"]
         content["_createdAt"] = entry["createdAt"]
         if kind == "tool" {
-          let call = part["call"]
-          content["_tag"] = .string("tool_use")
-          content["tool"] = .string(
-            call["name"].string ?? call["tool"].string ?? call["kind"].string ?? "Tool")
-          content["input"] = call
-          let text = [
-            call["command"].string, call["path"].string, call["pattern"].string, call["url"].string,
-            call["query"].string, part["output"].string,
-          ].compactMap { $0 }.joined(separator: "\n")
-          content["text"] = .string(text.isEmpty ? call.pretty : text)
+          content.merge(Self.toolContent(part)) { $1 }
+          if stepsSummarized, part["resolved"].bool, part["subagentStatus"].string != "running" {
+            content["_summarized"] = .bool(true)
+          }
         }
         return ChatMessage(
           id: "\(entryID):\(partID)", sessionId: sessionID,
@@ -157,5 +156,38 @@ public struct CanonicalTranscript: Sendable {
           createdAt: stamp ?? "")
       }
     }
+  }
+
+  /// A tool part as the timeline reads it.
+  static func toolContent(_ part: JSONValue) -> [String: JSONValue] {
+    guard case .object(var content) = part else { return [:] }
+    let call = part["call"]
+    content["_tag"] = .string("tool_use")
+    content["tool"] = .string(
+      call["name"].string ?? call["tool"].string ?? call["kind"].string ?? "Tool")
+    content["input"] = call
+    let text = [
+      call["command"].string, call["path"].string, call["pattern"].string, call["url"].string,
+      call["query"].string, part["output"].string,
+    ].compactMap { $0 }.joined(separator: "\n")
+    content["text"] = .string(text.isEmpty ? call.pretty : text)
+    return content
+  }
+}
+
+/// One part of a message in full, from a host that sent it in short.
+public enum MessagePart {
+  public static func read(_ message: ChatMessage, rpc: RPCClient) async throws -> JSONValue {
+    guard let entry = message.content["_entryId"].string, let part = message.content["id"].string
+    else { throw ClientError("This step can’t be opened.") }
+    let reply = try await rpc.call(
+      "ReadMessagePart",
+      [
+        "chatId": .string(message.sessionId), "entryId": .string(entry), "partId": .string(part),
+      ])
+    guard reply["kind"].string == "tool", reply["id"].string == part else {
+      throw ClientError("The host sent an unreadable step.")
+    }
+    return reply
   }
 }
