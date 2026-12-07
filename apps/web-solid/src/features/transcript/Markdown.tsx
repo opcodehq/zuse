@@ -56,8 +56,10 @@ function paced(source: Accessor<string>, live: Accessor<boolean>): Accessor<stri
   return value;
 }
 
-export function Markdown(props: { text: string; live: boolean; class?: string; htmlPreview?: boolean; decorate?: (html: string) => string; onClick?: (event: MouseEvent) => void }) {
-  const doc = new IncrementalMarkdown();
+/** `breaks` turns a single line break into a line break, for text that a person typed. It is read once. */
+export function Markdown(props: { text: string; live: boolean; class?: string; htmlPreview?: boolean; breaks?: boolean; decorate?: (html: string) => string; onClick?: (event: MouseEvent) => void }) {
+  // eslint-disable-next-line solid/reactivity -- the line break mode does not change while the text is shown
+  const doc = new IncrementalMarkdown(props.breaks);
   // eslint-disable-next-line solid/reactivity -- paced reads both accessors inside an effect
   const text = paced(() => props.text, () => props.live);
   // The block list is updated in place, so every update must notify.
