@@ -7,6 +7,8 @@ import { defineConfig } from "astro/config";
 export default defineConfig({
 	site: "https://www.zuse.sh",
 	adapter: cloudflare({ imageService: "passthrough" }),
+	// The site keeps no sessions; without this the adapter asks Cloudflare for a SESSION KV namespace.
+	session: false,
 	integrations: [react(), mdx()],
 	devToolbar: { enabled: false },
 	// Pages are served without a trailing slash (/blog, not /blog/), as before.
