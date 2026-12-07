@@ -5,7 +5,7 @@
   extension WorkspaceModel {
     static func previewModelCatalog() throws -> [ModelProvider] {
       let json =
-        #"{"providers":{"Preview":{"displayName":"OpenAI · sample","defaultModelId":"sample-balanced","models":[{"id":"sample-balanced","label":"GPT-4.1","optionDescriptors":[{"id":"reasoning","kind":"select","defaultId":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]},{"id":"sample-fast","label":"GPT-4.1 mini"},{"id":"sample-reasoning","label":"o3"},{"id":"sample-code","label":"o4-mini"}]},"sample-anthropic":{"displayName":"Anthropic · sample","models":[{"id":"sample-sonnet","label":"Claude Sonnet 4"},{"id":"sample-opus","label":"Claude Opus 4"}]},"sample-google":{"displayName":"Google · sample","models":[{"id":"sample-pro","label":"Gemini 2.5 Pro"},{"id":"sample-flash","label":"Gemini 2.5 Flash"}]}}}"#
+        #"{"providers":{"Preview":{"displayName":"OpenAI · sample","defaultModelId":"sample-balanced","models":[{"id":"sample-balanced","label":"GPT-6.1 Sol","optionDescriptors":[{"id":"reasoning","kind":"select","defaultId":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]},{"id":"sample-fast","label":"GPT-6.1 mini"},{"id":"sample-reasoning","label":"o3"},{"id":"sample-code","label":"o4-mini"}]},"sample-anthropic":{"displayName":"Anthropic · sample","models":[{"id":"sample-sonnet","label":"Claude Sonnet 4"},{"id":"sample-opus","label":"Claude Opus 4"}]},"sample-google":{"displayName":"Google · sample","models":[{"id":"sample-pro","label":"Gemini 2.5 Pro"},{"id":"sample-flash","label":"Gemini 2.5 Flash"}]}}}"#
       return try ModelProvider.parse(JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
     }
     func choosePreviewModel(_ model: String) {
@@ -63,20 +63,22 @@
             providerId: "Preview", model: "sample-balanced", worktreeId: nil)
         ]
       }
-      projects = [ProjectRow(id: "preview-project", name: "Zuse · Preview")]
+      projects = [ProjectRow(id: "preview-project", name: "Atlas")]
       if ProcessInfo.processInfo.arguments.contains("--home-preview") {
         // Two checkouts named "zuse" from different owners (so both read `owner/repo`), and a
         // website whose Zuse Cloud chats join its section.
+        let store = ProcessInfo.processInfo.arguments.contains("--store-preview")
+        let sample = Self.previewOwner
         projects = [
           ProjectRow(
-            id: "preview-project", name: "zuse", repositoryId: "commit:5e1f0c2a",
-            remoteRepository: "github.com/swarajbachu/zuse"),
+            id: "preview-project", name: store ? "atlas" : "zuse", repositoryId: "commit:5e1f0c2a",
+            remoteRepository: "github.com/\(sample)/\(store ? "atlas" : "zuse")"),
           ProjectRow(
             id: "preview-website", name: "website", repositoryId: "commit:9b7d41e3",
-            remoteRepository: "github.com/opcodehq/website"),
+            remoteRepository: "github.com/\(sample)/website"),
           ProjectRow(
-            id: "preview-fork", name: "zuse", repositoryId: "commit:a83c77d0",
-            remoteRepository: "github.com/opcodehq/zuse"),
+            id: "preview-fork", name: store ? "mobile" : "zuse", repositoryId: "commit:a83c77d0",
+            remoteRepository: "github.com/\(sample)\(store ? "/mobile" : "-fork/zuse")"),
         ]
         sessions += [
           SessionRow(
@@ -297,7 +299,10 @@
 
     /// `--home-preview`'s Zuse Cloud chats: two on the website the computer has checked out (so
     /// they share its section), one archived, and one on a repository only Zuse Cloud has.
+    /// An owner nobody on GitHub has, so samples show no one's picture.
+    private static let previewOwner = "atlas-sample-workspace"
     static func previewHomeCloudChats() -> [CloudChat] {
+      let sample = previewOwner
       let rows = [
         previewWorkspace(
           "home-1", project: "proj_site", title: "Ship the pricing page", branch: "pricing",
@@ -314,12 +319,12 @@
       ]
       let projects = try? JSONValue.array([
         .object([
-          "projectId": .string("proj_site"), "displayName": .string("opcodehq/website"),
-          "repositoryIdentity": .string("github.com/opcodehq/website"),
+          "projectId": .string("proj_site"), "displayName": .string("\(sample)/website"),
+          "repositoryIdentity": .string("github.com/\(sample)/website"),
         ]),
         .object([
-          "projectId": .string("proj_api"), "displayName": .string("swarajbachu/api"),
-          "repositoryIdentity": .string("github.com/swarajbachu/api"),
+          "projectId": .string("proj_api"), "displayName": .string("\(sample)/api"),
+          "repositoryIdentity": .string("github.com/\(sample)/api"),
         ]),
       ]).decode([CloudProject].self)
       return (try? CloudClient.chats(rows, projects: projects, scope: .all)) ?? []

@@ -466,6 +466,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       case .account: AccountSettingsView(workspace: workspace)
       case .appearance: AppearanceSettingsView()
       case .archived: ArchivedChatsView(workspace: workspace, open: actions.openChat)
+      case .privacy: PrivacySettingsView()
       case .help: HelpSettingsView { section = .computers }
       case .issues: IssuesListView(workspace: workspace) { issuePath = [$0] }
       case .computers: ComputersView(workspace: workspace)

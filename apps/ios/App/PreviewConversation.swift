@@ -119,6 +119,8 @@
             part("err", "error", ["message": .string("Snapshot server unavailable on port 4005.")]),
           ]),
       ]
+      // The App Store's screenshots end on the finished work.
+      if ProcessInfo.processInfo.arguments.contains("--store-preview") { entries.removeLast(2) }
       if running {
         let live = Int(now.timeIntervalSince1970 * 1000) - 14_000
         entries += [

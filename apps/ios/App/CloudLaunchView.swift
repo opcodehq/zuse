@@ -396,6 +396,7 @@ struct CloudLaunchView: View {
     return request
   }
   private func launch() async {
+    guard !busy, await AIConsent.shared.request() else { return }
     guard accountGeneration == workspace.account.generation, !busy else { return }
     failure = nil
     let generation = accountGeneration

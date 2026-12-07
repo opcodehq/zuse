@@ -243,6 +243,10 @@ struct NewChatView: View {
     }
   }
   private func create() async {
+    let opening = intent?.initialPrompt ?? prompt.wrappedValue
+    if canCreate, !opening.allSatisfy(\.isWhitespace) {
+      guard await AIConsent.shared.request() else { return }
+    }
     guard canCreate, let rpc = workspace.rpc, let intentKey else { return }
     creating = true
     failure = nil

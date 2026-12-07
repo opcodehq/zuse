@@ -1428,6 +1428,7 @@ struct CloudStartupStatus: Equatable {
   }
   private var sessionModelOptions: [String: [String: String]] = [:]
   func send() async {
+    guard canSend, await AIConsent.shared.request() else { return }
     guard canSend, let session = selectedSession, let archive else { return }
     draftTask?.cancel()
     let originalDraft = draft
@@ -1481,6 +1482,7 @@ struct CloudStartupStatus: Equatable {
     } catch { self.error = error.localizedDescription }
   }
   func respondToUI(_ message: ChatMessage, text: String) async throws {
+    try await AIConsent.shared.require()
     guard sessionReady, let archive, selectedSession?.id == message.sessionId else {
       throw ClientError("Open this chat to respond.")
     }
@@ -1494,6 +1496,13 @@ struct CloudStartupStatus: Equatable {
     await flushOutbox()
   }
   func flushOutbox(retryID: String? = nil) async {
+    if !AIConsent.shared.allowed {
+      // Waiting messages ask once by themselves; a retry always asks.
+      let asks =
+        retryID != nil
+        || (!AIConsent.shared.declined && outbox.contains { $0.delivery == .queued })
+      guard asks, await AIConsent.shared.request() else { return }
+    }
     guard !sending, connectionState == "Connected", let session = selectedSession, let rpc,
       let archive
     else { return }
@@ -1803,6 +1812,12 @@ struct CloudStartupStatus: Equatable {
     } else {
       restoreWorkspace()
     }
+  }
+  /// Asks the server to delete the account, then clears it from this device. Throws, leaving
+  /// everything as it was, when the server didn't accept.
+  func deleteAccount() async throws {
+    try await cloud.deleteAccount()
+    await signOut()
   }
   func signOut() async {
     clearingAccount = true
