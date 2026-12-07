@@ -1,7 +1,8 @@
 // Plugins and Cloud. The plugins route is the catalog alone, as on desktop. Settings mounts the same export for its
 // plugins and cloud sections, so it follows the route to the installed list or the Cloud workspaces page.
-import { Match, Switch } from "solid-js";
+import { Match, Show, Switch } from "solid-js";
 import { navigate, view } from "@/core/view";
+import { PageBar } from "@/features/workspace/PageBar";
 import { PageTitle } from "./ui";
 import { Browse } from "./plugins/Browse";
 import { Installed } from "./plugins/Installed";
@@ -28,6 +29,7 @@ export function openCloud(tab: CloudTab = "setup") {
 export function Plugins() {
   return (
     <div class="pc-root">
+      <Show when={view.route.kind === "plugins"}><PageBar /></Show>
       <div class="pc-scroll">
         <Switch fallback={<Browse />}>
           <Match when={settingsSection() === "cloud"}>
