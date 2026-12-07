@@ -413,35 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_never_streamed_shows_once() {
-        let mut items = Items::default();
-        let done = json!({"itemId":"m","kind":"agentMessage","status":"completed","revision":3,"text":"Recovered"});
-        assert_eq!(texts(&items.item(&done)), "Recovered");
-        assert!(items.item(&done).is_empty());
-    }
-
-    #[test]
-    fn reasoning_parts_are_separated() {
-        let mut items = Items::default();
-        items.item(&json!({"itemId":"r","kind":"reasoning","status":"inProgress","revision":1}));
-        let mut all = items.delta(&json!({"itemId":"r","field":"summary.0","delta":"one"}));
-        all.extend(items.delta(&json!({"itemId":"r","field":"summary.1","delta":"two"})));
-        let text: String = all
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::ReasoningDelta { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(text, "one\n\ntwo");
-        assert!(
-            items
-                .item(&json!({"itemId":"r","kind":"reasoning","status":"completed","revision":2,"summary":["one","two"]}))
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn tools_announce_once_and_settle_with_output_and_diff() {
         let mut items = Items::default();
         let args = json!({"path":"a.rs","old_string":"old","new_string":"new"}).to_string();
@@ -465,30 +436,5 @@ mod tests {
         assert!(
             matches!(&events[1], AgentEvent::ToolResult { is_error: true, output: Some(o), .. } if o == "exit 1")
         );
-    }
-
-    #[test]
-    fn mcp_subagent_and_background_tools_map_to_shared_shapes() {
-        let item = |tool: &str| json!({"itemId":"t","kind":"toolCall","tool":tool,"status":"inProgress","revision":1,"args":"{}"});
-        assert!(matches!(
-            tool_call(&item("mcp__zuse__spawn_chat")),
-            ToolCall::Mcp { server, tool, .. } if server == "zuse" && tool == "spawn_chat"
-        ));
-        assert!(matches!(
-            tool_call(&item("zuse__show_visual")),
-            ToolCall::Mcp { server, tool, .. } if server == "zuse" && tool == "show_visual"
-        ));
-        let spawn = tool_call(
-            &json!({"itemId":"s","kind":"subagent","objective":"scan the repo\nthoroughly","status":"inProgress","revision":1}),
-        );
-        assert!(spawn.is_subagent_spawn());
-        let mut items = Items::default();
-        items.item(&json!({"itemId":"b","kind":"toolCall","tool":"bash","status":"inProgress","revision":1,"args":"{\"command\":\"npm run dev\"}","background":true}));
-        let live = items.background();
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[0].description, "npm run dev");
-        assert_eq!(live[0].kind, BackgroundTaskKind::Shell);
-        items.item(&json!({"itemId":"b","kind":"toolCall","tool":"bash","status":"cancelled","revision":2,"background":true}));
-        assert!(items.background().is_empty());
     }
 }

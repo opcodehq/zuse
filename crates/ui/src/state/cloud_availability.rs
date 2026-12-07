@@ -130,13 +130,6 @@ impl CloudAvailability {
     pub(crate) fn can_wake(&self) -> bool {
         self.controls == Controls::Free
     }
-    #[cfg(test)]
-    pub(crate) fn of(lifecycle: Lifecycle) -> Self {
-        Self {
-            lifecycle,
-            ..Self::default()
-        }
-    }
 }
 
 #[cfg(test)]

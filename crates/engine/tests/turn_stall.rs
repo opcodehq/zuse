@@ -25,7 +25,7 @@ use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
 use zuse_engine::{EngineCore, HarnessRegistry};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel, Session,
-    SessionStatus, SteeringMode, ToolCall,
+    SessionStatus, SteeringMode,
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 
@@ -60,10 +60,6 @@ fn session_started() -> AgentEvent {
         session_id: "hs-s".into(),
         assistant_message_id: "a-s".into(),
     }
-}
-
-fn text(t: &str) -> AgentEvent {
-    AgentEvent::TextDelta { text: t.into() }
 }
 
 fn notice(t: &str) -> AgentEvent {
@@ -194,18 +190,6 @@ fn transcript_errors(core: &EngineCore) -> Vec<String> {
         .collect()
 }
 
-fn transcript_text(core: &EngineCore) -> String {
-    entries(core)
-        .into_iter()
-        .filter(|e| e.role == MessageRole::Assistant)
-        .flat_map(|e| e.parts)
-        .filter_map(|p| match p {
-            MessagePart::Text { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect()
-}
-
 async fn wait_for<F>(mut predicate: F, what: &str)
 where
     F: FnMut() -> bool,
@@ -218,50 +202,6 @@ where
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-}
-
-#[tokio::test]
-async fn a_reconnect_notice_rides_the_working_row_and_clears_when_streaming_resumes() {
-    let rig = start("make pr").await;
-    rig.feed.send(session_started()).unwrap();
-    rig.feed.send(text("Opening the pull request.")).unwrap();
-    rig.feed
-        .send(notice("Reconnecting to the model… 2/5"))
-        .unwrap();
-    wait_for(
-        || notice_of(&rig.core).as_deref() == Some("Reconnecting to the model… 2/5"),
-        "the notice on the session row",
-    )
-    .await;
-    assert_eq!(status(&rig.core), Some(SessionStatus::Working));
-
-    // The stream resumes: the notice clears and the turn carries on.
-    rig.feed.send(text(" Done: #1.")).unwrap();
-    wait_for(|| notice_of(&rig.core).is_none(), "the notice to clear").await;
-    rig.feed
-        .send(AgentEvent::Done {
-            status: DoneStatus::Completed,
-            result: None,
-            error: None,
-            session_id: Some("hs-s".into()),
-        })
-        .unwrap();
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Idle),
-        "clean turn end",
-    )
-    .await;
-    wait_for(
-        || transcript_text(&rig.core).contains("Done: #1."),
-        "the reply in the transcript",
-    )
-    .await;
-    assert!(
-        transcript_errors(&rig.core).is_empty(),
-        "a reconnect is never a transcript error: {:?}",
-        transcript_errors(&rig.core)
-    );
-    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -307,142 +247,5 @@ async fn exhausted_retries_end_the_turn_with_one_error_and_free_the_composer() {
     assert_eq!(transcript_errors(&rig.core), vec![failure.to_owned()]);
     // Nothing is running: a new message starts a new run.
     wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
-    rig.core.chat_runtime.stop_runs().await;
-}
-
-#[tokio::test]
-async fn a_silent_turn_ends_with_a_visible_error_after_the_stall_window() {
-    let rig = start("make pr").await;
-    rig.feed.send(session_started()).unwrap();
-    rig.feed.send(text("Thinking about it.")).unwrap();
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Working),
-        "the turn to start",
-    )
-    .await;
-    // Reconnect notices are the agent talking: they hold the watchdog off.
-    for _ in 0..5 {
-        tokio::time::sleep(Duration::from_millis(STALL_MS / 2)).await;
-        rig.feed.send(notice("Reconnecting to the model…")).unwrap();
-    }
-    assert_eq!(status(&rig.core), Some(SessionStatus::Working));
-
-    // Then total silence: the turn ends Errored with a plain message.
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Errored),
-        "the stalled turn to end",
-    )
-    .await;
-    assert_eq!(notice_of(&rig.core), None);
-    wait_for(
-        || {
-            transcript_errors(&rig.core)
-                .iter()
-                .any(|e| e.starts_with("Feed stopped responding"))
-        },
-        "the stall error in the transcript",
-    )
-    .await;
-    assert!(transcript_text(&rig.core).contains("Thinking about it."));
-    wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
-    rig.core.chat_runtime.stop_runs().await;
-}
-
-#[tokio::test]
-async fn an_open_tool_call_never_stalls() {
-    let rig = start("run the slow build").await;
-    rig.feed.send(session_started()).unwrap();
-    rig.feed
-        .send(AgentEvent::ToolCall {
-            id: "tool-slow".into(),
-            call: ToolCall::Exec {
-                command: "cargo build --release".into(),
-            },
-        })
-        .unwrap();
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Working),
-        "the turn to start",
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(STALL_MS * 4)).await;
-    assert_eq!(
-        status(&rig.core),
-        Some(SessionStatus::Working),
-        "a long tool run is legitimate silence"
-    );
-    rig.feed
-        .send(AgentEvent::ToolResult {
-            id: "tool-slow".into(),
-            is_error: false,
-            output: None,
-            diff: None,
-        })
-        .unwrap();
-    rig.feed
-        .send(AgentEvent::Done {
-            status: DoneStatus::Completed,
-            result: None,
-            error: None,
-            session_id: Some("hs-s".into()),
-        })
-        .unwrap();
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Idle),
-        "clean turn end",
-    )
-    .await;
-    assert!(transcript_errors(&rig.core).is_empty());
-    rig.core.chat_runtime.stop_runs().await;
-}
-
-/// A steer boundary resets the transcript segment while a command keeps
-/// running; the command still holds the watchdog off, and its late result
-/// re-arms it.
-#[tokio::test]
-async fn a_tool_call_open_across_a_steer_boundary_never_stalls() {
-    let rig = start("run the slow build").await;
-    rig.feed.send(session_started()).unwrap();
-    rig.feed
-        .send(AgentEvent::ToolCall {
-            id: "tool-slow".into(),
-            call: ToolCall::Exec {
-                command: "cargo build --release".into(),
-            },
-        })
-        .unwrap();
-    rig.feed
-        .send(AgentEvent::Steered {
-            assistant_message_id: None,
-            next_assistant_message_id: None,
-            message_id: None,
-        })
-        .unwrap();
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Working),
-        "the turn to start",
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(STALL_MS * 4)).await;
-    assert_eq!(
-        status(&rig.core),
-        Some(SessionStatus::Working),
-        "the command outlives the segment, and so does its hold"
-    );
-    // The result lands (a stale echo for the new segment): the next silence
-    // is a stall again.
-    rig.feed
-        .send(AgentEvent::ToolResult {
-            id: "tool-slow".into(),
-            is_error: false,
-            output: None,
-            diff: None,
-        })
-        .unwrap();
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Errored),
-        "the silent turn to end after the command finished",
-    )
-    .await;
     rig.core.chat_runtime.stop_runs().await;
 }

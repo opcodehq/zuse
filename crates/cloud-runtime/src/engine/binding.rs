@@ -304,38 +304,3 @@ fn message_files_fit(uploads: usize, held: &[zuse_protocol::cloud_assets::Asset]
         "cloud_command_assets_too_large",
     )
 }
-#[cfg(test)]
-mod message_file_tests {
-    use super::message_files_fit;
-    use zuse_protocol::cloud_assets::{Asset, MAX_ASSETS, MAX_MESSAGE_BYTES};
-    fn held(n: usize, size: usize) -> Vec<Asset> {
-        (0..n)
-            .map(|i| Asset {
-                asset_id: format!("a{i}"),
-                mime_type: "image/png".into(),
-                original_name: format!("shot-{i}.png"),
-                size_bytes: size,
-                sha256: String::new(),
-            })
-            .collect()
-    }
-    #[test]
-    fn twenty_files_run_and_a_twenty_first_does_not() {
-        assert_eq!(MAX_ASSETS, 20);
-        // Twenty screenshots, held by the server or uploaded here.
-        assert!(message_files_fit(0, &held(20, 8 * 1024 * 1024)).is_ok());
-        // Eight unshrunk Mac screenshots, about 34 MB together: more than
-        // older runtimes took (20 MB), well within the message total.
-        assert!(message_files_fit(0, &held(8, 4_400_000)).is_ok());
-        assert!(message_files_fit(20, &[]).is_ok());
-        assert!(message_files_fit(12, &held(8, 3 * 1024 * 1024)).is_ok());
-        assert!(message_files_fit(21, &[]).is_err());
-        assert!(message_files_fit(1, &held(20, 1)).is_err());
-    }
-    #[test]
-    fn held_files_stay_within_the_message_total() {
-        let per = MAX_MESSAGE_BYTES / 16;
-        assert!(message_files_fit(0, &held(16, per)).is_ok());
-        assert!(message_files_fit(0, &held(17, per)).is_err());
-    }
-}

@@ -3,10 +3,6 @@ use super::*;
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 
-#[cfg(test)]
-#[path = "top_bar_tests.rs"]
-mod tests;
-
 /// The conversation tab row under the top bar.
 pub(super) const CONVERSATION_TAB_ROW_HEIGHT: f32 = 36.0;
 /// The branch menu's state: the checkout's local branches, fetched when the

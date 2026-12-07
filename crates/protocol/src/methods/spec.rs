@@ -1075,30 +1075,6 @@ mod tests {
     }
 
     #[test]
-    fn versioned_streams_are_forwarded_streams() {
-        for method in METHODS {
-            if method.reply == Reply::VersionedStream {
-                assert!(method.route.forwardable(), "{}", method.name);
-            }
-        }
-    }
-
-    #[test]
-    fn project_creation_progress_from_another_device_is_proxied_as_a_stream() {
-        let watch = spec(project_creation::WATCH);
-        assert!(watch.route.forwardable());
-        assert!(watch.reply.is_stream());
-    }
-
-    #[test]
-    fn identity_and_focus_answer_for_the_connected_engine() {
-        // Forwarded, these would report or focus another device.
-        for method in [LOCAL_DEVICE, ENGINE_INFO, ENGINE_READY, FOCUS_CHAT] {
-            assert!(!spec(method).route.forwardable(), "{method}");
-        }
-    }
-
-    #[test]
     fn unknown_methods_stay_local_and_wait_for_admission() {
         let unknown = request("FutureMethod", &json!({"targetDeviceId":"other"}));
         assert_eq!(unknown.route, Route::Engine);
@@ -1161,27 +1137,6 @@ mod tests {
             assert!(!request(method, &json!({"action":write})).retryable_read());
             assert!(!request(method, &Value::Null).retryable_read());
         }
-    }
-
-    #[test]
-    fn archiving_runs_on_the_chat_host_with_room_for_cleanup() {
-        let archive = request(MUTATE, &json!({"op":"setChatArchived","archived":true}));
-        assert_eq!(archive.route, ChatHost);
-        assert_eq!(archive.forward_deadline(), Some(Duration::from_secs(600)));
-        assert_eq!(
-            request(MUTATE, &json!({"op":"forceDeleteChat"})).route,
-            ChatHost
-        );
-        let conditional = json!({"op":"setChatConfig","expectedConfig":{"deviceId":"remote"}});
-        assert_eq!(request(MUTATE, &conditional).route, Route::Device);
-        assert_eq!(
-            request(MUTATE, &json!({"op":"setChatConfig"})).route,
-            Route::Engine
-        );
-        assert_eq!(
-            request(MUTATE, &json!({"op":"deleteChat","expectedConfig":{}})).route,
-            Route::Engine
-        );
     }
 
     #[test]

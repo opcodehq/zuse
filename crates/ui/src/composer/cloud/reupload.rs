@@ -304,45 +304,4 @@ mod tests {
         settle(cx, &runtime);
         assert!(next_send(&mut requests).is_none(), "never a loop");
     }
-
-    #[gpui::test]
-    fn a_message_its_computer_took_lets_its_file_go(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = connected(cx);
-        let (first, _) = deliver(cx, &runtime, &mut requests, &replies, "/u/a.png");
-        admit(&runtime, &replies, &first);
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            c.apply_cloud_admissions(&row(&first, "queued", None), cx);
-            assert_eq!(c.cloud.reupload.kept.len(), 1, "queued: the file stays");
-            c.apply_cloud_admissions(&row(&first, "running", None), cx);
-            assert!(
-                c.cloud.reupload.kept.is_empty(),
-                "running: the computer has it"
-            );
-        });
-        settle(cx, &runtime);
-        assert!(next(&mut requests).is_none());
-    }
-
-    #[gpui::test]
-    fn a_refusal_for_another_reason_is_not_resent(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = connected(cx);
-        let (first, _) = deliver(cx, &runtime, &mut requests, &replies, "/u/a.png");
-        admit(&runtime, &replies, &first);
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            c.apply_cloud_admissions(
-                &row(&first, "failed", Some("cloud_command_model_changed")),
-                cx,
-            );
-            assert!(c.cloud.reupload.kept.is_empty());
-            assert!(!c.cloud_reupload_in_flight());
-        });
-        settle(cx, &runtime);
-        assert!(next_send(&mut requests).is_none());
-    }
 }

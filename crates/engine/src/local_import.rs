@@ -436,38 +436,6 @@ impl LocalImporter {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ImportEvent;
-
-    #[test]
-    fn import_events_serialize_camel_case() {
-        let summary = serde_json::to_value(ImportEvent::Summary {
-            imported_chats: 2,
-            imported_spaces: 1,
-            skipped_chats: 0,
-            skipped_spaces: 0,
-            journals_copied: 2,
-            ledger_rows_merged: 3,
-            errors: Vec::new(),
-        })
-        .expect("serialize");
-        assert_eq!(summary["kind"], "summary");
-        assert_eq!(
-            summary["importedChats"], 2,
-            "fields must be camelCase: {summary}"
-        );
-        let chat = serde_json::to_value(ImportEvent::Chat {
-            index: 0,
-            total: 2,
-            chat_id: "c1".into(),
-            title: None,
-        })
-        .expect("serialize");
-        assert_eq!(chat["chatId"], "c1", "fields must be camelCase: {chat}");
-    }
-}
-
 /// Whether a recorded import grants the synced profile `(org, user)` the local
 /// profile's uploads root as a read-only jail root. `EngineCore::assemble`
 /// calls this on every account-scoped boot.

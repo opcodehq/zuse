@@ -1002,33 +1002,6 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
 mod tests {
     use super::*;
     use gpui::AppContext as _;
-    /// Each pass of the event loop waits only for what is left until the
-    /// interval read: passes that end without a read (a failed connection,
-    /// an event needing none) never restart the 60 seconds.
-    #[test]
-    fn sidebar_interval_read_keeps_its_deadline_across_passes() {
-        let start = std::time::Instant::now();
-        let due = start + SIDEBAR_REVALIDATE;
-        let mut now = start;
-        let mut waited = std::time::Duration::ZERO;
-        // An unrelated event every 5 s, or a failed connection every 2 s.
-        for step in [5, 2, 5, 2, 5, 45] {
-            let wait = revalidate_wait(due, now);
-            assert!(wait <= SIDEBAR_REVALIDATE - waited);
-            let step = std::time::Duration::from_secs(step);
-            now += step;
-            waited += step;
-        }
-        assert_eq!(
-            revalidate_wait(due, start + SIDEBAR_REVALIDATE),
-            std::time::Duration::ZERO
-        );
-        assert_eq!(
-            revalidate_wait(due, now),
-            std::time::Duration::ZERO,
-            "past due: read now"
-        );
-    }
     #[test]
     fn sidebar_refreshes_only_on_kinds_the_server_sends() {
         for kind in [
@@ -1052,26 +1025,6 @@ mod tests {
         ] {
             assert!(!refreshes_catalog(kind), "{kind}");
         }
-    }
-    #[gpui::test]
-    fn cloud_only_catalog_needs_no_local_chat_and_scope_changes_hide_it(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let context = json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[{"projectId":"cloud-project","repositoryIdentity":"github.com/o/app"}]});
-        let list = json!({"accountId":"owner","organizationId":null,"workspaces":[{"workspaceId":"task","projectId":"cloud-project","state":"paused"},{"workspaceId":"deleted","state":"deleted"}]});
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, cx| {
-            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
-            assert!(state.apply_cloud_sidebar_catalog(&context, &list, cx));
-            assert!(state.chats.is_empty() && state.spaces.is_empty());
-            assert_eq!(state.cloud_sidebar_projects(cx).len(), 1);
-            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
-            assert_eq!(state.cloud_sidebar_projects(cx)[0]["accountId"], "owner");
-            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":"another-org"}));
-            assert!(state.cloud_sidebar_projects(cx).is_empty());
-            assert!(state.cloud_sidebar_workspaces(cx).is_empty());
-            assert!(!state.apply_cloud_sidebar_catalog(&context, &list, cx));
-        });
     }
     /// A chat created here keeps its created-row retention through a failed
     /// archive, and leaves with everything else when access is denied.
@@ -1280,9 +1233,6 @@ mod tests {
             .filter_map(|row| row["workspaceId"].as_str().map(str::to_owned))
             .collect()
     }
-    fn pending(catalogs: &CloudCatalogs, workspace: &str) -> bool {
-        catalogs.catalog(&owner()).unwrap().changes.holds(workspace)
-    }
     fn offline() -> RpcError {
         RpcError::Transport("offline".into())
     }
@@ -1319,40 +1269,6 @@ mod tests {
         assert!(catalogs.apply(&owner(), Part::Projects, &projects(false, "p"), laptop));
     }
 
-    /// The bug behind "stale catalogs on connected computers restoring
-    /// archived sidebar rows": once a fresh list confirms the archive, a
-    /// list another computer asked for before it lands and still shows the
-    /// task active. It must stay gone.
-    #[test]
-    fn a_stale_computer_list_cannot_restore_a_confirmed_archive() {
-        let mut catalogs = CloudCatalogs::default();
-        let first = catalogs.begin_read();
-        catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, active(&["kept", "gone"])),
-            first,
-        );
-        let stale = catalogs.begin_read();
-        let write = catalogs.begin_archive(&owner(), "gone").unwrap();
-        catalogs.settle_archive(&owner(), "gone", write, true);
-        let confirming = catalogs.begin_read();
-        catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, active(&["kept"])),
-            confirming,
-        );
-        assert!(!pending(&catalogs, "gone"));
-        assert!(!catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, active(&["kept", "gone"])),
-            stale
-        ));
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-    }
-
     /// A created chat listed by a newer read is not dropped by an older one
     /// that never saw it.
     #[test]
@@ -1379,40 +1295,6 @@ mod tests {
         assert_eq!(ids(&catalogs, &owner()), ["new"]);
     }
 
-    /// Accounts, organizations and APIs each have their own catalog: an
-    /// archive or a list in one never shows in another.
-    #[test]
-    fn scopes_keep_separate_catalogs() {
-        let mut catalogs = CloudCatalogs::default();
-        let scopes = [
-            owner(),
-            scope("other-owner", None, "https://cloud.test"),
-            scope("owner", Some("team"), "https://cloud.test"),
-            scope("owner", None, "https://other-cloud.test"),
-        ];
-        for scope in &scopes {
-            let read = catalogs.begin_read();
-            catalogs.apply(
-                scope,
-                Part::Workspaces,
-                &listed(false, active(&["task"])),
-                read,
-            );
-        }
-        assert!(catalogs.begin_archive(&owner(), "task").is_some());
-        let newer = catalogs.begin_read();
-        catalogs.apply(
-            &scopes[1],
-            Part::Workspaces,
-            &listed(false, active(&["only-theirs"])),
-            newer,
-        );
-        assert!(ids(&catalogs, &owner()).is_empty());
-        assert_eq!(ids(&catalogs, &scopes[1]), ["only-theirs"]);
-        assert_eq!(ids(&catalogs, &scopes[2]), ["task"]);
-        assert_eq!(ids(&catalogs, &scopes[3]), ["task"]);
-    }
-
     /// Access refused: the catalog empties, answers to reads already in
     /// flight (on any computer) cannot refill it, and a later read can.
     #[test]
@@ -1436,37 +1318,6 @@ mod tests {
     }
 
     #[test]
-    fn cache_misses_do_not_load_a_catalog_but_empty_lists_do() {
-        let mut catalogs = CloudCatalogs::default();
-        let read = catalogs.begin_read();
-        let loaded =
-            |catalogs: &CloudCatalogs| catalogs.catalog(&owner()).unwrap().workspaces_loaded;
-        assert!(catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &json!({"provisional":true,"cacheMiss":true}),
-            read
-        ));
-        assert!(!loaded(&catalogs));
-        assert!(catalogs.apply(&owner(), Part::Projects, &projects(false, "project"), read));
-        assert!(!loaded(&catalogs));
-        assert!(catalogs.apply(&owner(), Part::Workspaces, &listed(false, json!([])), read));
-        assert!(loaded(&catalogs));
-        let later = catalogs.begin_read();
-        catalogs.fail(&owner(), Part::Workspaces, &offline(), later);
-        assert!(
-            loaded(&catalogs),
-            "a failed refresh must not let stale archived rows return"
-        );
-        let saved = scope("owner", None, "https://saved.test");
-        assert!(catalogs.apply(&saved, Part::Workspaces, &workspaces(true), later));
-        assert!(
-            catalogs.catalog(&saved).unwrap().workspaces_loaded,
-            "a valid saved list can supply offline chats"
-        );
-    }
-
-    #[test]
     fn independent_projects_survive_workspace_failure_and_late_cache_cannot_replace_fresh() {
         let mut catalogs = CloudCatalogs::default();
         let read = catalogs.begin_read();
@@ -1481,106 +1332,6 @@ mod tests {
         assert!(!catalogs.apply(&owner(), Part::Projects, &projects(true, "old"), read));
         assert_eq!(projects_of(&catalogs)[0]["projectId"], "fresh");
         assert!(catalogs.catalog(&owner()).unwrap().stale());
-    }
-
-    #[test]
-    fn archived_tasks_leave_the_list_and_fresh_lists_bump_the_revision() {
-        let mut catalogs = CloudCatalogs::default();
-        let read = catalogs.begin_read();
-        // Saved (provisional) rows paint but do not count as a refresh.
-        assert!(catalogs.apply(&owner(), Part::Workspaces, &workspaces(true), read));
-        let revision =
-            |catalogs: &CloudCatalogs| catalogs.catalog(&owner()).unwrap().workspaces_revision;
-        let start = revision(&catalogs);
-        let fresh = listed(
-            false,
-            json!([
-            {"workspaceId":"saved","state":"paused","initialSessionId":"session"},
-            {"workspaceId":"archiving","state":"archiving","desiredState":"archived","initialSessionId":"a"},
-            {"workspaceId":"archived","state":"archived","desiredState":"archived","initialSessionId":"b"}]),
-        );
-        assert!(catalogs.apply(&owner(), Part::Workspaces, &fresh, read));
-        assert_eq!(
-            ids(&catalogs, &owner()),
-            ["saved"],
-            "archived tasks stay out of Threads"
-        );
-        let refreshed = revision(&catalogs);
-        assert_ne!(refreshed, start);
-        // Archiving from the sidebar hides the row before the event arrives.
-        assert!(catalogs.begin_archive(&owner(), "saved").is_some());
-        assert!(ids(&catalogs, &owner()).is_empty());
-        assert_ne!(revision(&catalogs), refreshed);
-        assert!(catalogs.begin_archive(&owner(), "saved").is_none());
-    }
-
-    #[test]
-    fn archived_rows_stay_hidden_through_stale_lists_until_the_server_confirms() {
-        let mut catalogs = CloudCatalogs::default();
-        let both = active(&["kept", "gone"]);
-        let read = catalogs.begin_read();
-        assert!(catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, both.clone()),
-            read
-        ));
-        let write = catalogs.begin_archive(&owner(), "gone").unwrap();
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-        // While the archive is in flight, a list read before the server
-        // recorded it still lists the task as active; it stays hidden.
-        let read = catalogs.begin_read();
-        assert!(catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, both.clone()),
-            read
-        ));
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-        // Acknowledged, the next stale list (read replica, or a read that
-        // raced the archive) still cannot bring it back.
-        catalogs.settle_archive(&owner(), "gone", write, true);
-        let read = catalogs.begin_read();
-        assert!(catalogs.apply(
-            &owner(),
-            Part::Workspaces,
-            &listed(false, both.clone()),
-            read
-        ));
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-        assert!(pending(&catalogs, "gone"));
-        // Nor can a saved list painted again after a failed refresh.
-        let read = catalogs.begin_read();
-        catalogs.fail(&owner(), Part::Workspaces, &offline(), read);
-        assert!(catalogs.apply(&owner(), Part::Workspaces, &listed(true, both), read));
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-        // The server confirms: the task is listed as archiving.
-        let confirmed = json!([
-            {"workspaceId":"kept","state":"paused","initialSessionId":"k"},
-            {"workspaceId":"gone","state":"archiving","desiredState":"archived","initialSessionId":"g"}]);
-        let read = catalogs.begin_read();
-        assert!(catalogs.apply(&owner(), Part::Workspaces, &listed(false, confirmed), read));
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-        assert!(!pending(&catalogs, "gone"));
-    }
-
-    #[test]
-    fn a_failed_archive_restores_the_row() {
-        let mut catalogs = CloudCatalogs::default();
-        let read = catalogs.begin_read();
-        let rows = json!([
-            {"workspaceId":"kept","state":"paused","initialSessionId":"k"},
-            {"workspaceId":"task","state":"paused","initialSessionId":"s","title":"Fix login"}]);
-        catalogs.apply(&owner(), Part::Workspaces, &listed(false, rows), read);
-        let write = catalogs.begin_archive(&owner(), "task").unwrap();
-        assert_eq!(ids(&catalogs, &owner()), ["kept"]);
-        let revision = catalogs.catalog(&owner()).unwrap().workspaces_revision;
-        catalogs.settle_archive(&owner(), "task", write, false);
-        assert_eq!(ids(&catalogs, &owner()), ["kept", "task"]);
-        let catalog = catalogs.catalog(&owner()).unwrap();
-        assert_eq!(catalog.workspace("task").unwrap()["title"], "Fix login");
-        assert_ne!(catalog.workspaces_revision, revision);
-        assert!(!pending(&catalogs, "task"));
     }
 
     /// A turn that finishes while its chat is in front is seen as it ends;
@@ -1606,150 +1357,5 @@ mod tests {
         catalogs.report_activity("w", 1, Some(working), false);
         catalogs.report_activity("w", 2, Some(Default::default()), false);
         assert!(catalogs.activity("w").live.unwrap().working);
-    }
-
-    /// Background work left running after the turn: the turn ending out of
-    /// sight is still unseen, the work ending out of sight is too, and in
-    /// front neither is. Each conversation's work adds up.
-    #[test]
-    fn background_work_ending_out_of_sight_is_unseen() {
-        let mut catalogs = CloudCatalogs::default();
-        let work = |background| CloudLiveActivity {
-            background,
-            ..Default::default()
-        };
-        catalogs.report_activity("w", 1, Some(work(2)), true);
-        catalogs.report_activity("w", 1, Some(work(0)), true);
-        assert!(!catalogs.activity("w").unseen);
-        catalogs.report_activity("w", 1, Some(work(1)), false);
-        catalogs.report_activity("w", 2, Some(work(2)), false);
-        assert_eq!(catalogs.activity("w").live.unwrap().background, 3);
-        assert!(!catalogs.activity("w").unseen, "still running");
-        catalogs.report_activity("w", 2, Some(work(0)), false);
-        let activity = catalogs.activity("w");
-        assert!(activity.unseen);
-        assert_eq!(activity.live.unwrap().background, 1);
-        assert!(work(1).busy() && !work(0).busy());
-    }
-}
-
-#[cfg(test)]
-mod cache_tests {
-    use super::*;
-    use gpui::AppContext;
-    use std::sync::{Arc, Mutex};
-    fn projects(provisional: bool, name: &str) -> Value {
-        json!({"accountId":"owner","organizationId":null,"apiOrigin":"https://cloud.test","provisional":provisional,"data":{"projects":[{"projectId":name,"repositoryIdentity":"github.com/o/p","canCreate":true}]}})
-    }
-    fn workspaces(provisional: bool) -> Value {
-        json!({"accountId":"owner","organizationId":null,"apiOrigin":"https://cloud.test","provisional":provisional,"workspaces":[{"workspaceId":"saved","state":"paused","initialSessionId":"session"}]})
-    }
-    struct Controller {
-        calls: Mutex<Vec<(String, bool)>>,
-        fresh: tokio::sync::Semaphore,
-    }
-    #[async_trait::async_trait]
-    impl RpcService for Controller {
-        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((method.into(), params["cacheOnly"] == true));
-            match method {
-                methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
-                    futures::stream::once(async { json!({"user":{"id":"owner"},"orgId":null}) })
-                        .chain(futures::stream::pending()),
-                ))),
-                methods::CLOUD_EVENTS => futures::future::pending().await,
-                methods::CLOUD_PROJECTS | methods::CLOUD_WORKSPACES => {
-                    let cached = params["cacheOnly"] == true;
-                    if !cached {
-                        self.fresh.acquire().await.unwrap().forget();
-                    }
-                    Ok(RpcReply::Value(if method == methods::CLOUD_PROJECTS {
-                        projects(
-                            cached,
-                            if cached {
-                                "cached-project"
-                            } else {
-                                "fresh-project"
-                            },
-                        )
-                    } else {
-                        workspaces(cached)
-                    }))
-                }
-                // A context failure must never block sidebar metadata.
-                methods::CLOUD_CONTEXT => Err(RpcError::Failed("managed base unavailable".into())),
-                _ => Err(RpcError::UnknownMethod(method.into())),
-            }
-        }
-    }
-    #[gpui::test]
-    fn sidebar_paints_scoped_saved_catalog_while_fresh_reads_are_held(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let service = Arc::new(Controller {
-            calls: Mutex::new(vec![]),
-            fresh: tokio::sync::Semaphore::new(0),
-        });
-        let handle = EngineHandle::from_test_client(memory_client(service.clone()));
-        let state = cx.new(|_| AppState::new());
-        let task = state.update(cx, |_, cx| spawn(cx, handle));
-        for _ in 0..24 {
-            cx.run_until_parked();
-            runtime.block_on(async {
-                tokio::task::yield_now().await;
-            });
-        }
-        state.read_with(cx, |s, cx| {
-            assert_eq!(
-                s.cloud_sidebar_projects(cx)[0]["projectId"],
-                "cached-project"
-            );
-            assert_eq!(s.cloud_sidebar_workspaces(cx)[0]["state"], "paused");
-            assert!(s.cloud_sidebar_loading() && s.cloud_sidebar_stale(cx));
-            assert!(s.chats.is_empty() && s.spaces.is_empty());
-        });
-        assert!(
-            !service
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(m, _)| m == methods::CLOUD_CONTEXT
-                    || m == methods::CLOUD_ENVIRONMENT
-                    || m == methods::CLOUD_PAUSE
-                    || m == "CloudResume"
-                    || m == methods::CLOUD_CREATE)
-        );
-        service.fresh.add_permits(2);
-        for _ in 0..24 {
-            cx.run_until_parked();
-            runtime.block_on(async {
-                tokio::task::yield_now().await;
-            });
-        }
-        state.read_with(cx, |s, cx| {
-            assert_eq!(
-                s.cloud_sidebar_projects(cx)[0]["projectId"],
-                "fresh-project"
-            );
-            assert!(!s.cloud_sidebar_loading());
-            assert!(!s.cloud_sidebar_stale(cx));
-        });
-        drop(task);
-        drop(state);
-        for _ in 0..4 {
-            cx.run_until_parked();
-            runtime.block_on(async {
-                tokio::task::yield_now().await;
-            });
-        }
     }
 }

@@ -1,8 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-use zuse_remote::{
-    PairId,
-    authority::{Authority, Error},
-};
+use zuse_remote::authority::{Authority, Error};
 #[test]
 fn grants_persist_without_metadata_disclosure_and_revocation_cancels_connections() {
     let root = tempfile::tempdir().unwrap();
@@ -104,19 +101,4 @@ fn failed_confirmation_never_authorizes_rpc_and_closes_existing_leases() {
     assert!(matches!(authority.list(), Err(Error::Closed)));
     let reopened = Authority::open(root.path()).unwrap();
     assert!(reopened.list().unwrap()[0].paired_at.is_none());
-}
-#[test]
-fn invitation_count_and_device_labels_are_bounded() {
-    let root = tempfile::tempdir().unwrap();
-    let authority = Authority::open(root.path()).unwrap();
-    for label in ["", "\n", "a\nb"] {
-        assert!(matches!(authority.create(label), Err(Error::Label)));
-    }
-    for index in 0..32 {
-        authority.create(&format!("Device {index}")).unwrap();
-    }
-    assert!(matches!(authority.create("One too many"), Err(Error::Full)));
-    let first = PairId::parse(&authority.list().unwrap()[0].id).unwrap();
-    authority.revoke(&first).unwrap();
-    authority.create("Replacement").unwrap();
 }

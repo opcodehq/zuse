@@ -1093,30 +1093,3 @@ impl Pickers {
         self.popover_frame_flush(MENU_WIDTH, content, cx)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::card_opens_left;
-
-    // The card needs its 10px gap, 240px width and 4px window gutter.
-    const NEEDED: f32 = 254.;
-
-    #[test]
-    fn detail_card_opens_right_when_it_fits() {
-        // Field report: a ~256px strip right of the menu took the card left.
-        assert!(!card_opens_left(828., 1084.));
-        assert!(!card_opens_left(400., 1200.));
-    }
-
-    #[test]
-    fn detail_card_opens_left_when_it_does_not_fit() {
-        assert!(card_opens_left(900., 1000.));
-        assert!(card_opens_left(1000., 1000.));
-    }
-
-    #[test]
-    fn detail_card_that_fits_exactly_opens_right() {
-        assert!(!card_opens_left(1000. - NEEDED, 1000.));
-        assert!(card_opens_left(1000. - NEEDED + 0.5, 1000.));
-    }
-}

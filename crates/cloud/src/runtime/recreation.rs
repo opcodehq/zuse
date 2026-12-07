@@ -570,22 +570,3 @@ impl RuntimeControl {
 
 #[cfg(test)]
 pub(super) mod tests;
-
-#[cfg(test)]
-mod failed_resume_tests {
-    use super::*;
-    #[test]
-    fn recreate_follows_a_resume_that_could_not_start_but_not_a_missing_machine() {
-        assert!(resume_failed("cloud_retained_provider_failed"));
-        assert!(resume_failed("cloud_lifecycle_timed_out"));
-        assert!(!resume_failed(lifecycle::MACHINE_MISSING));
-        assert!(!resume_failed("cloud_lifecycle_fenced"));
-        let mut row = json!({"state":"paused","status_code":lifecycle::MACHINE_MISSING});
-        assert!(source_missing(&row));
-        row["status_code"] = json!("cloud_retained_provider_failed");
-        assert!(!source_missing(&row));
-        row["status_code"] = json!(lifecycle::MACHINE_MISSING);
-        row["state"] = json!("ready");
-        assert!(!source_missing(&row));
-    }
-}

@@ -318,18 +318,6 @@ impl Transcript {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn bulk_tool_details(&self) -> Option<bool> {
-        self.bulk_tool_details
-    }
-
-    #[cfg(test)]
-    pub(crate) fn find_state(&self) -> Option<(usize, Option<usize>)> {
-        self.find
-            .as_ref()
-            .map(|find| (find.matches.len(), find.active))
-    }
-
     #[cfg(any(test, feature = "browser-fixture"))]
     pub(crate) fn set_find_query(&mut self, query: &str, cx: &mut Context<Self>) {
         if let Some(find) = &self.find {

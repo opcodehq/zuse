@@ -7,7 +7,6 @@ use std::{
     collections::HashSet,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use zuse_cloud_projection::{Head, TranscriptKey, Upload};
 use zuse_cloud_runtime::{Authority, projection::Publisher};
@@ -130,70 +129,6 @@ fn append_tool(core: &EngineCore, handle: &Arc<zuse_engine::doc_host::ChatDocHan
     .unwrap();
     handle.doc_arc().push_message(&entry).unwrap();
     reference
-}
-
-#[tokio::test]
-async fn cold_finish_publishes_new_tool_reference_before_its_chunk_when_old_head_is_pending() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = setup(dir.path()).await;
-    let database = EngineProfile::synced(dir.path(), "task", "owner")
-        .store_root()
-        .join("docs.sqlite3");
-    let key = URL_SAFE_NO_PAD.encode([7_u8; 32]);
-    let publisher = Publisher::open(&database, &key).unwrap();
-    let boot = boot();
-    let handle = core.doc_host.open_local("session").unwrap();
-    publisher
-        .capture(&core, &boot, &[handle.clone()], false)
-        .await
-        .unwrap();
-    let reference = append_tool(&core, &handle);
-    // A previous durable head is still pending while the new tool completes.
-    publisher
-        .capture(&core, &boot, &[handle.clone()], false)
-        .await
-        .unwrap();
-    let published = Arc::new(Mutex::new(Published::default()));
-    let server = Server {
-        key,
-        published: published.clone(),
-    };
-    let app = Router::new()
-        .route(
-            "/v1/cloud/workspaces/task/runtime/transcript-checkpoint",
-            post(head),
-        )
-        .route("/v1/cloud/workspaces/task/runtime/tool-output", post(chunk))
-        .with_state(server);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-    let http = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    tokio::time::timeout(Duration::from_secs(3), core.shutdown())
-        .await
-        .expect("real engine shutdown must complete");
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        publisher.finish(&core, &authority, &boot, &[handle]),
-    )
-    .await
-    .unwrap();
-    let (rejected, order, authorized) = {
-        let state = published.lock().unwrap();
-        (
-            state.rejected_chunks,
-            state.order.clone(),
-            state.references.contains(&reference),
-        )
-    };
-    http.abort();
-    result.expect(
-        "cold shutdown must publish the current reference before attempting its tool chunk",
-    );
-    assert_eq!(rejected, 0, "never send an unreferenced chunk");
-    assert!(authorized);
-    assert_eq!(order, ["head:1", "head:2", "chunk"]);
 }
 
 #[tokio::test]

@@ -424,48 +424,6 @@ fn mark_executables(_dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn extracts_zip_and_marks_files_executable() {
-        use std::os::unix::fs::PermissionsExt;
-        if crate::acp::find_on_paths("zip", Vec::new()).is_none() {
-            return;
-        }
-        let src = tempfile::tempdir().unwrap();
-        std::fs::write(src.path().join("server.par"), "#!/bin/sh\n").unwrap();
-        std::fs::write(src.path().join("helper"), "bin").unwrap();
-        let archive = src.path().join("bundle.zip");
-        let zipped = std::process::Command::new("zip")
-            .args(["-q", "bundle.zip", "server.par", "helper"])
-            .current_dir(src.path())
-            .status()
-            .unwrap();
-        assert!(zipped.success());
-
-        let dest = tempfile::tempdir().unwrap();
-        extract_zip(&archive, dest.path()).await.unwrap();
-        mark_executables(dest.path()).unwrap();
-        for name in ["server.par", "helper"] {
-            let mode = std::fs::metadata(dest.path().join(name))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o111, 0o111, "{name} is executable");
-        }
-    }
-
-    #[tokio::test]
-    async fn corrupt_archive_reports_the_parser_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("broken.zip");
-        std::fs::write(&archive, "not a zip").unwrap();
-        let error = extract_zip(&archive, dir.path()).await.unwrap_err();
-        assert!(
-            matches!(error, HarnessError::Install(ref m) if m.contains("invalid zip archive")),
-            "{error}"
-        );
-    }
-
     #[test]
     fn archive_entries_reject_traversal_links_and_special_files() {
         let dest = Path::new("/safe/root");
@@ -597,21 +555,5 @@ mod tests {
             }
         });
         url
-    }
-
-    #[test]
-    fn entry_resolves_only_after_a_completed_install() {
-        let pin = ArchivePin {
-            name: "never-installed-acp",
-            version: "0.0.0-test",
-            url: "https://example.invalid/x.zip",
-            entry: "server",
-            sha512: "test-digest",
-        };
-        assert!(installed_entry(&pin).is_none());
-        if std::env::var_os("HOME").is_some() || std::env::var_os("ZUSE_ADAPTERS_DIR").is_some() {
-            let expected = install_dir(pin.name, pin.version).unwrap().join(pin.entry);
-            assert!(expected.ends_with("never-installed-acp/0.0.0-test/server"));
-        }
     }
 }

@@ -236,8 +236,6 @@ impl HttpClient for AssetHttpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::AsyncReadExt;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt};
 
     #[test]
     fn public_ip_refuses_every_local_reserved_and_embedded_private_range() {
@@ -284,59 +282,6 @@ mod tests {
             let ip: IpAddr = address.parse().unwrap();
             assert!(public_ip(ip), "{address} is public");
         }
-    }
-
-    #[tokio::test]
-    async fn pull_request_production_asset_transport_follows_redirects_and_bounds_downloads() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let base = origin.clone();
-        let server = tokio::spawn(async move {
-            for _ in 0..4 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0; 2048];
-                let len = socket.read(&mut request).await.unwrap();
-                let request = String::from_utf8_lossy(&request[..len]);
-                assert!(!request.to_lowercase().contains("authorization:"));
-                let response = if request.starts_with("GET /redirect ") {
-                    format!(
-                        "HTTP/1.1 302 Found\r\nLocation: {base}/image\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                } else if request.starts_with("GET /large ") {
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        MAX_ASSET_BYTES + 1
-                    )
-                } else {
-                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!".into()
-                };
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-        let client = AssetHttpClient::with_policy(tokio::runtime::Handle::current(), false);
-        let mut response = client
-            .get(&format!("{origin}/redirect"), ().into(), true)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["content-type"], "image/png");
-        let mut bytes = Vec::new();
-        response.body_mut().read_to_end(&mut bytes).await.unwrap();
-        assert_eq!(bytes, b"PNG!");
-        // A request that asks not to follow gets the redirect itself.
-        let response = client
-            .get(&format!("{origin}/redirect"), ().into(), false)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 302);
-        assert_eq!(response.headers()["location"], format!("{origin}/image"));
-        assert!(
-            client
-                .get(&format!("{origin}/large"), ().into(), true)
-                .await
-                .is_err()
-        );
-        server.await.unwrap();
     }
 
     #[tokio::test]

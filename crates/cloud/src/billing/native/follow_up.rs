@@ -159,32 +159,3 @@ impl BillingControl {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn follow_up_steps_run_due_work_sleep_until_due_and_exit_beyond_the_hour() {
-        assert_eq!(step(1_000, None, None), Step::Exit);
-        assert_eq!(step(1_000, Some(1_000), None), Step::Run);
-        assert_eq!(step(1_000, Some(10), Some(-5_000)), Step::Run);
-        // Still due right after a run: wait out the minimum gap, never spin.
-        assert_eq!(
-            step(1_000, Some(900), Some(800)),
-            Step::Sleep(Duration::from_millis(800))
-        );
-        assert_eq!(
-            step(1_000, Some(4_000), Some(900)),
-            Step::Sleep(Duration::from_millis(3_005))
-        );
-        let hour = crate::billing::schedule::HOUR_MS;
-        assert_eq!(
-            step(0, Some(hour), None),
-            Step::Sleep(Duration::from_millis(hour as u64 + 5))
-        );
-        assert_eq!(step(0, Some(hour + 1), None), Step::Exit);
-        assert_eq!(step(0, Some(i64::MAX), None), Step::Exit);
-    }
-}

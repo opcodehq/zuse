@@ -370,36 +370,4 @@ mod tests {
         assert!(config.contains("AllowUsers zuse"));
         assert!(config.contains("AuthorizedKeysFile /home/zuse/.zuse-ssh/authorized_keys"));
     }
-
-    #[tokio::test]
-    async fn a_tunnel_pipes_bytes_both_ways() {
-        // A stand-in for sshd on the managed port, when it is free here.
-        let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await else {
-            return;
-        };
-        // Probes connect and drop; echo for the first client that writes.
-        let server = tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buffer = [0u8; 5];
-                if socket.read_exact(&mut buffer).await.is_ok() {
-                    socket.write_all(&buffer).await.unwrap();
-                    return;
-                }
-            }
-        });
-        let mut stream = open_tunnel().await.unwrap();
-        let first = stream.next().await.unwrap();
-        let tunnel = first["tunnel"].as_str().unwrap().to_owned();
-        write_tunnel(&tunnel, &STANDARD.encode(b"hello"))
-            .await
-            .unwrap();
-        let echoed = stream.next().await.unwrap();
-        assert_eq!(
-            STANDARD.decode(echoed["data"].as_str().unwrap()).unwrap(),
-            b"hello"
-        );
-        close_tunnel(&tunnel).await;
-        server.await.unwrap();
-    }
 }

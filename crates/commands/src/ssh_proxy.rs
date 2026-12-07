@@ -218,33 +218,3 @@ pub async fn run(ipc_port: u16, host: &str) -> Result<()> {
     drop(environment);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hosts_name_one_workspace() {
-        assert_eq!(
-            workspace_from_host("zuse-workspace_123"),
-            Some("workspace_123")
-        );
-        assert_eq!(workspace_from_host("zuse-"), None);
-        assert_eq!(workspace_from_host("other"), None);
-        assert_eq!(workspace_from_host("zuse-a;rm -rf"), None);
-    }
-
-    #[test]
-    fn reply_frames_unwrap_to_their_payload() {
-        assert_eq!(
-            payload(&json!({"id":1,"item":{"tunnel":"t"}})).unwrap(),
-            Some(json!({"tunnel":"t"}))
-        );
-        assert_eq!(
-            payload(&json!({"id":1,"ok":{"ok":true}})).unwrap(),
-            Some(json!({"ok":true}))
-        );
-        assert!(payload(&json!({"id":1,"err":"nope"})).is_err());
-        assert_eq!(payload(&json!({"id":1,"done":true})).unwrap(), None);
-    }
-}

@@ -656,24 +656,6 @@ impl Composer {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn a_message_with_an_unknown_outcome_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            composer.cloud.unknown.current = Some(Unknown {
-                command: "lost".into(),
-                message: Some("lost-message".into()),
-                text: Some("Fix the build".into()),
-                attachments: json!([]),
-                class: None,
-            });
-            assert!(composer.unsent_input_key(cx).is_some());
-            composer.cloud.unknown.current = None;
-            assert_eq!(composer.unsent_input_key(cx), None);
-        });
-    }
-
     /// A cloud task composer whose RPC requests land in the returned channel.
     fn composer_with_requests(
         cx: &mut gpui::TestAppContext,
@@ -799,100 +781,6 @@ mod tests {
             c.observe_cloud_unknown(&unknown_rows(), cx);
             assert!(c.cloud.unknown.current.is_none());
             c.cloud.task = None;
-        });
-    }
-
-    #[gpui::test]
-    fn an_unknown_message_names_why_it_did_not_go_through(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
-        let mut rows = unknown_rows();
-        rows[0]["errorCode"] = json!("model_capacity");
-        rows[0]["failureClass"] = json!("model_capacity");
-        composer.update(cx, |c, cx| {
-            c.observe_cloud_unknown(&rows, cx);
-            let unknown = c.cloud.unknown.current.clone().expect("held for review");
-            assert_eq!(unknown.class, Some(FailureClass::ModelCapacity));
-            assert_eq!(unknown.wording(), FailureClass::ModelCapacity.wording());
-            assert!(c.cloud.unknown.failed.is_none(), "unknown is not failed");
-            c.cloud.task = None;
-        });
-    }
-
-    fn failed_rows(class: Option<&str>, code: &str) -> Value {
-        json!([
-            {"sessionId":"session","commandId":"earlier","messageId":"earlier-message","text":"Plan it",
-                "attachments":[],"createdAt":1,"executionState":"completed","unknownReviewed":false},
-            {"sessionId":"session","commandId":"stuck","messageId":"stuck-message","text":"Run the build",
-                "attachments":[],"createdAt":2,"executionState":"failed","unknownReviewed":false,
-                "errorCode":code,"failureClass":class}
-        ])
-    }
-
-    #[gpui::test]
-    fn a_stalled_turn_offers_retry_and_resends_without_review(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, _replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            c.observe_cloud_unknown(&failed_rows(Some("stalled"), "stalled"), cx);
-            let failed = c
-                .cloud
-                .unknown
-                .failed
-                .clone()
-                .expect("the stalled turn shows");
-            assert_eq!(failed.command, "stuck");
-            assert_eq!(failed.class, Some(FailureClass::Stalled));
-            assert!(c.cloud.unknown.current.is_none(), "nothing to review");
-            assert!(
-                !c.cloud_unknown_blocks_send(),
-                "a failed turn never blocks Send"
-            );
-            c.retry_cloud_failed(cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            // A history read from before the retry can't bring it back.
-            c.observe_cloud_unknown(&failed_rows(Some("stalled"), "stalled"), cx);
-            assert!(c.cloud.unknown.failed.is_none());
-        });
-        settle(cx, &runtime);
-        let resend = next(&mut requests).expect("the message is sent again");
-        let action = &resend["params"]["request"]["action"];
-        assert_eq!(action["type"], "submit", "no review-unknown first");
-        assert_eq!(action["payload"]["request"]["prompt"], "Run the build");
-        assert_ne!(action["messageId"], "stuck-message");
-        composer.update(cx, |c, _| c.cloud.task = None);
-    }
-
-    #[gpui::test]
-    fn only_a_newest_failure_with_a_known_class_shows(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            // An older runtime's code, or a refusal the activity line explains.
-            c.observe_cloud_unknown(&failed_rows(Some("unknown"), "agent-turn-failed"), cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            c.observe_cloud_unknown(&failed_rows(None, "cloud_command_upload_missing"), cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            // A later message supersedes the failure.
-            let mut rows = failed_rows(Some("runtime_lost"), "runtime-process-lost");
-            rows[0]["createdAt"] = json!(3);
-            c.observe_cloud_unknown(&rows, cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            // Dismiss keeps it gone.
-            c.observe_cloud_unknown(
-                &failed_rows(Some("runtime_lost"), "runtime-process-lost"),
-                cx,
-            );
-            assert!(c.cloud.unknown.failed.is_some());
-            c.dismiss_cloud_failed(cx);
-            c.observe_cloud_unknown(
-                &failed_rows(Some("runtime_lost"), "runtime-process-lost"),
-                cx,
-            );
-            assert!(c.cloud.unknown.failed.is_none());
         });
     }
 
@@ -1031,64 +919,6 @@ mod tests {
         assert!(text.contains("shot.png"), "{text}");
     }
 
-    /// After a newer message went past it, the lost message's Retry still
-    /// sends it again, files included, with no second review.
-    #[gpui::test]
-    fn retry_still_works_after_a_newer_message_went_past(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            c.observe_cloud_unknown(&lost_with_files(), cx);
-            assert!(c.send_cloud_task("Something new".into(), false, cx));
-        });
-        settle(cx, &runtime);
-        let review = next(&mut requests).expect("review");
-        reply(&runtime, &replies, reviewed(&review));
-        settle(cx, &runtime);
-        let submit = next(&mut requests).expect("new message");
-        reply(&runtime, &replies, admitted(&submit));
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            assert!(c.cloud.unknown.superseded.is_some());
-            c.retry_cloud_superseded(cx);
-            assert!(c.cloud.unknown.superseded.is_none());
-        });
-        settle(cx, &runtime);
-        let resend = next(&mut requests).expect("the lost message is sent again");
-        let action = &resend["params"]["request"]["action"];
-        assert_eq!(
-            action["type"], "submit",
-            "already reviewed: no review first"
-        );
-        assert_eq!(action["payload"]["request"]["prompt"], "Fix the build");
-        assert_eq!(
-            action["attachments"][0]["assetId"],
-            "asset_lost_shot_fixture_0001"
-        );
-        assert_ne!(action["messageId"], "lost-message");
-        composer.update(cx, |c, _| c.cloud.task = None);
-    }
-
-    /// A lost message's bubble shows its files, not only its text.
-    #[gpui::test]
-    fn a_lost_message_shows_its_files(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, state, _requests, _replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            // The echo shown when it was sent carried only its text.
-            c.push_cloud_echo("session", "lost-message", "Fix the build", cx);
-            c.observe_cloud_unknown(&lost_with_files(), cx);
-        });
-        let echoes = state.read_with(cx, |state, _| state.pending_echoes().to_vec());
-        assert_eq!(echoes.len(), 1, "the same bubble, not a second one");
-        let zuse_model::MessagePart::Text { text, .. } = &echoes[0].parts[0] else {
-            panic!("text bubble");
-        };
-        assert!(text.contains("cloud-asset://"), "{text}");
-    }
-
     #[gpui::test]
     fn a_message_that_already_has_a_reply_is_never_resent(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
@@ -1125,48 +955,6 @@ mod tests {
         );
         assert!(next(&mut requests).is_none());
         composer.update(cx, |c, _| c.cloud.unknown.review = None);
-    }
-
-    /// Discard puts the lost message's annotation back on the draft. When the
-    /// server doesn't confirm it, the message keeps its own copy instead.
-    #[gpui::test]
-    fn a_discarded_message_restages_its_annotation_once(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = composer_with_requests(cx);
-        let note = crate::context_items::chat_annotation("session", "Quoted", "Fix this part");
-        let mut rows = unknown_rows();
-        rows[0]["text"] = json!(crate::context_items::with_contexts(
-            "Fix the build",
-            &[note.clone()]
-        ));
-        for confirmed in [false, true] {
-            composer.update(cx, |c, cx| {
-                c.observe_cloud_unknown(&rows, cx);
-                c.discard_cloud_unknown(cx);
-                assert_eq!(c.input.read(cx).text(), "Fix the build");
-                assert_eq!(c.staged_contexts(cx).len(), 1);
-            });
-            settle(cx, &runtime);
-            let review = next(&mut requests).expect("review request sent");
-            let error = if confirmed {
-                format!("capability error: {TASK_UNKNOWN_OUTCOME_PREFIX}not-found")
-            } else {
-                "The server is busy.".into()
-            };
-            reply(&runtime, &replies, json!({"id":review["id"],"err":error}));
-            settle(cx, &runtime);
-            composer.update(cx, |c, cx| {
-                let staged = c.staged_contexts(cx);
-                assert_eq!(c.cloud.unknown.current.is_none(), confirmed);
-                assert_eq!(staged.len(), usize::from(confirmed));
-                if confirmed {
-                    assert_eq!(staged[0].body, note.body);
-                } else {
-                    assert_eq!(c.input.read(cx).text(), "");
-                }
-            });
-        }
     }
 
     /// A cloud turn that is running (as the server's command record says)

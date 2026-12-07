@@ -143,7 +143,7 @@ Application messages over 1 KiB are compressed per message with LZ4 before seali
 
 The iOS and Android apps own their sockets and call `zuse-mobile-bridge`'s `link*` operations, which drive the `Link` state machine. They report socket and network events and perform the returned effects, so route choice, moves and resume are decided once for both platforms. Both apps start a fresh connection on foreground, using the remembered route. Network changes while open go through the link. The apps' `zuse serve` address-and-token connections are single-route and do not use this path.
 
-Evidence: `zuse-remote` state-machine tests; `crates/serve/tests/paired_link.rs` runs desktop and mobile links against real sockets, including resume and live upgrade; `apps/android/scripts/test-real-engine.py` covers Kotlin and JNI against an isolated engine; the portable Swift suite compiles and unit-tests the iOS transport on Linux. `apps/android/scripts/verify-routes.py` runs the packaged Android app on an emulator against a real engine and relay: LAN, tailnet address, automatic tailnet-to-LAN upgrade, relay, remembered routes, a killed route, an airplane-mode drop and revocation. The emulator reaches this machine's tailnet address through its own NAT, so that run proves addressing and upgrade logic, not a phone's WireGuard path. iOS against a live host and physical devices on real Wi-Fi, cellular and Tailscale remain acceptance gates.
+Evidence: `zuse-remote` state-machine tests; `crates/serve/tests/paired_link.rs` runs desktop and mobile links against real sockets, including resume and live upgrade; the portable Swift suite compiles and unit-tests the iOS transport on Linux. An emulator run exercised the packaged Android app against a real engine and relay: LAN, tailnet address, automatic tailnet-to-LAN upgrade, relay, remembered routes, a killed route, an airplane-mode drop and revocation. The emulator reaches this machine's tailnet address through its own NAT, so that run proves addressing and upgrade logic, not a phone's WireGuard path. iOS against a live host and physical devices on real Wi-Fi, cellular and Tailscale remain acceptance gates.
 
 ### Computers screen and SSH
 
@@ -153,7 +153,7 @@ Pairing over SSH signs in with a key made on the phone (ECDSA P-256 in the encry
 
 Tailscale and Headscale need nothing special: both use the shared address space and `fd7a:115c:a1e0::/48`, the host advertises those routes when `tailscale status` confirms them, and the phone's failure hints check whether a VPN is active.
 
-Evidence: `apps/android/scripts/test-ssh-pairing.py` pairs over an in-process SSH server with the actual `zuse` command and an isolated engine, then opens the paired connection through the tunnel, and checks that a stopped engine is reported as such. The same flow was driven on the Android emulator against a temporary OpenSSH server: refused key and recovery, pairing, cold relaunch, engine restart, and starting a stopped engine from the phone.
+Evidence: the flow was driven on the Android emulator against a temporary OpenSSH server: refused key and recovery, pairing, cold relaunch, engine restart, and starting a stopped engine from the phone.
 
 ## Running on another machine
 

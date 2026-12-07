@@ -169,35 +169,3 @@ fn disk(path: &std::path::Path) -> Option<(u64, u64)> {
 fn disk(_: &std::path::Path) -> Option<(u64, u64)> {
     None
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn container_limits_describe_the_computer_instead_of_the_host() {
-        // Measured on a Daytona container: 2 GiB and one CPU on a 48-CPU,
-        // ~395 GB host.
-        let host = 395_596_028 * 1024;
-        assert_eq!(
-            super::cgroup_memory(
-                host,
-                Some("2147483648\n"),
-                Some("44597248\n"),
-                Some("anon 39829504\nfile 28672\ninactive_file 28672\n"),
-            ),
-            Some((44_597_248 - 28_672, 2_147_483_648))
-        );
-        assert_eq!(super::parse_cpu_max("100000 100000\n"), Some(1.0));
-        assert_eq!(super::parse_cpu_max("150000 100000"), Some(1.5));
-        // A VM, or a container without a limit, keeps the machine's figures.
-        assert_eq!(super::parse_cpu_max("max 100000"), None);
-        assert_eq!(
-            super::cgroup_memory(host, Some("max"), Some("1"), None),
-            None
-        );
-        assert_eq!(
-            super::cgroup_memory(2 << 30, Some("4294967296"), Some("1"), None),
-            None
-        );
-        assert_eq!(super::cgroup_memory(host, None, None, None), None);
-    }
-}

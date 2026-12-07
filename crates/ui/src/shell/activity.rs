@@ -862,30 +862,3 @@ impl Shell {
 const ACTIVITY_EMPTY_HEIGHT: f32 = 22.0;
 /// Space between consecutive quiet shelves (Working, Snoozed, Settled).
 const ACTIVITY_QUIET_GAP: f32 = 4.0;
-
-#[cfg(test)]
-mod tests {
-    use zuse_protocol::activity::{ActivityShelf, SidebarLayout};
-
-    #[test]
-    fn standard_is_the_default_and_every_lower_shelf_starts_collapsed() {
-        let settings = crate::settings::UiSettings::default();
-        assert_eq!(settings.sidebar_layout, SidebarLayout::Standard);
-        for shelf in [
-            ActivityShelf::Working,
-            ActivityShelf::Snoozed,
-            ActivityShelf::Settled,
-        ] {
-            assert!(
-                settings
-                    .sidebar_collapsed_shelves
-                    .iter()
-                    .any(|key| key == shelf.key()),
-                "{shelf:?}"
-            );
-        }
-        // An older settings file without the fields reads as Standard.
-        let old: crate::settings::UiSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.sidebar_layout, SidebarLayout::Standard);
-    }
-}

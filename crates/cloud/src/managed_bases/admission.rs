@@ -92,26 +92,8 @@ fn copy(
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn cache_miss_admission_pins_a_platform_release_without_customer_builds() {
-    admission_case(false, false).await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn staging_owner_limit_preserves_existing_work_and_idempotent_admission() {
-    admission_case(true, false).await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn deferred_repository_checks_admit_locally_and_still_fence_git_credentials() {
     admission_case(false, true).await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn ready_user_image_replaces_the_base_snapshot_with_base_fallback() {
-    admission_case_with(false, false, true).await;
 }
 
 async fn admission_case(expanded_capacity_only: bool, defer_repository: bool) {

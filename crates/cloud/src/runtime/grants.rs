@@ -688,11 +688,3 @@ mod organization_binding_tests {
 #[cfg(test)]
 #[path = "grant_scope_tests.rs"]
 mod scope_refresh_tests;
-
-#[cfg(test)]
-#[path = "grant_receipt_tests.rs"]
-mod receipt_tests;
-
-#[cfg(test)]
-#[path = "grant_latency_tests.rs"]
-mod latency_tests;

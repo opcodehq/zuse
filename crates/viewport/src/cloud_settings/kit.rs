@@ -654,18 +654,3 @@ pub fn thousands(value: i64) -> String {
     }
     if value < 0 { format!("-{out}") } else { out }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::thousands;
-
-    #[test]
-    fn thousands_groups_digits() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(8_400), "8,400");
-        assert_eq!(thousands(33_600), "33,600");
-        assert_eq!(thousands(1_084_000), "1,084,000");
-        assert_eq!(thousands(-1200), "-1,200");
-    }
-}

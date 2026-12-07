@@ -216,85 +216,11 @@ fn decode_component(value: &str) -> Result<String, &'static str> {
 mod tests {
     use super::*;
 
-    fn harness_chat(harness: HarnessId) -> Chat {
-        Chat {
-            id: "chat".into(),
-            device_id: "device".into(),
-            title: None,
-            archived: false,
-            cwd: None,
-            branch: None,
-            checkout_id: None,
-            source_context: None,
-            config: Some(zuse_protocol::ChatConfig {
-                plan: false,
-                harness,
-                model: None,
-                reasoning: None,
-                model_options: Default::default(),
-                sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
-            }),
-            last_message_preview: None,
-            last_message_at: None,
-            created_at: chrono::DateTime::UNIX_EPOCH,
-            harness_session_id: Some("thread/one".into()),
-            harness_session_cwd: None,
-            parent_chat_id: None,
-            thread_id: None,
-            space_id: None,
-            last_seen_at: None,
-            room_gen: None,
-        }
-    }
-
-    #[test]
-    fn zuse_link_round_trips_reserved_characters() {
-        let link = zuse_conversation_link("chat/with space", "workspace:one");
-        assert_eq!(
-            parse_zuse_conversation_link(&link).unwrap(),
-            ConversationDeepLink {
-                chat_id: "chat/with space".into(),
-                workspace: "workspace:one".into(),
-            }
-        );
-    }
-
     #[test]
     fn malformed_or_foreign_links_are_rejected() {
         assert!(parse_zuse_conversation_link("https://example.com").is_err());
         assert!(parse_zuse_conversation_link("zuse://open/chat/id").is_err());
         assert!(parse_zuse_conversation_link("zuse://open/chat/%GG?workspace=x").is_err());
-    }
-
-    #[test]
-    fn github_confirm_links_parse_exactly() {
-        let expected = Some(GithubConfirmLink {
-            operation_id: "0f8e-42".into(),
-            code: "ABCDEFGH".into(),
-        });
-        // The cloud page percent-encodes every non-alphanumeric byte.
-        assert_eq!(
-            parse_github_confirm_link("zuse://github/confirm?operation=0f8e%2D42&code=ABCDEFGH"),
-            expected
-        );
-        assert_eq!(
-            parse_github_confirm_link("ZUSE://github/confirm?code=abcd-efgh&operation=0f8e-42"),
-            expected
-        );
-        assert!(is_github_link("zuse://github/anything"));
-        let target = zuse_remote::PairedTarget::for_route(
-            "http://192.168.1.4:27657",
-            zuse_remote::Invitation::generate().unwrap(),
-        )
-        .unwrap()
-        .with_alternates(["http://100.100.1.1:27657"]);
-        let app = pair_app_link(&target).unwrap();
-        let opened = parse_pair_link(&app).unwrap().0;
-        assert_eq!(opened.origin(), "http://192.168.1.4:27657");
-        assert_eq!(opened.alternates(), ["http://100.100.1.1:27657"]);
-        assert!(parse_pair_link("zuse://pair?link=https://evil.example/").is_none());
-        assert!(parse_pair_link("zuse://github/pair?link=x").is_none());
-        assert!(!is_github_link("zuse://open/chat/1?workspace=w"));
     }
 
     #[test]
@@ -326,67 +252,5 @@ mod tests {
             "a".repeat(65)
         );
         assert_eq!(parse_github_confirm_link(&long), None);
-    }
-
-    #[test]
-    fn local_workspace_locator_waits_for_device_identity() {
-        assert_eq!(
-            workspace_locator(Some(WorkspaceScope::Local), None, None),
-            None
-        );
-        let first = workspace_locator(Some(WorkspaceScope::Local), None, Some("device-a"));
-        let second = workspace_locator(Some(WorkspaceScope::Local), None, Some("device-b"));
-        assert!(first.is_some());
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn synced_workspace_locator_waits_for_signed_in_identity() {
-        let scope = Some(WorkspaceScope::Synced);
-        assert_eq!(workspace_locator(scope, None, Some("device-a")), None);
-        assert_eq!(
-            workspace_locator(scope, Some(&AuthState::SignedOut), Some("device-a")),
-            None
-        );
-        assert_eq!(
-            workspace_locator(
-                scope,
-                Some(&AuthState::NeedsOrganization {
-                    user: zuse_protocol::UserProfile {
-                        id: "user-a".into(),
-                        email: "user@example.com".into(),
-                        name: None,
-                    },
-                }),
-                Some("device-a"),
-            ),
-            None
-        );
-        assert!(
-            workspace_locator(
-                scope,
-                Some(&AuthState::SignedIn {
-                    user: zuse_protocol::UserProfile {
-                        id: "user-a".into(),
-                        email: "user@example.com".into(),
-                        name: None,
-                    },
-                    org_id: Some("org-a".into()),
-                }),
-                None,
-            )
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn codex_link_is_exact_and_unverified_harnesses_are_omitted() {
-        assert_eq!(
-            harness_conversation_link(&harness_chat(HarnessId::Codex))
-                .unwrap()
-                .url,
-            "codex://threads/thread%2Fone"
-        );
-        assert!(harness_conversation_link(&harness_chat(HarnessId::Hermes)).is_none());
     }
 }

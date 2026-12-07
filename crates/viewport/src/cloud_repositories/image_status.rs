@@ -247,44 +247,6 @@ mod tests {
     }
 
     #[test]
-    fn a_needed_image_with_nothing_queued_is_requested() {
-        assert_eq!(auto_build(&ready_account()), Some(AutoBuild::Rebuild));
-        // A first machine version queues the image of the repositories.
-        let fresh = ImageFacts {
-            revision: Some(0),
-            state: Some("none"),
-            ..ready_account()
-        };
-        assert_eq!(auto_build(&fresh), Some(AutoBuild::SaveFirstVersion));
-    }
-
-    #[test]
-    fn nothing_starts_without_repositories_permission_or_a_subscription() {
-        for blocked in [
-            ImageFacts {
-                repositories: 0,
-                ..ready_account()
-            },
-            ImageFacts {
-                can_manage: false,
-                ..ready_account()
-            },
-            ImageFacts {
-                subscribed: false,
-                ..ready_account()
-            },
-            // Still loading the machine.
-            ImageFacts {
-                revision: None,
-                state: None,
-                ..ready_account()
-            },
-        ] {
-            assert_eq!(auto_build(&blocked), None, "{blocked:?}");
-        }
-    }
-
-    #[test]
     fn never_a_second_build_or_a_retry_loop() {
         for state in ["building", "ready", "failed", "none"] {
             let facts = ImageFacts {

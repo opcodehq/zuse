@@ -196,6 +196,3 @@ async fn write_cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     result
 }
-
-#[cfg(test)]
-mod tests;

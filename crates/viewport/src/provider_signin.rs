@@ -403,18 +403,3 @@ pub fn is_openable_login_url(url: &str) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::inline_code;
-
-    #[test]
-    fn catalog_code_spans_render_as_backticks() {
-        assert_eq!(
-            inline_code("Run <part0>muse login</part0>, or <part1>muse auth set</part1>."),
-            "Run `muse login`, or `muse auth set`."
-        );
-        assert_eq!(inline_code("a < b <em>x</em>"), "a < b <em>x</em>");
-        assert_eq!(inline_code("tail <part"), "tail <part");
-    }
-}

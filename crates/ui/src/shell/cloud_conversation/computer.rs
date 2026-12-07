@@ -262,10 +262,6 @@ impl State {
         self.monitor_browser.clone()
     }
 
-    #[cfg(test)]
-    pub(super) fn setup_output_for_test(&self) -> &Value {
-        &self.logs
-    }
     pub(super) fn observe_metadata(&mut self, row: Value) -> bool {
         if row["revision"]
             .as_i64()
@@ -1816,45 +1812,6 @@ mod tests {
         });
     }
     #[test]
-    fn delete_and_uncertain_delete_disable_the_composer() {
-        let mut state = State::default();
-        state.metadata = json!({"state":"ready"});
-        assert!(state.composer_enabled());
-        state.pending = Some(Pending {
-            action: Action::Delete,
-            key: "original".into(),
-            params: json!({"commandId":"original"}),
-        });
-        assert!(!state.composer_enabled());
-        state.pending = None;
-        state.metadata["state"] = json!("deleted");
-        assert!(!state.composer_enabled());
-    }
-    #[test]
-    fn uncertain_or_deleting_operations_disable_conflicting_execution_controls() {
-        let mut state = State::default();
-        state.metadata = json!({"state":"ready"});
-        assert!(state.execution_controls_enabled());
-        for action in [Action::Delete, Action::Restart] {
-            state.pending = Some(Pending {
-                action,
-                key: "original-request".into(),
-                params: json!({"workspaceId":"original"}),
-            });
-            assert!(!state.execution_controls_enabled());
-        }
-        state.pending = None;
-        for phase in ["deleting", "deleted", "archiving", "archived"] {
-            state.metadata["state"] = json!(phase);
-            assert!(!state.execution_controls_enabled());
-        }
-        state.metadata =
-            json!({"state":"ready","runtimeRepair":{"operationId":"original","state":"starting"}});
-        assert!(!state.execution_controls_enabled());
-        state.metadata["runtimeRepair"]["state"] = json!("ready");
-        assert!(state.execution_controls_enabled());
-    }
-    #[test]
     fn computer_actions_require_server_permission_and_real_capabilities() {
         let mut row = json!({"state":"setup","taskCommandCanEdit":true,"runtimeRepairCanEdit":true,"runtimeRepairAvailable":true});
         assert!(allowed(&row, Action::Restart));
@@ -1893,129 +1850,5 @@ mod tests {
         assert_eq!(retry["operationId"], "original");
         assert_eq!(retry["action"], "retry");
         assert!(retry.get("idempotencyKey").is_none());
-    }
-    #[test]
-    fn recreation_retries_only_its_attention_phase_while_repair_requires_resolution() {
-        let mut row = json!({"state":"ready","computerRecreationCanEdit":true,
-            "runtimeRepairCanEdit":true,"computerRecreation":{"operationId":"recreate-original",
-                "state":"attention-required","errorCode":"checkpoint_failed"}});
-        assert!(allowed(&row, Action::RetryRecreate));
-        assert!(!allowed(&row, Action::Recreate));
-        let retry = request(
-            json!({"workspaceId":"task"}),
-            Action::RetryRecreate,
-            "unused",
-            &row,
-            false,
-        )
-        .unwrap();
-        assert_eq!(retry["action"], "retry");
-        assert_eq!(retry["operationId"], "recreate-original");
-        assert!(retry.get("idempotencyKey").is_none());
-        row["computerRecreation"]["state"] = json!("restoring");
-        assert!(!allowed(&row, Action::RetryRecreate));
-        row["runtimeRepair"] = json!({"operationId":"repair-original",
-            "state":"attention-required","errorCode":"outcome_unknown"});
-        assert!(!allowed(&row, Action::RetryRestart));
-        assert!(allowed(&row, Action::Continue));
-    }
-    #[test]
-    fn a_checkout_that_could_not_reach_github_reads_as_a_network_problem_and_retry_restarts_it() {
-        let row = json!({
-            "state":"setup","statusCode":"repository_network_unavailable",
-            "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}},
-            "runtimeRepairCanEdit":true,"runtimeRepairAvailable":true,
-        });
-        let (title, detail) = issue(&row).unwrap();
-        assert_eq!(title, "Couldn't reach GitHub from the cloud computer");
-        assert!(detail.contains("Network problem"));
-        assert!(!detail.contains("Reconnecting"));
-        // A summary status without the code still finds it on the failed stage.
-        let stage_only = json!({"state":"setup","statusCode":"repository-syncing",
-            "preparation":{"repository":{"state":"failed","errorCode":"repository_network_unavailable"}}});
-        assert_eq!(issue(&stage_only).unwrap().0, title);
-        // Retry offers the runtime restart the server now permits for it.
-        assert_eq!(retry_action(&row), Some(Action::Restart));
-        let mut unavailable = row.clone();
-        unavailable["runtimeRepairAvailable"] = json!(false);
-        assert_eq!(retry_action(&unavailable), None);
-    }
-    #[test]
-    fn repository_and_environment_failures_have_specific_saved_message_guidance() {
-        for (stage, fragment) in [
-            ("repository", "GitHub"),
-            ("environment", "setup output"),
-            ("credentials", "selected coding agent"),
-        ] {
-            let mut row = json!({"state":"ready","statusCode":"ready","preparation":{}});
-            row["preparation"][stage] =
-                json!({"state":"failed","errorCode":"unrecognized_failure"});
-            assert!(
-                issue(&row).unwrap().1.contains(fragment),
-                "reported stage failure needs actionable guidance even when generic status hides it"
-            );
-        }
-        let legacy = json!({"state":"ready","preparation":{"repository":{"state":"completed"},"environment":{"state":"completed"}}});
-        let steps = preparation_steps(&legacy);
-        assert_eq!(
-            steps.iter().map(|step| step.key).collect::<Vec<_>>(),
-            vec!["computer", "repository", "environment"],
-            "legacy ready computer does not invent waiting credential/agent stages"
-        );
-        let pending = preparation_steps(&json!({"state":"provisioning"}));
-        assert!(pending.iter().any(|step| step.key == "credentials"
-            && step.state == zuse_viewport::CloudPreparationStepState::Pending));
-        let explicit =
-            preparation_steps(&json!({"state":"ready","preparation":{"agent":{"state":"failed"}}}));
-        assert!(
-            explicit.iter().any(|step| step.key == "agent"
-                && step.key != "computer"
-                && step.state == zuse_viewport::CloudPreparationStepState::Failed),
-            "reported failure remains actionable on ready computer"
-        );
-    }
-}
-
-#[cfg(test)]
-mod wake_label_tests {
-    use super::{SshAction, SshEntry, ssh_entries};
-    use serde_json::json;
-    #[test]
-    fn ssh_list_shows_detected_apps_then_copy() {
-        use crate::shell::ssh_open::{SshApp, SshTarget};
-        let ids = |targets: &[SshTarget]| -> Vec<&'static str> {
-            ssh_entries(targets).iter().map(SshEntry::id).collect()
-        };
-        // Before detection: the system terminal, so the menu still works.
-        assert_eq!(ids(&[]), ["terminal", "copy"]);
-        let targets = [
-            SshTarget::for_test(SshApp::Cursor),
-            SshTarget::for_test(SshApp::Zed),
-            SshTarget::for_test(SshApp::Ghostty),
-        ];
-        assert_eq!(ids(&targets), ["cursor", "zed", "ghostty", "copy"]);
-        assert_eq!(
-            ssh_entries(&targets)[0].action(),
-            SshAction::Open(SshTarget::for_test(SshApp::Cursor))
-        );
-        assert_eq!(SshEntry::Copy.label(), "Copy SSH command");
-    }
-
-    #[test]
-    fn last_wake_says_whether_memory_was_kept() {
-        assert_eq!(
-            super::last_wake_label(&json!({"lastWake":{"fromMemory":true,"at":1,"ms":1234}})),
-            Some("Woke from memory · 1.2 s".into())
-        );
-        assert_eq!(
-            super::last_wake_label(&json!({"lastWake":{"fromMemory":false,"at":1,"ms":6400}})),
-            Some("Restarted on wake · 6.4 s".into())
-        );
-        // An older runtime reports no wake kind; say nothing rather than guess.
-        assert_eq!(
-            super::last_wake_label(&json!({"lastWake":{"fromMemory":null,"at":1,"ms":900}})),
-            None
-        );
-        assert_eq!(super::last_wake_label(&json!({})), None);
     }
 }

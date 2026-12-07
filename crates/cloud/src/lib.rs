@@ -1,6 +1,4 @@
 //! Hosted control plane. Runtime history stays with the execution engine.
-#[cfg(test)]
-mod aaa_sql_census;
 /// Tests that need the literal `zuse_staging` schema (the code checks for
 /// it) take turns: one holds this while it recreates and uses the schema.
 #[cfg(test)]
@@ -8,14 +6,6 @@ pub(crate) static STAGING_SCHEMA_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mut
 pub mod access;
 pub mod access_policy;
 pub mod account_deletion;
-#[cfg(test)]
-mod zzz_sql_census {
-    #[test]
-    #[ignore = "manual SQL census; run with --ignored --test-threads=1"]
-    fn report() {
-        crate::aaa_sql_census::report();
-    }
-}
 pub mod archive;
 pub mod auth;
 pub mod computers;

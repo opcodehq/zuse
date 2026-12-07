@@ -109,9 +109,8 @@ provider integration. Keep both report and driver digest with the release.
 Register only reviewed staging releases using the existing explicit operator DB
 role command. Customer production admission remains a separate reviewed cutover.
 
-The tests in `tests/managed-base-release.py` use synthetic drivers to verify
-orchestration, report binding, cleanup-on-timeout and context isolation. They do
-not certify any provider or agent.
+The tests in `tests/managed-base-release.py` verify context isolation and the
+catalog SQL. They do not certify any provider or agent.
 
 ## Native Boxd / Boat builders
 

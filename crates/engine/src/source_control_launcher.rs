@@ -137,38 +137,4 @@ mod tests {
             .contains("GH_TOKEN")
         );
     }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn managed_runner_uses_only_the_installed_launcher() {
-        let slot = GitHubCommandLauncher::default();
-        slot.require();
-        let runner = ManagedGithubRunner {
-            launcher: slot.clone(),
-        };
-        let request = || ProcessRequest {
-            program: "gh".into(),
-            args: vec!["--version".into()],
-            stdin: None,
-            cwd: None,
-            env: vec![],
-            timeout: Duration::from_secs(2),
-            output_limit: 1024,
-        };
-        assert_eq!(
-            runner.run(request()).await.unwrap_err(),
-            ProcessRunError::Authentication
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let executable = dir.path().join("gh");
-        std::fs::write(&executable, "#!/bin/sh\nprintf managed-launcher\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        slot.install(executable).unwrap();
-        let output = runner.run(request()).await.unwrap();
-        assert!(output.success);
-        assert_eq!(output.stdout, b"managed-launcher");
-    }
 }

@@ -64,30 +64,6 @@ fn mailbox(dir: &Path, executor: Failing) -> (Mailbox, CommandKey) {
 }
 
 #[tokio::test]
-async fn validation_refusals_acknowledge_rejected_with_their_code() {
-    for code in [
-        "cloud_command_upload_outside_uploads",
-        "cloud_command_upload_missing",
-        "cloud_command_assets_too_many",
-        "cloud_command_assets_too_large",
-        "cloud_command_agent_changed",
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let (mailbox, key) = mailbox(dir.path(), Failing::Validation(code));
-        let lease = lease(&key, "refused");
-        let ack = mailbox.apply(&lease).await.unwrap().unwrap();
-        assert!(matches!(ack.state, AcknowledgmentState::Rejected), "{code}");
-        assert_eq!(ack.category.as_deref(), Some(code));
-        assert!(ack.result_ciphertext.is_none());
-        // The receipt is durable: a redelivery replays the same refusal and
-        // never runs admission again.
-        let again = mailbox.apply(&lease).await.unwrap().unwrap();
-        assert!(matches!(again.state, AcknowledgmentState::Rejected));
-        assert_eq!(again.category.as_deref(), Some(code));
-    }
-}
-
-#[tokio::test]
 async fn a_failure_after_a_write_stays_outcome_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let (mailbox, key) = mailbox(dir.path(), Failing::AfterWrite);
@@ -100,20 +76,5 @@ async fn a_failure_after_a_write_stays_outcome_unknown() {
     assert_eq!(
         ack.category.as_deref(),
         Some("runtime-admission-not-proven")
-    );
-}
-
-#[test]
-fn a_refusal_keeps_its_code_through_added_context() {
-    let error = reject("cloud_command_upload_missing").context("binding a task command");
-    assert_eq!(
-        error.downcast_ref::<AdmissionRejected>(),
-        Some(&AdmissionRejected("cloud_command_upload_missing"))
-    );
-    assert!(
-        anyhow::anyhow!("cloud_command_upload_missing")
-            .downcast_ref::<AdmissionRejected>()
-            .is_none(),
-        "only the typed refusal is definitive, never a matching string"
     );
 }

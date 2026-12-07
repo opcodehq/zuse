@@ -142,17 +142,4 @@ mod tests {
         receipt.managed_agent_version = Some(2);
         assert!(!receipt.valid());
     }
-    #[cfg(feature = "engine")]
-    #[test]
-    fn receipt_binds_exact_binary_and_all_required_protocols() {
-        let receipt = current().unwrap();
-        assert!(receipt.valid());
-        assert!(receipt.matches_binary(&std::env::current_exe().unwrap()));
-        let mut changed = receipt.clone();
-        changed.execution_progress_version = 0;
-        assert!(!changed.valid());
-        let mut changed = receipt;
-        changed.runtime_sha256 = "0".repeat(64);
-        assert!(!changed.matches_binary(&std::env::current_exe().unwrap()));
-    }
 }

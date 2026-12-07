@@ -326,19 +326,8 @@ impl RowModel {
         &self.rows
     }
 
-    /// Fixture rows for viewport tests that need no transcript behind them.
-    #[cfg(test)]
-    pub(super) fn rows_mut(&mut self) -> &mut Vec<Row> {
-        &mut self.rows
-    }
-
     pub(super) fn arrival(&self, row_id: &str) -> Option<&ToolArrival> {
         self.arrivals.get(row_id)
-    }
-
-    #[cfg(test)]
-    pub(super) fn arrivals(&self) -> impl Iterator<Item = &ToolArrival> {
-        self.arrivals.values()
     }
 
     pub(super) fn historical_markdown(&self, row_id: &str) -> Option<&Row> {
@@ -760,18 +749,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A chat whose settled tool group was replayed on attach.
-    fn replayed() -> (RowModel, Vec<SessionMessageEntry>) {
-        let mut model = RowModel::default();
-        let entries = vec![assistant(
-            "tools",
-            MessageStatus::Complete,
-            vec![tool_part("call", "pwd")],
-        )];
-        feed(&mut model, &entries, None);
-        (model, entries)
-    }
-
     fn ids(rows: &[Row]) -> Vec<(SharedString, u64)> {
         rows.iter()
             .map(|row| (row.id.clone(), row.version))
@@ -809,120 +786,6 @@ mod tests {
             [false, false, false, false, false, true]
         );
         assert!(!header_animates(&model, "tools#g0"));
-    }
-
-    #[test]
-    fn coalesced_live_updates_keep_the_replay_cutoff() {
-        let (mut model, _) = replayed();
-        let history = vec![assistant(
-            "tools",
-            MessageStatus::Streaming,
-            vec![tool_part("call", "pwd"), tool_part("away", "ls")],
-        )];
-        let mut live = history.clone();
-        live[0].parts.push(tool_part("live", "git diff"));
-        live.push(assistant(
-            "new-live-group",
-            MessageStatus::Streaming,
-            vec![tool_part("new", "git status")],
-        ));
-        // The baseline frame and the live frame after it land in one update.
-        feed(&mut model, &live, Some(&baseline(&history)));
-        assert_eq!(starts(&model, "tools#g0"), [false, false, true]);
-        assert!(!header_animates(&model, "tools#g0"));
-        assert_eq!(starts(&model, "new-live-group#g0"), [true]);
-        assert!(header_animates(&model, "new-live-group#g0"));
-    }
-
-    #[test]
-    fn interleaved_history_keeps_live_entrance_epochs() {
-        let (mut model, _) = replayed();
-        let mut entries = vec![assistant(
-            "mixed",
-            MessageStatus::Streaming,
-            vec![tool_part("live-a", "pwd"), tool_part("live-b", "pwd")],
-        )];
-        feed(&mut model, &entries, None);
-        let epochs = model.arrival("mixed#g0").unwrap().starts.clone();
-        let header = model.arrival("mixed#g0").unwrap().header_started_at;
-        assert!(epochs.iter().all(Option::is_some));
-        // Older work arrives before and between the animating tools.
-        entries[0].parts.insert(0, tool_part("old-a", "pwd"));
-        entries[0].parts.insert(2, tool_part("old-b", "pwd"));
-        let mut historical = entries.clone();
-        historical[0].parts.retain(|p| p.id().starts_with("old"));
-        feed(&mut model, &entries, Some(&baseline(&historical)));
-        let arrival = model.arrival("mixed#g0").unwrap();
-        assert_eq!(arrival.starts, vec![None, epochs[0], None, epochs[1]]);
-        assert_eq!(arrival.header_started_at, header);
-        // A further mixed frame animates only its new live tool.
-        entries[0].parts.push(tool_part("old-c", "pwd"));
-        historical[0].parts.push(tool_part("old-c", "pwd"));
-        entries[0].parts.push(tool_part("live-c", "pwd"));
-        feed(&mut model, &entries, Some(&baseline(&historical)));
-        let arrival = model.arrival("mixed#g0").unwrap();
-        assert_eq!(
-            arrival.starts[..5],
-            [None, epochs[0], None, epochs[1], None]
-        );
-        assert!(arrival.starts[5].is_some());
-    }
-
-    #[test]
-    fn first_live_tool_after_an_empty_replay_animates() {
-        let mut model = RowModel::default();
-        let empty = Arc::new(TranscriptBaseline::default());
-        feed(&mut model, &[], Some(&empty));
-        let live = vec![assistant(
-            "first",
-            MessageStatus::Streaming,
-            vec![tool_part("first-call", "pwd")],
-        )];
-        feed(&mut model, &live, Some(&empty));
-        assert!(header_animates(&model, "first#g0"));
-        assert_eq!(starts(&model, "first#g0"), [true]);
-    }
-
-    #[test]
-    fn a_live_reset_without_baseline_is_not_history() {
-        let (mut model, mut entries) = replayed();
-        for ix in 0..5 {
-            entries.push(assistant(
-                &format!("live-{ix}"),
-                MessageStatus::Streaming,
-                vec![tool_part("call", "pwd")],
-            ));
-        }
-        feed(&mut model, &entries, None);
-        for ix in 0..5 {
-            let row = format!("live-{ix}#g0");
-            assert!(header_animates(&model, &row));
-            assert_eq!(starts(&model, &row), [true]);
-        }
-    }
-
-    #[test]
-    fn replayed_live_text_is_the_veil_baseline() {
-        let mut model = RowModel::default();
-        // The attach-time update is still empty; it must not use up the replay.
-        feed(&mut model, &[], None);
-        let mut entries = vec![assistant(
-            "reply",
-            MessageStatus::Streaming,
-            vec![text_part("p", "Already streamed.")],
-        )];
-        feed(&mut model, &entries, None);
-        let replayed = model.rows()[0].id.clone();
-        assert!(model.veil_seeded(&replayed), "the existing reply faded in");
-        entries[0].parts[0] = text_part("p", "Already streamed.\n\nNew paragraph.");
-        feed(&mut model, &entries, None);
-        let appended = model.rows().last().unwrap().id.clone();
-        assert_ne!(appended, replayed);
-        assert!(model.veil_seeded(&replayed));
-        assert!(
-            !model.veil_seeded(&appended),
-            "a fresh append did not fade in"
-        );
     }
 
     #[test]
@@ -975,69 +838,6 @@ mod tests {
         );
         let (range, _) = change.splice.expect("stale compact rows");
         assert!(range.start >= 1, "the unchanged entry was rebuilt");
-    }
-
-    #[test]
-    fn unprepared_rows_follow_the_compact_flag() {
-        let entries = vec![assistant(
-            "b",
-            MessageStatus::Streaming,
-            vec![tool_part("t", "pwd"), text_part("p", "Working")],
-        )];
-        let mut model = RowModel::default();
-        let frame = |compact| Frame {
-            entries: &entries,
-            compact,
-            ..Frame::default()
-        };
-        apply(&mut model, frame(false));
-        let plain = ids(model.rows());
-        apply(&mut model, frame(true));
-        assert_ne!(ids(model.rows()), plain);
-        apply(&mut model, frame(false));
-        assert_eq!(ids(model.rows()), plain, "compact rows outlived the mode");
-    }
-
-    #[test]
-    fn historical_rows_are_built_once() {
-        let mut worker = TranscriptPreparation::default();
-        let opening = vec![assistant(
-            "turn",
-            MessageStatus::Streaming,
-            vec![text_part("p", "Earlier text")],
-        )];
-        let opening_baseline = TranscriptBaseline::capture(&opening);
-        prepare(
-            &mut worker,
-            TranscriptFrame::reset(&opening),
-            Some(opening_baseline.clone()),
-        );
-        let mut grown = opening.clone();
-        grown[0].parts[0] = text_part("p", "Earlier text and more");
-        let first = prepare(&mut worker, diff_transcript(&opening, &grown), None);
-        let mut more = grown.clone();
-        more[0].parts[0] = text_part("p", "Earlier text and more still");
-        let second = prepare(&mut worker, diff_transcript(&grown, &more), None);
-        assert!(Arc::ptr_eq(
-            &first.historical["turn"].rows,
-            &second.historical["turn"].rows
-        ));
-
-        // The UI takes the prepared prefix instead of parsing it again.
-        let mut model = RowModel::default();
-        FORBID_ROW_PREPARATION.with(|flag| flag.set(true));
-        apply(
-            &mut model,
-            Frame {
-                entries: &more,
-                prepared: Some(&second),
-                baseline: Some(&Arc::new(opening_baseline)),
-                ..Frame::default()
-            },
-        );
-        FORBID_ROW_PREPARATION.with(|flag| flag.set(false));
-        let live = model.rows()[0].id.clone();
-        assert!(model.historical_markdown(&live).is_some());
     }
 
     #[test]

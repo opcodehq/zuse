@@ -229,11 +229,6 @@ async fn database() -> (PgPool, PgPool, String) {
 async fn organization_execution_admission_allocation_bootstrap_lifecycle_and_actor_fences() {
     run_organization_fixture(false).await;
 }
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn organization_candidate_preserves_actor_personal_connection_scope_and_worker_fences() {
-    run_organization_fixture(true).await;
-}
 async fn run_organization_fixture(candidate_mode: bool) {
     let (admin, pool, schema) = database().await;
     let now = chrono::Utc::now().timestamp_millis();

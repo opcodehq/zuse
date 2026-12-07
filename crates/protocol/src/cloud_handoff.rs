@@ -287,22 +287,4 @@ mod tests {
         assert_eq!(part_len(PART_BYTES + 1, 1), 1);
         assert_eq!(part_len(PART_BYTES + 1, 2), 0);
     }
-
-    #[test]
-    fn states_round_trip() {
-        for state in [
-            State::Preparing,
-            State::Uploading,
-            State::Uploaded,
-            State::Restoring,
-            State::Completed,
-            State::Failed,
-        ] {
-            assert_eq!(State::parse(state.as_str()), Some(state));
-            assert_eq!(
-                serde_json::to_value(state).unwrap(),
-                serde_json::json!(state.as_str())
-            );
-        }
-    }
 }

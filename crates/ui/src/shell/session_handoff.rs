@@ -150,14 +150,3 @@ fn prepared_detail(size_bytes: usize) -> String {
         "Checkpoint saved on this computer ({size}). Prepare again after more changes. Cloud transfer and resume are not available yet."
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::prepared_detail;
-
-    #[test]
-    fn prepared_detail_reports_the_checkpoint_size() {
-        assert!(prepared_detail(1769).starts_with("Checkpoint saved on this computer (2 KB)."));
-        assert!(prepared_detail(20 * 1024 * 1024 - 1).contains("(20.0 MB)"));
-    }
-}

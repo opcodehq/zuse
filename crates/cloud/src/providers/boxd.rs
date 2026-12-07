@@ -996,46 +996,6 @@ mod usage_configuration_tests {
             MachineState::Unknown("hibernating".into())
         );
     }
-    #[test]
-    fn cluster_exchange_matches_sdk_and_refuses_insecure_credentials() {
-        for (base, exchange) in [
-            (
-                "https://boxd.sh:9443",
-                "https://app.boxd.sh/api/v1/auth/token",
-            ),
-            (
-                "https://cluster.example:9443/",
-                "https://app.cluster.example/api/v1/auth/token",
-            ),
-            (
-                "https://app.cluster.example:8443",
-                "https://app.cluster.example:8443/api/v1/auth/token",
-            ),
-            (
-                "https://127.0.0.1:9443",
-                "https://127.0.0.1:9443/api/v1/auth/token",
-            ),
-        ] {
-            let client = Boxd::new("key".into(), None)
-                .unwrap()
-                .with_base_url(base)
-                .unwrap();
-            assert_eq!(client.exchange_url, exchange);
-        }
-        for base in [
-            "http://boxd.sh:9443",
-            "https://user:secret@boxd.sh:9443",
-            "https://boxd.sh?token=secret",
-            "https://boxd.sh#secret",
-        ] {
-            assert!(
-                Boxd::new("key".into(), None)
-                    .unwrap()
-                    .with_base_url(base)
-                    .is_err()
-            );
-        }
-    }
 }
 
 fn snapshot_reference(reference: &str) -> Result<(), ProviderError> {

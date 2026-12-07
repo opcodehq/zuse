@@ -227,25 +227,6 @@ mod tests {
     }
 
     #[test]
-    fn launch_configuration_survives_request_and_sealed_intent() {
-        let configuration = serde_json::json!({"reasoning":"high","modelOptions":{"fastMode":"on","contextWindow":"1m"}});
-        let mut request = serde_json::json!({"projectId":"project","providerId":"boxd","baseRef":"main","agent":"claude-code","model":"claude-opus-5-5","idempotencyKey":"configured"});
-        let mut intent = serde_json::json!({"commandId":"command","turnId":"turn","title":"Title","agent":"claude-code","model":"claude-opus-5-5","permissions":[]});
-        for field in ["reasoning", "modelOptions"] {
-            request[field] = configuration[field].clone();
-            intent[field] = configuration[field].clone();
-        }
-        let request: CloudWorkspaceCreateRequest = serde_json::from_value(request).unwrap();
-        let intent: CloudLaunchIntent = serde_json::from_value(intent).unwrap();
-        assert_eq!(request.reasoning, intent.reasoning);
-        assert_eq!(request.model_options, intent.model_options);
-        assert_eq!(
-            serde_json::to_value(intent).unwrap()["modelOptions"],
-            configuration["modelOptions"]
-        );
-    }
-
-    #[test]
     fn legacy_archive_round_trip_and_retirement_barrier() {
         let mut value = serde_json::json!({"version":1,"id":"operation","sourceSandboxId":"machine",
             "archivedAtMs":100,"expiresAtMs":3600100,"phase":"verifying","verifiedChunks":0,

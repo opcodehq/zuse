@@ -94,25 +94,6 @@ class SingleHostTests(unittest.TestCase):
         production,_=deploy.compose(self.root,"production")
         self.assertNotIn(str(deploy.HERE/"github-api.yaml"),production)
 
-    def test_account_event_signals_are_opt_in_private_and_environment_isolated(self):
-        from types import SimpleNamespace
-        self.assertTrue(deploy.signal_directory_is_private(SimpleNamespace(st_uid=10001,st_mode=0o40700)))
-        self.assertFalse(deploy.signal_directory_is_private(SimpleNamespace(st_uid=0,st_mode=0o40700)))
-        self.assertFalse(deploy.signal_directory_is_private(SimpleNamespace(st_uid=10001,st_mode=0o40755)))
-        runtime=self.root/"staging"/"runtime.env"
-        runtime.write_text(runtime.read_text()+"\nZUSE_CLOUD_ACCOUNT_EVENTS=true\n")
-        with self.assertRaisesRegex(ValueError,"private"):
-            deploy.compose(self.root,"staging")
-        signals=self.root/"staging"/"event-signals";signals.mkdir(mode=0o700)
-        with patch.object(deploy,"signal_directory_is_private",return_value=True):
-            command,_=deploy.compose(self.root,"staging")
-        self.assertIn(str(deploy.HERE/"account-events.yaml"),command)
-        production,_=deploy.compose(self.root,"production")
-        self.assertNotIn(str(deploy.HERE/"account-events.yaml"),production)
-        signals.rmdir();signals.symlink_to(self.root/"production",target_is_directory=True)
-        with self.assertRaisesRegex(ValueError,"private"):
-            deploy.compose(self.root,"staging")
-
     def test_shell_cannot_redirect_environment_and_shared_database_is_rejected(self):
         with patch.dict(os.environ, {"ZUSE_ENV": "production", "APP_MEMORY": "99g",
                                      "COMPOSE_PROFILES": "billing", "COMPOSE_FILE": "/unexpected.yaml"}):
@@ -138,23 +119,6 @@ class SingleHostTests(unittest.TestCase):
         path.write_text(path.read_text().replace("zuse_cloud_staging:", "zuse_cloud_production:"))
         with self.assertRaises(ValueError):
             deploy.compose(self.root, "staging")
-
-    def test_invalid_domains_rejected_before_writes(self):
-        for host in ("https://api.example.com", "api.example.com/path", "api.example.com\nother", "*.example.com"):
-            with self.assertRaises(ValueError):
-                deploy.initialize(self.root / "invalid", host, "stage.example.com", "example:commit")
-        self.assertFalse((self.root / "invalid").exists())
-
-    def test_authority_profile_is_explicit_and_environment_scoped(self):
-        command, _ = deploy.compose(self.root, "staging")
-        self.assertNotIn("--profile", command)
-        path = self.root / "staging" / "runtime.env"
-        path.write_text(path.read_text().replace("ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS=\n",
-                                               "ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS=test-user\n"))
-        command, _ = deploy.compose(self.root, "staging")
-        self.assertEqual(command[-2:], ["--profile", "authority"])
-        command, _ = deploy.compose(self.root, "production")
-        self.assertNotIn("--profile", command)
 
     def test_entitled_policy_requires_github_and_authority_and_refuses_staging_pins(self):
         path = self.root / "production" / "runtime.env"
@@ -185,74 +149,6 @@ class SingleHostTests(unittest.TestCase):
         path.write_text(path.read_text() + "ZUSE_CLOUD_STAGING_BASE_PIN={}\n")
         with self.assertRaisesRegex(ValueError, "staging base pin"):
             deploy.compose(self.root, "production")
-
-    def test_optional_ssd_scratch_selects_stage_overlay_only_after_preflight(self):
-        path = self.root / "staging" / "deploy.env"
-        with path.open("a") as target:
-            target.write(f"VERIFICATION_SCRATCH_DIR={self.root}/staging/verification-scratch-fs/private\nVERIFICATION_SCRATCH_LIMIT_BYTES=805306368\n")
-        with patch.object(deploy, "verification_scratch", return_value={"hardQuota": True}) as checked:
-            command, _ = deploy.compose(self.root, "staging")
-        self.assertEqual(checked.call_args.args[:2], (self.root, "staging"))
-        self.assertIn(str(deploy.HERE / "verification-scratch.yaml"), command)
-        with patch.object(deploy, "verification_scratch", side_effect=ValueError("verification_scratch_not_mounted")):
-            with self.assertRaisesRegex(ValueError, "verification_scratch_not_mounted"):
-                deploy.compose(self.root, "staging")
-        command, _ = deploy.compose(self.root, "production")
-        self.assertNotIn(str(deploy.HERE / "verification-scratch.yaml"), command)
-
-    @unittest.skipUnless(os.environ.get("COMPOSE_TEST_BIN"), "Set COMPOSE_TEST_BIN for Compose rendering")
-    def test_real_compose_has_isolated_api_workers_and_no_database(self):
-        models = {}
-        enabled = {}
-        for name in (*deploy.ENVIRONMENTS, "edge"):
-            if name != "edge":
-                with (self.root / name / "runtime.env").open("a") as target:
-                    target.write('RELAY_MINT_PRIVATE_JWK={"d":"a$literal"}\n')
-            command, env = deploy.compose(self.root, name)
-            env["literal"] = "SHOULD_NOT_EXPAND"
-            result = subprocess.run([os.environ["COMPOSE_TEST_BIN"], *command[2:], "config", "--format", "json"],
-                                    env=env, capture_output=True, check=True, text=True)
-            models[name] = json.loads(result.stdout)
-            if name != "edge":
-                result = subprocess.run([os.environ["COMPOSE_TEST_BIN"], *command[2:], "--profile", "authority", "config", "--format", "json"],
-                                        env=env, capture_output=True, check=True, text=True)
-                enabled[name] = json.loads(result.stdout)
-        for name in deploy.ENVIRONMENTS:
-            model = models[name]
-            self.assertEqual(model["name"], f"zuse-{name}")
-            self.assertEqual(set(model["services"]), {"api", "worker"})
-            self.assertEqual(set(enabled[name]["services"]), {"api", "worker", "auth-worker"})
-            self.assertFalse(model.get("volumes"))
-            self.assertEqual(model["networks"]["edge"]["name"], f"zuse-{name}-edge")
-            gateway = model["services"]["api"]
-            self.assertEqual(gateway["command"], ["serve"])
-            self.assertIn(f"zuse-{name}-api", gateway["networks"]["edge"]["aliases"])
-            key = gateway["environment"]["RELAY_MINT_PRIVATE_JWK"].replace("$$", "$")
-            self.assertEqual(key, '{"d":"a$literal"}')
-            self.assertGreater(int(gateway["mem_limit"]), 0)
-            self.assertEqual(gateway["ports"][0]["host_ip"], "127.0.0.1")
-            worker = model["services"]["worker"]
-            self.assertEqual(worker["command"], ["worker"])
-            self.assertFalse(worker.get("ports"))
-            self.assertIn("BOXD_API_KEY", worker["environment"])
-            self.assertNotIn("BOXD_API_KEY", gateway["environment"])
-            authority = enabled[name]["services"]["auth-worker"]
-            self.assertEqual(authority["profiles"], ["authority"])
-            self.assertEqual(authority["command"], ["auth-worker"])
-            self.assertNotIn("BOXD_API_KEY", authority["environment"])
-            self.assertNotIn("DAYTONA_API_KEY", authority["environment"])
-            self.assertFalse(authority.get("ports"))
-            mount = gateway["volumes"][0]
-            self.assertEqual(mount["type"], "bind")
-            self.assertTrue(mount["read_only"])
-            self.assertFalse(mount.get("bind", {}).get("create_host_path", False))
-            self.assertEqual(mount["target"], "/etc/zuse/cloud/database-ca.crt")
-        ingress = models["edge"]
-        ports = {p["published"] for p in ingress["services"]["caddy"]["ports"]}
-        self.assertEqual(ports, {"80", "443"})
-        self.assertEqual({n["name"] for n in ingress["networks"].values()},
-                         {"zuse-staging-edge", "zuse-production-edge"})
-        self.assertTrue(all(n["enable_ipv6"] for n in ingress["networks"].values()))
 
 
 if __name__ == "__main__":

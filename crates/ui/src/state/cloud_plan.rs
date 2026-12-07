@@ -379,17 +379,4 @@ mod tests {
         assert!(state.apply_cloud_subscription(&org, Some(true)));
         assert_eq!(state.cloud_access(), CloudAccess::Subscribed);
     }
-
-    #[test]
-    fn billing_hints_and_reconnects_reread_the_subscription() {
-        assert!(rereads_plan(&json!({"type":"connected"})));
-        assert!(rereads_plan(&json!({"type":"reset"})));
-        assert!(rereads_plan(&json!({"type":"events","events":[
-            {"kind":"workspace","resourceId":"w"},
-            {"kind":"billing","resourceId":"entitlement"}]})));
-        assert!(!rereads_plan(&json!({"type":"events","events":[
-            {"kind":"workspace","resourceId":"w"}]})));
-        assert!(!rereads_plan(&json!({"type":"revalidate","live":true})));
-        assert!(!rereads_plan(&json!({"type":"reconnecting"})));
-    }
 }

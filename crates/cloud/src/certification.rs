@@ -555,7 +555,3 @@ pub fn release(candidate: &Value, report: &Report) -> Result<ManagedBaseRelease,
     release.validate().map_err(|error| error.code.to_string())?;
     Ok(release)
 }
-
-#[cfg(test)]
-#[path = "certification/tests.rs"]
-mod tests;

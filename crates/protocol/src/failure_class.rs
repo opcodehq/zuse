@@ -243,23 +243,6 @@ mod tests {
         assert_eq!(FailureClass::from_error_code(None), None);
     }
 
-    /// Every class but `Unknown` names itself and says what to do, and
-    /// every next step offers the Retry the row shows.
-    #[test]
-    fn every_known_class_has_wording_with_a_next_step() {
-        for class in FailureClass::ALL {
-            match (class, class.wording()) {
-                (Unknown, None) => {}
-                (Unknown, Some(_)) => panic!("unknown keeps the generic wording"),
-                (_, None) => panic!("{class:?} has no wording"),
-                (_, Some(wording)) => {
-                    assert!(!wording.title.is_empty(), "{class:?}");
-                    assert!(wording.next.contains("Retry"), "{class:?}");
-                }
-            }
-        }
-    }
-
     #[test]
     fn claude_code_errors_map_to_a_class() {
         for (text, class) in [

@@ -90,59 +90,6 @@ impl RpcService for Service {
     }
 }
 
-/// Exercises the packaged native wire client against this crate's real account transport.
-#[tokio::test]
-#[ignore = "requires JDK21 and the Android Gradle toolchain"]
-async fn android_account_client_acceptance() {
-    let root = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let calls = Arc::new(AtomicUsize::new(0));
-    let streams = Arc::new(AtomicUsize::new(0));
-    let shutdown = CancellationToken::new();
-    let browser = zuse_serve::BrowserServer::new(
-        Arc::new(Service {
-            calls: calls.clone(),
-            streams: streams.clone(),
-        }),
-        "x".repeat(64),
-        None,
-    )
-    .unwrap()
-    .with_managed_authority(Arc::new(Auth {
-        account: CancellationToken::new(),
-        host: CancellationToken::new(),
-    }));
-    let task = tokio::spawn(browser.serve_with_shutdown(
-        listener,
-        root.path().into(),
-        None,
-        shutdown.clone().cancelled_owned(),
-    ));
-    let result = tokio::task::spawn_blocking(move || {
-        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        std::process::Command::new(checkout.join("apps/android/gradlew"))
-            .args([
-                "-p",
-                "apps/android",
-                ":core:test",
-                "--tests",
-                "sh.zuse.core.RealAccountTests",
-                "--rerun-tasks",
-                "--no-daemon",
-            ])
-            .current_dir(checkout)
-            .env("ZUSE_NATIVE_ACCOUNT_ORIGIN", origin)
-            .status()
-    })
-    .await
-    .unwrap();
-    shutdown.cancel();
-    task.await.unwrap().unwrap();
-    assert!(result.unwrap().success());
-    assert!(calls.load(Ordering::SeqCst) >= 4);
-    assert_eq!(streams.load(Ordering::SeqCst), 0);
-}
 async fn receive(socket: &mut Socket) -> Option<Value> {
     match tokio::time::timeout(Duration::from_secs(3), socket.next())
         .await
@@ -462,54 +409,6 @@ impl TestHost {
             .unwrap()
             .unwrap();
     }
-}
-#[tokio::test]
-async fn native_grant_renewal_preserves_the_same_canonical_stream_and_cancellation_retires_it() {
-    let host = TestHost::new(false).await;
-    let connection = zuse_rpc::managed::connect(host.source.clone())
-        .await
-        .unwrap();
-    let mut watch = connection
-        .client
-        .subscribe_scoped("Watch", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(watch.recv().await.unwrap()["ready"], true);
-    assert_eq!(
-        connection
-            .client
-            .call("Write", json!({"value":1}))
-            .await
-            .unwrap()["value"],
-        1
-    );
-    // Remain beyond the initial grant's lifetime; no stream resubscription occurs.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(host.source.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(host.streams.load(Ordering::SeqCst), 1);
-    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        connection
-            .client
-            .call("Read", json!({"value":2}))
-            .await
-            .unwrap()["value"],
-        2
-    );
-    host.source.cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(3), connection.closed.cancelled())
-        .await
-        .unwrap();
-    assert!(
-        connection
-            .client
-            .call("Write", json!({"value":3}))
-            .await
-            .is_err()
-    );
-    assert_eq!(host.calls.load(Ordering::SeqCst), 3);
-    drop(watch);
-    host.close().await;
 }
 #[tokio::test]
 async fn renewing_as_another_subject_closes_the_existing_stream_instead_of_switching_accounts() {

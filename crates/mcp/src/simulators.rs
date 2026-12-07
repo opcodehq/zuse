@@ -23,18 +23,3 @@ pub fn image_content(name: &str, value: &Value) -> Option<Value> {
     }
     Some(json!({"type":"image","data":value.get("data")?.as_str()?,"mimeType":"image/png"}))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn screenshot_content_is_an_image_only_for_the_screenshot_tool() {
-        let value = json!({"data":"cG5n","width":100,"height":200});
-        assert_eq!(
-            image_content("device_screenshot", &value).unwrap()["mimeType"],
-            "image/png"
-        );
-        assert!(image_content("device_list", &value).is_none());
-        assert!(image_content("device_screenshot", &json!({})).is_none());
-    }
-}

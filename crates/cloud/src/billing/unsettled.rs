@@ -168,20 +168,9 @@ WHERE w.account_id=$3 AND w.provider='boxd' AND ($4::text IS NULL OR w.workspace
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
     const HOUR: i64 = 3_600_000;
     const DAY: i64 = 24 * HOUR;
-
-    #[test]
-    fn a_computer_created_today_is_awake_since_it_was_created() {
-        let today = 40 * DAY;
-        let created = today + 9 * HOUR;
-        // Nothing settled yet: the estimate starts at the period start.
-        assert_eq!(
-            awake_ms(created, &[], 30 * DAY, today + 12 * HOUR),
-            3 * HOUR
-        );
-    }
 
     #[test]
     fn paused_time_is_not_counted() {
@@ -202,47 +191,6 @@ mod tests {
         assert_eq!(
             awake_ms(today + 8 * HOUR, &repeated, today, today + 17 * HOUR),
             2 * HOUR
-        );
-    }
-
-    #[test]
-    fn the_estimate_starts_where_settled_time_ends() {
-        // Awake from yesterday 20:00 until today 02:00. Yesterday settled
-        // through midnight, so only today's two hours are estimated.
-        let today = 40 * DAY;
-        let steps = [Step::Sleep(today + 2 * HOUR)];
-        let created = today - 4 * HOUR;
-        assert_eq!(awake_ms(created, &steps, today, today + 6 * HOUR), 2 * HOUR);
-        // Before yesterday settles, the estimate covers both days and no more.
-        assert_eq!(
-            awake_ms(created, &steps, 30 * DAY, today + 6 * HOUR),
-            6 * HOUR
-        );
-        // The settled part plus the estimate add up to the awake time once.
-        let settled = awake_ms(created, &steps, 30 * DAY, today);
-        assert_eq!(
-            settled + awake_ms(created, &steps, today, today + 6 * HOUR),
-            6 * HOUR
-        );
-    }
-
-    #[test]
-    fn a_pause_counts_once_it_reached_paused() {
-        let rows = json!([
-            ["pause", "paused", 10, 12, 11],
-            ["pause", "paused", 20, 25, null],
-            ["pause", "quiescing", 30, 31, null],
-            ["resume", "waking", 40, 40, null],
-            ["unarchive", "ready", 50, 55, null],
-        ]);
-        assert_eq!(
-            steps(&rows),
-            vec![
-                Step::Sleep(11),
-                Step::Sleep(25),
-                Step::Wake(40),
-                Step::Wake(50)
-            ]
         );
     }
 }

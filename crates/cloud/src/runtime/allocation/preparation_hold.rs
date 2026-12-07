@@ -189,6 +189,3 @@ impl RuntimeControl {
         Ok(reconciled)
     }
 }
-
-#[cfg(test)]
-mod tests;

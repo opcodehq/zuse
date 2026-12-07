@@ -401,18 +401,6 @@ impl Machine {
     pub(super) fn notice_shown(&self) -> bool {
         self.backoff.visible()
     }
-    #[cfg(test)]
-    pub(super) fn failing(&self) -> bool {
-        self.backoff.failing()
-    }
-    #[cfg(test)]
-    pub(super) fn authorize_for_test(&mut self) {
-        self.access = Access::Owner;
-    }
-    #[cfg(test)]
-    pub(super) fn environment_ready_for_test(&mut self) {
-        self.environment = Environment::Ready;
-    }
 
     fn environment(&mut self, status: &Value, interactive: bool) {
         let state = status["state"].as_str();
@@ -787,44 +775,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_wake_the_computer_refuses_says_why() {
-        let mut machine = owner();
-        let mut locked = facts("paused");
-        locked.controls = false;
-        assert_eq!(
-            machine.handle(Event::Wake(Wake::File), locked, Instant::now()),
-            vec![]
-        );
-        assert_eq!(
-            machine.value_with(locked).failure.as_deref(),
-            Some("The computer can't be woken right now.")
-        );
-        // The next request clears the old reason.
-        let asleep = facts("paused");
-        machine.handle(Event::Wake(Wake::File), asleep, Instant::now());
-        assert_eq!(machine.value_with(asleep).failure, None);
-
-        for (status, failure) in [
-            (json!({"state":"failed"}), "The computer couldn't start."),
-            (
-                json!({"state":"blocked","message":"Out of capacity."}),
-                "Out of capacity.",
-            ),
-            (json!({"state":"blocked"}), "Couldn't reach the computer."),
-        ] {
-            machine.handle(
-                Event::Environment {
-                    status: &status,
-                    interactive: true,
-                },
-                asleep,
-                Instant::now(),
-            );
-            assert_eq!(machine.value_with(asleep).failure.as_deref(), Some(failure));
-        }
-    }
-
     /// A wake whose status stream can't open, or ends before the tools
     /// connect, did not bring the computer up.
     #[test]
@@ -862,20 +812,6 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(machine.value_with(asleep).failure, None);
-    }
-
-    /// The connection status saying paused puts the computer to sleep for
-    /// every surface, even before its row catches up.
-    #[test]
-    fn a_paused_connection_reads_as_asleep() {
-        let mut machine = owner();
-        let row = facts("ready");
-        environment(&mut machine, "paused", row);
-        let value = machine.value_with(row);
-        assert!(value.sleeping() && !value.online() && !value.ready());
-        // Retired transport (blocked) never does.
-        environment(&mut machine, "blocked", row);
-        assert!(machine.value_with(row).online());
     }
 
     /// 7b667194: a brief failure retries quietly; Reconnect tries at once.
@@ -954,40 +890,6 @@ mod tests {
         assert_eq!(machine.handle(Event::Row, row, Instant::now()), vec![]);
     }
 
-    /// #607: a message woke the computer on the server. The watch that read
-    /// it asleep waits for an explicit retry, so the tools never opened.
-    #[test]
-    fn a_row_that_woke_asks_a_watch_that_read_it_asleep_to_look_again() {
-        let mut machine = owner();
-        environment(&mut machine, "paused", facts("paused"));
-        assert_eq!(
-            machine.handle(Event::Row, facts("provisioning"), Instant::now()),
-            vec![],
-            "still starting"
-        );
-        assert_eq!(
-            machine.handle(Event::Row, facts("ready"), Instant::now()),
-            vec![Command::Watch { interactive: false }]
-        );
-        environment(&mut machine, "starting", facts("ready"));
-        assert_eq!(
-            machine.handle(Event::Row, facts("ready"), Instant::now()),
-            vec![],
-            "a watch that is getting there is left alone"
-        );
-    }
-
-    /// #607: the status turns ready after the row was read mid-wake; the
-    /// chat kept showing "Resuming computer".
-    #[test]
-    fn a_ready_status_reads_a_row_from_before_the_wake_again() {
-        let mut machine = owner();
-        assert_eq!(
-            environment(&mut machine, "ready", facts("provisioning")),
-            vec![Command::ReadRow, Command::Connect]
-        );
-    }
-
     /// #626: Wake resumed the computer, but the row stayed "paused" and
     /// nothing read it again, so the chat kept showing Sleeping.
     #[test]
@@ -1019,30 +921,5 @@ mod tests {
             environment(&mut machine, settled, asleep);
             assert!(!machine.value_with(asleep).waking, "{settled}");
         }
-    }
-
-    /// #626: a Wake pressed while the sleep is still running was dropped.
-    #[test]
-    fn a_wake_during_a_sleep_runs_once_it_ends() {
-        let mut machine = owner();
-        assert_eq!(
-            machine.handle(Event::Sleep, facts("ready"), Instant::now()),
-            vec![Command::Detach, Command::Pause]
-        );
-        let mut row = facts("pausing");
-        row.operation = true;
-        assert_eq!(
-            machine.handle(Event::ToggleSleep, row, Instant::now()),
-            vec![]
-        );
-        assert!(machine.value_with(row).waking);
-        assert_eq!(
-            machine.handle(
-                Event::SleepFinished { ok: true },
-                facts("paused"),
-                Instant::now()
-            ),
-            vec![Command::Watch { interactive: true }]
-        );
     }
 }

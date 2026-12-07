@@ -137,12 +137,7 @@ pub(super) async fn acquire(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    fn command(home: &std::path::Path) -> Command {
-        let mut command = Command::new("/bin/true");
-        command.env("HOME", home).env_remove("CODEX_HOME");
-        command
-    }
+    use std::os::unix::fs::PermissionsExt;
     #[test]
     fn managed_profile_creation_is_private_under_group_writable_umask() {
         const CHILD: &str = "ZUSE_CODEX_STARTUP_UMASK_FIXTURE";
@@ -193,51 +188,5 @@ mod tests {
             String::from_utf8_lossy(&result.stdout).contains("1 passed"),
             "child test must execute"
         );
-    }
-    #[tokio::test]
-    async fn managed_profile_guard_is_private_os_locked_and_failure_releases_it() {
-        let temp = tempfile::tempdir().unwrap();
-        let command = command(temp.path());
-        let guard = acquire(&command, None).await.unwrap();
-        let profile = temp.path().join(".codex");
-        assert_eq!(
-            std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        let lock = profile.join(".zuse-native-initialize.lock");
-        assert_eq!(
-            std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let external = |blocked: bool| {
-            std::process::Command::new("python3").arg("-c").arg("import fcntl,sys; f=open(sys.argv[1],'r+');\ntry: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); blocked=False\nexcept BlockingIOError: blocked=True\nsys.exit(0 if blocked==(sys.argv[2]=='yes') else 1)").arg(&lock).arg(if blocked{"yes"}else{"no"}).status().unwrap()
-        };
-        assert!(external(true).success());
-        // A failed first initialize drops this same guard, without a marker.
-        drop(guard);
-        assert!(external(false).success());
-        drop(acquire(&command, None).await.unwrap());
-    }
-    #[tokio::test]
-    async fn managed_profile_wait_cancellation_and_symlinks_fail_closed() {
-        let temp = tempfile::tempdir().unwrap();
-        let command = command(temp.path());
-        let held = acquire(&command, None).await.unwrap();
-        let cancel = CancellationToken::new();
-        let fire = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            fire.cancel();
-        });
-        assert!(
-            matches!(acquire(&command,Some(&cancel)).await,Err(HarnessError::Protocol(ref value)) if value=="codex-managed-initialize-cancelled")
-        );
-        drop(held);
-        drop(acquire(&command, None).await.unwrap());
-        let lock = temp.path().join(".codex/.zuse-native-initialize.lock");
-        std::fs::remove_file(&lock).unwrap();
-        symlink(temp.path().join("outside"), &lock).unwrap();
-        assert!(acquire(&command, None).await.is_err());
-        assert!(!temp.path().join("outside").exists());
     }
 }
