@@ -1019,10 +1019,19 @@ impl CloudConversation {
             .into_iter()
             .find(|action| allowed(row, *action))
     }
-    /// Ask to confirm `action` in the menu, as its own row would.
-    pub(super) fn confirm_computer_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.computer.confirm = Some(action);
-        cx.notify();
+    /// Update computer: recreate it onto the newest base (`targetRelease:
+    /// "latest"`), the composer's Update computer flow, which follows it to
+    /// ready. The menu's Recreate computer keeps the computer's release.
+    pub(super) fn update_computer(&mut self, cx: &mut Context<Self>) {
+        if self.update_computer_action().is_none() {
+            return;
+        }
+        let started = self
+            .composer
+            .update(cx, |composer, cx| composer.start_cloud_computer_update(cx));
+        if started {
+            self.close_computer(cx);
+        }
     }
     /// Whether SSH access is being set up.
     pub(super) fn ssh_busy(&self) -> bool {

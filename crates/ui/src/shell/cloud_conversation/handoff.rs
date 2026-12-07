@@ -300,22 +300,21 @@ impl CloudConversation {
             }))
             .into_any_element(),
         );
-        if error.as_deref() == Some(UPDATE_REQUIRED)
-            && let Some(action) = self.update_computer_action()
-        {
+        if error.as_deref() == Some(UPDATE_REQUIRED) && self.update_computer_action().is_some() {
+            // Onto the newest base: recreating on the same one wouldn't
+            // bring the runtime hand off needs.
             out.push(
                 popover::menu_row(theme, false, "handoff-update")
                     .id("handoff-update")
                     .text_size(crate::typography::text_xs())
+                    .tip("Moves the computer to the latest version. Your files and chats are kept.")
                     .child(
                         icon(icons::REFRESH)
                             .size(px(14.))
                             .text_color(theme.text_muted),
                     )
                     .child("Update computer")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.confirm_computer_action(action, cx)),
-                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.update_computer(cx)))
                     .into_any_element(),
             );
         }

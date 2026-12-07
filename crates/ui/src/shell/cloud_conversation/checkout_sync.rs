@@ -328,11 +328,8 @@ impl CloudConversation {
                 self.change_checkout(methods::CLOUD_CHECKOUT_SYNC_RESUME, json!({}), cx)
             }
             Remedy::KeepEditing => self.set_checkout_sync(false, cx),
-            Remedy::UpdateComputer => {
-                if let Some(action) = self.update_computer_action() {
-                    self.confirm_computer_action(action, cx);
-                }
-            }
+            // Sync needs a newer runtime: the newest base, not the same one.
+            Remedy::UpdateComputer => self.update_computer(cx),
         }
     }
 

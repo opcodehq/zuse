@@ -2253,6 +2253,85 @@ mod tests {
             });
         }
     }
+    /// Records every call with its params; answers with a pending stream.
+    struct RecordingController(std::sync::Mutex<Vec<(String, Value)>>);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for RecordingController {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            self.0.lock().unwrap().push((method.to_owned(), params));
+            Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                futures::stream::pending(),
+            )))
+        }
+    }
+    /// The menu's Update computer (Hand off's "Update computer to hand
+    /// off", sync's Update computer) moves the computer onto the newest
+    /// base; recreating it on the same one would leave the old runtime.
+    #[gpui::test]
+    fn the_menus_update_computer_recreates_onto_the_latest_base(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first","agent":"codex","model":"fixture"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            view.computer.metadata = json!({"workspaceId":"task","state":"ready",
+                "computerRecreationCanEdit":true,"computerRecreationAvailable":true});
+            assert!(view.update_computer_action().is_some());
+            view.update_computer(cx);
+        });
+        for _ in 0..4 {
+            cx.run_until_parked();
+            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(10)));
+        }
+        let calls = service.0.lock().unwrap();
+        let starts: Vec<_> = calls
+            .iter()
+            .filter(|(method, _)| method == methods::CLOUD_COMPUTER_RECREATION)
+            .collect();
+        assert_eq!(starts.len(), 1, "one recreation request: {calls:?}");
+        let params = &starts[0].1;
+        assert_eq!(params["action"], "start");
+        assert_eq!(params["targetRelease"], "latest");
+        assert_eq!(params["workspaceId"], "task");
+    }
     struct ProvisionalHistoryController {
         fresh_failure: Option<&'static str>,
         events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Value>>>,
