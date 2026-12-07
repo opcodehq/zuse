@@ -354,6 +354,11 @@ async fn serve(
                         if !delivered(&event.kind, &p.hints) {
                             continue;
                         }
+                        // Hints queued before PR ownership carried a computer
+                        // cannot prove the viewer has access to the owning chat.
+                        if p.organization.is_some() && event.kind == "pull-request" && event.workspace_id.is_none() {
+                            continue;
+                        }
                         // Organization context may use an explicitly selected personal
                         // connection. Its private tasks/history never enter this feed.
                         if owner != &p.owner

@@ -35,6 +35,9 @@ struct Provider {
     block_refresh: Arc<AtomicBool>,
     refresh_started: Arc<tokio::sync::Notify>,
     release_refresh: Arc<tokio::sync::Notify>,
+    block_list: Arc<AtomicBool>,
+    list_started: Arc<tokio::sync::Notify>,
+    release_list: Arc<tokio::sync::Notify>,
     streams: Arc<
         std::sync::Mutex<
             std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<String>>,
@@ -69,6 +72,10 @@ async fn rpc(
             json!({"protocolVersion":"2025-06-18", "capabilities":{"tools":{}}, "serverInfo":{"name":"fixture", "version":"1"}})
         }
         "tools/list" => {
+            if provider.block_list.load(Ordering::SeqCst) {
+                provider.list_started.notify_one();
+                provider.release_list.notified().await;
+            }
             let count = provider.catalog_size.load(Ordering::SeqCst).max(1);
             let tools:Vec<_>=(0..count).map(|i|json!({"name":if count==1{"echo".to_owned()}else{format!("t{i:04}")},"description":if provider.catalog_bytes.load(Ordering::SeqCst)>0 {"x".repeat(provider.catalog_bytes.load(Ordering::SeqCst))}else{"Echo test".into()},"inputSchema":{"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}},"outputSchema":{"type":"object","required":["value"],"properties":{"value":{"type":"string"}}},"annotations":{"readOnlyHint":false}})).collect();
             let mut tools = tools;
@@ -870,6 +877,38 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     assert_eq!(row(&list("member").await, "Each tools")["tenantId"], "personal:user-member");
     let leftovers: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND label='Each tools'").bind(org).fetch_one(&pool).await.unwrap();
     assert_eq!(leftovers, 0);
+
+    // Reconnect and departure contend on the same tenant fence. The
+    // replacement may complete first, but its grant must retire on departure.
+    let parent = reconnected["id"].as_str().unwrap();
+    sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth' WHERE tenant_id=$1 AND connection_id=$2")
+        .bind(org).bind(parent).execute(&pool).await.unwrap();
+    p.block_list.store(true, Ordering::SeqCst);
+    let request = json!({"action":"connect","tenantId":org,"pluginId":"ignored","label":"",
+        "requestId":Uuid::new_v4().to_string(),"apiKey":"Bearer fixture-secret","workspacePluginId":parent});
+    let reconnect = tokio::spawn({
+        let app = app.clone();
+        async move { send(&app, org_path, "admin", org, request).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), p.list_started.notified()).await.unwrap();
+    let departing = schema_connection(&schema).await;
+    let mut departure = tokio::spawn(async move {
+        let mut tx = departing.begin().await.unwrap();
+        zuse_cloud::plugins::member_departed(&mut tx, org, "member-admin", "user-admin", chrono::Utc::now().timestamp_millis()).await.unwrap();
+        tx.commit().await.unwrap();
+    });
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut departure).await.is_err());
+    p.block_list.store(false, Ordering::SeqCst);
+    p.release_list.notify_one();
+    let (status, completed) = reconnect.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{completed}");
+    departure.await.unwrap();
+    let race = row(&list("member").await, "Fixture tools");
+    assert_eq!(race["state"], "needs-auth", "{race}");
+    let retired: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2 AND executor_ref IS NOT NULL)")
+        .bind(org).bind(race["id"].as_str().unwrap()).fetch_one(&pool).await.unwrap();
+    assert!(retired);
+    assert!(!tool_labels("member").await.contains(&"Fixture tools:workspace".to_owned()));
     // Admins remove any workspace plugin.
     let fixture_id = row(&list("admin").await, "Fixture tools")["id"].clone();
     assert_eq!(send(&app, org_path, "admin", org, json!({"action":"disconnect","tenantId":org,"connectionId":fixture_id})).await.0, StatusCode::OK);
