@@ -54,7 +54,7 @@
 //!    is no live login) — the way each CLI signs in itself: the browser
 //!    redirects to a loopback callback that finishes the login unattended.
 //!    Claude runs the CLI's PKCE flow against our own `localhost:<port>/callback`
-//!    (pasting the code is only the fallback when no port can be bound);
+//!    (browser clients can request a code instead of a loopback callback);
 //!    Codex spawns `codex login` against a throwaway `CODEX_HOME` and polls
 //!    until its loopback callback lands; Antigravity runs its server's
 //!    `authenticate`. A login run for ANOTHER device (`requester`) publishes
@@ -1467,6 +1467,19 @@ impl AgentAccounts {
         provider: Option<&str>,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
+        self.start_login_with_mode(harness, provider, requester, false)
+            .await
+    }
+
+    /// A browser on another computer can finish a manual code flow without
+    /// needing access to this engine's loopback callback.
+    pub async fn start_login_with_mode(
+        &self,
+        harness: HarnessId,
+        provider: Option<&str>,
+        requester: Option<&str>,
+        paste_code: bool,
+    ) -> Result<AgentLoginStart, EngineError> {
         self.sweep_flows();
         let provider = provider.filter(|p| !p.is_empty());
         let mut start = match harness {
@@ -1474,7 +1487,11 @@ impl AgentAccounts {
                 // A new start supersedes any earlier Claude flow and its
                 // loopback listener (the others reap the same way).
                 self.reap_spawned_flows(HarnessId::ClaudeCode);
-                self.start_claude_login().await
+                if paste_code {
+                    self.start_claude_paste_login()
+                } else {
+                    self.start_claude_login().await
+                }
             }
             HarnessId::Codex => self.start_codex_login(requester).await?,
             HarnessId::Cursor => self.start_cursor_login().await?,
