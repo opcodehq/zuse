@@ -243,6 +243,11 @@ private struct CloudLaunch {
       for (id, chat) in computer.zappers.chats {
         if let date = chat.lastMessageAt { dates[id] = date }
       }
+      // A chat is as recent as the latest of its sessions.
+      for session in computer.addedSessions {
+        guard let thread = session.threadId, let date = dates[session.id] else { continue }
+        dates[thread] = max(date, dates[thread] ?? .distantPast)
+      }
     }
   }
   /// Whether a chat belongs under a Zapper, on any computer, rather than in the list.
@@ -267,6 +272,8 @@ private struct CloudLaunch {
   private func computer(with session: SessionRow) -> ComputerConnection? {
     func has(_ computer: ComputerConnection) -> Bool {
       computer.sessions.contains { $0.id == session.id }
+        || computer.addedSessions.contains { $0.id == session.id }
+        || computer.sessions.contains { $0.id == session.threadId }
         || computer.archivedSessions.contains { $0.id == session.id }
     }
     if let focused, has(focused) { return focused }
@@ -1201,6 +1208,12 @@ private struct CloudLaunch {
       guard current == selection, rpc === client,
         selectedSession == nil || selectedSession?.id == sessionID
       else { return }
+      // A cloud session is on its computer once its first message is.
+      if place.source.isCloud, let open = selectedSession, open.threadId != nil {
+        openingSessionID = nil
+        selectSession(open)
+        return
+      }
       try? await archive?.saveMetadata(.null, sessionID: "__last-session")
       leaveChat()
       connectionProblem =
@@ -1317,6 +1330,11 @@ private struct CloudLaunch {
         return true
       }
     #endif
+    // A cloud computer refuses this; its whole chat is archived through the cloud.
+    let session = chat(of: session)
+    if let open = openCloudChat, open.sessionID == session.id {
+      return await controlCloud(open, action: .archive)
+    }
     let computer = computer(with: session) ?? focused
     guard let computer, let rpc = computer.rpc, computer.connected, await rpc.canonical else {
       error = "Connect to \(computer?.displayName ?? "this computer") to archive this chat."
@@ -1351,7 +1369,10 @@ private struct CloudLaunch {
     }
     openingSessionID = nil
     persistDraft(immediate: true)
-    if let old = selectedSession { drafts[old.id] = draft }
+    if let old = selectedSession {
+      drafts[old.id] = draft
+      keepSessionPage(old.id)
+    }
     timelineTask?.cancel()
     hydrationTask?.cancel()
     finishCheckpoint()
@@ -1422,6 +1443,7 @@ private struct CloudLaunch {
     }
   }
   private func forgetTranscripts() {
+    sessionPages = [:]
     launchMessages = [:]
     launches = [:]
     launchTask?.cancel()
@@ -1705,7 +1727,8 @@ private struct CloudLaunch {
           let workspace = CanonicalWorkspace(rpc)
           try await deliver(
             try await workspace.runCommand(
-              attempt, choices: source?.isCloud == true ? cloudChoices : nil),
+              attempt, choices: source?.isCloud == true ? cloudChoices : nil,
+              addedTo: source?.isCloud == true ? chat(of: session).id : nil),
             chatID: session.id,
             commandID: "send-" + attempt.messageID, via: workspace)
         } else {
@@ -1794,13 +1817,79 @@ private struct CloudLaunch {
     requestedSessionID = session.id
     selectSession(session)
   }
-  /// Starts a new thread parented to a chat and returns its row, like desktop's "+ New tab".
-  func createSideThread(parent chatID: String) async throws -> SessionRow {
-    guard let rpc, connectionState == "Connected", await rpc.canonical else {
-      throw ClientError("Reconnect to a computer before starting a thread.")
+  // MARK: Sessions
+
+  /// The chat a session belongs to: itself, unless it was added to another.
+  func chat(of session: SessionRow) -> SessionRow {
+    guard let thread = session.threadId else { return session }
+    if let chat = listedSessions.first(where: { $0.id == thread }) { return chat }
+    if source?.isCloud == true {
+      guard let chat = openCloudChat, chat.sessionID != session.id else { return session }
+      return sessions.first { $0.id == chat.sessionID }
+        ?? SessionRow(
+          id: chat.sessionID, projectId: chat.projectId, title: chat.title,
+          providerId: session.providerId, model: session.model, worktreeId: nil)
     }
-    return try await CanonicalWorkspace(rpc).createSideThread(parentChatID: chatID)
+    return listedArchivedSessions.first { $0.id == thread }
+      ?? SessionRow(
+        id: thread, projectId: session.projectId, title: session.title,
+        providerId: session.providerId, model: session.model, worktreeId: nil)
   }
+  /// The chat whose session is open.
+  var selectedChat: SessionRow? { selectedSession.map(chat) }
+  /// The sessions added to a chat, oldest first.
+  func addedSessions(to chat: SessionRow) -> [SessionRow] {
+    if source?.isCloud == true {
+      guard openCloudChat?.sessionID == chat.id else { return [] }
+      return focused?.addedSessions.filter { $0.id != chat.id } ?? []
+    }
+    return (computer(with: chat) ?? focused)?.addedSessions.filter { $0.threadId == chat.id } ?? []
+  }
+  /// Whether `addedSessions` is all there is, rather than what is known so far. A cloud computer
+  /// only learns of a session with its first message.
+  func knowsAllSessions(of chat: SessionRow) -> Bool {
+    guard source?.isCloud != true, let computer = computer(with: chat) else { return false }
+    return computer.connected && computer.sessions.contains { $0.id == chat.id }
+  }
+  /// Adds a session to the open chat: a fresh conversation in the same checkout.
+  func createSession(in chat: SessionRow) async throws -> SessionRow {
+    guard let rpc, connectionState == "Connected", await rpc.canonical else {
+      throw ClientError("Reconnect before starting a session.")
+    }
+    guard case .cloud(let workspaceID) = source else {
+      let place = focused
+      let session = try await CanonicalWorkspace(rpc).createSession(chatID: chat.id)
+      if let place, !place.addedSessions.contains(where: { $0.id == session.id }) {
+        place.addedSessions.append(session)
+      }
+      return session
+    }
+    let id = UUID().uuidString.lowercased()
+    try await cloud.submitTaskCommand(
+      workspaceID: workspaceID,
+      request: CloudTaskCommands.createSession(commandID: UUID().uuidString, sessionID: id))
+    return SessionRow(
+      id: id, projectId: chat.projectId, title: "New chat", providerId: chat.providerId,
+      model: chat.model, worktreeId: nil, threadId: chat.id)
+  }
+  private func chatConfig(_ session: SessionRow, via rpc: RPCClient) async throws -> JSONValue {
+    try await CanonicalWorkspace(rpc).chatConfig(
+      chatID: session.id, addedTo: source?.isCloud == true ? chat(of: session).id : nil)
+  }
+  /// What a session showed last, for its page while another one is in front.
+  private(set) var sessionPages: [String: [ChatMessage]] = [:]
+  func keepSessionPage(_ id: String) {
+    if sessionPages.count > 8 { sessionPages = [:] }
+    if !transcript.messages.isEmpty { sessionPages[id] = transcript.messages }
+  }
+  func loadSessionPage(_ id: String) async {
+    guard sessionPages[id] == nil, let archive,
+      let messages = try? await archive.load(id).messages, !messages.isEmpty,
+      sessionPages[id] == nil, self.archive === archive
+    else { return }
+    sessionPages[id] = Transcript(cached: messages).messages
+  }
+
   func setModel(_ model: String) async {
     guard sessionReady, let session = selectedSession, let rpc, connectionState == "Connected",
       transcript.activeTurnID == nil
@@ -1809,13 +1898,11 @@ private struct CloudLaunch {
     do {
       if await rpc.canonical {
         if source?.isCloud == true {
-          let config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+          let config = try await chatConfig(session, via: rpc)
           guard generation == sessionGeneration else { return }
           cloudChoices.pick(
             .model, model, chat: session.id, saved: config["model"].string ?? "")
-          selectedSession = SessionRow(
-            id: session.id, projectId: session.projectId, title: session.title,
-            providerId: session.providerId, model: model, worktreeId: session.worktreeId)
+          selectedSession = session.with(model: model)
           return
         }
         let updated = try await CanonicalWorkspace(rpc).setModel(chatID: session.id, model: model)
@@ -1838,7 +1925,7 @@ private struct CloudLaunch {
   func currentAccess(for session: SessionRow) async -> String? {
     guard let rpc, await rpc.canonical else { return nil }
     do {
-      var config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+      var config = try await chatConfig(session, via: rpc)
       if source?.isCloud == true { config = cloudChoices.applied(to: config, chat: session.id) }
       return AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)
     } catch { return nil }
@@ -1848,7 +1935,7 @@ private struct CloudLaunch {
     guard let rpc, await rpc.canonical, connectionState == "Connected" else { return }
     do {
       if source?.isCloud == true {
-        let config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+        let config = try await chatConfig(session, via: rpc)
         cloudChoices.pick(
           .sandbox, AccessLevel.sandbox(level), chat: session.id,
           saved: config["sandbox"].string ?? "")
@@ -1860,11 +1947,8 @@ private struct CloudLaunch {
   /// A cloud chat, with the model picked for its next message.
   private func withCloudChoice(_ session: SessionRow) -> SessionRow {
     guard source?.isCloud == true else { return session }
-    return SessionRow(
-      id: session.id, projectId: session.projectId, title: session.title,
-      providerId: session.providerId,
-      model: cloudChoices.value(.model, chat: session.id, saved: session.model),
-      worktreeId: session.worktreeId)
+    return session.with(
+      model: cloudChoices.value(.model, chat: session.id, saved: session.model))
   }
   func addProject(path: String) async throws {
     guard let rpc else { throw ClientError("Connect to a computer first.") }

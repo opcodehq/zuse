@@ -7,6 +7,8 @@ import ZuseCore
   private(set) var archive: ChatPaneArchive
   /// Chats whose panes are zoomed out to the overview.
   private(set) var overview: Set<String> = []
+  /// Chats a session is being added to.
+  var addingSession: Set<String> = []
   /// Bumped when a card is swiped away, for its haptic.
   private(set) var closedCount = 0
   @ObservationIgnored private var terminals: [String: TerminalSessionModel] = [:]
@@ -63,6 +65,11 @@ import ZuseCore
     fileTrees.removeValue(forKey: pane)
     update(chat) { $0.close(pane) }
     if swiped { closedCount += 1 }
+  }
+
+  /// Follows the sessions a chat has.
+  func sync(_ chat: String, sessions: [SessionRow], complete: Bool) {
+    update(chat) { $0.sync(sessions: sessions, complete: complete) }
   }
 
   func setTarget(_ chat: String, _ pane: String, target: String?, title: String? = nil) {

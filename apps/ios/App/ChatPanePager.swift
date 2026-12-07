@@ -338,10 +338,12 @@ struct ChatPanePager<Page: View>: View {
     #endif
   }
 
-  /// On the chat, tall enough for a swipe to start on the composer; on a pane, a thin strip,
+  /// On a conversation, tall enough for a swipe to start on the composer; on a pane, a thin strip,
   /// so scrolling a list from near its bottom stays a scroll.
   private var swipeZone: CGFloat {
-    store.deck(chatID).focus == ChatPaneDeck.mainID ? 96 : 48
+    let pane = store.deck(chatID).focusedPane
+    let conversation = store.deck(chatID).focus == ChatPaneDeck.mainID || pane?.kind == .session
+    return conversation ? 96 : 48
   }
 
   private var swipeUp: some Gesture {
