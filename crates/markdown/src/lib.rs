@@ -8,6 +8,7 @@
 
 pub mod mend;
 pub mod parser;
+pub mod visualization;
 
 pub use parser::{
     Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, TopBlock, parse_full,

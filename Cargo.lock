@@ -15127,6 +15127,7 @@ name = "zuse-markdown"
 version = "0.27.17"
 dependencies = [
  "pulldown-cmark",
+ "serde_json",
 ]
 
 [[package]]

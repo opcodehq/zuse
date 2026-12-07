@@ -39,6 +39,11 @@ try {
   // Poll the actual frame for author script execution, not just iframe presence.
   for (let i = 0; i < 50 && !await inside("typeof window.loadId === 'number'"); i++) await new Promise(r => setTimeout(r, 100));
   assert.equal(await inside("typeof window.loadId"), "number", "inline scripts execute");
+  assert.equal(await page.eval("getComputedStyle(document.querySelector('.html-preview')).borderTopWidth"), "0px", "inline visuals have no surrounding frame");
+  assert.equal(await page.eval("getComputedStyle(document.querySelector('.html-preview')).backgroundColor"), "rgba(0, 0, 0, 0)");
+  assert.equal(await inside("getComputedStyle(document.body).paddingTop"), "0px", "visual content aligns with the surrounding prose");
+  assert.equal(await inside("getComputedStyle(document.body).fontFamily.includes('Zuse Visual')"), true);
+  assert.equal(await inside("document.fonts.check('14px \"Zuse Visual\"')"), true, "the actual app font loads inside the sandbox");
   const chartPixels = await inside("(() => { const c=document.createElement('canvas'); c.width=64;c.height=32;const ctx=c.getContext('2d');window.zuseCharts.paintAreas(ctx,64,32,100,[[30],[80],[50]],[[53,143,243]]);return Array.from(ctx.getImageData(0,0,64,32).data);})()");
   assert.deepEqual(chartPixels, await page.eval("window.previewFixture.chartReference()"), "inline raster must match the Settings renderer pixel for pixel");
   assert.equal(await page.eval("document.querySelector('iframe').getAttribute('sandbox')"), "allow-scripts");
@@ -105,7 +110,7 @@ try {
   page.errors.splice(0, page.errors.length, ...page.errors.filter(error => !error.includes('example failure')));
   await page.eval("window.previewFixture.replace('x'.repeat(256001))");
   await page.waitFor("!document.querySelector('iframe')");
-  assert.equal(await page.eval("document.querySelector('.html-preview-placeholder b').textContent"),'This document is too large to preview');
+  assert.equal(await page.eval("document.querySelector('.html-preview-placeholder span').textContent"),'This document is too large to preview');
   assert.equal(await page.eval("!!document.querySelector('.html-preview-error')"),false);
   await page.eval("window.previewFixture.plain()");
   await page.waitFor("!document.querySelector('.html-preview')");
@@ -116,6 +121,35 @@ try {
   assert.equal(await inside("window.referencePreview"), true, "assistant reference decoration must preserve inline previews");
   await page.eval("window.previewFixture.disablePreviews()");
   await page.waitFor("!document.querySelector('.html-preview') && document.querySelector('.code-lang')?.textContent === 'html'");
+  await page.eval("window.previewFixture.reference('/tmp/diagram.html', false)");
+  assert.equal(await page.eval("window.previewFixture.reads.length"), 0, "unfinished references never read or execute files");
+  await page.eval("window.previewFixture.reference('/tmp/diagram.html')");
+  for (let i = 0; i < 50 && !await inside("typeof window.loadId === 'number'"); i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal(await inside("typeof window.loadId"), "number", "file references render as interactive previews");
+  assert.deepEqual(await page.eval("window.previewFixture.reads[0]"), { chatId: "fixture", targetDeviceId: "fixture-device", path: "/tmp/diagram.html" });
+  assert.equal(await page.eval("document.querySelector('[data-visualization]').dataset.visualization"), "wide");
+  assert.equal(await page.eval("document.querySelector('.md').textContent.includes('visualize')"), false, "reference metadata is replaced by the preview");
+  await inside("document.querySelector('#counter').click()");
+  assert.equal(await inside("document.querySelector('#counter').textContent"), "Run a workload · 1");
+  await page.eval("window.previewFixture.reference('/tmp/missing.html')");
+  await page.waitFor("document.querySelector('.md').textContent.includes(\"Couldn't load this visualization\")");
+  assert.equal(await page.eval("!!document.querySelector('iframe')"), false);
+  const reads = await page.eval("window.previewFixture.reads.length");
+  await page.click('.md button');
+  await page.waitFor(`window.previewFixture.reads.length === ${reads + 1}`);
+  await page.eval("window.previewFixture.reference('/tmp/stale.html')");
+  await page.waitFor("document.querySelector('.md').textContent.includes('Loading visualization')");
+  await page.eval("window.previewFixture.reference('/tmp/current.html')");
+  for (let i = 0; i < 50 && !await inside("typeof window.loadId === 'number'"); i++) await new Promise(r => setTimeout(r, 100));
+  await page.eval("window.previewFixture.finishDeferred()");
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(await inside("!!document.querySelector('#stale')"), false, "late file reads cannot replace the current visualization");
+  assert.equal(await inside("!!document.querySelector('#counter')"), true);
+  // Intrinsic sizing must grow beyond the old 640px cap and shrink again.
+  await inside("document.body.insertAdjacentHTML('beforeend', '<div id=height-probe style=height:850px></div>')");
+  await page.waitFor("document.querySelector('iframe').clientHeight > 850");
+  await inside("document.querySelector('#height-probe').remove()");
+  await page.waitFor("document.querySelector('iframe').clientHeight < 640");
   assert.deepEqual(page.errors, []);
-  console.log('Inline HTML checks passed: streaming, scripts, opaque origin, sanitizer/CSP, message validation, source, expand, theme, restart, mobile, ordinary markdown.');
+  console.log('Inline HTML checks passed: streaming, scripts, opaque origin, sanitizer/CSP, message validation, source, expand, theme, restart, mobile, ordinary markdown, visualization file references, host routing, retry and stale reads.');
 } finally { await page.close(); await server.close(); if (out) rmSync(out, { recursive: true, force: true }); }
