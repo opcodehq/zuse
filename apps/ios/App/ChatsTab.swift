@@ -58,14 +58,12 @@ struct ChatsListView: View {
   private var chatRows: [ChatListRow] {
     let excluded = Set(
       (workspace.listedSessions + workspace.listedArchivedSessions).map(\.id).filter {
-        workspace.zappers.keepsChat($0)
+        workspace.zapperKeepsChat($0)
       })
-    let activity = workspace.zappers.chats.compactMapValues { $0.lastMessageAt }
     return ChatList.homeRows(
-      computerLabel: workspace.listedComputerName ?? "Computer",
       projects: workspace.listedProjects,
       sessions: workspace.listedSessions, archivedSessions: workspace.listedArchivedSessions,
-      excludedChatIDs: excluded, lastActivity: activity,
+      excludedChatIDs: excluded, lastActivity: workspace.listedActivity,
       includesComputerChats: workspace.listsComputerChats, cloudChats: workspace.cloudChats)
   }
 
@@ -88,6 +86,7 @@ struct ChatsListView: View {
     // Narrowing to one project shows it even when it is folded in the full list.
     let folds = view.isProject ? [] : ChatListFolds.decode(foldedSections)
     let kept = selection.map(Self.key)
+    let computers = workspace.chatComputers
     List(selection: $selection) {
       if showsConnectionBanner {
         ConnectionBanner(workspace: workspace, pairAgain: connect).chatsRow(minHeight: 0)
@@ -106,9 +105,14 @@ struct ChatsListView: View {
         let folded = folds.contains(section.id)
         let page = section.page(
           folded: folded, expanded: expandedSections.contains(section.id), keeping: kept)
+        // One computer is named once, in the heading; several, on each chat.
+        let owners = section.rows.compactMap { computers[$0.chatID] }
+        let onlyOwner = owners.first.flatMap { first in
+          owners.allSatisfy { $0 === first } ? first : nil
+        }
         ChatsSectionHeader(
           id: section.id, title: section.title, avatar: section.avatarURL, cloud: section.isCloud,
-          folded: folded, first: index == 0, compose: compose(section)
+          computer: onlyOwner, folded: folded, first: index == 0, compose: compose(section)
         ) {
           withAnimation(.snappy(duration: 0.25)) {
             foldedSections = ChatListFolds.toggling(section.id, in: foldedSections)
@@ -128,6 +132,7 @@ struct ChatsListView: View {
           } else if let session = sessionsByKey[row.id] {
             SessionListRow(
               workspace: workspace, session: session, row: row,
+              computer: onlyOwner == nil ? computers[session.id] : nil,
               selected: highlightsSelection && selection?.id == session.id
             )
             .swipeActions {
@@ -287,7 +292,9 @@ struct ChatsListView: View {
   /// hides the cloud chats below it. First connections show progress; later reconnects only
   /// surface once they become a problem.
   private var showsConnectionBanner: Bool {
-    workspace.connectionIssue || workspace.connectionNoticeVisible
+    !workspace.anotherComputerConnected
+      && (workspace.connectionIssue || workspace.connectionNoticeVisible
+        || workspace.showsLinkInterruption)
   }
 
   // MARK: Ask
@@ -408,13 +415,10 @@ struct ChatsListView: View {
   /// launch. Archived lists, and projects with neither, get no button.
   private func compose(_ section: ChatListSection) -> (() -> Void)? {
     guard view != .archived else { return nil }
-    if !workspace.isCloudActive, let id = section.localProjectID,
-      let project = workspace.projects.first(where: { $0.id == id })
+    if let id = section.localProjectID,
+      workspace.listedProjects.contains(where: { $0.id == id })
     {
-      return {
-        workspace.selectedProject = project
-        newChat("")
-      }
+      return { if workspace.chooseProject(id) { newChat("") } }
     }
     return section.hasCloudChats && workspace.account.signedIn ? newCloudChat : nil
   }
@@ -497,11 +501,11 @@ struct ChatsListView: View {
           workspace.openCloud(fresh)
         }
       } else {
-        guard let session = workspace.archivedSessions.first(where: { $0.id == row.chatID }),
+        guard let session = workspace.listedArchivedSessions.first(where: { $0.id == row.chatID }),
           await workspace.restoreChat(session), open
         else { return }
         view = .all
-        selection = workspace.sessions.first { $0.id == session.id } ?? session
+        selection = workspace.listedSessions.first { $0.id == session.id } ?? session
       }
     }
   }
@@ -591,6 +595,8 @@ private struct ChatsSectionHeader: View {
   let avatar: URL?
   /// A Zuse Cloud repository with no project on the computer.
   let cloud: Bool
+  /// The one computer these chats are on, when the list mixes several.
+  let computer: ComputerConnection?
   let folded: Bool
   /// The first section sits right under the filter chips; later ones leave a gap above.
   let first: Bool
@@ -604,6 +610,7 @@ private struct ChatsSectionHeader: View {
           ProjectAvatar(url: avatar, cloud: cloud)
           Text(title).font(.system(size: tablet ? 16 : 15, weight: .medium))
             .foregroundStyle(.primary.opacity(0.88)).lineLimit(1)
+          if let computer { ComputerLabel(computer: computer) }
           Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.tertiary)
             .rotationEffect(.degrees(folded ? -90 : 0))
@@ -635,6 +642,16 @@ private struct ChatsSectionHeader: View {
     .padding(.leading, ChatsMetrics.indent)
     .padding(.top, first ? 0 : 14)
     .chatsRow(minHeight: 0)
+  }
+}
+
+/// Which computer chats are on, where several are listed, and whether it is out of reach.
+private struct ComputerLabel: View {
+  let computer: ComputerConnection
+  var body: some View {
+    Text(computer.shortName + (computer.status == .unreachable ? " · offline" : ""))
+      .font(.system(size: 12)).lineLimit(1).foregroundStyle(.tertiary)
+      .accessibilityIdentifier("chat-computer")
   }
 }
 
@@ -747,6 +764,8 @@ private struct SessionListRow: View {
   let session: SessionRow
   /// The chat's place in the list, for its age; the section header names the project.
   let row: ChatListRow
+  /// The computer it is on, when the list mixes several.
+  let computer: ComputerConnection?
   var selected = false
   @Environment(\.tabletLists) private var tablet
   private var context: String {
@@ -764,6 +783,7 @@ private struct SessionListRow: View {
       ) {
         BranchLead(info: info)
       } accessory: {
+        if let computer { ComputerLabel(computer: computer) }
         if let number = info["number"].int {
           Text("#\(number)").font(.system(size: 12)).monospacedDigit()
             .foregroundStyle(.secondary)
@@ -959,14 +979,14 @@ struct ConnectionBanner: View {
       Spacer(minLength: 4)
       if !connecting {
         VStack(alignment: .trailing, spacing: 8) {
-          if workspace.computerUnreachable, let pairAgain {
+          if workspace.pairingAgainHelps, let pairAgain {
             Button("Pair again", action: pairAgain).font(.subheadline.weight(.semibold))
               .buttonStyle(.borderless).tint(AppTheme.accent)
               .accessibilityIdentifier("connection-pair-again")
           }
           Button("Retry") { workspace.retry() }.font(.subheadline.weight(.medium))
             .buttonStyle(.borderless)
-            .tint(workspace.computerUnreachable ? .secondary : AppTheme.accent)
+            .tint(workspace.pairingAgainHelps ? .secondary : AppTheme.accent)
         }
       }
     }

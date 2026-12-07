@@ -98,6 +98,8 @@
 .sb-head[data-project="true"] .sb-head-label { font-weight: 400; color: var(--text); }
 .sb-head[data-project="true"] .sb-head-actions { opacity: 0; }
 .sb-head[data-project="true"]:hover .sb-head-actions, .sb-head[data-project="true"]:focus-within .sb-head-actions { opacity: 1; }
+/* Touch screens have no hover, so keep the actions visible. */
+@media (hover: none), (pointer: coarse) { .sb-head[data-project="true"] .sb-head-actions { opacity: 1; } }
 .sb-lead { position: relative; width: 20px; height: 20px; flex: none; }
 .sb-lead > * { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; transition: opacity 120ms; }
 .sb-lead[data-icon="true"] > .sb-lead-chev { opacity: 0; }
@@ -161,7 +163,22 @@
 }
 .sb-row-archive:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .sb-row:hover .sb-row-archive, .sb-row:focus-within .sb-row-archive { opacity: 1; }
-.sb-row:hover .sb-row-trail > :not(.sb-row-archive), .sb-row:focus-within .sb-row-trail > :not(.sb-row-archive) { visibility: hidden; }
+.sb-row:hover .sb-row-trail > :not(.sb-row-archive):not(.sb-row-more), .sb-row:focus-within .sb-row-trail > :not(.sb-row-archive):not(.sb-row-more) { visibility: hidden; }
+/* The actions button is for touch only: desktop opens the same menu with a right click. */
+.sb-row-more {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; display: none; align-items: center; justify-content: center;
+  border-radius: 6px; color: var(--text-muted); pointer-events: auto;
+}
+/* A modal menu blocks pointer events on the body, but this button sets its own, so it must yield while the menu is open:
+   the tap then reaches the menu's outside layer, which closes the menu, and does not move or reopen it. */
+.sb-row[data-expanded] .sb-row-more { pointer-events: none; }
+/* Touch: the selected row swaps its time for the actions button, which holds Archive too. Other rows ignore taps. */
+@media (hover: none), (pointer: coarse) {
+  .sb-row-archive { display: none; }
+  .sb-row[data-selected="true"] .sb-row-more { display: inline-flex; width: 44px; }
+  .sb-row[data-selected="true"] .sb-row-trail { min-width: 44px; }
+  .sb-row[data-selected="true"] .sb-row-trail > :not(.sb-row-more) { visibility: hidden; }
+}
 .sb-diff { display: inline-flex; gap: 4px; white-space: nowrap; flex: none; }
 .sb-diff > .add { color: var(--success); }
 .sb-diff > .del { color: var(--danger); }
@@ -244,6 +261,11 @@
 .sb-activity-controls .sb-activity-actions > button { width: 18px; height: 18px; }
 .sb-activity-row:hover .sb-activity-controls, .sb-activity-row:focus-within .sb-activity-controls { visibility: visible; pointer-events: auto; }
 .sb-activity-row:has(.sb-activity-controls):hover .sb-activity-rest, .sb-activity-row:has(.sb-activity-controls):focus-within .sb-activity-rest { visibility: hidden; }
+/* Touch has no hover: the selected activity row keeps its actions in place of the age. */
+@media (hover: none), (pointer: coarse) {
+  .sb-activity-row[data-selected="true"] .sb-activity-controls { visibility: visible; pointer-events: auto; }
+  .sb-activity-row[data-selected="true"]:has(.sb-activity-controls) .sb-activity-rest { visibility: hidden; }
+}
 .sb-activity-row[data-shelf="snoozed"], .sb-activity-row[data-shelf="settled"] { height: 28px; }
 .sb-activity-row[data-shelf="snoozed"] .sb-activity-meta, .sb-activity-row[data-shelf="settled"] .sb-activity-meta { display: none; }
 .sb-activity-row[data-shelf="snoozed"] .sb-row-title, .sb-activity-row[data-shelf="settled"] .sb-row-title { font-size: var(--text-sm); }

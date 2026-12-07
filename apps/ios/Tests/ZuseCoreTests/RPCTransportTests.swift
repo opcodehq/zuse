@@ -16,6 +16,14 @@ private actor CanonicalUploadState {
   private var sequence = 0
   private var chats: [String: JSONValue] = [:]
   private var createdBranches = Set<String>()
+  private var watchingChats: JSONValue?
+  /// The chat list as its open watch would next send it.
+  func chatsUpdate() -> JSONValue? {
+    watchingChats.map { id in .object(["id": id, "item": chatRows]) }
+  }
+  private var chatRows: JSONValue {
+    .array(chats.values.sorted { ($0["id"].string ?? "") < ($1["id"].string ?? "") })
+  }
   func respond(_ frame: JSONValue) throws -> JSONValue? {
     let params = frame["params"]
     switch frame["method"].string {
@@ -71,7 +79,8 @@ private actor CanonicalUploadState {
         "worktree": .object(["path": .string("/host/worktrees/fresh"), "branch": params["branch"]])
       ])
     case "WatchChats":
-      return .array(chats.values.sorted { ($0["id"].string ?? "") < ($1["id"].string ?? "") })
+      watchingChats = frame["id"]
+      return chatRows
     case "Mutate":
       if params["op"].string == "createChat", let id = params["chatId"].string {
         chats[id] = .object([
@@ -123,6 +132,9 @@ private struct MemoryRPC: Sendable {
               JSONValue.object([
                 "id": frame["id"], frame["method"].string == "WatchChats" ? "item" : "ok": result,
               ])))
+        }
+        if frame["method"].string == "Mutate", let update = await canonicalUploads.chatsUpdate() {
+          incoming.continuation.yield(try JSONEncoder().encode(update))
         }
         if frame["method"].string == "EngineInfo" {
           incoming.continuation.yield(

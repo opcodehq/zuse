@@ -117,6 +117,8 @@ private struct UserMessageView: View {
           Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(user.text) }
           ShareLink(item: user.text)
         }
+        .opacity(user.sending ? 0.6 : 1)
+        .accessibilityValue(user.sending ? "Sending" : "")
       }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -592,12 +594,33 @@ struct ActivityView: View {
 /// One step on the activity timeline: a glyph on a hairline rail, a verb and its target. Tool
 /// calls open onto their output; edits show their diff straight away.
 private struct StepRow: View {
-  let step: TimelineStep
+  init(
+    step: TimelineStep, first: Bool, last: Bool, rpc: RPCClient?, resize: RowResize? = nil
+  ) {
+    summary = step
+    self.first = first
+    self.last = last
+    self.rpc = rpc
+    self.resize = resize
+  }
+  private struct DetailRequest: Equatable {
+    let rpc: ObjectIdentifier?
+    let content: JSONValue
+  }
+  /// The step as the chat loaded it.
+  private let summary: TimelineStep
   let first: Bool
   let last: Bool
   let rpc: RPCClient?
   var resize: RowResize?
   @State private var expanded = TranscriptPreviewFlags.expandSteps
+  /// The rest of a step that loaded in short, once it has been opened.
+  @State private var detail: JSONValue?
+  @State private var detailError: String?
+  private var step: TimelineStep {
+    guard summary.summarized, let detail else { return summary }
+    return summary.detailed(detail)
+  }
   /// Where step text starts: past the glyph column.
   static let textInset: CGFloat = 26
   private static let glyph: CGFloat = 16
@@ -612,6 +635,8 @@ private struct StepRow: View {
     }
     .background(alignment: .topLeading) { rail }
     .overlay(alignment: .topLeading) { glyph }
+    // A step that changed (an agent given more to do) is read again.
+    .onChange(of: summary.message.content) { detail = nil }
   }
   /// A hairline joining the glyphs, broken around each one. Rows touch, so it runs unbroken
   /// from the first step to the last.
@@ -700,9 +725,47 @@ private struct StepRow: View {
       if showsDiff {
         EditCard(step: step, rpc: rpc, resize: resize, open: expanded)
       } else if expanded {
-        ToolDetailView(step: step, rpc: rpc, resize: resize)
+        if step.summarized {
+          loadingDetail
+        } else {
+          ToolDetailView(step: step, rpc: rpc, resize: resize)
+        }
       }
     }
+  }
+  private var loadingDetail: some View {
+    Group {
+      if let detailError {
+        Text(detailError).font(.system(size: 12)).foregroundStyle(.secondary)
+      } else {
+        ProgressView().controlSize(.small)
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(AppTheme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .padding(.bottom, 4)
+    // Again on a new connection, for a step opened while there was none, and if it changes.
+    .task(id: DetailRequest(rpc: rpc.map(ObjectIdentifier.init), content: summary.message.content))
+    { await loadDetail() }
+  }
+  private func loadDetail() async {
+    guard let rpc else {
+      detailError = "Connect to your computer to see this step."
+      return
+    }
+    detailError = nil
+    do {
+      let part = try await MessagePart.read(summary.message, rpc: rpc)
+      guard !Task.isCancelled else { return }
+      change { detail = part }
+    } catch {
+      guard !Task.isCancelled else { return }
+      change { detailError = "Couldn’t load this step: \(error.localizedDescription)" }
+    }
+  }
+  private func change(_ update: () -> Void) {
+    if let resize { resize(update) } else { update() }
   }
   /// Edits show their change inline, like a code review.
   private var showsDiff: Bool {
@@ -712,7 +775,7 @@ private struct StepRow: View {
       && (step.diff != nil || (step.diffRef != nil && rpc != nil))
   }
   private func toggle() {
-    if let resize { resize { expanded.toggle() } } else { expanded.toggle() }
+    change { expanded.toggle() }
   }
   /// Absolute paths keep their last two parts in the row; the full path shows when expanded.
   private func shortPath(_ tool: ToolStep) -> String {

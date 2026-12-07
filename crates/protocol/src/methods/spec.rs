@@ -7,8 +7,8 @@
 //! engine, and waits for execution admission: the safe default.
 use super::*;
 use crate::{
-    automation, computer_tasks, control, creation_source, custom_acp, external_chat, handoff,
-    machine_setup, permission, project_creation, usage, zappers,
+    automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
+    external_chat, handoff, machine_setup, permission, project_creation, usage, zappers,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -642,6 +642,7 @@ pub const METHODS: &[Method] = &[
     m(PUBLISH_VISUAL),
     m(PUBLISH_UI_BLOCK),
     m(FETCH_TOOL_BLOB).device().read(),
+    m(READ_MESSAGE_PART).device().read(),
     // Updates report and apply on the device whose binary they concern.
     m(UPDATE_STATUS).device().stream(),
     m(APPLY_UPDATE)
@@ -914,6 +915,7 @@ pub const METHODS: &[Method] = &[
         .device()
         .legacy(zappers::legacy::BIND_WORKER),
     // A chat's own tools.
+    m(cloud_orchestration::METHOD),
     m(computer_tasks::METHOD),
     m(machine_setup::METHOD),
     // Automations are owned and run by the project's host engine.

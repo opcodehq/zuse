@@ -978,10 +978,15 @@ impl EngineCore {
         if let Some(mut task) = reconcile {
             task.stop().await;
         }
-        self.managed_host.close().await;
-        self.browser_access.close().await;
-        self.relay_access.close().await;
-        self.direct_access.close().await;
+        // Admission is already closed on every transport. Drain them together
+        // so slow connections share a grace period instead of stacking waits
+        // ahead of session settlement and document persistence.
+        tokio::join!(
+            self.managed_host.close(),
+            self.browser_access.close(),
+            self.relay_access.close(),
+            self.direct_access.close(),
+        );
         self.chat_runtime.stop_runs().await;
         self.harness_models.shutdown().await;
         self.model_connections.retire().await;

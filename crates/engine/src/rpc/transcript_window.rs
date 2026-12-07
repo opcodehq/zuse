@@ -16,6 +16,9 @@ pub(super) struct Envelope {
     pub update: zuse_doc::TranscriptUpdate,
     #[serde(rename = "historyResumed", skip_serializing_if = "std::ops::Not::not")]
     pub history_resumed: bool,
+    /// Said once, with the first frame: finished tool calls come in short.
+    #[serde(rename = "stepsSummarized", skip_serializing_if = "std::ops::Not::not")]
+    pub steps_summarized: bool,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub history: Option<History>,
 }
@@ -27,6 +30,7 @@ pub(super) struct Window {
     anchor_index: Option<usize>,
     previous_anchor: Option<String>,
     resume: Option<zuse_model::TranscriptResume>,
+    summarize: bool,
 }
 impl Window {
     pub fn new(rows: usize, bytes: usize) -> Self {
@@ -37,6 +41,7 @@ impl Window {
             anchor_index: None,
             previous_anchor: None,
             resume: None,
+            summarize: false,
         }
     }
     pub fn with_anchor(mut self, anchor: Option<String>) -> Self {
@@ -47,6 +52,23 @@ impl Window {
     pub fn with_resume(mut self, resume: Option<zuse_model::TranscriptResume>) -> Self {
         self.resume = resume;
         self
+    }
+    /// Sends finished tool calls in short; the viewer reads one in full when it opens it.
+    pub fn summarizing_steps(mut self, summarize: bool) -> Self {
+        self.summarize = summarize;
+        self
+    }
+    pub fn summarizes(&self) -> bool {
+        self.summarize
+    }
+    /// An entry's size as this viewer receives it.
+    fn size(&self, entry: &zuse_doc::SessionMessageEntry) -> usize {
+        if self.summarize {
+            serde_json::to_vec(&zuse_model::step_summary::summarize_steps(entry))
+        } else {
+            serde_json::to_vec(entry)
+        }
+        .map_or(0, |value| value.len())
     }
     pub fn resume_frame(
         &mut self,
@@ -77,7 +99,7 @@ impl Window {
                 let mut start = entries.len();
                 let mut bytes = 0usize;
                 for entry in entries.iter().rev().take(self.rows) {
-                    let size = serde_json::to_vec(entry).map_or(0, |value| value.len());
+                    let size = self.size(entry);
                     if start < entries.len() && bytes.saturating_add(size) > self.bytes {
                         break;
                     }
@@ -92,7 +114,7 @@ impl Window {
         let mut previous_bytes = 0usize;
         if cached.is_none() {
             for entry in entries[..start].iter().rev().take(32) {
-                let size = serde_json::to_vec(entry).map_or(0, |value| value.len());
+                let size = self.size(entry);
                 if previous < start && previous_bytes.saturating_add(size) > 64 * 1024 {
                     break;
                 }
@@ -107,7 +129,14 @@ impl Window {
             history_rows: entries.len() - start,
             history_next_anchor: self.previous_anchor.clone(),
         };
-        let entries = if start == 0 {
+        let entries = if self.summarize {
+            Arc::new(
+                entries[start..]
+                    .iter()
+                    .map(zuse_model::step_summary::summarize_steps)
+                    .collect(),
+            )
+        } else if start == 0 {
             source.entries
         } else {
             Arc::new(entries[start..].to_vec())
@@ -339,5 +368,67 @@ mod tests {
             authoritative.update.frame,
             zuse_doc::TranscriptFrame::Reset { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn summarized_steps_show_more_of_the_chat_and_still_resume() {
+        let mut full = snapshot(40);
+        for entry in Arc::make_mut(&mut full.entries) {
+            entry.parts = vec![
+                serde_json::from_value(serde_json::json!({
+                    "kind": "tool", "id": "run", "resolved": true, "output": "o".repeat(150),
+                    "call": {"kind": "exec", "command": "c".repeat(4000)},
+                }))
+                .unwrap(),
+                zuse_doc::MessagePart::Text {
+                    id: "text".into(),
+                    text: "Done.".into(),
+                },
+            ];
+        }
+        let doc = Arc::new(zuse_doc::SessionDoc::init("summary").unwrap());
+        let (tx, rx) = watch::channel(full.clone());
+        let window = || Window::new(32, 64 * 1024);
+        let (plain, _) = window().project(full.clone());
+        let mut stream =
+            doc_message_envelopes(rx, doc.clone(), Some(window().summarizing_steps(true)));
+        let first = serde_json::to_value(stream.next().await.unwrap()).unwrap();
+        assert_eq!(first["stepsSummarized"], true);
+        assert!(first.get("replayBaseline").is_none());
+        let held: Vec<zuse_doc::SessionMessageEntry> =
+            serde_json::from_value(first["reset"].clone()).unwrap();
+        assert!(plain.entries.len() < 20);
+        assert_eq!(
+            held.len(),
+            32,
+            "the same budget holds more of the conversation"
+        );
+        assert_eq!(held[31].parts[1], full.entries[39].parts[1]);
+        // A later frame doesn't repeat it.
+        let mut changed = full.clone();
+        Arc::make_mut(&mut changed.entries)[39].parts[1] = zuse_doc::MessagePart::Text {
+            id: "text".into(),
+            text: "Done. More.".into(),
+        };
+        tx.send_replace(changed);
+        let next = serde_json::to_value(stream.next().await.unwrap()).unwrap();
+        assert!(next.get("stepsSummarized").is_none());
+        assert_eq!(next["append"][0]["text"], " More.");
+        // Coming back with the summaries gets only what changed.
+        let hint = zuse_model::TranscriptResume::capture(&held[..31]).unwrap();
+        let (_tx, rx) = watch::channel(full.clone());
+        let mut stream = doc_message_envelopes(
+            rx,
+            doc,
+            Some(
+                window()
+                    .with_anchor(Some(held[0].id.clone()))
+                    .with_resume(Some(hint))
+                    .summarizing_steps(true),
+            ),
+        );
+        let resumed = serde_json::to_value(stream.next().await.unwrap()).unwrap();
+        assert_eq!(resumed["historyResumed"], true);
+        assert_eq!(resumed["upsert"].as_array().unwrap().len(), 1);
     }
 }

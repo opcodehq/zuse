@@ -14,6 +14,8 @@ public struct RemoteConnection: Codable, Identifiable, Equatable, Sendable {
   public var lastConnectedAt: Date?
   /// The route the last connection used, for status and reachability tips.
   public var lastRoute: RouteKind?
+  /// Every route the link knows to this computer. Older saved entries decode without it.
+  public var routes: [ComputerRoute]?
   public var id: String {
     // The endpoint distinguishes separate transports to the same environment.
     // Tokens never participate in display names, identities, or archive paths.
@@ -41,6 +43,17 @@ public struct RemoteConnection: Codable, Identifiable, Equatable, Sendable {
     if let lastRoute { return lastRoute }
     guard let host = URLComponents(string: address)?.host else { return nil }
     return RouteKind.classify(host: host)
+  }
+  /// The saved routes, or the pairing's own address before the first connection reports any.
+  public var knownRoutes: [ComputerRoute] {
+    if let routes, !routes.isEmpty { return routes }
+    guard let host = URLComponents(string: address)?.host else { return [] }
+    return [ComputerRoute(kind: RouteKind.classify(host: host), address: RouteKind.bare(host))]
+  }
+  public func unreachableTip(tailscale: Bool) -> String? {
+    ComputerStatusText.unreachableTip(
+      routes: Set(knownRoutes.map(\.kind)), name: displayName, tailscale: tailscale,
+      usesSSH: ssh?.tunnel == true)
   }
   /// How this device was introduced to the computer.
   public var connectedThrough: String {

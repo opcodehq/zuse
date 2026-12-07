@@ -544,6 +544,14 @@ struct FetchToolBlobParams {
     limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadMessagePartParams {
+    chat_id: String,
+    entry_id: String,
+    part_id: String,
+}
+
 /// Snapshot required for an owner-scoped conditional configuration update.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1981,6 +1989,8 @@ fn doc_message_envelopes(
                     None
                 };
                 let history_resumed = resumed.is_some();
+                let summarizes = window.as_ref().is_some_and(|window| window.summarizes());
+                let steps_summarized = summarizes && prev.is_none();
                 let frame = match prev.as_ref() {
                     None => resumed.unwrap_or_else(|| TranscriptFrame::Reset {
                         reset: current.entries.clone(),
@@ -1988,6 +1998,8 @@ fn doc_message_envelopes(
                     Some(prev) => diff_transcript(&prev.entries, &current.entries),
                 };
                 let replay_baseline = match prev.as_ref() {
+                    // It names every part again, for animations these viewers don't have.
+                    _ if summarizes => None,
                     None => {
                         opening_baseline = zuse_doc::TranscriptBaseline::capture(&current.entries);
                         Some(opening_baseline.clone())
@@ -2069,6 +2081,7 @@ fn doc_message_envelopes(
                         update: value,
                         history: outgoing_history,
                         history_resumed,
+                        steps_summarized,
                     },
                     (
                         rx,
@@ -3913,6 +3926,30 @@ impl EngineRpc {
                     }
                 }
             }
+            zuse_protocol::cloud_orchestration::METHOD => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    chat_id: String,
+                    token: String,
+                    request: zuse_protocol::cloud_orchestration::Request,
+                }
+                let p: P = parse_params(params)?;
+                let denied = || RpcError::Capability("cloud_orchestration.unauthorized".into());
+                let grants = self.zappers.as_ref().ok_or_else(denied)?;
+                if grants.grant_owner(&p.token).as_deref() != Some(p.chat_id.as_str()) {
+                    return Err(denied());
+                }
+                let gateway = self
+                    .plugins
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("Cloud orchestration unavailable".into()))?;
+                let value = gateway
+                    .orchestration(&p.chat_id, &p.request)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&value)
+            }
             zuse_protocol::computer_tasks::METHOD => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -4698,6 +4735,12 @@ impl EngineRpc {
                             params
                                 .get("resume")
                                 .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                        )
+                        .summarizing_steps(
+                            params
+                                .get("summarizeSteps")
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(false),
                         )
                     });
                 let p: ChatParams = parse_params(params)?;
@@ -6817,6 +6860,29 @@ impl EngineRpc {
                     return Err(no_turn_for_ui_block());
                 }
                 RpcReply::value(&serde_json::json!({ "id": id }))
+            }
+            methods::READ_MESSAGE_PART => {
+                let p: ReadMessagePartParams = parse_params(params)?;
+                let host = self.doc_host.clone();
+                // Opening a chat that isn't in memory reads it from disk.
+                let part = tokio::task::spawn_blocking(move || {
+                    let handle = host.open(&p.chat_id)?;
+                    let snapshot = handle.watch_messages().borrow().clone();
+                    Ok::<_, crate::EngineError>(
+                        snapshot
+                            .entries
+                            .iter()
+                            .rev()
+                            .find(|entry| entry.id == p.entry_id)
+                            .and_then(|entry| entry.parts.iter().find(|x| x.id() == p.part_id))
+                            .cloned(),
+                    )
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .ok_or_else(|| RpcError::Failed("This step is no longer in the chat.".into()))?;
+                RpcReply::value(&part)
             }
             methods::FETCH_TOOL_BLOB => {
                 let p: FetchToolBlobParams = parse_params(params)?;

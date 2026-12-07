@@ -4874,15 +4874,6 @@ pub(crate) fn readonly_diff_line(
     diff_line_row(line, spans, theme, gutter_px, DiffCodeWidth::Clipped, None)
 }
 
-pub(crate) fn readonly_wrapped_diff_line(
-    line: &DiffLine,
-    spans: &[zuse_syntax::HighlightSpan],
-    theme: &Theme,
-    gutter_px: f32,
-) -> AnyElement {
-    diff_line_row(line, spans, theme, gutter_px, DiffCodeWidth::Wrapped, None)
-}
-
 /// Read-only unified row whose code plane scrolls with `scroll` while the
 /// gutters stay put. Every row shares one extent, so a whole multi-file
 /// stream moves as one horizontal plane.
@@ -5147,6 +5138,60 @@ fn split_line_cell(
     code_width: DiffCodeWidth,
     scroll: Option<DiffCodeScroll>,
 ) -> gpui::Div {
+    line_cell(
+        line, number, runs, theme, gutter_px, code_width, scroll, true,
+    )
+}
+
+/// A unified row with one line-number column (the new number, or the old
+/// one for a removed line) and no +/− column: the tint and accent bar carry
+/// the change. Pull request review uses it; it wraps long lines.
+pub(crate) fn readonly_single_gutter_line(
+    line: &DiffLine,
+    spans: &[zuse_syntax::HighlightSpan],
+    theme: &Theme,
+    gutter_px: f32,
+) -> AnyElement {
+    let runs = render::runs_for_syntax_line_with_plain(
+        &line.text,
+        spans,
+        &font(theme.font_mono.clone()),
+        theme.text.opacity(0.92),
+        theme,
+    );
+    let number = match line.kind {
+        LineKind::Del => line.old_no,
+        _ => line.new_no.or(line.old_no),
+    };
+    div()
+        .min_h(px(diff_line_height(theme)))
+        .w_full()
+        .flex_none()
+        .flex()
+        .child(line_cell(
+            line,
+            number,
+            runs,
+            theme,
+            gutter_px,
+            DiffCodeWidth::Wrapped,
+            None,
+            false,
+        ))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn line_cell(
+    line: &DiffLine,
+    number: Option<u32>,
+    runs: Vec<gpui::TextRun>,
+    theme: &Theme,
+    gutter_px: f32,
+    code_width: DiffCodeWidth,
+    scroll: Option<DiffCodeScroll>,
+    marker_column: bool,
+) -> gpui::Div {
     let mut add_bg = add_color(theme);
     add_bg.a = 0.055;
     let mut del_bg = del_color(theme);
@@ -5211,18 +5256,21 @@ fn split_line_cell(
                     number.map(|n| n.to_string()).unwrap_or_default(),
                 )),
         )
-        .child(
-            div()
-                .w(px(SPLIT_MARKER_WIDTH))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .text_size(px(diff_text_size(theme)))
-                .line_height(px(diff_line_height(theme)))
-                .text_color(marker_color)
-                .font_family(theme.font_mono.clone())
-                .child(SharedString::from(marker)),
-        )
+        .when(marker_column, |el| {
+            el.child(
+                div()
+                    .w(px(SPLIT_MARKER_WIDTH))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(diff_text_size(theme)))
+                    .line_height(px(diff_line_height(theme)))
+                    .text_color(marker_color)
+                    .font_family(theme.font_mono.clone())
+                    .child(SharedString::from(marker)),
+            )
+        })
+        .when(!marker_column, |el| el.child(div().w(px(8.0)).flex_none()))
         .child(code_text_viewport(
             line.text.clone(),
             runs,

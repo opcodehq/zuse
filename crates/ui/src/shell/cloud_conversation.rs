@@ -5279,6 +5279,89 @@ mod tests {
         });
         fixture.close(cx);
     }
+    /// Wake pressed on a sleeping computer whose connection comes up while
+    /// the record this chat read still says asleep. Account events are off,
+    /// so only this chat's reads can learn the computer woke: it used to
+    /// keep showing "Sleeping" and Wake, and never connect.
+    #[gpui::test]
+    fn wake_reads_the_computer_again_once_its_connection_is_up(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let service = std::sync::Arc::new(WakeController {
+            workspace: std::sync::Mutex::new(
+                json!({"workspaceId":"task","state":"paused","desiredState":"paused","runtimeState":"offline"}),
+            ),
+            admissions: std::sync::Mutex::new(json!([])),
+            history_reads: 0.into(),
+            environment_calls: 0.into(),
+            environment: tokio::sync::watch::Sender::new(
+                json!({"state":"paused","epoch":0,"message":zuse_engine::cloud::environment::PAUSED_MESSAGE}),
+            ),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let view = {
+            let _entered = runtime.enter();
+            cx.update(|cx| {
+                initialize(cx);
+                gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            });
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                service.clone(),
+            ));
+            cx.new(|cx| {
+                CloudConversation::new(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","state":"paused","desiredState":"paused"}),
+                    Value::Null,
+                    boot(directory.path()),
+                    cx,
+                )
+            })
+        };
+        let fixture = WakeFixture {
+            runtime,
+            _directory: directory,
+            view,
+        };
+        fixture.pump(cx);
+        fixture.view.read_with(cx, |view, cx| {
+            assert_eq!(view.computer_summary(cx).label, "Sleeping");
+        });
+        // The wake resumes the computer and its connection comes up.
+        *service.workspace.lock().unwrap() = json!({"workspaceId":"task","state":"ready",
+            "desiredState":"ready","statusCode":"ready","runtimeState":"online"});
+        service
+            .environment
+            .send_replace(json!({"state":"ready","epoch":1}));
+        let reads = service.history_reads.load(Ordering::SeqCst);
+        {
+            let _entered = fixture.runtime.enter();
+            fixture.view.update(cx, |view, cx| {
+                view.toggle_sleep(cx);
+                assert_eq!(view.computer_summary(cx).label, "Waking…");
+            });
+        }
+        fixture.pump(cx);
+        assert!(
+            service.history_reads.load(Ordering::SeqCst) > reads,
+            "the record is read again"
+        );
+        fixture.view.read_with(cx, |view, cx| {
+            assert_eq!(view.computer_summary(cx).label, "Running");
+            assert!(view.availability(cx).online());
+            assert!(view.live_connected(cx), "the live connection opens");
+        });
+        fixture.close(cx);
+    }
     #[test]
     fn saved_history_reads_slow_down_to_once_a_minute() {
         let delays: Vec<_> = (0..5).map(|n| saved_read_delay(n).as_secs()).collect();

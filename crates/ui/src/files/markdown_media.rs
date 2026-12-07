@@ -14,7 +14,15 @@ pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
     fn block(b: &Block, out: &mut Vec<String>) {
         match b {
             Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r, out),
-            Block::BlockQuote { children } => children.iter().for_each(|b| block(b, out)),
+            Block::BlockQuote { children } | Block::Callout { children, .. } => {
+                children.iter().for_each(|b| block(b, out))
+            }
+            Block::Details {
+                summary, children, ..
+            } => {
+                runs(summary, out);
+                children.iter().for_each(|b| block(b, out))
+            }
             Block::List { items, .. } => items.iter().flatten().for_each(|b| block(b, out)),
             Block::Table { header, rows, .. } => header
                 .iter()
@@ -42,7 +50,9 @@ pub(super) fn diagram_sources(tree: &BlockTree) -> Vec<String> {
                     out.push(code.clone());
                 }
             }
-            Block::BlockQuote { children } => children.iter().for_each(|b| visit(b, out)),
+            Block::BlockQuote { children }
+            | Block::Callout { children, .. }
+            | Block::Details { children, .. } => children.iter().for_each(|b| visit(b, out)),
             Block::List { items, .. } => items.iter().flatten().for_each(|b| visit(b, out)),
             _ => {}
         }
@@ -57,6 +67,14 @@ pub(super) fn diagram_sources(tree: &BlockTree) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alerts_contribute_their_images_and_diagrams() {
+        let tree = crate::markdown::parser::parse_full(
+            "> [!NOTE]\n> ![a](a.png)\n>\n> ```mermaid\n> graph TD; A-->B\n> ```\n",
+        );
+        assert_eq!(image_sources(&tree), ["a.png"]);
+        assert_eq!(diagram_sources(&tree), ["graph TD; A-->B"]);
+    }
     #[test]
     fn image_collection_preserves_nested_and_repeated_media() {
         let tree = crate::markdown::parser::parse_full(

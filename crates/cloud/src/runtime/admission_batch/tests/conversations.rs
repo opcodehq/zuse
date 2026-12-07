@@ -302,4 +302,169 @@ pub(super) async fn exercise<F: Fn(&str) -> Value>(
         .collect::<Vec<_>>();
     assert!(messages.contains(&"run-second".to_owned()));
     assert!(!messages.contains(&"run-first".to_owned()));
+    scoped_agent_admission(control, pool, now, prepare).await;
+}
+
+async fn scoped_agent_admission<F: Fn(&str) -> Value>(
+    control: &Arc<RuntimeControl>,
+    pool: &PgPool,
+    now: i64,
+    prepare: &F,
+) {
+    use zuse_protocol::cloud_orchestration::{Action, Request};
+    let id = "agent-orchestration";
+    let origin = format!("session-{id}");
+    let child = "agent-created-session";
+    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
+        .bind(prepare(id))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    online(pool, id, now).await;
+    let create = request(
+        child,
+        "agent-create-once",
+        json!({"type":"create-session","title":"Delegated work"}),
+    );
+    let scoped = Request {
+        workspace_id: id.into(),
+        action: Action::Submit {
+            request: create.clone(),
+        },
+    };
+    let (authorized, source, config) = control
+        .orchestration_authorize(id, "stop-runtime-fixture", &origin, &scoped, now)
+        .await
+        .unwrap();
+    let created = control
+        .orchestration_submit(
+            id,
+            &authorized,
+            &source,
+            &origin,
+            &config,
+            "stop-runtime-fixture",
+            create.clone(),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["sessionId"], child);
+    assert_eq!(created["threadId"], format!("chat-{id}"));
+    assert_eq!(
+        control
+            .orchestration_submit(
+                id,
+                &authorized,
+                &source,
+                &origin,
+                &config,
+                "stop-runtime-fixture",
+                create,
+                now
+            )
+            .await
+            .unwrap(),
+        created
+    );
+    let queued = request(
+        child,
+        "agent-send-once",
+        json!({"type":"queue","queueId":"agent-queue-once","messageId":"agent-message-once","input":{"text":"Complete the delegated review","runSelection":{"harness":"codex","model":"fixture","sandbox":"workspace-write"}},"holdForTurnEnd":true}),
+    );
+    let scope = Request {
+        workspace_id: id.into(),
+        action: Action::Submit {
+            request: queued.clone(),
+        },
+    };
+    let (authorized, source, config) = control
+        .orchestration_authorize(id, "stop-runtime-fixture", &origin, &scope, now)
+        .await
+        .unwrap();
+    let admitted = control
+        .orchestration_submit(
+            id,
+            &authorized,
+            &source,
+            &origin,
+            &config,
+            "stop-runtime-fixture",
+            queued.clone(),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        control
+            .orchestration_submit(
+                id,
+                &authorized,
+                &source,
+                &origin,
+                &config,
+                "stop-runtime-fixture",
+                queued,
+                now
+            )
+            .await
+            .unwrap(),
+        admitted,
+        "lost replies must not duplicate a delegated message"
+    );
+    let projection = control
+        .task_command_queue(id, &access(), child)
+        .await
+        .unwrap();
+    assert_eq!(projection["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        projection["items"][0]["input"]["text"],
+        "Complete the delegated review"
+    );
+    assert_eq!(
+        control
+            .task_command_status(id, &access(), "agent-send-once")
+            .await
+            .unwrap()["durablyAdmitted"],
+        true
+    );
+    // A source config update after discovery must fence admission in the very
+    // transaction that would otherwise persist the destination queue entry.
+    let mut planned = config.clone();
+    planned.plan = true;
+    let sealed = control
+        .master
+        .seal_api(
+            &format!("task-command-v2:user-test:{id}:{origin}:session:metadata"),
+            &json!({"config":planned}).to_string(),
+        )
+        .unwrap();
+    sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3 WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(&origin).bind(sealed).execute(pool).await.unwrap();
+    let stale = request(
+        child,
+        "agent-stale-source",
+        json!({"type":"queue","queueId":"agent-stale-q","messageId":"agent-stale-mid","input":{"text":"Must not be admitted","runSelection":{"harness":"codex","model":"fixture","sandbox":"workspace-write"}}}),
+    );
+    assert_eq!(
+        control
+            .orchestration_submit(
+                id,
+                &authorized,
+                &source,
+                &origin,
+                &config,
+                "stop-runtime-fixture",
+                stale,
+                now
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_orchestration_source_changed"
+    );
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id='agent-stale-q'").bind(id).fetch_one(pool).await.unwrap();
+    assert_eq!(
+        count, 0,
+        "the stale source rejection must roll back all target writes"
+    );
 }

@@ -10,6 +10,7 @@ import { Composer } from "@/features/composer";
 import { Transcript } from "@/features/transcript";
 import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { TopBar } from "@/features/workspace";
+import { PageBar } from "@/features/workspace/PageBar";
 import { Button, Dialog, Menu } from "@/ui/primitives";
 import { Icon } from "@/ui/Icon";
 import { Avatar, avatarOf, moodOf } from "./Avatar";
@@ -106,6 +107,8 @@ function Directory() {
   const [query, setQuery] = createSignal("");
   const visible = createMemo(() => state.zappers.filter(z => (archived() || z.status !== "archived") && `${z.config.name} ${z.config.purpose}`.toLowerCase().includes(query().toLowerCase())));
   return (
+    <>
+    <PageBar />
     <div class="zp-directory">
       <div class="zp-section-heading">
         <h1>Zappers</h1>
@@ -161,6 +164,7 @@ function Directory() {
         </div>
       </Show>
     </div>
+    </>
   );
 }
 function Inspector(props: { zapper: Zapper }) {

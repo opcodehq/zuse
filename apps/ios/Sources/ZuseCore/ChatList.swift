@@ -152,7 +152,7 @@ public enum ChatList {
   /// project's repository), and a repository only Zuse Cloud has gets a section of its own.
   /// Section names that would repeat read `owner/repo` (`projectLabels`).
   public static func homeRows(
-    computerLabel: String, projects: [ProjectRow] = [],
+    computerLabel: String = "Computer", projects: [ProjectRow] = [],
     sessions: [SessionRow] = [], archivedSessions: [SessionRow] = [],
     excludedChatIDs: Set<String> = [], lastActivity: [String: Date] = [:],
     includesComputerChats: Bool, cloudChats: [CloudChat]

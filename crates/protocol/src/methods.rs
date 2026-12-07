@@ -268,6 +268,9 @@ pub const PUBLISH_UI_BLOCK: &str = "PublishUiBlock";
 /// Lazy full-tool-output fetch from the R2 sidecar by doc-resident ref
 /// (chat2-sync A3). Edge-direct from any device — never relay-forwarded.
 pub const FETCH_TOOL_BLOB: &str = "FetchToolBlob";
+/// One part of a message in full, for a viewer whose `WatchDocMessages` asked for finished tool
+/// calls in short (`summarizeSteps`).
+pub const READ_MESSAGE_PART: &str = "ReadMessagePart";
 // Updates (ControlRpc, relay-forwardable — a device reports/applies its own
 // binary's update). Stream: current UpdateStatus, then every change.
 pub const UPDATE_STATUS: &str = "UpdateStatus";

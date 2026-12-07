@@ -4,31 +4,31 @@ Rust desktop and browser control plane for coding agents. The native application
 
 ## Install
 
-Download **[v0.27.16](https://github.com/opcodehq/zuse/releases/tag/v0.27.16)**:
+Download **[v0.27.17](https://github.com/opcodehq/zuse/releases/tag/v0.27.17)**:
 
 | Platform | Downloads |
 | --- | --- |
-| macOS Apple silicon | [DMG](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-macos-aarch64.dmg) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-macos-aarch64.tar.gz) |
-| macOS Intel | [DMG](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-macos-x86_64.dmg) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-macos-x86_64.tar.gz) |
-| Windows x64 | [Setup EXE](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-windows-x86_64-setup.exe) · [Portable ZIP](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-windows-x86_64.zip) |
-| Linux x64 | [DEB](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-linux-x86_64.deb) · [RPM](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-linux-x86_64.rpm) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-linux-x86_64.tar.gz) |
-| Linux ARM64 | [DEB](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-linux-aarch64.deb) · [RPM](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-linux-aarch64.rpm) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.16/zuse-0.27.16-linux-aarch64.tar.gz) |
+| macOS Apple silicon | [DMG](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-macos-aarch64.dmg) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-macos-aarch64.tar.gz) |
+| macOS Intel | [DMG](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-macos-x86_64.dmg) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-macos-x86_64.tar.gz) |
+| Windows x64 | [Setup EXE](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-windows-x86_64-setup.exe) · [Portable ZIP](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-windows-x86_64.zip) |
+| Linux x64 | [DEB](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-linux-x86_64.deb) · [RPM](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-linux-x86_64.rpm) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-linux-x86_64.tar.gz) |
+| Linux ARM64 | [DEB](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-linux-aarch64.deb) · [RPM](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-linux-aarch64.rpm) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.17/zuse-0.27.17-linux-aarch64.tar.gz) |
 
 - **macOS:** open the signed, notarized DMG and drag **Zuse** into **Applications**.
 - **Windows:** run Setup for a per-user installation, or extract the portable ZIP. Windows downloads are unsigned.
 - **Linux:** install the DEB/RPM with apt/dnf, or use the terminal installer below.
 
-Verify downloads against [SHA256SUMS](https://github.com/opcodehq/zuse/releases/download/v0.27.16/SHA256SUMS).
+Verify downloads against [SHA256SUMS](https://github.com/opcodehq/zuse/releases/download/v0.27.17/SHA256SUMS).
 
-Install Stable 0.27.16 from a Linux terminal:
+Install Stable 0.27.17 from a Linux terminal:
 
 ```sh
 (
   set -e
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.27.16/install.sh -o "$installer"
-  sh "$installer" --version 0.27.16
+  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.27.17/install.sh -o "$installer"
+  sh "$installer" --version 0.27.17
 )
 ```
 

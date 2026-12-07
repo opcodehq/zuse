@@ -51,7 +51,6 @@ struct WorkspaceView: View {
   @State private var newChat: NewChatRoute?
   @State private var showProject = false
   @State private var showComputers = false
-  @State private var composerHeight: CGFloat = 80
   @State private var modelCatalog: [ModelProvider] = []
   @State private var branchName: String?
   #if os(iOS)
@@ -493,8 +492,8 @@ struct WorkspaceView: View {
   }
   private var observedWorkspace: some View {
     routedWorkspace
-      .onChange(of: workspace.selectedSession) { _, session in
-        guard let session else { return }
+      .onChange(of: workspace.selectedSession?.id) {
+        guard let session = workspace.selectedSession else { return }
         // Zapper conversations stay in the stack that opened them.
         if workspace.zappers.keepsChat(session.id) { return }
         // Only a chat the user asked for goes on screen; restores and reconnects stay put.
@@ -518,9 +517,7 @@ struct WorkspaceView: View {
       .onChange(of: selection) {
         if selection != nil && newChat != nil { closeNewChat() }
         if selection != nil { chatsColumn = .detail }
-        if let selection, selection.id != workspace.selectedSession?.id,
-          !workspace.openComputerChat(selection)
-        {
+        if let selection, selection.id != workspace.selectedSession?.id {
           workspace.selectSession(selection)
         }
       }
@@ -576,6 +573,9 @@ struct WorkspaceView: View {
       }
       if arguments.contains("--new-chat-preview") {
         openNewChat(cloud: false, focus: arguments.contains("--focus-composer"))
+      }
+      if arguments.contains(where: { $0.hasPrefix("--computer-preview=") }), launchTab == nil {
+        showComputers = true
       }
       if arguments.contains("--pairing-preview") { connectionMethod = .add }
       if arguments.contains("--chat-actions-preview"), let session = selection {
@@ -1182,8 +1182,10 @@ struct WorkspaceView: View {
     }
   }
   /// The conversation itself: transcript, pending sends, questions and the composer.
-  @ViewBuilder private func chatBody(_ session: SessionRow) -> some View {
-    VStack(spacing: 0) {
+  private func chatBody(_ session: SessionRow) -> some View {
+    ChatColumn {
+      composer
+    } conversation: { composerHeight in
       if let status = workspace.cloudStartupStatus {
         CloudStartupBanner(status: status)
           .transition(.move(edge: .top).combined(with: .opacity))
@@ -1194,11 +1196,22 @@ struct WorkspaceView: View {
         }
         .font(.caption).disabled(workspace.paging || !workspace.sessionReady).padding(6)
       }
+      #if os(macOS)
+        if workspace.hasEarlierMessages {
+          Button(workspace.loadingEarlier ? "Loading…" : "Load earlier messages") {
+            workspace.loadEarlierMessages()
+          }
+          .font(.caption).disabled(workspace.loadingEarlier).padding(6)
+        }
+      #endif
       TranscriptView(
-        messages: workspace.transcript.messages, sessionID: session.id, rpc: workspace.rpc,
+        messages: workspace.transcript.messages, sending: workspace.sendingMessages,
+        sessionID: session.id, rpc: workspace.rpc,
         running: workspace.transcript.activeTurnID != nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
-        bottomInset: composerHeight + 20,
+        bottomInset: composerHeight + 44,
+        hasEarlier: workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
+        loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
           && !workspace.zappers.keepsChat(session.id) ? { showDiff = true } : nil,
@@ -1208,19 +1221,22 @@ struct WorkspaceView: View {
         }
       )
       .overlay {
-        if workspace.transcript.messages.isEmpty && workspace.transcript.activeTurnID == nil {
+        if workspace.transcript.messages.isEmpty && workspace.sendingMessages.isEmpty
+          && workspace.transcript.activeTurnID == nil
+        {
           ChatEmptyState(
             zapper: coordinatedBy(session),
-            loading: !workspace.sessionReady && workspace.connectionState != "Preview · offline"
+            loading: (!workspace.sessionReady || workspace.openingTranscript)
+              && workspace.connectionState != "Preview · offline"
           )
           .padding(.bottom, composerHeight)
           .allowsHitTesting(false)
         }
       }
-      if !workspace.outbox.isEmpty {
+      if !workspace.waitingMessages.isEmpty {
         ScrollView(.horizontal) {
           HStack {
-            ForEach(workspace.outbox) { message in
+            ForEach(workspace.waitingMessages) { message in
               VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).lineLimit(2)
                 HStack {
@@ -1255,26 +1271,6 @@ struct WorkspaceView: View {
         }
       }
     }
-    .background(AppTheme.surface)
-    .overlay(alignment: .bottom) {
-      composer.background {
-        GeometryReader { geometry in
-          LinearGradient(
-            stops: [
-              // Text fades out before it reaches the composer instead of showing through it.
-              .init(color: AppTheme.surface.opacity(0), location: 0),
-              .init(color: AppTheme.surface.opacity(0.75), location: 0.4),
-              .init(color: AppTheme.surface.opacity(0.95), location: 1),
-            ], startPoint: .top, endPoint: .bottom
-          )
-          .frame(height: geometry.size.height + 64)
-          .offset(y: -64)
-          .allowsHitTesting(false)
-          .preference(key: ComposerHeightKey.self, value: geometry.size.height)
-        }
-      }
-    }
-    .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
   }
   /// The Zapper whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Zapper? {

@@ -31,6 +31,8 @@
 .menu {
   min-width: 180px; padding: 4px; border-radius: var(--radius); border: 1px solid var(--border-strong);
   background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); box-shadow: var(--shadow); z-index: 70; pointer-events: auto; outline: none;
+  /* Kobalte sets the room left in the viewport; a taller menu (zoomed in, short window) scrolls instead of being cut off. */
+  max-height: var(--kb-popper-content-available-height, 100vh); overflow-y: auto; overscroll-behavior: contain;
 }
 .menu-item {
   display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: var(--radius-sm);

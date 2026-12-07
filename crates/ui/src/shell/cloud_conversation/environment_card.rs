@@ -81,7 +81,8 @@ pub(super) fn card(inputs: Inputs<'_>) -> Card {
         restart_allowed,
     } = inputs;
     let running = summary.tone == Tone::Running;
-    let action = if summary.sleeping {
+    // A computer already waking (Busy) is not offered Wake again.
+    let action = if summary.sleeping && summary.tone != Tone::Busy {
         Some(StatusAction::Wake)
     } else if running && restart_allowed {
         Some(StatusAction::Restart)
@@ -196,7 +197,7 @@ mod tests {
         ComputerSummary {
             label,
             tone,
-            sleeping: label == "Sleeping",
+            sleeping: matches!(label, "Sleeping" | "Waking…"),
             repository: Some("zuse".into()),
             branch: None,
             created: Some("Nov 14, 9:30 AM".into()),
@@ -298,6 +299,10 @@ mod tests {
         assert_eq!(card.action, Some(StatusAction::Wake));
         assert_eq!(card.setup, Some(("Setup failed", Tone::Failed)));
         assert_eq!(card.startup, None);
+        // Once Wake is pressed, the row says so instead of offering it again.
+        let card = build(&summary("Waking…", Tone::Busy), &row, &json!(null), true);
+        assert_eq!(card.status, "Waking…");
+        assert_eq!(card.action, None);
     }
 
     #[test]

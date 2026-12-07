@@ -249,7 +249,9 @@ impl RouteTable {
     /// Replace learned routes with the host's current report, so a changed
     /// address replaces the old one, except addresses that won on some network:
     /// the host only reports where it is now, and both devices may go back.
-    /// Measurements of surviving routes stay.
+    /// A tailnet address belongs to the host rather than to the network it is
+    /// on, so it also outlives a report without one: Tailscale may only be off
+    /// or slow to answer. Measurements of surviving routes stay.
     pub fn learn(&mut self, reported: Vec<Route>) -> bool {
         let before = self.routes();
         let remembered: Vec<bool> = self
@@ -259,7 +261,14 @@ impl RouteTable {
             .collect();
         let mut index = 0;
         self.entries.retain(|entry| {
-            let keep = !entry.learned || reported.contains(&entry.route) || remembered[index];
+            let keep = !entry.learned
+                || reported.contains(&entry.route)
+                || remembered[index]
+                || (entry.route.kind == RouteKind::Tailnet
+                    && !reported.iter().any(|route| {
+                        route.kind == RouteKind::Tailnet
+                            && route.is_secure() == entry.route.is_secure()
+                    }));
             index += 1;
             keep
         });
@@ -327,8 +336,20 @@ impl RouteTable {
             entry.streak = 0;
             entry.next_probe_at = now + PROBE_INTERVAL_MS;
         }
+        self.best_by_network.remove(&network);
+        self.best_by_network.truncate_to(MAX_NETWORKS - 1);
         self.best_by_network.insert(network, route.origin.clone());
-        self.best_by_network.truncate_to(MAX_NETWORKS);
+    }
+    /// Every route, best kind first, and whether it still answers as far as
+    /// this network has shown.
+    pub fn reachability(&self) -> Vec<(Route, bool)> {
+        let mut routes: Vec<(Route, bool)> = self
+            .entries
+            .iter()
+            .map(|entry| (entry.route.clone(), entry.failures == 0))
+            .collect();
+        routes.sort_by_key(|(route, _)| route.kind);
+        routes
     }
     pub fn record_failure(&mut self, route: &Route, now: u64) {
         if let Some(entry) = self.entry_mut(route) {
@@ -483,8 +504,8 @@ mod tests {
     fn learning_follows_the_host_but_keeps_the_invitation() {
         let mut table = table();
         let moved = route(RouteKind::Lan, "http://192.168.9.9:27657");
-        assert!(table.learn(vec![moved.clone()]));
-        assert_eq!(table.routes(), vec![relay(), moved]);
+        assert!(table.learn(vec![moved.clone(), tailnet()]));
+        assert_eq!(table.routes(), vec![relay(), tailnet(), moved]);
         assert!(!table.learn(table.saved().learned));
     }
 
@@ -517,6 +538,33 @@ mod tests {
         assert!(second.routes().contains(&home));
         second.network_changed("home");
         assert_eq!(second.dial_order(false)[0], home);
+    }
+
+    #[test]
+    fn a_tailnet_address_survives_a_report_without_one() {
+        let mut table = RouteTable::new(lan());
+        table.learn(vec![lan(), tailnet()]);
+        // Tailscale was off or slow to answer when the host last looked.
+        table.learn(vec![lan()]);
+        assert!(table.routes().contains(&tailnet()));
+        let mut later = RouteTable::new(lan());
+        later.restore(table.saved());
+        assert!(later.routes().contains(&tailnet()));
+        // A new tailnet address replaces the old one.
+        let renewed = route(RouteKind::Tailnet, "http://100.100.2.2:27657");
+        table.learn(vec![lan(), renewed.clone()]);
+        assert_eq!(table.routes(), vec![lan(), renewed]);
+    }
+
+    #[test]
+    fn remembering_many_networks_never_forgets_this_one() {
+        let mut table = table();
+        for index in 0..100 {
+            let network = format!("network-{index}");
+            table.network_changed(&network);
+            table.record_connected(&tailnet(), 0);
+            assert_eq!(table.dial_order(false)[0], tailnet());
+        }
     }
 
     #[test]

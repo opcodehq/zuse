@@ -98,6 +98,8 @@ pub(crate) struct CloudAvailability {
     /// The row's lifecycle; a computer whose connection reports it paused
     /// reads as asleep.
     pub(crate) lifecycle: Lifecycle,
+    /// Asleep, and the user asked it to wake.
+    pub(crate) waking: bool,
     pub(crate) tools: Tools,
     pub(crate) controls: Controls,
     /// Why the last wake or connection did not bring the computer up. A new

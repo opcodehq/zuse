@@ -1,7 +1,7 @@
 import { ActivityRowContent } from "./ActivityRowContent";
 import { ActivityRowActions } from "./ActivityRowActions";
 import { EntriesMenu } from "./menus";
-import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog } from "./attention";
+import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog, snoozeDialog } from "./attention";
 import { ownedPullRequests, workspace } from "@/features/workspace/store";
 import { compactDeadline } from "@/core/attention-model";
 // One session row (crates/ui shell.rs render_chat_row, sidebar branch): one line under a project
@@ -9,7 +9,7 @@ import { compactDeadline } from "@/core/attention-model";
 import type { Chat } from "@/core/protocol";
 import { chatAttentionState, quietLabel } from "./attention";
 import { state } from "@/core/store";
-import { navigate, view } from "@/core/view";
+import { narrowLayout, navigate, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { ContextMenu } from "@kobalte/core/context-menu";
@@ -20,7 +20,7 @@ import { diffFor } from "./diffs";
 import { dropHandlers, endDrag, startDrag } from "./drag";
 import { chatEntries, MenuEntries } from "./menus";
 import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type Item, type RowItem } from "./model";
-import { dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
+import { dialog, dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
 import { option } from "./prefs";
 import { compactCount, githubAvatar, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
 
@@ -195,9 +195,10 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
     return `${s ? spaceName(s) : "No project"} · ${deviceName(props.chat.deviceId) ?? "Unknown device"}`;
   };
   let row!: HTMLDivElement;
-  let keyboardMenu = false;
-  const openMenu = () => {
-    keyboardMenu = true;
+  // Where focus goes when the menu closes: the control that opened it, the row button for the keyboard keys.
+  let restoreFocus: HTMLElement | null = null;
+  const openMenu = (opener: HTMLElement | null = row.querySelector<HTMLElement>(".sb-row-open")) => {
+    restoreFocus = opener;
     const rect = row.getBoundingClientRect();
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rect.left + 24, clientY: rect.bottom - 4 }));
   };
@@ -231,8 +232,11 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
     </Show>
   );
 
+  // Touch layouts get a modal menu: a tap outside closes it, which also makes the actions button a toggle, and the list
+  // cannot scroll out from under the point the menu is anchored to. Desktop keeps the page live around it.
+  // A tall menu (zoomed in, short window) keeps a strip of page around it, so the tap-outside close stays reachable.
   return (
-    <ContextMenu modal={false}>
+    <ContextMenu modal={narrowLayout()} overflowPadding={narrowLayout() ? 48 : undefined}>
       <ContextMenu.Trigger
         as="div"
         ref={row}
@@ -325,6 +329,18 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
               </Switch>
               <button
                 type="button"
+                class="sb-row-more"
+                aria-label={`Actions for ${name()}`}
+                title="Session actions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openMenu(e.currentTarget);
+                }}
+              >
+                <Icon name="more-horizontal" size={14} />
+              </button>
+              <button
+                type="button"
                 class="sb-row-archive"
                 aria-label={archived() ? `Unarchive ${name()}` : `Archive ${name()}`}
                 title={archived() ? "Unarchive session" : "Archive session"}
@@ -354,16 +370,16 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           class="menu"
           aria-label={`Actions for ${name()}`}
           onCloseAutoFocus={(e: Event) => {
-            // The trigger is not focusable: hand focus to the rename field, or back to the row when
-            // the menu came from the keyboard.
+            // The trigger is not focusable: hand focus to the rename field, or back to the control that
+            // opened the menu. A dialog opened by a menu item (Delete…, Snooze…) keeps the focus it took.
             e.preventDefault();
-            const fromKeyboard = keyboardMenu;
-            keyboardMenu = false;
+            const opener = restoreFocus;
+            restoreFocus = null;
             const field = renaming() === id() ? row.querySelector<HTMLInputElement>(".sb-rename") : null;
             if (field) {
               field.focus({ preventScroll: true });
               field.select();
-            } else if (fromKeyboard) row.querySelector<HTMLElement>(".sb-row-open")?.focus({ preventScroll: true });
+            } else if (opener && !dialog() && !snoozeDialog()) opener.focus({ preventScroll: true });
           }}
         >
           <MenuEntries entries={untrack(() => chatEntries(id()))} />

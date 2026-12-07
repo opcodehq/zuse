@@ -29,6 +29,18 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
     createdAt = Date()
     delivery = .queued
   }
+  /// This message as its chat will show it, under the identity the host gives it, so the real one
+  /// takes its place unnoticed. Nothing for one that is only attachments.
+  public var preview: ChatMessage? {
+    guard !text.isEmpty else { return nil }
+    return ChatMessage(
+      id: messageID + ":t0", sessionId: sessionID, role: "user",
+      content: .object([
+        "_tag": .string("text"), "id": .string("t0"), "text": .string(text),
+        "_entryId": .string(messageID), "_sending": .bool(true),
+      ]),
+      createdAt: createdAt.formatted(.iso8601))
+  }
   public var payload: [String: JSONValue] {
     var value: [String: JSONValue] = [
       "sessionId": .string(sessionID), "commandId": .string(id),
@@ -138,10 +150,13 @@ public actor ArchiveStore {
   public func saveMessages(_ messages: [ChatMessage], sessionID: String) throws {
     try Task.checkCancellation()
     var record = try load(sessionID)
-    record.messages = messages
-    try saveHistory(messages, sessionID: sessionID)
     let observed = Set(messages.map(\.id))
-    record.pending.removeAll { observed.contains($0.messageID) }
+    let pending = record.pending.filter { !observed.contains($0.messageID) }
+    // Reopening a chat that hasn't changed writes nothing.
+    guard record.messages != messages || record.pending != pending else { return }
+    if record.messages != messages { try saveHistory(messages, sessionID: sessionID) }
+    record.messages = messages
+    record.pending = pending
     try save(record, sessionID: sessionID)
   }
   private func readSealed(_ url: URL, authenticating identity: String) throws -> Data {

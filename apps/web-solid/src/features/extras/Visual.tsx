@@ -249,6 +249,9 @@ function VisualNode(props: NodeProps): JSX.Element {
         <Match when={kind() === "Scene" || kind() === "Shader"}>
           <p class="x-visual-note">{kind() === "Scene" ? "3D scenes" : "Shaders"} render in the desktop app; this browser view can't draw them yet.</p>
         </Match>
+        <Match when={kind() === "Image"}>
+          <p class="x-visual-note">{typeof value().alt === "string" && value().alt ? `Image: ${value().alt as string}. ` : ""}Images render in the desktop app; this browser view can't show them yet.</p>
+        </Match>
       </Switch>
     </div>
   );

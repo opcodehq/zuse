@@ -128,6 +128,7 @@ pub(super) enum Command {
 enum Environment {
     #[default]
     Waiting,
+    Starting,
     Ready,
     Paused,
 }
@@ -145,6 +146,9 @@ pub(super) struct Machine {
     manual: bool,
     /// A wake asked for while a sleep or computer action was running.
     wake_after_sleep: bool,
+    /// The user asked a sleeping computer to wake: it shows as waking until
+    /// its row says it is no longer asleep, or the wake fails.
+    waking: bool,
     /// A file tab asked for the computer before the account was confirmed.
     wake_after_authorize: bool,
     failure: Option<SharedString>,
@@ -167,6 +171,7 @@ impl Machine {
             }
             Event::Revoked => {
                 self.access = Access::Revoked;
+                self.waking = false;
                 self.watching = false;
                 self.connecting = false;
                 self.backoff = Backoff::default();
@@ -174,6 +179,9 @@ impl Machine {
                 self.notice_pending = false;
             }
             Event::Row => {
+                if !self.facts.row.sleeping() {
+                    self.waking = false;
+                }
                 if self.facts.row.sleeping() && (self.connecting || self.facts.link != Link::None) {
                     self.detach();
                 }
@@ -276,11 +284,22 @@ impl Machine {
                 }
             }
             Event::ToggleSleep => {
-                if !self.facts.operation && self.facts.controls {
-                    let value = self.value();
-                    if value.sleeping() {
+                if !self.owner() || !self.facts.controls {
+                    return Vec::new();
+                }
+                let value = self.value();
+                if value.sleeping() {
+                    self.waking = true;
+                    if self.facts.operation {
+                        // Still going to sleep: the wake starts once it is
+                        // asleep, rather than being dropped.
+                        self.wake_after_sleep = true;
+                    } else {
+                        self.failure = None;
                         self.watch(true);
-                    } else if value.ready() {
+                    }
+                } else if !self.facts.operation {
+                    if value.ready() {
                         self.commands.push(Command::AskSleep);
                     } else {
                         self.watch(false);
@@ -289,6 +308,7 @@ impl Machine {
             }
             Event::Sleep => {
                 if self.owner() && !self.facts.operation && self.facts.controls {
+                    self.waking = false;
                     self.watching = false;
                     self.detach();
                     // A sleeping computer is not reconnected; waking it
@@ -347,6 +367,7 @@ impl Machine {
         CloudAvailability {
             access: self.access,
             lifecycle,
+            waking: self.waking && lifecycle.sleeping(),
             tools,
             controls,
             failure: self.failure.clone(),
@@ -417,13 +438,31 @@ impl Machine {
         if ready && self.environment != Environment::Ready {
             self.retry_pending = false;
         }
+        // A connection that settles asleep or stopped is not waking anymore,
+        // whichever watch asked.
+        if matches!(state, Some("paused" | "blocked" | "failed" | "error")) {
+            self.waking = false;
+        }
         // Retired transport says blocked, not paused: only the row and a
         // paused status put the computer to sleep.
-        self.environment = match state {
-            Some("ready") => Environment::Ready,
-            Some("paused") => Environment::Paused,
-            _ => Environment::Waiting,
-        };
+        let before = std::mem::replace(
+            &mut self.environment,
+            match state {
+                Some("ready") => Environment::Ready,
+                Some("starting") => Environment::Starting,
+                Some("paused") => Environment::Paused,
+                _ => Environment::Waiting,
+            },
+        );
+        // The computer is resuming or up while its row still says asleep.
+        // Account events may be off, so nothing else reads the row again:
+        // without this the chat shows "Sleeping" and never connects.
+        if self.facts.row.sleeping()
+            && self.environment != before
+            && matches!(self.environment, Environment::Starting | Environment::Ready)
+        {
+            self.commands.push(Command::ReadRow);
+        }
         if ready && !self.facts.row.sleeping() {
             // The status turns ready only once the server reads the computer
             // as ready. A row that still says otherwise (a wake's
@@ -534,6 +573,7 @@ impl Machine {
     }
 
     fn fail(&mut self, message: impl Into<SharedString>) {
+        self.waking = false;
         self.failure = Some(message.into());
     }
 }
@@ -945,6 +985,64 @@ mod tests {
         assert_eq!(
             environment(&mut machine, "ready", facts("provisioning")),
             vec![Command::ReadRow, Command::Connect]
+        );
+    }
+
+    /// #626: Wake resumed the computer, but the row stayed "paused" and
+    /// nothing read it again, so the chat kept showing Sleeping.
+    #[test]
+    fn a_wake_shows_until_the_row_wakes_and_reads_it_again() {
+        let asleep = facts("paused");
+        let mut machine = owner();
+        environment(&mut machine, "paused", asleep);
+        assert_eq!(
+            machine.handle(Event::ToggleSleep, asleep, Instant::now()),
+            vec![Command::Watch { interactive: true }]
+        );
+        assert!(machine.value_with(asleep).waking);
+        assert_eq!(
+            environment(&mut machine, "starting", asleep),
+            vec![Command::ReadRow]
+        );
+        assert_eq!(environment(&mut machine, "starting", asleep), vec![]);
+        assert_eq!(
+            environment(&mut machine, "ready", asleep),
+            vec![Command::ReadRow]
+        );
+        assert!(machine.value_with(asleep).waking, "its row still says so");
+        machine.handle(Event::Row, facts("ready"), Instant::now());
+        assert!(!machine.value_with(facts("ready")).waking);
+        assert!(!machine.value_with(asleep).waking, "a later sleep is new");
+        for settled in ["paused", "blocked", "failed", "error"] {
+            machine.handle(Event::ToggleSleep, asleep, Instant::now());
+            assert!(machine.value_with(asleep).waking);
+            environment(&mut machine, settled, asleep);
+            assert!(!machine.value_with(asleep).waking, "{settled}");
+        }
+    }
+
+    /// #626: a Wake pressed while the sleep is still running was dropped.
+    #[test]
+    fn a_wake_during_a_sleep_runs_once_it_ends() {
+        let mut machine = owner();
+        assert_eq!(
+            machine.handle(Event::Sleep, facts("ready"), Instant::now()),
+            vec![Command::Detach, Command::Pause]
+        );
+        let mut row = facts("pausing");
+        row.operation = true;
+        assert_eq!(
+            machine.handle(Event::ToggleSleep, row, Instant::now()),
+            vec![]
+        );
+        assert!(machine.value_with(row).waking);
+        assert_eq!(
+            machine.handle(
+                Event::SleepFinished { ok: true },
+                facts("paused"),
+                Instant::now()
+            ),
+            vec![Command::Watch { interactive: true }]
         );
     }
 }

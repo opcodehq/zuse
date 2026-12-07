@@ -4,6 +4,9 @@ import { purify, untrustedRenderer } from "@/ui/markdown";
 
 const md = new Marked({ gfm: true, breaks: false });
 md.use(untrustedRenderer);
+// Text that a person typed keeps its single line breaks. Only the lexer reads `breaks`, so the parser helpers below serve both.
+const mdBreaks = new Marked({ gfm: true, breaks: true });
+mdBreaks.use(untrustedRenderer);
 
 export interface Block {
   /** Stable while the block's source is unchanged. */
@@ -21,6 +24,8 @@ export class IncrementalMarkdown {
   private text = "";
   private blocks: Block[] = [];
 
+  constructor(private readonly breaks = false) {}
+
   update(text: string): Block[] {
     if (text === this.text) return this.blocks;
     // Everything before the tail block is settled: an append can only extend the tail.
@@ -28,7 +33,8 @@ export class IncrementalMarkdown {
     const append = tail >= 0 && text.length > this.text.length && text.startsWith(this.text);
     const keep = append ? tail : 0;
     const offset = append ? this.blocks[tail]!.start : 0;
-    const tokens = md.Lexer.lex(text.slice(offset), md.defaults);
+    const lexer = this.breaks ? mdBreaks : md;
+    const tokens = lexer.Lexer.lex(text.slice(offset), lexer.defaults);
     const blocks = this.blocks;
     let at = offset;
     let next = keep;

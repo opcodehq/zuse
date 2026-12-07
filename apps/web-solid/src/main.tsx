@@ -10,6 +10,7 @@ import { startAnalytics } from "@/core/analytics";
 import { App } from "@/shell/App";
 import "@/shell/shell.css";
 import "@/shell/theme";
+import "@/shell/viewport";
 import "@/ui/primitives.css";
 import "@/ui/tokens.css";
 import { render } from "@solidjs/web";

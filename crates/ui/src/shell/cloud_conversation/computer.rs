@@ -783,6 +783,7 @@ impl CloudConversation {
         let row = &self.computer.metadata;
         let (label, tone) = match availability.lifecycle {
             Lifecycle::Running | Lifecycle::Offline => ("Running", Tone::Running),
+            _ if availability.waking => ("Waking…", Tone::Busy),
             Lifecycle::Pausing | Lifecycle::Asleep | Lifecycle::Archived => {
                 ("Sleeping", Tone::Idle)
             }
@@ -808,6 +809,8 @@ impl CloudConversation {
         ComputerSummary {
             label,
             tone,
+            // Still asleep until its record says otherwise; menus keep
+            // offering Wake, which asks again.
             sleeping: availability.sleeping(),
             repository,
             branch: self.branch_label(),
@@ -1323,8 +1326,8 @@ impl CloudConversation {
         // The machine: where it runs, its state, and what it is using.
         let mut status = value();
         if let Some(action) = card.action {
-            let enabled = action == StatusAction::Wake
-                || (!busy && self.computer.execution_controls_enabled());
+            let enabled = self.computer.execution_controls_enabled()
+                && (action == StatusAction::Wake || !busy);
             status = status.child(
                 div()
                     .id("computer-status-action")

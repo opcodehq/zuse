@@ -338,6 +338,47 @@ fn shaders_default_to_light_and_keep_the_old_transparent_flag() {
     assert_eq!(blend_of("blend = \"opaque\","), Blend::Opaque);
 }
 
+/// A JPEG whose EXIF orientation is 6: shown turned a quarter clockwise.
+fn rotated_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    ::image::RgbImage::from_pixel(width, height, ::image::Rgb([200, 40, 40]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            ::image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    // APP1 "Exif": a little-endian TIFF header and one IFD entry,
+    // Orientation (0x0112) = 6, inserted right after the SOI marker.
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&6u32.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    let mut segment = b"Exif\0\0".to_vec();
+    segment.extend_from_slice(&tiff);
+    let mut app1 = vec![0xFF, 0xE1];
+    app1.extend_from_slice(&((segment.len() + 2) as u16).to_be_bytes());
+    app1.extend_from_slice(&segment);
+    jpeg.splice(2..2, app1);
+    jpeg
+}
+
+#[test]
+fn rotated_jpegs_report_their_shown_size() {
+    let jpeg = rotated_jpeg(40, 20);
+    assert_eq!(
+        crate::image::displayable_dimensions(&jpeg).unwrap(),
+        (20, 40)
+    );
+    assert_eq!(crate::image::check_displayable(&jpeg).unwrap(), (20, 40));
+    assert_eq!(
+        crate::image::displayable_dimensions(&png(40, 20)).unwrap(),
+        (40, 20)
+    );
+}
+
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut out = Vec::new();
     ::image::RgbaImage::from_fn(width, height, |x, y| {
@@ -404,6 +445,98 @@ fn scenes_place_models_textures_environments_and_sprites_from_assets() {
     visual.draw_scene(node.draw, 1.0).unwrap();
     assert_eq!(assets.models.lock().unwrap().len(), 1);
     check_with_assets(source, 1, assets).unwrap();
+}
+
+#[test]
+fn images_show_assets_and_the_check_names_what_is_wrong() {
+    let assets = Assets::new(
+        [
+            ("shot.png".to_owned(), png(6, 4).into()),
+            ("notes.txt".to_owned(), b"not an image".to_vec().into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let source = r#"return ui.image { asset = "shot.png", alt = "The merge menu", height = 9999 }"#;
+    let mut visual = Visual::load(source, 1).unwrap().with_assets(assets.clone());
+    assert_eq!(
+        visual.render().unwrap().kind,
+        NodeKind::Image {
+            asset: "shot.png".into(),
+            alt: Some("The merge menu".into()),
+            height: Some(crate::node::MAX_HEIGHT),
+        }
+    );
+    check_with_assets(source, 1, assets.clone()).unwrap();
+    // A sound header over corrupt pixels fails the check, not the reader.
+    let mut corrupt = png(6, 4);
+    let middle = corrupt.len() / 2;
+    corrupt[middle..].iter_mut().for_each(|byte| *byte ^= 0x5a);
+    let corrupt_assets = Assets::new(
+        [("broken.png".to_owned(), corrupt.clone().into())]
+            .into_iter()
+            .collect(),
+    );
+    let error = check_with_assets(
+        r#"return ui.image { asset = "broken.png" }"#,
+        1,
+        corrupt_assets,
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("'broken.png': unreadable image"),
+        "{}",
+        error.message
+    );
+    // An image checked once isn't decoded again, but one first shown
+    // after an interaction still is.
+    let both = Assets::new(
+        [
+            ("shot.png".to_owned(), png(6, 4).into()),
+            ("broken.png".to_owned(), corrupt.into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let error = check_with_assets(
+        r#"
+        local s = ui.state { tab = "a" }
+        return function()
+          local shown = s.tab == "a" and "shot.png" or "broken.png"
+          return ui.column {
+            ui.tabs { options = { "a", "b" }, value = s.tab, on_change = function(v) s.tab = v end },
+            ui.image { asset = "shot.png" },
+            ui.image { asset = shown },
+          }
+        end
+        "#,
+        1,
+        both,
+    )
+    .unwrap_err();
+    assert!(
+        error.message.starts_with("after selecting tab 'b':")
+            && error.message.contains("'broken.png'"),
+        "{}",
+        error.message
+    );
+    for (body, expected) in [
+        (r#"asset = "gone.png""#, "no asset named 'gone.png'"),
+        (
+            r#"asset = "notes.txt""#,
+            "'notes.txt': not a PNG, JPEG, or WebP image",
+        ),
+        (r#"asset = "../shot.png""#, "asset must name a file"),
+        (r#"asset = "shot.png", radius = 8"#, "no containers"),
+    ] {
+        let error = check_with_assets(&format!("return ui.image {{ {body} }}"), 1, assets.clone())
+            .unwrap_err();
+        assert!(
+            error.message.contains(expected),
+            "{body}: {}",
+            error.message
+        );
+    }
 }
 
 #[test]

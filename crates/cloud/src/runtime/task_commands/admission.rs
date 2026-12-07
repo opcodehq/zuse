@@ -214,7 +214,7 @@ impl RuntimeControl {
         .await?;
         Ok(())
     }
-    pub(super) fn authorize_task_command_row(
+    pub(in crate::runtime) fn authorize_task_command_row(
         &self,
         row: &Value,
         access: &Access,
@@ -750,7 +750,7 @@ impl RuntimeControl {
             }
         }
         if let SessionCommandPayload::Run { request, .. } = payload {
-            let config = json!({"harness":request.harness,"model":request.model,"reasoning":request.reasoning,"modelOptions":request.model_options,"sandbox":request.sandbox});
+            let config = json!({"harness":request.harness,"model":request.model,"reasoning":request.reasoning,"modelOptions":request.model_options,"sandbox":request.sandbox,"plan":request.plan});
             let previous: Option<String> = sqlx::query_scalar("SELECT metadata_ciphertext FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
                 .bind(id).bind(session).fetch_one(&mut **tx).await?;
             let metadata_context = context(owner, id, session, "session", "metadata");

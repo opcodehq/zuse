@@ -37,26 +37,37 @@ final class TranscriptScrollStabilityTests: XCTestCase {
     XCTAssertTrue(latest.isHittable, "latest message visible on screen, not blank")
   }
 
-  /// A long chat opens on its newest turns; scrolling to the top offers the earlier ones, and
-  /// revealing them keeps the message being read on screen instead of jumping away.
-  @MainActor func testShowEarlierRevealsOlderMessagesInPlace() throws {
+  /// A long chat opens on its newest turns; reaching the top brings in the earlier ones.
+  @MainActor func testScrollingToTheTopRevealsOlderMessages() throws {
     let app = XCUIApplication()
     app.launchArguments = ["--native-preview", "--large-transcript"]
     app.launch()
     XCTAssertTrue(
       app.staticTexts["Review the changes for task 9999."].waitForExistence(timeout: 20))
     let transcript = app.scrollViews["chat-transcript"]
-    let earlier = app.buttons["show-earlier-messages"]
-    for _ in 0..<40 where !earlier.isHittable { transcript.swipeDown(velocity: .fast) }
-    XCTAssertTrue(earlier.isHittable, "Show earlier is reachable at the top of the window")
-    // The window starts at a turn: the question for task 9918, not half of a reply.
-    let firstShown = app.staticTexts["Review the changes for task 9918."]
-    XCTAssertTrue(firstShown.isHittable, "the window's first message is on screen")
-    earlier.tap()
-    sleep(1)
-    // It lands by estimated heights, so near its place rather than exactly on it.
-    XCTAssertTrue(firstShown.isHittable, "the message being read stayed on screen")
-    XCTAssertTrue(app.staticTexts["Task 9917"].exists, "earlier messages were revealed above it")
+    let older = app.staticTexts["Review the changes for task 9960."]
+    for _ in 0..<20 where !older.exists { transcript.swipeDown(velocity: .fast) }
+    XCTAssertTrue(older.exists, "earlier messages were revealed above the first ones")
+  }
+
+  /// Scrolling back through replies many screens tall keeps the app responsive. The list once
+  /// measured such a row back and forth forever, and each swipe here then waits a minute.
+  @MainActor func testScrollingBackThroughTallRepliesDoesNotFreeze() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["--native-preview", "--large-transcript", "--tall-replies"]
+    app.launch()
+    XCTAssertTrue(
+      app.staticTexts["Review the changes for task 9999."].waitForExistence(timeout: 20))
+    let transcript = app.scrollViews["chat-transcript"]
+    XCTAssertTrue(
+      app.staticTexts["Review the changes for task 9999."].isHittable, "opened on its end")
+    let started = Date()
+    // Slow drags as well as flings: each brings tall rows into view differently.
+    for swipe in 0..<9 where Date().timeIntervalSince(started) < 55 {
+      transcript.swipeDown(velocity: swipe % 3 == 0 ? .slow : .fast)
+    }
+    XCTAssertLessThan(Date().timeIntervalSince(started), 55, "the app stayed responsive")
+    XCTAssertTrue(app.buttons["scroll-to-latest"].exists, "it scrolled back")
   }
 
   /// Scrolled back, a button brings the latest message into view and then goes away.

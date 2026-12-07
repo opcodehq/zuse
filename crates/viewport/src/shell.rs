@@ -1642,6 +1642,32 @@ pub(super) fn markdown_block(block: &Block) -> AnyElement {
             .text_color(rgb(MUTED))
             .children(children.iter().map(markdown_block))
             .into_any_element(),
+        Block::Callout { kind, children } => column()
+            .gap_1()
+            .border_l_2()
+            .border_color(rgb(0x444444))
+            .pl_3()
+            .text_color(rgb(MUTED))
+            .child(label(kind.label()).font_weight(FontWeight::SEMIBOLD))
+            .children(children.iter().map(markdown_block))
+            .into_any_element(),
+        // Shown open: this view has no per-section state.
+        Block::Details {
+            summary, children, ..
+        } => column()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(inline(summary)),
+            )
+            .child(
+                column()
+                    .gap_2()
+                    .pl_3()
+                    .children(children.iter().map(markdown_block)),
+            )
+            .into_any_element(),
         Block::List {
             ordered_start,
             items,
