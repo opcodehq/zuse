@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 pub const EXPORT: &str = "ExportTaskCheckpoint";
 pub const STAGE: &str = "StageTaskCheckpoint";
+/// A new workspace chat carrying an exported local checkpoint.
+pub const WORKSPACE_PURPOSE: &str = "private-workspace-handoff";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

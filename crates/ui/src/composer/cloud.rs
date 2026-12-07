@@ -1823,6 +1823,10 @@ impl Composer {
                 self.cloud.request.as_mut().unwrap()["purpose"] =
                     json!(zuse_protocol::machine_setup::PURPOSE);
             }
+            if staged.iter().any(|file| file.workspace_handoff) {
+                self.cloud.request.as_mut().unwrap()["purpose"] =
+                    json!(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+            }
             let provider = project["providerId"].as_str().unwrap_or("boxd");
             if self.pickers.read(cx).cloud_v2_available(provider) {
                 self.cloud.request.as_mut().unwrap()["initialMessageDelivery"] =

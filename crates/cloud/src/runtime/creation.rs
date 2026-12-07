@@ -72,7 +72,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if body
         .purpose
         .as_deref()
-        .is_some_and(|p| p != zuse_protocol::machine_setup::PURPOSE)
+        .is_some_and(|p| !matches!(p, zuse_protocol::machine_setup::PURPOSE | zuse_protocol::handoff::WORKSPACE_PURPOSE))
     {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
     }
@@ -245,6 +245,16 @@ impl RuntimeControl {
         }
         validate(&body)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
+        let handoff = body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+        if handoff && (slack || source_fence.is_some() || automation_author.is_some() || access.membership.is_none()) {
+            return Err(ApiError::forbidden("workspace_handoff_requires_membership"));
+        }
+        if handoff && (body.first_message.as_deref().is_none_or(|message| message.trim().is_empty())
+            || !body.attachments.iter().any(|asset| asset.mime_type == "application/zip")
+                && !body.pending_attachments.iter().any(|asset| asset.mime_type == "application/zip"))
+        {
+            return Err(ApiError::bad_request("workspace_handoff_checkpoint_required"));
+        }
         if setup && slack {
             return Err(ApiError::forbidden("machine_setup_requires_chat_access"));
         }
@@ -1076,7 +1086,7 @@ impl RuntimeControl {
             config["rustOrganizationExecutionVersion"] = json!(1);
             // Private unless the workspace chose "Shared with the workspace
             // (read)" for new chats. The creator can change it afterwards.
-            let audience = if new_chats_shared(&mut *tx, &member.organization_id).await? {
+            let audience = if !handoff && new_chats_shared(&mut *tx, &member.organization_id).await? {
                 "organization"
             } else {
                 "private"

@@ -8276,6 +8276,26 @@ impl Composer {
         cx.notify();
     }
 
+    pub(crate) fn stage_workspace_checkpoint(
+        &mut self,
+        mut file: StagedAttachment,
+        cx: &mut Context<Self>,
+    ) {
+        file.workspace_handoff = true;
+        let key = self.ensure_cloud_canvas_key(cx);
+        let id = file.id.clone();
+        self.adopt_staged_attachments(key, vec![file], cx);
+        if self.staged().iter().any(|file| file.id == id) {
+            self.input.update(cx, |input, cx| {
+                let prior = input.text().trim_end();
+                let prompt = "Continue from the attached checkpoint of my local chat. Review its conversation and project changes before making edits.";
+                input.set_text(if prior.is_empty() { prompt.to_owned() } else { format!("{prior}\n\n{prompt}") }, cx);
+            });
+            self.focus_pending = true;
+            cx.notify();
+        }
+    }
+
     /// Hand the editor the attachments its chips may reference.
     fn sync_attachment_chips(&mut self, cx: &mut Context<Self>) {
         let attachments: HashMap<u32, _> = self

@@ -301,6 +301,8 @@ pub struct StagedAttachment {
     /// attachment. `None` for attachments the prompt does not reference
     /// (appshots, drafts restored from before chips).
     pub mention: Option<u32>,
+    /// A local checkpoint can only launch a private workspace chat.
+    pub(crate) workspace_handoff: bool,
 }
 
 impl StagedAttachment {
@@ -325,6 +327,7 @@ impl StagedAttachment {
             name,
             content,
             mention: None,
+            workspace_handoff: false,
         }
     }
 
