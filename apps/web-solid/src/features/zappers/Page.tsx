@@ -4,14 +4,14 @@ import { panelFor, pageKey, showPage, closePage } from "./panel";
 import { workerStatus } from "./threads-model";
 import { createEffect, createMemo, createSignal, For, Show, lazy } from "solid-js";
 import { state } from "@/core/store";
-import { navigate, openChat, setView, view } from "@/core/view";
+import { navigate, narrowLayout, openChat, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
 import type { Zapper, ZapperDecision, ZapperAction } from "@/core/zapper-types";
 import { Composer } from "@/features/composer";
 import { Transcript } from "@/features/transcript";
 import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { TopBar } from "@/features/workspace";
 import { PageBar } from "@/features/workspace/PageBar";
-import { Button, Dialog, Menu } from "@/ui/primitives";
+import { Button, Dialog, IconButton, Menu } from "@/ui/primitives";
 import { Icon } from "@/ui/Icon";
 import { Avatar, avatarOf, moodOf } from "./Avatar";
 import { now } from "@/features/sidebar/util";
@@ -68,6 +68,9 @@ export function ZapperPage() {
           <div class="zp-page" data-inspector={inspectorOpen() && !view.rightPanel ? "true" : undefined}>
             <div class="zp-conversation">
               <div class="zp-context">
+                <Show when={!sidebarVisible() || narrowLayout()}>
+                  <IconButton icon="split-columns" label="Show sidebar" size="sm" iconSize={14} onClick={() => setSidebarVisible(true)} />
+                </Show>
                 <button class="zp-context-name" onClick={() => openZapper(z())}>
                   <Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={24} mood={moodOf(z(), now())} />
                   <strong>{z().config.name}</strong>
@@ -89,7 +92,7 @@ export function ZapperPage() {
                   {inspectorOpen() && !view.rightPanel ? "Hide Zapper" : "Show Zapper"}
                 </Button>
               </div>
-              <TopBar />
+              <TopBar sidebarButton={false} usage={false} />
               <div class="app-chat"><Show when={z().workers.find(worker=>worker.chatId===view.selectedChatId && (worker.queuePosition !== undefined || !state.chats[worker.chatId]))} fallback={<><Transcript showTabs={false} /><Composer /></>}>{worker => <div class="zp-thread-placeholder"><Icon name="clock-circle" size={28} /><h2>{workerStatus(worker())}</h2><p>{worker().objective}</p><span>{worker().queuePosition !== undefined ? "This thread will start automatically when a worker slot is available." : "Preparing this thread’s conversation…"}</span></div>}</Show></div>
               <BottomTerminal />
             </div>
