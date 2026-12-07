@@ -36,16 +36,8 @@ DESKTOP = [
 ]
 
 
-# Not redrawn: the GitHub mark, and the custom dither icons that already
-# stand for these (the cloud of a cloud thread, the plugins plug, the
-# settings gear), so each reads the same everywhere.
-COPIES = {
-    'pr-github': 'crates/ui/assets/icons/site-github.svg',
-    'cloud': 'crates/ui/assets/icons/cloud-dither.svg',
-    'settings': 'crates/ui/assets/icons/dither-gear.svg',
-    'settings-general': 'crates/ui/assets/icons/dither-gear.svg',
-    'settings-plugins': 'crates/ui/assets/icons/dither-plug.svg',
-}
+# Brand marks are not redrawn: these reuse an existing solid mark.
+COPIES = {'pr-github': 'crates/ui/assets/icons/site-github.svg'}
 
 
 def render(name):
