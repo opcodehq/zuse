@@ -571,9 +571,6 @@
   .zp-form-grid {
     grid-template-columns: 1fr;
   }
-  .zp-sidebar {
-    max-height: 40vh;
-  }
 }
 .zp-message-sender {
   display: flex;

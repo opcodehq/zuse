@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "bun test src",
+    "e2e:sidebar-region": "node e2e/sidebar-region.mjs",
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
     "test:edge": "node --test cloudflare/worker.test.mjs"
