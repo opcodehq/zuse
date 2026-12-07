@@ -3,7 +3,8 @@
 //! `tint` and friends), so changing the theme, or one token, restyles every
 //! card at once. Build cards from these rather than styling divs by hand.
 use gpui::{
-    Div, ElementId, Hsla, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px,
+    AnyElement, Div, ElementId, Hsla, ParentElement, SharedString, Stateful, Styled, div,
+    prelude::*, px,
 };
 
 use crate::theme::Theme;
@@ -40,9 +41,9 @@ pub(crate) fn squircle<E: Styled + ParentElement>(
     }
 }
 
-/// The card surface on any element: squircle corners, fill and hairline
-/// edge, on the page's own tone.
-pub(crate) fn card_surface<E: Styled + ParentElement>(element: E, theme: &Theme) -> E {
+/// A card's fill (and over glass its radius and hairline edge), without the
+/// carved corners of [`card_corners`].
+fn card_fill<E: Styled>(element: E, theme: &Theme) -> E {
     let element = element.bg(theme.card_bg());
     if theme.is_glass() {
         element
@@ -53,23 +54,35 @@ pub(crate) fn card_surface<E: Styled + ParentElement>(element: E, theme: &Theme)
         // No element border: it would sit outside the carving overlay (an
         // absolute child starts inside the border), so the overlay strokes
         // the edge along the squircle instead.
-        squircle(
-            element,
-            CARD_RADIUS,
-            theme.panel_bg(),
-            Some(theme.card_border()),
-            theme,
-        )
+        element.relative()
     }
 }
 
-/// A card: a column of content on the card surface.
-pub(crate) fn card(theme: &Theme) -> Div {
-    card_surface(div(), theme)
-        .min_w_0()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
+/// A card's carved squircle corners and edge, on an opaque theme. Append it
+/// after the card's content, so rows that paint a background (a hover wash)
+/// stay beneath the curve.
+pub(crate) fn card_corners(theme: &Theme) -> Option<AnyElement> {
+    (!theme.is_glass()).then(|| {
+        crate::squircle::corners(CARD_RADIUS, theme.panel_bg(), Some(theme.card_border()))
+            .into_any_element()
+    })
+}
+
+/// The card surface on any element: squircle corners, fill and hairline
+/// edge, on the page's own tone. For content without row backgrounds; cards
+/// whose rows paint use [`card_base`] and append [`card_corners`] last.
+pub(crate) fn card_surface<E: Styled + ParentElement>(element: E, theme: &Theme) -> E {
+    card_fill(element, theme).children(card_corners(theme))
+}
+
+/// A card without its corners yet: the caller appends [`card_corners`]
+/// after its rows.
+pub(crate) fn card_base(theme: &Theme) -> Div {
+    card_fill(card_base_layout(), theme)
+}
+
+fn card_base_layout() -> Div {
+    div().min_w_0().overflow_hidden().flex().flex_col()
 }
 
 /// The rule between rows of a card, inset `inset` from both sides.

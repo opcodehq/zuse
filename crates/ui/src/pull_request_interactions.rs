@@ -419,7 +419,8 @@ impl PullRequestDetailPage {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|page, _, window, cx| {
-                            window.focus(&page.comment_input.read(cx).focus_handle(cx), cx)
+                            window.focus(&page.comment_input.read(cx).focus_handle(cx), cx);
+                            cx.stop_propagation();
                         }),
                     )
                     .on_click(cx.listener(move |page, _, _, cx| {
@@ -444,10 +445,13 @@ impl PullRequestDetailPage {
             .map(|el| crate::card::card_surface(el, theme))
             .flex()
             .flex_col()
+            // The composer sits inside the page's scroll host, whose press
+            // focuses the reading area: stop here so the editor keeps focus.
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|page, _, window, cx| {
-                    window.focus(&page.comment_input.read(cx).focus_handle(cx), cx)
+                    window.focus(&page.comment_input.read(cx).focus_handle(cx), cx);
+                    cx.stop_propagation();
                 }),
             );
         if let Some(error) = &self.comment_error {

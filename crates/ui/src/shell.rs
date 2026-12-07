@@ -16964,6 +16964,23 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::StagePullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
+                    // An archived chat's footer has no chip row: the brief
+                    // goes to a fresh draft in the same project instead.
+                    let archived_project = this
+                        .state
+                        .read(cx)
+                        .selected_chat_row()
+                        .filter(|chat| chat.archived)
+                        .map(|chat| chat.space_id.clone());
+                    if let Some(project) = archived_project {
+                        this.open_new_session(project, cx);
+                    }
+                    // The chip must be on screen: the conversation rather
+                    // than a file or diff tab, and no pane taking it over.
+                    this.activate_main_tab(None, cx);
+                    if this.right_pane_expanded {
+                        this.toggle_right_pane_expand(cx);
+                    }
                     let context = action.0.clone();
                     this.conversation_composer(cx)
                         .update(cx, |composer, cx| composer.stage_context(context, cx));

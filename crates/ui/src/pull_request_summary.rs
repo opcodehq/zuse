@@ -326,6 +326,29 @@ pub(crate) fn property_row(
         )
 }
 
+/// What the status card counts as comments: every issue-level and inline
+/// comment, and the reviews that say something; a bare approval is a review,
+/// not a comment.
+fn status_comments(detail: &ChangeRequestDetail) -> Vec<&zuse_protocol::ChangeRequestComment> {
+    detail
+        .comments
+        .iter()
+        .chain(
+            detail
+                .reviews
+                .iter()
+                .filter(|review| !review.body.trim().is_empty()),
+        )
+        .chain(
+            detail
+                .review_threads
+                .iter()
+                .flatten()
+                .flat_map(|thread| &thread.comments),
+        )
+        .collect()
+}
+
 /// The checks rollup in words, e.g. "1 failing, 4 running, 2 passed".
 fn checks_text(detail: &ChangeRequestDetail, state: CiState) -> String {
     let statuses: Vec<String> = detail
@@ -350,7 +373,14 @@ fn checks_text(detail: &ChangeRequestDetail, state: CiState) -> String {
             _ => status_style(ci_status(detail)).0,
         }
     } else if passed == total {
-        format!("All {total} passed")
+        // The list GitHub returned can be partial: when every listed check
+        // passed, the aggregate still names the outcome.
+        match state {
+            CiState::Failed => "CI failing".to_owned(),
+            CiState::Pending => "Checks running".to_owned(),
+            CiState::Skipped => "Checks skipped".to_owned(),
+            _ => format!("All {total} passed"),
+        }
     } else {
         let mut parts = Vec::new();
         if failed > 0 {
@@ -440,7 +470,9 @@ impl PullRequestDetailPage {
             .id("pr-primary-merge")
             .debug_selector(|| "pr-primary-merge".into())
             .role(gpui::Role::Button)
+            // A draft's button marks it ready, which no merge blocker stops.
             .aria_label(match (blocked, armed) {
+                _ if draft => label.to_owned(),
                 (_, Some(method)) => format!("Auto-merge on, {method} when checks pass"),
                 (Some(reason), None) => format!("{label}, blocked: {reason}"),
                 (None, None) => label.to_owned(),
@@ -1086,6 +1118,7 @@ impl PullRequestDetailPage {
             .role(gpui::Role::Button)
             .aria_label(format!("State: {state_label}"))
             .aria_expanded(self.state_menu_open)
+            .track_focus(&self.state_chip_focus.clone().tab_stop(switchable))
             .tab_index(if switchable { 0 } else { -1 })
             .flex_none()
             .h(px(26.0))
@@ -1114,9 +1147,14 @@ impl PullRequestDetailPage {
                             .size(px(11.0))
                             .text_color(state_color),
                     )
-                    .on_click(cx.listener(|page, _, _, cx| {
+                    .on_click(cx.listener(|page, _, window, cx| {
                         page.state_menu_open = !page.state_menu_open;
                         page.more_open = false;
+                        // Opened from the keyboard or not, focus moves into
+                        // the menu so its choices are reachable.
+                        if page.state_menu_open {
+                            window.focus(&page.state_menu_focus, cx);
+                        }
                         cx.notify();
                     }))
             });
@@ -1167,9 +1205,25 @@ impl PullRequestDetailPage {
                     .flex_col()
                     .gap(px(1.0))
                     .occlude()
+                    .track_focus(&self.state_menu_focus)
                     .on_mouse_down_out(cx.listener(|page, _, _, cx| {
                         page.state_menu_open = false;
                         cx.notify();
+                    }))
+                    // Arrows and Tab move between the choices; Escape closes
+                    // the menu and hands focus back to the chip.
+                    .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "escape" => {
+                                page.state_menu_open = false;
+                                window.focus(&page.state_chip_focus, cx);
+                                cx.notify();
+                            }
+                            "down" => window.focus_next(cx),
+                            "up" => window.focus_prev(cx),
+                            _ => return,
+                        }
+                        cx.stop_propagation();
                     }))
                     .children(choices.into_iter().map(|(id, label, update)| {
                         let selected = label == current;
@@ -1192,11 +1246,28 @@ impl PullRequestDetailPage {
                                 )
                             })
                             .when_some(update, |el, update| {
+                                let keyed = update.clone();
                                 el.cursor_pointer()
-                                    .on_click(cx.listener(move |page, _, _, cx| {
+                                    .tab_index(0)
+                                    .on_click(cx.listener(move |page, _, window, cx| {
                                         page.state_menu_open = false;
+                                        window.focus(&page.state_chip_focus, cx);
                                         page.update_pr(update.clone(), cx);
                                     }))
+                                    .on_key_down(cx.listener(
+                                        move |page, event: &gpui::KeyDownEvent, window, cx| {
+                                            if !matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                return;
+                                            }
+                                            cx.stop_propagation();
+                                            page.state_menu_open = false;
+                                            window.focus(&page.state_chip_focus, cx);
+                                            page.update_pr(keyed.clone(), cx);
+                                        },
+                                    ))
                             })
                     })),
             )
@@ -1726,14 +1797,15 @@ impl PullRequestDetailPage {
 
         // Comments: everyone who wrote; what is left to resolve is an icon
         // that names it on hover.
-        let comments = detail.activity_comments().count();
+        let written = status_comments(detail);
+        let comments = written.len();
         let comments_text = match comments {
             0 => "No comments yet".to_owned(),
             1 => "1 comment".to_owned(),
             n => format!("{n} comments"),
         };
         let mut writers: Vec<(String, Option<String>)> = Vec::new();
-        for comment in detail.activity_comments() {
+        for comment in &written {
             let login = &comment.author.login;
             if !login.is_empty() && !writers.iter().any(|(seen, _)| seen == login) {
                 writers.push((login.clone(), comment.author.avatar_url.clone()));
@@ -1796,10 +1868,16 @@ impl PullRequestDetailPage {
                 theme.warning,
                 "Changes requested".to_owned(),
             ),
-            _ if reviewers.is_empty() || decision == "REVIEW_REQUIRED" => (
+            "REVIEW_REQUIRED" => (
                 crate::icons::HALF_CIRCLE_FILLED,
                 theme.warning,
                 "Waiting for approval".to_owned(),
+            ),
+            // GitHub reported no decision: nothing is known to be required.
+            _ if reviewers.is_empty() => (
+                crate::icons::HALF_CIRCLE_FILLED,
+                theme.text_muted,
+                "No reviews yet".to_owned(),
             ),
             _ => (
                 crate::icons::HALF_CIRCLE_FILLED,
@@ -1845,6 +1923,7 @@ impl PullRequestDetailPage {
         // Checks: the rollup, opening to the list.
         let ci_state = Facts::from_detail(detail).assess().ci.state;
         let total = detail.status_check_rollup.len();
+        let failing = super::failing_check_count(detail);
         let checks_label = if total > 0 && ci_state == CiState::Passed {
             match total {
                 1 => "1 passing check".to_owned(),
@@ -1862,7 +1941,6 @@ impl PullRequestDetailPage {
             _ => mark(crate::icons::HALF_CIRCLE_FILLED, theme.text_muted),
         };
         let expanded = self.checks_expanded;
-        let failing = super::failing_check_count(detail);
         let checks_row = div()
             .id("pr-checks")
             .debug_selector(|| "pr-checks".into())
@@ -1887,10 +1965,13 @@ impl PullRequestDetailPage {
                         .text_color(theme.text_muted),
                     )
                     .child(div().flex_1())
-                    .when(failing > 0, |el| {
+                    // The aggregate can fail with no failing row returned;
+                    // the repair brief copes with missing check details.
+                    .when(failing > 0 || ci_state == CiState::Failed, |el| {
                         el.child(self.fix_pill(
                             Handoff::FixChecks,
                             match failing {
+                                0 => "CI failing".to_owned(),
                                 1 => "1 failing check".to_owned(),
                                 n => format!("{n} failing checks"),
                             },
@@ -1986,7 +2067,7 @@ impl PullRequestDetailPage {
         };
 
         let divider = || crate::card::card_divider(STATUS_PAD_X, theme);
-        crate::card::card(theme)
+        crate::card::card_base(theme)
             .id("pr-properties")
             .debug_selector(|| "pr-properties".into())
             .py(px(4.0))
@@ -1996,6 +2077,8 @@ impl PullRequestDetailPage {
             .child(divider())
             .child(checks_row)
             .when_some(merge_row, |el, row| el.child(divider()).child(row))
+            // Last, over the rows' hover washes.
+            .children(crate::card::card_corners(theme))
     }
 
     /// The stack this pull request is part of, top first, down to its
@@ -2936,6 +3019,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bare_reviews_are_not_counted_as_comments() {
+        let comment = |body: &str| zuse_protocol::ChangeRequestComment {
+            body: body.into(),
+            ..Default::default()
+        };
+        let detail = ChangeRequestDetail {
+            comments: vec![comment("Rebased on main")],
+            reviews: vec![comment(""), comment("Looks good")],
+            review_threads: Some(vec![zuse_protocol::ChangeRequestReviewThread {
+                comments: vec![comment("Check the limit")],
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let bodies: Vec<_> = status_comments(&detail)
+            .into_iter()
+            .map(|comment| comment.body.as_str())
+            .collect();
+        assert_eq!(bodies, ["Rebased on main", "Looks good", "Check the limit"]);
+    }
+
+    #[test]
+    fn the_checks_headline_follows_the_aggregate_over_a_partial_list() {
+        let detail = with_check("COMPLETED", "SUCCESS");
+        assert_eq!(checks_text(&detail, CiState::Passed), "All 1 passed");
+        assert_eq!(checks_text(&detail, CiState::Failed), "CI failing");
+        assert_eq!(checks_text(&detail, CiState::Pending), "Checks running");
+        let skipped = with_check("COMPLETED", "SKIPPED");
+        assert_eq!(checks_text(&skipped, CiState::Skipped), "Checks skipped");
+    }
+
     /// Hosts the page and keeps the chips its Fix pills stage.
     struct FixHost {
         page: Entity<PullRequestDetailPage>,
@@ -3014,6 +3129,13 @@ mod tests {
         for selector in ["pr-state-draft", "pr-state-open", "pr-state-closed"] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
         }
+        // Focus moved into the menu; Escape closes it and returns to the chip.
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        assert!(cx.update(|window, cx| page.read(cx).state_menu_focus.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-state-menu").is_none());
+        assert!(cx.update(|window, cx| page.read(cx).state_chip_focus.is_focused(window)));
 
         // Wide: the card stands in its own column beside the reading column.
         cx.simulate_resize(gpui::size(px(1300.0), px(1200.0)));

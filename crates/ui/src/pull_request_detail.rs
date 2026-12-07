@@ -724,8 +724,11 @@ pub struct PullRequestDetailPage {
     task: Option<Task<()>>,
     diff_task: Option<Task<()>>,
     more_open: bool,
-    /// The state chip's Draft / Open / Closed menu.
+    /// The state chip's Draft / Open / Closed menu, the chip, and the menu's
+    /// focus while it's open.
     state_menu_open: bool,
+    state_chip_focus: gpui::FocusHandle,
+    state_menu_focus: gpui::FocusHandle,
     edit_mode: Option<EditMode>,
     edit_title: Entity<crate::composer::ComposerInput>,
     edit_body: Entity<crate::composer::ComposerInput>,
@@ -943,6 +946,8 @@ impl PullRequestDetailPage {
             image_preview: None,
             image_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
+            state_chip_focus: cx.focus_handle(),
+            state_menu_focus: cx.focus_handle(),
             image_task: None,
             image_cached: None,
             image_previous_focus: None,
@@ -2175,6 +2180,7 @@ impl PullRequestDetailPage {
                                     page.loading = false;
                                     page.diff_task = None;
                                     page.detail = None;
+                                    page.state_menu_open = false;
                                     page.diff = None;
                                     page.selected_commit = None;
                                     page.body = None;

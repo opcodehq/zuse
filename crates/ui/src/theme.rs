@@ -1910,12 +1910,13 @@ impl Theme {
         }
     }
 
-    /// A pill under the pointer.
+    /// A pill under the pointer: the pill fill lifted a step, so it changes
+    /// even in themes whose raised and raised-hover tones coincide.
     pub fn pill_hover(&self) -> Hsla {
         if self.is_glass() {
             self.ink(0.13)
         } else {
-            self.surface_raised_hover
+            self.surface_raised.blend(self.ink(0.06))
         }
     }
 
