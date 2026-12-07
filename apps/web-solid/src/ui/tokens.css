@@ -7,6 +7,8 @@
 @font-face { font-family: "Geist"; src: url("@repo/crates/ui/assets/fonts/Geist-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("@repo/crates/ui/assets/fonts/GeistMono.ttf") format("truetype"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("@repo/crates/ui/assets/fonts/GeistMono-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("@repo/crates/ui/assets/fonts/GeistMono-SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("@repo/crates/ui/assets/fonts/GeistMono-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }
 
 :root, [data-theme="dark"] {
   color-scheme: dark;
