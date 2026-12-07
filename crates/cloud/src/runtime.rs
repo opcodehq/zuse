@@ -2039,6 +2039,7 @@ impl RuntimeControl {
         };
         Ok(crate::plugins::PluginIdentity {
             tenant,
+            member: if organization { personal.clone() } else { Some(owner.clone()) },
             subject: owner,
             personal,
         })
@@ -2137,14 +2138,13 @@ pub(crate) async fn bridge_sender(
     workspace: &str,
     session: &str,
 ) -> Result<Option<String>, ApiError> {
-    chat_sender(conn, workspace, session, false).await
+    chat_sender(conn, workspace, session).await
 }
 
 async fn chat_sender(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     session: &str,
-    active_only: bool,
 ) -> Result<Option<String>, ApiError> {
     Ok(sqlx::query_scalar(
         "SELECT coalesce(a.actor_id, q.actor_id) FROM zuse_rust_task_command_execution e
@@ -2152,12 +2152,11 @@ async fn chat_sender(
          LEFT JOIN zuse_rust_task_command_queue q ON q.workspace_id=e.workspace_id AND q.session_id=e.session_id
              AND q.claimed_command_id=e.command_id
          WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id IS NOT NULL
-           AND (NOT $3 OR e.state IN ('starting','running','waiting-input'))
+           AND e.state IN ('starting','running','waiting-input')
          ORDER BY e.created_at DESC, e.command_id DESC LIMIT 1",
     )
     .bind(workspace)
     .bind(session)
-    .bind(active_only)
     .fetch_optional(&mut *conn)
     .await?
     .flatten())

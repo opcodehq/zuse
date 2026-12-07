@@ -66,7 +66,7 @@ pub(crate) struct Pending {
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Run {
     pub id: String,
-    pub command: String,
+    pub device_id: String,
     pub state: String,
 }
 
@@ -75,11 +75,11 @@ pub(crate) struct Run {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct TeammateRun {
+    pub id: String,
     pub device_id: String,
     pub computer: String,
     pub platform: String,
     pub owner_name: String,
-    pub command: String,
 }
 
 /// The account's computers by enrollment ID, and the computer the chat in
@@ -90,8 +90,9 @@ pub(crate) struct TeammateRun {
 pub(crate) struct ComputerDirectory {
     pub computers: Vec<Computer>,
     pub primary: Option<String>,
+    pub shared: bool,
     pub teammates: Vec<TeammateRun>,
-    pub mine: Vec<String>,
+    pub mine: Vec<(String, String)>,
 }
 impl gpui::Global for ComputerDirectory {}
 impl ComputerDirectory {
@@ -114,34 +115,28 @@ impl ComputerDirectory {
         Some((computer.name.clone(), platform_icon(&computer.platform)))
     }
 
-    /// [`Self::label`] for `command`, which may have run on a teammate's
-    /// computer: then it reads "<Name>'s <computer>". Without a device ID a
-    /// command is a teammate's only when this person's computers never ran
-    /// it.
+    /// Use the server's request receipt to identify a command's computer.
     pub(crate) fn label_for(
         &self,
         device: Option<&str>,
-        command: &str,
+        request: Option<&str>,
     ) -> Option<(String, &'static str)> {
-        let own = match device {
-            Some(id) => self.computers.iter().any(|c| c.device_id == id),
-            None => self.mine.iter().any(|c| c == command),
-        };
-        let teammate = (!own)
-            .then(|| {
-                self.teammates.iter().find(|run| match device {
-                    Some(id) => run.device_id == id,
-                    None => run.command == command,
-                })
-            })
-            .flatten();
-        match teammate {
-            Some(run) => Some((
-                format!("{}'s {}", run.owner_name, run.computer),
-                platform_icon(&run.platform),
-            )),
-            None => self.label(device),
+        if let Some(id) = request {
+            if let Some(run) = self.teammates.iter().find(|run| run.id == id) {
+                return Some((
+                    format!("{}'s {}", run.owner_name, run.computer),
+                    platform_icon(&run.platform),
+                ));
+            }
+            let (_, enrollment) = self.mine.iter().find(|(request, _)| request == id)?;
+            return self.label(Some(enrollment));
         }
+        // Before a workspace request returns, its computer may belong to
+        // any sender. A personal chat can still preview its default.
+        if !self.shared {
+            return self.label(device);
+        }
+        None
     }
 }
 
@@ -553,8 +548,8 @@ impl Composer {
             if !state
                 .runs
                 .iter()
-                .map(|r| &r.command)
-                .eq(runs.iter().map(|r| &r.command))
+                .map(|r| (&r.id, &r.device_id))
+                .eq(runs.iter().map(|r| (&r.id, &r.device_id)))
             {
                 directory = Some(());
             }
@@ -576,8 +571,9 @@ impl Composer {
             let next = ComputerDirectory {
                 computers: state.computers.clone(),
                 primary: state.primary.clone(),
+                shared: state.scope.as_ref().is_some_and(|scope| scope.organization.is_some()),
                 teammates: state.teammates.clone(),
-                mine: state.runs.iter().map(|run| run.command.clone()).collect(),
+                mine: state.runs.iter().map(|run| (run.id.clone(), run.device_id.clone())).collect(),
             };
             cx.set_global(next);
         }

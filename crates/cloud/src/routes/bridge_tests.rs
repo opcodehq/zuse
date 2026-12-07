@@ -27,6 +27,9 @@ CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL, comman
     session_id text NOT NULL, message_id text, created_at bigint NOT NULL,
     state text NOT NULL DEFAULT 'running',
     PRIMARY KEY(workspace_id, command_id));
+INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,created_at)
+    SELECT workspace_id,command_id,session_id,'message-'||command_id,created_at
+    FROM zuse_rust_task_command_actions;
 CREATE TABLE zuse_rust_task_command_queue(workspace_id text NOT NULL, session_id text NOT NULL,
     queue_id text NOT NULL, actor_id text NOT NULL, claimed_command_id text,
     PRIMARY KEY(workspace_id, session_id, queue_id));
@@ -980,6 +983,32 @@ async fn teammates_in_one_shared_chat_each_use_their_own_computers() {
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
+async fn losing_edit_cancels_approved_requests_and_session_grants() {
+    let Some(pool) = database().await else { return };
+    let alice = member("alice", "Alice");
+    let bruno = member("bruno", "Bruno");
+    offer_as(&pool, "alice", "alice-mac").await;
+    offer_as(&pool, "bruno", "bruno-mac").await;
+    let request = run_as(&pool, alice, "team-w", Some("alice-mac"), "same").await.unwrap();
+    let other = run_as(&pool, bruno, "team-w", Some("bruno-mac"), "same").await.unwrap();
+    decide_for(&pool, alice, "team-w", "chat", id_of(&request), Decision::Session).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    super::bridge_approvals::revoke_chat_edit(&mut tx, "team-w", "alice").await.unwrap();
+    tx.commit().await.unwrap();
+    let own = results_for(&pool, alice, "team-w", "chat").await.unwrap();
+    assert_eq!(own[0]["state"], "cancelled");
+    assert_eq!(own[0]["deviceId"], "alice-mac");
+    assert_eq!(own[0]["ownerName"], "Alice");
+    let labels = owners_for(&pool, bruno, "team-w", "chat").await.unwrap();
+    assert_eq!(labels[0]["id"], request["id"]);
+    assert_eq!(results_for(&pool, bruno, "team-w", "chat").await.unwrap()[0]["id"], other["id"]);
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM api_bridge_session_grants WHERE workspace_id='team-w' AND owner_id='alice'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(grants, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
 async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
     let Some(pool) = database().await else { return };
     let sender = || async {
@@ -988,6 +1017,8 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
             .await
             .unwrap()
     };
+    sqlx::query("DELETE FROM zuse_rust_task_command_execution WHERE workspace_id='team-w'")
+        .execute(&pool).await.unwrap();
     assert_eq!(sender().await, None, "no message yet");
     // Alice created the chat with her first message.
     sqlx::raw_sql(
@@ -997,13 +1028,16 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
     .await
     .unwrap();
     assert_eq!(sender().await.as_deref(), Some("alice"));
-    // Bruno sends the next one.
+    // An admitted but unapplied send does not change whose turn is active.
     sqlx::raw_sql(
-        "INSERT INTO zuse_rust_task_command_execution VALUES ('team-w','cmd-b','chat','m-b',2000)",
+        "INSERT INTO zuse_rust_task_command_execution VALUES ('team-w','cmd-b','chat','m-b',2000,'queued')",
     )
     .execute(&pool)
     .await
     .unwrap();
+    assert_eq!(sender().await.as_deref(), Some("alice"));
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running' WHERE workspace_id='team-w' AND command_id='cmd-b'")
+        .execute(&pool).await.unwrap();
     assert_eq!(sender().await.as_deref(), Some("bruno"));
     // Alice stopping the turn (no message) doesn't change whose it is.
     sqlx::raw_sql(
@@ -1028,6 +1062,11 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
     // hasn't sent from an enabled computer, so he has no default, even
     // though Alice (the creator) does.
     offer_as(&pool, "alice", "alice-mac").await;
+    assert_eq!(
+        primary_for(&pool, member("alice", "Alice"), "team-w", "chat", "alice-mac", Some("stop-a"))
+            .await.unwrap_err().code,
+        "bridge_message_unavailable"
+    );
     primary_for(
         &pool,
         member("alice", "Alice"),

@@ -763,7 +763,7 @@ pub(super) async fn owners_for<'a>(
 ) -> Result<Vec<Value>, ApiError> {
     let who = who.into();
     Ok(sqlx::query_scalar(&format!(
-        "SELECT jsonb_build_object('deviceId',r.enrollment_id,'computer',r.computer_name,
+        "SELECT jsonb_build_object('id',r.request_id,'deviceId',r.enrollment_id,'computer',r.computer_name,
             'platform',c.platform,'ownerName',coalesce(r.owner_name,'A teammate'),'command',r.command)
          FROM api_bridge_requests r JOIN api_bridge_computers c USING(owner_id,enrollment_id)
          WHERE r.owner_id<>$1 AND r.workspace_id=$2 AND r.chat_id=$3 AND {}

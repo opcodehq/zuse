@@ -463,7 +463,7 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb);CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb);").execute(&pool).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb,runtime_credential_hash text);CREATE TABLE zuse_rust_control_owners(resource_kind text,resource_id text,backend text,generation bigint);CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb);").execute(&pool).await.unwrap();
         let signing = ed25519_dalek::SigningKey::from_bytes(&[87; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([87;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
         let control = RuntimeControl::from_pool(
@@ -479,8 +479,14 @@ mod tests {
             .configure_scope_authority(identity.clone(), None, vec!["team".into()])
             .unwrap();
         let policy = json!({"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[],"revision":1});
-        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team',$1)")
-            .bind(json!({"rustActorId":"creator","sharingPolicy":policy}))
+        sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','task','rust',1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team',$1,$2)")
+            .bind(json!({"rustActorId":"creator","sharingPolicy":policy,
+                "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeCredentialExpiresAtMs":10,
+                "runtimeBootstrapReceipt":{"workspaceId":"task","generation":1,"gatewayEpoch":1}}))
+            .bind(super::super::hash("credential"))
             .execute(&pool)
             .await
             .unwrap();
@@ -503,6 +509,10 @@ mod tests {
                 .await
                 .is_err()
         );
+        let hosted = control.plugin_identity("task", "credential", 1).await.unwrap();
+        assert_eq!(hosted.tenant, "organization:team");
+        assert_eq!(hosted.member.as_deref(), Some("creator"));
+        assert_eq!(hosted.personal.as_deref(), Some("creator"));
         let calls = identity.calls.load(Ordering::SeqCst);
         control.scope_access("task", None, true).await.unwrap();
         assert_eq!(identity.calls.load(Ordering::SeqCst), calls);
@@ -538,6 +548,9 @@ mod tests {
         // Sharing changes are checked from current durable policy despite cached membership.
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"removed-membership\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();
         assert!(control.scope_access("task", None, true).await.is_err());
+        let hosted = control.plugin_identity("task", "credential", 1).await.unwrap();
+        assert!(hosted.member.is_none());
+        assert!(hosted.personal.is_none());
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"membership-creator\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();
         identity.removed.store(true, Ordering::SeqCst);
         let entry = control

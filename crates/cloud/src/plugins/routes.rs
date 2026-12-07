@@ -141,6 +141,7 @@ async fn identity(
             tenant: id.clone(),
             // In a workspace, the caller's personal plugins join its tools.
             personal: organization.then(|| access.actor.account_id.clone()),
+            member: Some(access.actor.account_id.clone()),
             subject: access.actor.account_id,
         },
         PluginTenant {

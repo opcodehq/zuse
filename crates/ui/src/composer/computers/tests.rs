@@ -170,17 +170,17 @@ fn composer_stop_cancels_running_and_approved_computer_commands_without_a_tray(
             Run {
                 id: "accepted".into(),
                 state: "approved".into(),
-                command: String::new(),
+                device_id: String::new(),
             },
             Run {
                 id: "finished".into(),
                 state: "finished".into(),
-                command: String::new(),
+                device_id: String::new(),
             },
             Run {
                 id: "unknown".into(),
                 state: "unknown".into(),
-                command: String::new(),
+                device_id: String::new(),
             },
         ]);
         assert!(!c.run_live(cx), "the commands can outlive the agent");
@@ -402,34 +402,24 @@ fn a_teammates_command_names_their_computer() {
             ..Default::default()
         }],
         primary: Some("mine".into()),
+        shared: true,
         teammates: vec![TeammateRun {
+            id: "teammate-request".into(),
             device_id: "bruno-mac".into(),
             computer: "MacBook".into(),
             platform: "macos".into(),
             owner_name: "Bruno".into(),
-            command: "cargo test".into(),
         }],
-        mine: vec!["make".into()],
+        mine: vec![("my-request".into(), "mine".into())],
     };
     assert_eq!(
-        directory.label_for(None, "cargo test"),
+        directory.label_for(None, Some("teammate-request")),
         Some(("Bruno's MacBook".to_owned(), icons::LAPTOP))
     );
     assert_eq!(
-        directory.label_for(Some("bruno-mac"), "anything"),
-        Some(("Bruno's MacBook".to_owned(), icons::LAPTOP))
-    );
-    assert_eq!(
-        directory.label_for(None, "make"),
+        directory.label_for(None, Some("my-request")),
         Some(("Work laptop".to_owned(), icons::MONITOR))
     );
-    assert_eq!(
-        directory.label_for(Some("mine"), "cargo test"),
-        Some(("Work laptop".to_owned(), icons::MONITOR))
-    );
-    // Neither is known: the chat's own computer, as before.
-    assert_eq!(
-        directory.label_for(None, "ls"),
-        Some(("Work laptop".to_owned(), icons::MONITOR))
-    );
+    assert_eq!(directory.label_for(None, Some("missing-request")), None);
+    assert_eq!(directory.label_for(None, None), None);
 }

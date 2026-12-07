@@ -162,6 +162,8 @@ impl PluginConfig {
 pub struct PluginIdentity {
     pub tenant: String,
     pub subject: String,
+    /// Verified subject used to select each-member sign-ins in this tenant.
+    pub member: Option<String>,
     /// The account whose personal plugins join an organization tenant's tools:
     /// the chat's creator. Personal plugins win over workspace plugins with
     /// the same name. `None` in Personal tenants (already personal).
@@ -450,6 +452,7 @@ impl PluginControl {
             .execute(&mut *lock)
             .await?;
         sqlx::raw_sql(MIGRATION).execute(pool).await?;
+        sqlx::raw_sql(include_str!("../migrations/0076_plugin_revocations.sql")).execute(pool).await?;
         sqlx::raw_sql(WAKEUPS_MIGRATION).execute(pool).await?;
         executor::Executor::migrate(pool, key).await?;
         sqlx::raw_sql(EXECUTOR_WAKEUPS_MIGRATION)
@@ -1205,18 +1208,16 @@ impl PluginControl {
                 .execute(&mut *tx)
                 .await?;
         }
-        tx.commit().await?;
-        // Teammates' own sign-ins (or a pending reconnect) are revoked after the move.
+        // End the other sign-ins in the same transaction as the move.
         for other in rows.iter().filter(|other| other.id != row.id && other.id != source.id) {
-            if let Err(error) = self.remove_connection(&identity.tenant, &other.id).await {
-                tracing::warn!(code = error.code, "Could not remove a member sign-in");
-            }
+            retire_connection(&mut tx, &identity.tenant, &other.id).await?;
         }
         sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1 AND server_id=$2 AND NOT EXISTS(SELECT 1 FROM zuse_plugin_connections WHERE tenant_id=$1 AND plugin_id=$2)")
             .bind(&identity.tenant)
             .bind(&row.plugin_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(PluginResponse::Ok)
     }
 
@@ -1279,41 +1280,38 @@ impl PluginControl {
         .await
     }
 
-    /// After a sign-in for a workspace plugin completes: a member's own
-    /// sign-in stays theirs; a shared-account reconnect replaces the sign-in
-    /// that needed connection and keeps the plugin's name and sharer.
-    async fn promote(&self, tenant: &str, id: &str) -> Result<(), ApiError> {
-        if !tenant.starts_with("organization:") {
-            return Ok(());
-        }
-        let row = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2")
-            .bind(tenant)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .as_ref()
-            .map(ConnectionRow::from_row);
-        let Some(parent_id) = row.and_then(|row| row.parent_id) else {
-            return Ok(());
-        };
-        let parent = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2 AND owner='organization'")
+    /// Switch the workspace entry and record the old executor reference in
+    /// the same transaction that completes the attempt.
+    async fn promote(
+        tx: &mut sqlx::PgConnection,
+        tenant: &str,
+        id: &str,
+    ) -> Result<(), ApiError> {
+        let parent: Option<String> = sqlx::query_scalar(
+            "SELECT parent_id FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let Some(parent_id) = parent else { return Ok(()) };
+        let parent = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2 AND owner='organization' FOR UPDATE")
             .bind(tenant)
             .bind(&parent_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
             .as_ref()
             .map(ConnectionRow::from_row);
         let Some(parent) = parent else {
-            // The workspace plugin was removed meanwhile; keep nothing.
-            return self.remove_connection(tenant, id).await;
+            return Err(ApiError::conflict("plugin_workspace_entry_changed"));
         };
         if parent.template() {
             return Ok(());
         }
-        if let Err(error) = self.remove_executor(tenant, &parent.id).await {
-            tracing::warn!(code = error.code, "Could not revoke the replaced plugin sign-in");
+        if parent.state == "connected" {
+            return Err(ApiError::conflict("plugin_workspace_entry_changed"));
         }
-        let mut tx = self.pool.begin().await?;
+        record_revocation(tx, tenant, &parent.id).await?;
         sqlx::query("UPDATE zuse_plugin_connections SET owner='organization',parent_id=NULL,label=$3,enabled=$4,shared_by=$5,shared_by_subject=$6,shared_by_name=$7,sign_in=$8,sharer_departed=$9,updated_at=$10 WHERE tenant_id=$1 AND connection_id=$2")
             .bind(tenant).bind(id).bind(&parent.label).bind(parent.enabled).bind(&parent.shared_by)
             .bind(&parent.shared_by_subject).bind(&parent.shared_by_name).bind(&parent.sign_in)
@@ -1324,7 +1322,6 @@ impl PluginControl {
             .bind(&parent.id)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -1761,8 +1758,9 @@ impl PluginControl {
             // Cancelled, expired or disconnected meanwhile: keep nothing.
             return Err(failed());
         }
+        Self::promote(&mut tx, tenant, id).await?;
         tx.commit().await?;
-        self.promote(tenant, id).await
+        Ok(())
     }
 
     /// Ends a pending attempt and removes its unfinished connection.
@@ -2177,9 +2175,11 @@ impl PluginControl {
         &self,
         identity: &PluginIdentity,
     ) -> Result<Vec<(ConnectionRow, Definition)>, ApiError> {
-        let (view, visible) = self.visible_cached(identity).await?;
+        let view = self.view(&identity.tenant).await?;
         let mut workspace = Vec::new();
-        for row in visible {
+        for row in view.rows.iter().filter(|row| {
+            row.workspace() || identity.member.as_deref() == Some(row.subject.as_str())
+        }) {
             if row.state != "connected" || !row.enabled || row.template() {
                 continue;
             }
@@ -2194,7 +2194,7 @@ impl PluginControl {
                 }
             }
             if let Some(definition) = Self::view_definition(&view, &row.plugin_id) {
-                workspace.push((row, definition));
+                workspace.push((row.clone(), definition));
             }
         }
         let mut personal = Vec::new();
@@ -2349,14 +2349,15 @@ impl PluginControl {
             let _changes = self.views.changes(tenant);
             self.fail(tenant, id, "cancelled", None).await?;
         }
-        // Sign-ins of members who left a workspace are revoked and removed.
-        let departed: Vec<(String, String)> = sqlx::query_as("SELECT tenant_id,connection_id FROM zuse_plugin_connections WHERE owner='user' AND sharer_departed AND tenant_id LIKE 'organization:%' ORDER BY updated_at LIMIT 100")
+        let due: Vec<(String, String)> = sqlx::query_as("SELECT tenant_id,connection_id FROM zuse_plugin_revocations WHERE retry_at<=$1 ORDER BY retry_at LIMIT 100")
+            .bind(at)
             .fetch_all(&self.pool)
             .await?;
-        for (tenant, id) in &departed {
+        for (tenant, id) in &due {
             let _guard = self.admit(tenant).await?;
-            let _changes = self.views.changes(tenant);
-            self.remove_connection(tenant, id).await?;
+            if let Err(error) = self.advance_revocation(tenant, id).await {
+                tracing::warn!(code = error.code, "Plugin revocation will be retried");
+            }
         }
         let purged = sqlx::query(
             "DELETE FROM zuse_plugin_attempts WHERE state<>'pending' AND expires_at<$1",
@@ -2365,7 +2366,33 @@ impl PluginControl {
         .execute(&self.pool)
         .await?
         .rows_affected();
-        Ok(expired.len() as u64 + departed.len() as u64 + purged)
+        Ok(expired.len() as u64 + due.len() as u64 + purged)
+    }
+
+    async fn advance_revocation(&self, tenant: &str, id: &str) -> Result<(), ApiError> {
+        // Delay the next retry before calling the executor. One failed
+        // revocation cannot keep the other receipts from being picked up.
+        let receipt: Option<(String, Option<String>)> = sqlx::query_as(
+            "UPDATE zuse_plugin_revocations SET retry_at=$3
+             WHERE tenant_id=$1 AND connection_id=$2
+             RETURNING credential_tenant,executor_ref",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(now() + 60_000)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((owner, sealed)) = receipt else { return Ok(()) };
+        let reference: Option<Value> = sealed.as_deref()
+            .map(|sealed| self.open("executor", &owner, id, sealed))
+            .transpose()?;
+        self.engine(json!({"operation":"remove","owner":owner,"id":id,"ref":reference})).await?;
+        sqlx::query("DELETE FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2")
+            .bind(tenant)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn serve_mcp(
@@ -2403,6 +2430,41 @@ fn personal_first<T>(personal: Vec<T>, workspace: Vec<T>, label: impl Fn(&T) -> 
     merged
 }
 
+async fn record_revocation(
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO zuse_plugin_revocations(tenant_id,connection_id,credential_tenant,executor_ref,retry_at)
+         SELECT tenant_id,connection_id,coalesce(credential_tenant,tenant_id),executor_ref,$3
+         FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2
+           AND sign_in IS DISTINCT FROM 'member'
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(now())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn retire_connection(
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: &str,
+) -> Result<(), ApiError> {
+    record_revocation(conn, tenant, id).await?;
+    sqlx::query("DELETE FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2")
+        .bind(tenant).bind(id)
+        .execute(&mut *conn).await?;
+    sqlx::query("UPDATE zuse_plugin_attempts SET state='cancelled',error=NULL,authorization_url=NULL,state_digest=NULL,ticket_digest=NULL,updated_at=$3 WHERE tenant_id=$1 AND attempt_id=$2 AND state='pending'")
+        .bind(tenant).bind(id).bind(now())
+        .execute(&mut *conn).await?;
+    Ok(())
+}
+
 /// Call when a member leaves a workspace or loses content access (for
 /// example, becomes billing-only), in the same transaction as the membership
 /// change. Plugins they shared stay in the workspace; a shared-account plugin
@@ -2427,25 +2489,33 @@ pub async fn member_departed(
     if !ready {
         return Ok(0);
     }
-    // Workspace plugins they shared, and shared sign-ins that were theirs
-    // (shared from Personal, or connected or reconnected in the workspace).
-    let shared = sqlx::query("UPDATE zuse_plugin_connections SET sharer_departed=sharer_departed OR COALESCE(shared_by=$2,false),state=CASE WHEN sign_in IS DISTINCT FROM 'member' AND (credential_tenant=$3 OR (credential_tenant IS NULL AND subject=$5)) THEN 'needs-auth' ELSE state END,updated_at=$4 WHERE tenant_id=$1 AND owner='organization' AND (shared_by=$2 OR subject=$5)")
-        .bind(owner)
-        .bind(membership_id)
-        .bind(format!("personal:{user_id}"))
-        .bind(at)
-        .bind(user_id)
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("plugin-operation:{owner}"))
         .execute(&mut *conn)
-        .await?
+        .await?;
+    let shared_sign_ins: Vec<String> = sqlx::query_scalar(
+        "SELECT connection_id FROM zuse_plugin_connections WHERE tenant_id=$1
+           AND owner='organization' AND sign_in IS DISTINCT FROM 'member'
+           AND (credential_tenant=$2 OR (credential_tenant IS NULL AND subject=$3))
+           AND executor_ref IS NOT NULL",
+    )
+    .bind(owner).bind(format!("personal:{user_id}")).bind(user_id)
+    .fetch_all(&mut *conn).await?;
+    for id in &shared_sign_ins {
+        record_revocation(conn, owner, id).await?;
+    }
+    let shared = sqlx::query("UPDATE zuse_plugin_connections SET sharer_departed=sharer_departed OR COALESCE(shared_by=$2,false),state=CASE WHEN connection_id=ANY($3) THEN 'needs-auth' ELSE state END,executor_ref=CASE WHEN connection_id=ANY($3) THEN NULL ELSE executor_ref END,updated_at=$4 WHERE tenant_id=$1 AND owner='organization' AND (shared_by=$2 OR connection_id=ANY($3))")
+        .bind(owner).bind(membership_id).bind(&shared_sign_ins).bind(at)
+        .execute(&mut *conn).await?
         .rows_affected();
-    let own = sqlx::query("UPDATE zuse_plugin_connections SET sharer_departed=true,state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND owner='user' AND subject=$2")
-        .bind(owner)
-        .bind(user_id)
-        .bind(at)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-    Ok(shared + own)
+    let own: Vec<String> = sqlx::query_scalar(
+        "SELECT connection_id FROM zuse_plugin_connections WHERE tenant_id=$1 AND owner='user' AND subject=$2",
+    )
+    .bind(owner).bind(user_id).fetch_all(&mut *conn).await?;
+    for id in &own {
+        retire_connection(conn, owner, id).await?;
+    }
+    Ok(shared + own.len() as u64)
 }
 
 fn random_token() -> String {

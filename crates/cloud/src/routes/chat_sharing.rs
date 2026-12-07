@@ -471,7 +471,20 @@ async fn update(
                 .bind(chrono::Utc::now().timestamp_millis())
                 .execute(&mut *tx)
                 .await?;
+            for member in &roster {
+                if member.id != current.creator_membership_id
+                    && current.member_permission(&member.id) == Some(Permission::Edit)
+                    && (!eligible(member, organization)
+                        || next.member_permission(&member.id) != Some(Permission::Edit))
+                {
+                    super::bridge_approvals::revoke_chat_edit(&mut tx, &id, &member.user_id)
+                        .await?;
+                }
+            }
             tx.commit().await?;
+            if let Some(runtime) = &state.runtime {
+                runtime.bridge_changed();
+            }
             super::workspace_administration::audit(
                 &state,
                 &access,

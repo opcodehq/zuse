@@ -234,8 +234,10 @@ async fn admitted_at(
     command: &str,
 ) -> Result<i64, ApiError> {
     sqlx::query_scalar(
-        "SELECT created_at FROM zuse_rust_task_command_actions
-         WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND actor_id=$4",
+        "SELECT a.created_at FROM zuse_rust_task_command_actions a
+         JOIN zuse_rust_task_command_execution e USING(workspace_id,session_id,command_id)
+         WHERE a.workspace_id=$1 AND a.session_id=$2 AND a.command_id=$3 AND a.actor_id=$4
+           AND e.message_id IS NOT NULL",
     )
     .bind(workspace)
     .bind(chat)

@@ -42,7 +42,7 @@ pub(super) async fn orchestration_sender(
     workspace: &str,
     session: &str,
 ) -> Result<String, ApiError> {
-    super::chat_sender(conn, workspace, session, true)
+    super::chat_sender(conn, workspace, session)
         .await?
         .ok_or_else(|| ApiError::forbidden("cloud_orchestration_source_actor_unavailable"))
 }

@@ -667,7 +667,7 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     let host = PluginControl::from_pool(pool.clone(), configuration()).unwrap();
     let app = router(
         AppState {
-            store: Store::from_pool(pool.clone()).with_plugin_control(host),
+            store: Store::from_pool(pool.clone()).with_plugin_control(host.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: true,
             organization_ids: Arc::new(vec!["org-team".into()]),
@@ -810,6 +810,22 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND label='Fixture tools'").bind(org).fetch_one(&pool).await.unwrap();
     assert_eq!(remaining, 1);
 
+    // A failed executor acknowledgement preserves the old credential receipt
+    // while the replacement serves. Recovery can retry it independently.
+    sqlx::query("UPDATE zuse_plugin_revocations SET executor_ref='invalid-receipt' WHERE tenant_id=$1 AND connection_id=$2")
+        .bind(org).bind(&mine).execute(&pool).await.unwrap();
+    assert_eq!(host.sweep().await.unwrap(), 1);
+    let still_pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2)")
+        .bind(org).bind(&mine).fetch_one(&pool).await.unwrap();
+    assert!(still_pending);
+    assert!(tool_labels("admin").await.contains(&"Fixture tools:workspace".to_owned()));
+    sqlx::query("UPDATE zuse_plugin_revocations SET executor_ref=$3,retry_at=0 WHERE tenant_id=$1 AND connection_id=$2")
+        .bind(org).bind(&mine).bind(&sealed_before).execute(&pool).await.unwrap();
+    assert_eq!(host.sweep().await.unwrap(), 1);
+    let still_pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2)")
+        .bind(org).bind(&mine).fetch_one(&pool).await.unwrap();
+    assert!(!still_pending);
+
     // Each member signs in: the sharer keeps their own sign-in, teammates connect theirs.
     let other = add_personal("member", "Other").await;
     assert_eq!(send(&app, org_path, "member", org, share("Each tools", "member", &other)).await.0, StatusCode::OK);
@@ -825,6 +841,27 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     assert_eq!(attempt["state"], "connected", "{attempt}");
     assert!(tool_labels("admin").await.contains(&"Each tools:workspace".to_owned()));
     let admin_own = row(&list("admin").await, "Each tools")["memberConnectionId"].as_str().unwrap().to_owned();
+    // Hosted execution uses the verified member separately from the tenant.
+    use zuse_cloud::plugins::PluginIdentity;
+    use zuse_protocol::plugins::PluginToolRequest;
+    let mut hosted = PluginIdentity {
+        tenant: org.into(),
+        subject: org.into(),
+        member: Some("user-member".into()),
+        personal: Some("user-member".into()),
+    };
+    let hosted_tools = host.tools(&hosted, PluginToolRequest::List).await.unwrap();
+    assert!(hosted_tools.as_array().unwrap().iter().any(|row| row["connectionId"] == other));
+    assert!(!hosted_tools.as_array().unwrap().iter().any(|row| row["connectionId"] == admin_own));
+    let search = host.tools(&hosted, PluginToolRequest::Search { query: "echo".into() }).await.unwrap();
+    let address = search.as_array().unwrap().iter().find(|row| row["plugin"] == "Each tools")
+        .unwrap()["address"].as_str().unwrap().to_owned();
+    let invoke = PluginToolRequest::Call { address, arguments: serde_json::from_value(json!({"n":1})).unwrap() };
+    assert_eq!(host.tools(&hosted, invoke.clone()).await.unwrap()["content"][0]["text"], "executed");
+    hosted.member = None;
+    hosted.personal = None;
+    assert!(host.tools(&hosted, invoke).await.is_err());
+
     // The member cannot remove the admin's sign-in; the admin disconnects their own.
     assert_ne!(send(&app, org_path, "member", org, json!({"action":"disconnect","tenantId":org,"connectionId":admin_own})).await.0, StatusCode::OK);
     // Making it personal keeps the sharer's sign-in and ends teammates' sign-ins.

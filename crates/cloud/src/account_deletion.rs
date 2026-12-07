@@ -166,6 +166,8 @@ const KEPT: &[&str] = &[
     // Removed through the plugin service, which also revokes them upstream.
     "zuse_plugin_connections",
     "zuse_plugin_servers",
+    // A receipt survives account deletion until credential revocation is acknowledged.
+    "zuse_plugin_revocations",
     // Workspace-owned settings, billing receipts, and administrative history.
     "zuse_workspace_audit_events",
     "zuse_workspace_deletions",

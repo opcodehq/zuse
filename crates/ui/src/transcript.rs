@@ -362,6 +362,7 @@ pub struct ToolItem {
     /// Stable document part identity, independent of arrival order.
     pub part_id: String,
     pub call: ToolCall,
+    computer_request: Option<String>,
     pub is_error: bool,
     pub resolved: bool,
     /// Expandable detail: a code-block of output lines, or a real diff
@@ -816,6 +817,7 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
             name: "Thinking".into(),
             input: None,
         },
+        computer_request: None,
         is_error: false,
         resolved: !live,
         detail: (!lines.is_empty()).then(|| {
@@ -1791,6 +1793,9 @@ pub fn rows_for_entry(
                     } else {
                         call.clone()
                     },
+                    computer_request: computer_command(call)
+                        .and_then(|_| output.as_deref())
+                        .and_then(computer_request_id),
                     is_error: *is_error,
                     resolved: *resolved,
                     detail: tool_detail(output.as_deref(), diff.as_ref(), diff_stats.as_deref())
@@ -10354,7 +10359,7 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
-                    let found = computer_label(device.as_deref(), &command, cx);
+                    let found = computer_label(device.as_deref(), only.computer_request.as_deref(), cx);
                     let command = single_line(&command);
                     let verb = if live && !only.resolved {
                         "Running"
@@ -12220,7 +12225,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(command, device)| computer_label(device.as_deref(), &command, cx))
+        .and_then(|(_, device)| computer_label(device.as_deref(), tool.computer_request.as_deref(), cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12847,8 +12852,8 @@ fn activity_rail(
     let device = (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .map(|(command, device)| {
-            computer_label(device.as_deref(), &command, cx)
+        .map(|(_, device)| {
+            computer_label(device.as_deref(), tool.computer_request.as_deref(), cx)
                 .map_or(crate::icons::LAPTOP, |(_, icon)| icon)
         });
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
@@ -12879,7 +12884,7 @@ fn activity_rail(
                 ToolItemKind::Thought => crate::icons::BRAIN,
                 ToolItemKind::Note => crate::icons::PEN,
                 ToolItemKind::Call => computer_command(&tool.call)
-                    .and_then(|(command, device)| computer_label(device.as_deref(), &command, cx))
+                    .and_then(|(_, device)| computer_label(device.as_deref(), tool.computer_request.as_deref(), cx))
                     .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
             }))
             .absolute()
@@ -12925,11 +12930,19 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
 /// or, in a shared chat, a teammate's ("Bruno's MacBook").
 fn computer_label(
     device: Option<&str>,
-    command: &str,
+    request: Option<&str>,
     cx: &gpui::App,
 ) -> Option<(String, &'static str)> {
     cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label_for(device, command)
+        .label_for(device, request)
+}
+
+fn computer_request_id(output: &str) -> Option<String> {
+    let result: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    decoded.as_ref().unwrap_or(&result)["requestId"].as_str().map(str::to_owned)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the

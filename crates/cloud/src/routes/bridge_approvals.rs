@@ -124,6 +124,30 @@ pub(super) async fn display_name(state: &AppState, person: &str) -> Option<Strin
         .map(|profile| profile.name().to_owned())
 }
 
+/// End a person's commands and session grants when sharing removes Edit.
+pub(super) async fn revoke_chat_edit(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    person: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE api_bridge_runs b
+         SET result=jsonb_build_object('status','Cancelled','output',coalesce(b.progress,''))
+         FROM api_bridge_requests r WHERE r.request_id=b.request_id
+           AND r.workspace_id=$1 AND r.owner_id=$2 AND b.result IS NULL",
+    )
+    .bind(workspace)
+    .bind(person)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM api_bridge_session_grants WHERE workspace_id=$1 AND owner_id=$2")
+        .bind(workspace)
+        .bind(person)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// A member left workspace `account` (removed, or now billing only): their
 /// computers stop serving its chats. Their requests there are removed (an
 /// unstarted one never runs; a running one stops at its next check), along
