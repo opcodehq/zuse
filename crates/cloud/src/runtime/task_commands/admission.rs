@@ -269,7 +269,11 @@ impl RuntimeControl {
         );
         if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
             if existing.get::<String,_>("actor_id")!=access.actor.account_id||existing.get::<String,_>("request_digest")!=digest {return Err(error("cloud_task_command_idempotency_conflict"));}
-            return Ok(existing.get("acceptance"));
+            let mut acceptance: Value = existing.get("acceptance");
+            if let Some(fields) = acceptance.as_object_mut() {
+                fields.remove("senderMembershipId");
+            }
+            return Ok(acceptance);
         }
         // New user actions reset inactivity in the admission transaction. The
         // idempotent early return above never extends it from a replay.
@@ -296,6 +300,17 @@ impl RuntimeControl {
         }
         // A run that only has to wait for its computer is queued instead of
         // refused when the client shows server-queued messages.
+        if matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: SessionCommandPayload::Run { .. }
+                    | SessionCommandPayload::Steer { .. }
+                    | SessionCommandPayload::ChatCommand { .. },
+                ..
+            } | wire::Action::Queue { .. }
+        ) {
+            crate::billing::require_member_capacity(tx, owner, access.membership.as_ref().map(|m| m.id.as_str()), now).await?;
+        }
         let waiting_run = options.queue_while_waiting
             && matches!(
                 &request.action,
@@ -544,7 +559,11 @@ impl RuntimeControl {
         acceptance: &Value,
         now: i64,
     ) -> Result<(), ApiError> {
-        sqlx::query("INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(&request.command_id).bind(&request.session_id).bind(&access.actor.account_id).bind(digest).bind(serde_json::to_value(&request.action).ok().and_then(|v|v["type"].as_str().map(str::to_owned)).unwrap_or_default()).bind(&acceptance).bind(now).execute(&mut **tx).await?;
+        let mut receipt = acceptance.clone();
+        if let Some(member) = &access.membership {
+            receipt["senderMembershipId"] = json!(member.id);
+        }
+        sqlx::query("INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(&request.command_id).bind(&request.session_id).bind(&access.actor.account_id).bind(digest).bind(serde_json::to_value(&request.action).ok().and_then(|v|v["type"].as_str().map(str::to_owned)).unwrap_or_default()).bind(&receipt).bind(now).execute(&mut **tx).await?;
         Ok(())
     }
     pub(super) async fn task_seal_submit_tx(

@@ -1982,8 +1982,23 @@ async fn agent_usage(
     headers: HeaderMap,
     Query(query): Query<zuse_protocol::usage::SummaryRequest>,
 ) -> Result<Json<zuse_protocol::usage::ScopedSummary>, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(runtime(&state)?.agent_usage(&access, &query).await?))
+    use zuse_protocol::workspace_account::WorkspaceRole;
+    let access = state.access(&headers, AccessKind::Membership).await?;
+    let team = access.workspace_role().is_some_and(WorkspaceRole::can_bill)
+        && query.machine_id.is_none() && query.thread_id.is_none() && query.chat_id.is_none();
+    let mut report = if access.workspace_role() == Some(WorkspaceRole::Billing) {
+        if !team {
+            return Err(ApiError::not_found("cloud_workspace_not_found"));
+        }
+        zuse_usage::aggregate::scoped_summary(&[], &query, false, chrono::Utc::now())
+    } else {
+        let access = state.access(&headers, AccessKind::Content).await?;
+        runtime(&state)?.agent_usage(&access, &query).await?
+    };
+    if team {
+        report.team_minutes = Some(workspace_members::team_usage(&state, &access).await?);
+    }
+    Ok(Json(report))
 }
 async fn task_history(
     State(state): State<AppState>,

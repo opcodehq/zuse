@@ -343,6 +343,27 @@ impl UsageDashboard {
         }
         body = body.child(frame().child(cards));
 
+        if let Some(team) = &report.team_minutes {
+            use crate::cloud_settings::kit;
+            let mut members = div().flex().flex_col();
+            if team.is_empty() {
+                members = members.child(kit::row_item(true, None, "No member usage yet", "", None));
+            }
+            for (index, member) in team.iter().enumerate() {
+                let minutes = &member.minutes;
+                let used = zuse_model::cloud_billing::grouped(minutes.used_machine_minutes);
+                let amount = minutes.limit_machine_minutes.map_or_else(
+                    || format!("{used} min"),
+                    |limit| format!("{used} / {} min", zuse_model::cloud_billing::grouped(limit)),
+                );
+                members = members.child(kit::row_item(
+                    index == 0, None, member.name.clone(), "",
+                    Some(label(amount, 12.).into_any_element()),
+                ));
+            }
+            body = body.child(kit::section("Team", "Settled machine minutes this billing period", None, members));
+        }
+
         // Breakdown: a quiet word switch over a table with dithered share meters.
         let names = ["Chats", "Machines", "Models", "Zappers"];
         let mut switch = row().gap(px(2.));

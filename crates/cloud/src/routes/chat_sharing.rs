@@ -35,6 +35,10 @@ pub(crate) struct Profile {
     image_url: Option<String>,
 }
 impl Profile {
+    pub(crate) fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
     fn from_user(user: &Value) -> Self {
         let name = format!(
             "{} {}",

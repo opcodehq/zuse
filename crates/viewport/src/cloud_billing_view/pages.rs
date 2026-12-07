@@ -662,7 +662,8 @@ pub fn compute<T: 'static>(
             cx,
             act,
         );
-        let slices = team::measured_slices(
+        let limits = data.limits.filter(|_| scope == Scope::Team);
+        let mut slices = team::measured_slices(
             data.usage,
             scope,
             data.split,
@@ -670,14 +671,24 @@ pub fn compute<T: 'static>(
             data.members,
             entry_minutes,
         );
+        if let Some(limits) = limits.filter(|_| data.split == Split::Member) {
+            slices = limits.usage.iter().map(|row| team::Slice {
+                key: row.membership_id.clone(),
+                label: team::member_label(Some(&row.membership_id), None, None, data.members)
+                    .unwrap_or_else(|| "Member".into()),
+                amount: row.used_machine_minutes,
+                you: data.usage.iter().any(|item| {
+                    item.creator_membership_id.as_deref() == Some(&row.membership_id)
+                        && data.viewer.is_some() && item.creator_user_id.as_deref() == data.viewer
+                }),
+                kind: None,
+            }).collect();
+        }
         // Saved images use no machine minutes; leave them out of the split.
         let slices: Vec<_> = slices
             .into_iter()
             .filter(|slice| slice.amount > 0 || slice.kind != Some(Kind::Storage))
             .collect();
-        let limits = data
-            .limits
-            .filter(|limits| scope == Scope::Team && super::member_limits::any_limit(limits));
         root = root.child(kit::section(
             "Team usage",
             "Machine minutes this cycle, by what used them or by who. Members with a monthly limit are measured against it.",
@@ -690,7 +701,7 @@ pub fn compute<T: 'static>(
                     .child(scope_toggle)
                     .into_any_element(),
             ),
-            team::rows(&slices, data.split, limits, data.members),
+            team::rows(&slices, data.split, limits.filter(|limits| super::member_limits::any_limit(limits)), data.members),
         ));
     }
     root = root.child(section(

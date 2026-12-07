@@ -12,6 +12,7 @@ pub use settlement::{BoxdSettlementConfig, SettlementReport};
 pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};
 pub mod native;
 pub(crate) mod member_limits;
+pub(crate) mod turn_attribution;
 mod payments;
 pub(crate) mod plans;
 use crate::error::ApiError;

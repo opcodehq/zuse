@@ -520,14 +520,14 @@ pub(super) async fn settle_segment(
     if inserted == 0 {
         return Ok(());
     }
-    let member = if plan.is_some()
+    let allocation = if plan.is_some()
         && metered > 0
         && owner.starts_with("organization:")
         && super::member_limits::installed(&mut **tx).await?
     {
-        super::member_limits::creator(tx, resource).await?
+        super::turn_attribution::allocate(tx, resource, start, end, billed_ms.unwrap_or(0), metered).await?
     } else {
-        None
+        Default::default()
     };
     if let Some(machine) = identity.machine {
         let receipt = format!("{}:cost:{start}:{end}:{cost}", identity.execution);
@@ -553,8 +553,8 @@ pub(super) async fn settle_segment(
             json!({"provider":identity.provider,"resourceKind":kind,"resourceId":id})
         } else if k == super::plans::MACHINE_TIME {
             let mut metadata = json!({"resourceKind":kind,"resourceId":id,"awakeMs":billed_ms.unwrap_or(0),"machineRate":if identity.awake_ms.is_some() {rate} else {0}});
-            if let Some(member) = &member {
-                metadata["membershipId"] = json!(member);
+            if !allocation.is_empty() {
+                metadata["memberMicros"] = json!(allocation);
             }
             if let Some((e, ms)) = excluded {
                 let original = identity.awake_ms.unwrap_or(0);
@@ -609,10 +609,8 @@ pub(super) async fn settle_segment(
     let payload = json!({"eventId":telemetry_id,"accountId":owner,"eventName":"zuse_cloud_provider_cost_micros","units":cost,"occurredAtMs":end,"billingProvider":provider,"metadata":metadata});
     sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     if plan.is_some() {
-        // The workspace pool pays; the member who created the computer is
-        // charged against their own monthly limit, if one is set.
-        if let Some(member) = &member {
-            super::member_limits::record(tx, period, owner, member, metered, now).await?;
+        for (member, micros) in allocation {
+            super::member_limits::record(tx, period, owner, &member, micros, now).await?;
         }
         super::plans::refresh_hold(tx, period).await?;
     }
