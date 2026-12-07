@@ -43,7 +43,7 @@ pub mod search;
 pub(crate) mod test_support;
 pub mod tree;
 pub mod watch;
-mod web_preview;
+pub(crate) mod web_preview;
 
 use client::{FilesRequestContext, WorkspaceFilesClient};
 use model::{DirectoryLoadState, FileTreeModel};

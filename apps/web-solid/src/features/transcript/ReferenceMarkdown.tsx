@@ -311,6 +311,7 @@ export function ReferenceMarkdown(props: { text: string; live: boolean; chatId: 
       text={props.text}
       live={props.live}
       htmlPreview={props.htmlPreview}
+      chatId={props.chatId}
       decorate={(html) => decorateReferences(html, props.references, props.chatId)}
       onClick={(event) => referenceClick(event, props.references, props.chatId)}
     />

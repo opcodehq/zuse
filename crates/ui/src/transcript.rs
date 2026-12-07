@@ -4075,6 +4075,7 @@ pub struct Transcript {
     attachment_loads: HashMap<crate::attachments::AttachmentKey, Task<()>>,
     /// Inline `show_visual` visuals, keyed by row id.
     visuals: HashMap<SharedString, Entity<crate::visuals::VisualFrame>>,
+    html_visuals: HashMap<SharedString, Entity<crate::html_visual::HtmlVisual>>,
     /// Inline `show_ui` blocks, keyed by row id.
     ui_blocks: HashMap<SharedString, Entity<zuse_viewport::ui_block::UiBlockView>>,
     /// Follows the app's plugins once a block shows live plugin cards.
@@ -4425,6 +4426,10 @@ impl Transcript {
         Self::build(state, None, true, cx)
     }
 
+    pub(crate) fn release_html_visuals(&mut self) {
+        self.html_visuals.clear();
+    }
+
     /// A read-only transcript over one SUBAGENT doc (right-pane tab). The
     /// caller starts the feed (`watch_subagent_doc` or the frozen snapshot);
     /// this instance only renders whatever lands under `doc_id`. `follow` =
@@ -4618,6 +4623,7 @@ impl Transcript {
             image_copy: None,
             attachment_loads: HashMap::new(),
             visuals: HashMap::new(),
+            html_visuals: HashMap::new(),
             ui_blocks: HashMap::new(),
             plugin_watch: None,
             machine_setup_watch: None,
@@ -6032,6 +6038,7 @@ impl Transcript {
             }
             self.dismiss_selection_annotation(cx);
             crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
+            self.html_visuals.clear();
             self.chat_id = selected;
             self.recent_pdf = None;
             self.rows.clear();
@@ -9838,6 +9845,42 @@ impl Transcript {
             .then(|| self.render_history_loader(&row.id, &theme, cx));
 
         let inner: AnyElement = match &row.kind {
+            RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix }
+                if self.doc_override.is_none()
+                    && self.chat_id.is_some()
+                    && tree
+                        .blocks
+                        .get(*block_ix)
+                        .and_then(|top| zuse_markdown::visualization::from_block(&top.block))
+                        .is_some() =>
+            {
+                let reference =
+                    zuse_markdown::visualization::from_block(&tree.blocks[*block_ix].block)
+                        .unwrap();
+                let chat = self.chat_id.clone().unwrap();
+                let frame = self
+                    .html_visuals
+                    .get(&row.id)
+                    .filter(|frame| frame.read(cx).path == reference.path)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let state = self.state.clone();
+                        let frame = cx.new(|cx| {
+                            crate::html_visual::HtmlVisual::new(reference.path, chat, state, cx)
+                        });
+                        let id = row.id.clone();
+                        cx.subscribe(
+                            &frame,
+                            move |this, _, _: &crate::html_visual::HtmlVisualLayoutChanged, cx| {
+                                this.diagram_layout_changed(std::slice::from_ref(&id), cx);
+                            },
+                        )
+                        .detach();
+                        self.html_visuals.insert(row.id.clone(), frame.clone());
+                        frame
+                    });
+                div().w_full().child(frame).into_any_element()
+            }
             RowKind::User {
                 sender,
                 text,
@@ -13574,6 +13617,9 @@ impl Render for Transcript {
             .borrow_mut()
             .retain_rows(&self.rendered_rows);
         self.user_markdown
+            .retain(|id, _| self.rendered_rows.contains(id));
+        // Release embedded browser pages once their rows leave the viewport.
+        self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
         self.rendered_rows.clear();
         let compact_mode = crate::settings::transcript_compact_mode(cx);

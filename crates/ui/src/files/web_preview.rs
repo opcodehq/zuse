@@ -44,7 +44,7 @@ pub(super) fn supported(path: &str) -> bool {
             | "zip"
     )
 }
-pub(super) struct WebPreview {
+pub(crate) struct WebPreview {
     pub browser: gpui::Entity<crate::browser::BrowserSurface>,
     stop: Arc<AtomicBool>,
     /// The remote entry path and content hash this preview was built from.
@@ -97,6 +97,29 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 impl WebPreview {
+    /// An isolated inline document. No host files are served as subresources.
+    pub(crate) fn inline_document(
+        html: String,
+        resized: Arc<dyn Fn(f32) + Send + Sync>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Result<Self, String> {
+        let fetch: RemoteFetch = Arc::new(move |path| {
+            let height: f32 = path.strip_prefix("__size/")?.parse().ok()?;
+            if !height.is_finite() {
+                return None;
+            }
+            resized(height.clamp(32.0, 2048.0));
+            Some(Vec::new())
+        });
+        let (url, stop) = serve_remote("index.html", html, fetch)?;
+        let preview = Self::open(url, stop, None, window, cx);
+        preview
+            .browser
+            .update(cx, |browser, _| browser.hide_toolbar());
+        Ok(preview)
+    }
+
     pub fn new(
         root: &Path,
         path: &Path,

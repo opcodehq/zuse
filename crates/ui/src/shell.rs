@@ -16738,6 +16738,14 @@ impl Render for Shell {
         // Native clipping follows the animated GPUI mask. Drags only transfer
         // pointer ownership; the browser continues rendering and reflowing.
         let browser_dragging = cx.has_active_drag();
+        if !matches!(gate, GatePhase::Ready)
+            || restart_required
+            || !matches!(self.route, Route::Chat)
+            || self.cloud_conversation.is_some()
+        {
+            self.transcript
+                .update(cx, |transcript, _| transcript.release_html_visuals());
+        }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
             && !self.right_pane_expanded

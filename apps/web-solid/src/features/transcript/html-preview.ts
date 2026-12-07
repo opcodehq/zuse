@@ -1,6 +1,9 @@
 // Preview documents never share the app origin. Keep this policy separate from markdown sanitization.
 import createDOMPurify from "dompurify";
 import { paintDitherAreas, paintDitherColumns } from "@/ui/dither-chart";
+import visualizationStyles from "@repo/crates/markdown/src/visualization.css?inline";
+import geistFont from "@repo/crates/ui/assets/fonts/Geist.ttf?inline";
+import geistMediumFont from "@repo/crates/ui/assets/fonts/Geist-Medium.ttf?inline";
 
 export const HTML_PREVIEW_LIMIT = 256_000;
 export const HTML_PREVIEW_SANDBOX = "allow-scripts";
@@ -77,8 +80,11 @@ export function previewDocument(source: string, channel: string, theme: PreviewT
   viewport.name = "viewport";
   viewport.content = "width=device-width, initial-scale=1";
   const style = doc.createElement("style");
-  style.textContent = `:root { color-scheme: ${theme}; --bg: ${theme === "dark" ? "#181818" : "#ffffff"}; --text: ${theme === "dark" ? "#e8e8e8" : "#2a2a2a"}; --muted: ${theme === "dark" ? "#a3a3a3" : "#737373"}; --accent: #89ca21; --panel: ${theme === "dark" ? "#222222" : "#f4f4f4"}; --border: ${theme === "dark" ? "#323232" : "#dcdcdc"}; }
-* { box-sizing: border-box; } html { background: var(--bg); color: var(--text); } body { margin: 0; padding: 24px; font: 15px/1.65 system-ui, sans-serif; overflow-wrap: anywhere; } h1,h2,h3 { line-height: 1.25; letter-spacing: -.025em; } a { color: var(--accent); } button,input,select,textarea { font: inherit; accent-color: var(--accent); } button { color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 7px 12px; cursor: pointer; } :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; } pre { overflow: auto; padding: 16px; background: var(--panel); border-radius: 8px; } img,svg,canvas { max-width: 100%; } table { border-collapse: collapse; } td,th { padding: 8px 12px; border-bottom: 1px solid var(--border); } @media (max-width: 480px) { body { padding: 16px; } }`;
+  style.textContent = `
+@font-face { font-family: "Zuse Visual"; src: url("${geistFont}") format("truetype"); font-weight: 400; }
+@font-face { font-family: "Zuse Visual"; src: url("${geistMediumFont}") format("truetype"); font-weight: 500 900; }
+:root { color-scheme: ${theme}; --bg: ${theme === "dark" ? "#151515" : "#ffffff"}; --text: ${theme === "dark" ? "#e8e8e8" : "#2a2a2a"}; --muted: ${theme === "dark" ? "#a3a3a3" : "#737373"}; --accent: #89ca21; --panel: ${theme === "dark" ? "#222222" : "#f4f4f4"}; --border: ${theme === "dark" ? "#323232" : "#dcdcdc"}; }
+` + visualizationStyles;
   // This is a literal generated identifier, never source HTML or author-controlled JavaScript.
   const safeChannel = JSON.stringify(channel).replace(/</g, "\\u003c");
   const bootstrap = doc.createElement("script");
@@ -90,7 +96,7 @@ export function previewDocument(source: string, channel: string, theme: PreviewT
     });
     const send = data => parent.postMessage({ channel, ...data }, '*');
     let pending = false;
-    const report = () => { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; send({ type: 'size', height: document.body.scrollHeight }); }); };
+    const report = () => { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; send({ type: 'size', height: Math.ceil(document.body.getBoundingClientRect().height) }); }); };
     addEventListener('message', event => {
       if (event.source !== parent || event.data?.channel !== channel || event.data.type !== 'theme') return;
       const { theme, colors } = event.data;
@@ -101,11 +107,12 @@ export function previewDocument(source: string, channel: string, theme: PreviewT
         if (typeof colors?.[key] === 'string' && CSS.supports('color', colors[key])) document.documentElement.style.setProperty('--' + key, colors[key]);
       }
       dispatchEvent(new Event('zuse:theme'));
+      report();
     });
     addEventListener('error', () => send({ type: 'error' }));
     addEventListener('unhandledrejection', () => send({ type: 'error' }));
     addEventListener('keydown', event => { if (event.key === 'Escape') send({ type: 'escape' }); });
-    addEventListener('DOMContentLoaded', () => { new ResizeObserver(report).observe(document.body); report(); send({ type: 'ready' }); });
+    addEventListener('DOMContentLoaded', () => { new ResizeObserver(report).observe(document.body); report(); document.fonts.ready.then(report); send({ type: 'ready' }); });
   })();`;
   doc.head.prepend(policy, charset, viewport, style, bootstrap);
   return "<!doctype html>\n" + doc.documentElement.outerHTML;
