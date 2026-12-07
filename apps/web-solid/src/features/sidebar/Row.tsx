@@ -1,7 +1,7 @@
 import { ActivityRowContent } from "./ActivityRowContent";
 import { ActivityRowActions } from "./ActivityRowActions";
 import { EntriesMenu } from "./menus";
-import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog } from "./attention";
+import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog, snoozeDialog } from "./attention";
 import { ownedPullRequests, workspace } from "@/features/workspace/store";
 import { compactDeadline } from "@/core/attention-model";
 // One session row (crates/ui shell.rs render_chat_row, sidebar branch): one line under a project
@@ -371,7 +371,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           aria-label={`Actions for ${name()}`}
           onCloseAutoFocus={(e: Event) => {
             // The trigger is not focusable: hand focus to the rename field, or back to the control that
-            // opened the menu. A dialog opened by a menu item (Delete…) keeps the focus it took.
+            // opened the menu. A dialog opened by a menu item (Delete…, Snooze…) keeps the focus it took.
             e.preventDefault();
             const opener = restoreFocus;
             restoreFocus = null;
@@ -379,7 +379,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
             if (field) {
               field.focus({ preventScroll: true });
               field.select();
-            } else if (opener && !dialog()) opener.focus({ preventScroll: true });
+            } else if (opener && !dialog() && !snoozeDialog()) opener.focus({ preventScroll: true });
           }}
         >
           <MenuEntries entries={untrack(() => chatEntries(id()))} />
