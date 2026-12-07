@@ -1378,7 +1378,9 @@ struct WorkspaceView: View {
         Spacer(minLength: 4)
         Button("Retry") { workspace.retrySessionRestoration() }
       }.font(.caption).padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
-    } else if workspace.connectionState == "Preview · offline" {
+    } else if workspace.connectionState == "Preview · offline",
+      !ProcessInfo.processInfo.arguments.contains("--store-preview")
+    {
       HStack(spacing: 5) {
         Image(systemName: "wifi.slash")
         Text("Offline preview")
