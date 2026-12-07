@@ -505,6 +505,7 @@ impl Composer {
         let texts: Vec<String> = std::iter::once(draft)
             .chain(held.iter().filter_map(|held| held.text.clone()))
             .filter(|text| !text.trim().is_empty())
+            .map(|text| self.restage_cloud_contexts(text, cx))
             .collect();
         self.input
             .update(cx, |input, cx| input.set_text(texts.join("\n\n"), cx));

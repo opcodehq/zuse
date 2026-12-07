@@ -4021,7 +4021,6 @@ impl DocHost {
                 .sessions()
                 .and_then(|sessions| sessions.last_request(chat_id))
             {
-                request.auto_approve = previous.auto_approve;
                 request.worktree = previous.worktree;
             }
             request.attachments = attachments.clone();
@@ -4887,7 +4886,6 @@ impl DocHost {
             self.continuation_request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
                         current.worktree = previous.worktree.clone();
                     }
                     current

@@ -1746,13 +1746,22 @@ async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
             model: Some("old-model".into()),
             reasoning: Some(ReasoningLevel::Medium),
             model_options: Default::default(),
-            sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+            sandbox: if send_now {
+                zuse_protocol::SandboxLevel::DangerFullAccess
+            } else {
+                zuse_protocol::SandboxLevel::WorkspaceWrite
+            },
         };
         core.workspace.set_chat_config(CHAT, &config).unwrap();
         core.doc_host
             .queue_message(CHAT, "opening", Vec::new())
             .unwrap();
         wait_for(|| prompts.lock().unwrap().len() == 1, "first turn").await;
+        config.sandbox = if send_now {
+            zuse_protocol::SandboxLevel::WorkspaceWrite
+        } else {
+            zuse_protocol::SandboxLevel::DangerFullAccess
+        };
         config.model = Some("new-model".into());
         config.reasoning = None;
         config
@@ -1772,6 +1781,8 @@ async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
         {
             let requests = harness.requests.lock().unwrap();
             assert_eq!(requests[0].model.as_deref(), Some("old-model"));
+            assert_eq!(requests[1].sandbox, config.sandbox);
+            assert_eq!(requests[1].auto_approve, !send_now);
             assert_eq!(requests[1].model, config.model);
             assert_eq!(requests[1].reasoning, config.reasoning);
             assert_eq!(requests[1].model_options, config.model_options);

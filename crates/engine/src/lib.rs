@@ -378,7 +378,9 @@ impl EngineCore {
             doc_host.set_managed_recovery();
             doc_host.disable_native_provider_import();
         }
-        let workspace = WorkspaceHost::open(
+        let sidebar_ready_without_edge =
+            matches!(profile.scope(), WorkspaceScope::Development) && edge.is_none();
+        let workspace = WorkspaceHost::open_with_sidebar_readiness(
             store,
             WorkspaceHostConfig {
                 device_id: device_id.clone(),
@@ -389,6 +391,7 @@ impl EngineCore {
                 edge: edge.clone(),
                 local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
+            sidebar_ready_without_edge,
         )?;
         workspace.set_zappers(zappers.clone());
         doc_host.set_workspace(workspace.clone());
