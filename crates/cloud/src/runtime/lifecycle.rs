@@ -211,17 +211,32 @@ impl RetainedProvider for Boxd {
 fn provider_error(_: ProviderError) -> ApiError {
     ApiError::unavailable("cloud_retained_provider_failed")
 }
-/// The original allocation has not produced an enrolled computer yet, and no
-/// lifecycle operation or archive owns the workspace.
-fn first_start_pending(row: &Value) -> bool {
+/// A computer with nothing to capture: its storage was never committed (no
+/// enrollment, or a startup binding still only prepared), no agent session
+/// ever recorded state, and no archive, restore or repair owns it. An archive
+/// of it keeps only the chat. A computer whose storage committed once is never
+/// this, even if a later generation has not re-enrolled yet: its disk may hold
+/// work.
+pub(super) fn nothing_to_capture(row: &Value) -> bool {
     let config = &row["request_config"];
+    let storage = &config["rustStorageEnrollment"];
     !deleted(row)
-        && row["desired_state"] == "ready"
-        && matches!(row["state"].as_str(), Some("queued" | "provisioning"))
-        && config["rustAllocationOperationId"].is_string()
-        && !storage_enrolled(row)
-        && config["rustLifecycleOperation"].is_null()
+        && config["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
+        && (storage.is_null()
+            || (storage["phase"] == "prepared" && storage["committedAt"].is_null()))
+        && !config["sessionHeadVersion"].is_number()
         && config["recoveryArchive"].is_null()
+        && config["rustRecoveryRestore"].is_null()
+        && !super::repair::leases_blocked(row)
+}
+/// An archive whose computer was retired with nothing to capture: there is no
+/// machine or backup to bring back, only the archived chat.
+fn empty_archive(row: &Value) -> bool {
+    row["state"] == "archived"
+        && row["desired_state"] == "archived"
+        && row["provider_sandbox_id"].is_null()
+        && row["request_config"]["recoveryArchive"].is_null()
+        && !storage_enrolled(row)
 }
 /// Archiving a computer still in its first setup ends that setup: its
 /// allocation job stops (no more preparation-hold rechecks or start retries)
@@ -330,6 +345,34 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
     ) -> Result<Value, ApiError> {
+        // One command id across both passes, so a retried archive replays as
+        // the same command.
+        let command = command
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        match self
+            .lifecycle_action_once(id, access, action, Some(&command), now)
+            .await
+        {
+            // The computer's storage committed between the archive check and
+            // the retirement taking its lock: it now has state to capture, so
+            // this pass sees that and takes the normal archive path.
+            Err(e) if e.code == super::deletion::ARCHIVE_STATE_CHANGED => {
+                self.lifecycle_action_once(id, access, action, Some(&command), now)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn lifecycle_action_once(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
         {
             return Err(ApiError::bad_request("invalid_lifecycle_command_id"));
@@ -354,16 +397,33 @@ impl RuntimeControl {
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
         }
-        // A first start that never enrolled storage has nothing to retain:
-        // archiving it cancels the start (including a stuck or failed one)
-        // and removes any machine it may have created, through deletion. A
-        // replay after that deletion began returns the same deletion.
-        if action == Action::Archive
-            && (first_start_pending(&row)
-                || row["request_config"]["rustDeleteOperation"].is_object())
-        {
-            tx.rollback().await?;
-            return self.delete_workspace(id, access, Some(&command), now).await;
+        // A computer whose storage never committed (a first start, stuck or
+        // failed, or one that enrolled but never connected) has nothing to
+        // capture, and Archive must always work. Archiving it cancels the
+        // start and deletes its machine exactly as Delete does, but the chat,
+        // its messages and its transcript stay, archived. A replay after that
+        // began (or of a Delete) returns the same retirement.
+        if action == Action::Archive {
+            if row["request_config"]["rustDeleteOperation"].is_object() {
+                tx.rollback().await?;
+                return self.delete_workspace(id, access, Some(&command), now).await;
+            }
+            if empty_archive(&row) {
+                tx.commit().await?;
+                return Ok(crate::store::Workspace { row }.public());
+            }
+            if nothing_to_capture(&row) {
+                tx.rollback().await?;
+                return self
+                    .retire_workspace(
+                        id,
+                        access,
+                        Some(&command),
+                        now,
+                        super::deletion::Retire::Archive,
+                    )
+                    .await;
+            }
         }
         if self
             .recovery_action(&mut tx, &row, action, &command, now)
@@ -389,16 +449,30 @@ impl RuntimeControl {
             return Ok(crate::store::Workspace { row }.public());
         }
         let config = &row["request_config"];
-        if deleted(&row)
-            || (row["provider"] != "boxd"
-                && !(config["rustProviderControllerVersion"] == 1
-                    && zuse_protocol::cloud_computers::ProviderId::ALL
-                        .iter()
-                        .any(|p| row["provider"] == p.as_str())))
-            || !storage_enrolled(&row)
-            || !config["rustStorageEnrollment"]["capabilities"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == CAPABILITY))
+        // Each refusal says what is actually wrong; only a runtime that lacks
+        // the lifecycle capability needs an update.
+        if deleted(&row) {
+            return Err(ApiError::conflict("cloud_workspace_deleted"));
+        }
+        if row["provider"] != "boxd"
+            && !(config["rustProviderControllerVersion"] == 1
+                && zuse_protocol::cloud_computers::ProviderId::ALL
+                    .iter()
+                    .any(|p| row["provider"] == p.as_str()))
+        {
+            return Err(ApiError::conflict("cloud_lifecycle_provider_unsupported"));
+        }
+        if empty_archive(&row) {
+            return Err(ApiError::conflict("cloud_archive_without_computer"));
+        }
+        if !storage_enrolled(&row)
+            && config["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
+        {
+            return Err(ApiError::conflict("cloud_computer_setup_incomplete"));
+        }
+        if !config["rustStorageEnrollment"]["capabilities"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == CAPABILITY))
         {
             return Err(ApiError::conflict(
                 "cloud_lifecycle_runtime_update_required",
@@ -600,8 +674,10 @@ impl RuntimeControl {
                     .staging_candidate
                     .as_ref()
                     .is_some_and(|pin| pin.expires_at > authority_now));
+        // A runtime between bootstrap and its first gateway commit is the
+        // computer's only runtime, not a fenced one (see `lifecycle_enrolled`).
         if deleted(&row)
-            || !storage_enrolled(&row)
+            || !lifecycle_enrolled(&row)
             || row["runtime_credential_hash"]
                 .as_str()
                 .is_none_or(|h| !equal(h, &hash(credential)))
@@ -610,6 +686,7 @@ impl RuntimeControl {
                 .unwrap_or(0)
                 <= authority_now
         {
+            log_fence("lifecycle", id, &row, credential, authority_now);
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         if shared {

@@ -1,7 +1,9 @@
 //! Log why a chat's message or computer action was refused. Clients turn
 //! some refusals into generic text, so without this a 4xx code on these
 //! routes is lost. Logs only the code, workspace id and route template:
-//! never a message, header or body.
+//! never a message, header or body. The gateway upgrade is included: a
+//! runtime's first upgrade also commits its storage binding, and a refusal
+//! there was otherwise invisible on the server.
 use crate::error::ErrorCode;
 use axum::{
     extract::{MatchedPath, Request},
@@ -20,7 +22,7 @@ fn logged(route: &str) -> bool {
         "task-commands" | "computer-recreations" | "runtime-repairs" | "allocations" | "commands"
     ) || matches!(
         rest,
-        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle"
+        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | "gateway"
     )
 }
 

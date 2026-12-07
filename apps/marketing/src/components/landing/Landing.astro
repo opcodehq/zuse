@@ -1,0 +1,203 @@
+---
+import FeatureTabs from "@/components/demos/FeatureTabs";
+import AppDemo from "@/components/demos/AppDemo";
+import HeroPhone from "@/components/demos/HeroPhone";
+import Workflow from "@/components/demos/Workflow";
+import { AppIcon, PROVIDERS, type Provider } from "@/components/demos/zuse-ui";
+import DownloadButton from "@/components/site/DownloadButton.astro";
+import GlassArt from "@/components/site/GlassArt.astro";
+import { catalog } from "@/i18n/catalog";
+import { landingCopy } from "@/i18n/landing";
+import { type WebsiteLocale, websiteLocales, websitePath } from "@/i18n/registry";
+import Base from "@/layouts/Base.astro";
+import { FAQ_ITEMS } from "@/lib/faq-items";
+import { localizedHref } from "@/lib/localized-pages";
+import { getSEO } from "@/lib/seo";
+import { DOCS_START_URL, GITHUB_URL, PRICING_PATH } from "@/lib/site";
+import { createHomepageStructuredData } from "@/lib/structured-data/homepage-structured-data";
+import { openGraphLocale } from "@/lib/website-localization";
+
+interface Props {
+	locale: WebsiteLocale;
+}
+
+const { locale } = Astro.props;
+const t = landingCopy(locale);
+const messages = catalog(locale);
+const english = catalog("en");
+// Only the demo's own strings go to the browser.
+const demoMessages = Object.fromEntries(Object.entries(messages).filter(([key]) => key.startsWith("demo:")));
+const seo = getSEO({
+	absoluteTitle: messages["landing:meta_title"],
+	description: messages["landing:meta_description"],
+	path: websitePath(locale),
+	alternatesOf: "/",
+	ogLocale: openGraphLocale(locale),
+	ogAlternateLocales: websiteLocales.filter((l) => l !== locale).map(openGraphLocale),
+});
+const structuredData = [createHomepageStructuredData(locale, messages, english)];
+const faqs = FAQ_ITEMS.map((item) => ({ q: messages[item.question], a: messages[item.answer] }));
+const pricingHref = localizedHref(PRICING_PATH, locale);
+
+const agents = Object.keys(PROVIDERS) as Provider[];
+const ICONS = [
+	"M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.1.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.6 1.03 2.69 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z",
+	"M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6",
+	"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
+	"M2 4h20v12H2zM8 20h8M12 16v4",
+];
+const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
+---
+
+<Base seo={seo} lang={locale} structuredData={structuredData}>
+	<main>
+		<!-- Hero -->
+		<section class="relative">
+			<GlassArt class="inset-x-0 -top-16 h-[860px] max-md:top-[260px] max-md:h-[520px] max-md:opacity-70" />
+			<div class="container-page relative pt-16 md:pt-24">
+				<a
+					href="/changelog"
+					class="bg-surface/70 text-ink-2 ring-line hover:ring-line-strong inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm ring-1 backdrop-blur transition-shadow"
+				>
+					<span class="bg-accent size-1.5 rounded-full shadow-[0_0_0_3px_rgb(200_245_66/0.35)]"></span>
+					{t.badge}
+					<span aria-hidden="true" class="text-faint">→</span>
+				</a>
+				<h1 class="mt-6 max-w-[15ch] text-[48px] md:text-[76px]">
+					{t.title}
+				</h1>
+				<p class="text-ink-2 mt-5 max-w-[46ch] text-lg md:text-xl">
+					{t.subtitle}
+				</p>
+				<div class="mt-8 flex flex-wrap items-center gap-3">
+					<DownloadButton locale={locale} />
+					<a href={DOCS_START_URL} class="btn btn-secondary">{t.docs}</a>
+				</div>
+			</div>
+
+			<div class="container-page relative mt-14 md:mt-20">
+				<div class="relative mx-auto max-w-[1152px] xl:mr-[160px]">
+					<div class="glass-frame">
+						<!-- Rendered in the browser only: the demo's timestamps come from the current time -->
+						<div class="inner min-h-[720px]">
+							<AppDemo client:only="react" locale={locale} messages={demoMessages} />
+						</div>
+					</div>
+					<!-- The same chat on iPhone, off the window's right edge, clear of the composer -->
+					<div class="pointer-events-none absolute top-[56px] -right-[256px] hidden w-[300px] xl:block">
+						<HeroPhone client:visible />
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<!-- Agents strip -->
+		<section class="container-page mt-28 md:mt-32" aria-label="Supported agents">
+			<div class="flex flex-wrap items-center justify-center gap-x-10 gap-y-5">
+				<span class="text-muted text-sm">{t.agentsLabel}</span>
+				{
+					agents.map((p) => (
+						<span class="text-ink-2 flex items-center gap-2.5 text-[17px] font-medium">
+							<span style={`color:${PROVIDERS[p].color ?? "var(--ink)"}`}>
+								<AppIcon name={p} size={20} />
+							</span>
+							{PROVIDERS[p].label}
+						</span>
+					))
+				}
+				<span class="text-muted text-[17px]">{t.anyAcp}</span>
+			</div>
+		</section>
+
+		<!-- Workflow -->
+		<section id="product" class="container-page scroll-mt-24 pt-28 md:pt-36">
+			<h2 class="max-w-[18ch] text-4xl md:text-[56px]">{t.workflowTitle}</h2>
+			<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">
+				{t.workflowBody}
+			</p>
+			<a href={DOCS_START_URL} class="text-ink mt-5 inline-flex items-center gap-1.5 text-[15px] font-medium hover:underline hover:underline-offset-4">
+				{t.quickstart} <span aria-hidden="true">→</span>
+			</a>
+			<div class="wf-panel mt-12 p-5 md:p-10">
+				<Workflow client:visible />
+			</div>
+		</section>
+
+		<!-- How it works -->
+		<section class="container-page pt-28 md:pt-40">
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<h2 class="max-w-[16ch] text-4xl md:text-[56px]">{t.tabsTitle}</h2>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">
+					{t.tabsBody}
+				</p>
+			</div>
+			<div class="mt-14">
+				<FeatureTabs client:visible tabs={t.tabs} />
+			</div>
+		</section>
+
+		<!-- Why Zuse -->
+		<section class="container-page pt-28 md:pt-40" aria-labelledby="why-heading">
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<h2 id="why-heading" class="max-w-[16ch] text-4xl md:text-[56px]">{t.pillarsTitle}</h2>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.pillarsBody}</p>
+			</div>
+			<div class="border-line mt-14 grid gap-x-10 gap-y-10 border-t pt-10 sm:grid-cols-2 lg:grid-cols-4">
+				{
+					pillars.map((pillar) => (
+						<div>
+							<span class="bg-accent/30 text-[#3f6212] grid size-10 place-items-center rounded-xl dark:bg-[#c8f542]/10 dark:text-[#c8f542]">
+								<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<path d={pillar.icon} />
+								</svg>
+							</span>
+							<h3 class="mt-5 text-xl">{pillar.title}</h3>
+							<p class="text-ink-2 mt-2 text-[15px]">{pillar.body}</p>
+						</div>
+					))
+				}
+			</div>
+		</section>
+
+		<!-- FAQ -->
+		<section id="faq" class="container-page scroll-mt-24 pt-28 md:pt-40">
+			<div class="grid gap-10 md:grid-cols-[1fr_1.6fr]">
+				<div>
+					<h2 class="text-4xl md:text-[56px]">{t.faqTitle}</h2>
+					<p class="text-ink-2 mt-4">
+						{t.faqMore[0]}<a href={DOCS_START_URL} class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">{t.faqMore[1]}</a>{t.faqMore[2]}<a href={GITHUB_URL} class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">GitHub</a>{t.faqMore[3]}
+					</p>
+				</div>
+				<div class="border-line divide-line divide-y border-y">
+					{
+						faqs.map((item, i) => (
+							<details class="group" open={i === 0}>
+								<summary class="text-ink flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-lg [&::-webkit-details-marker]:hidden">
+									{item.q}
+									<span aria-hidden="true" class="text-muted grid size-6 flex-none place-items-center transition-transform group-open:rotate-45">
+										<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+									</span>
+								</summary>
+								<p class="text-ink-2 max-w-[62ch] pb-6">{item.a}</p>
+							</details>
+						))
+					}
+				</div>
+			</div>
+		</section>
+
+		<!-- Final call -->
+		<section class="relative pt-32 pb-12 md:pt-44">
+			<div class="container-page relative text-center">
+				<h2 class="mx-auto max-w-[20ch] text-5xl md:text-[72px]">{t.finalTitle}</h2>
+				<p class="text-ink-2 mx-auto mt-5 max-w-[44ch] text-lg">
+					{t.finalBody}
+				</p>
+				<div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+					<DownloadButton locale={locale} />
+					<a href={pricingHref} class="btn btn-secondary">{t.pricing}</a>
+				</div>
+			</div>
+		</section>
+	</main>
+</Base>

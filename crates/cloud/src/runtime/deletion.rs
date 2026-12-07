@@ -74,6 +74,33 @@ impl DeletionProvider for crate::providers::boxd::Boxd {
         self.destroy(id).await
     }
 }
+/// An archive retirement found the computer had state to capture once it held
+/// the lock; the archive is retried on the normal capture path.
+pub(super) const ARCHIVE_STATE_CHANGED: &str = "cloud_archive_state_changed";
+/// What a retirement keeps. Delete removes the computer and everything the
+/// chat stored; archive removes only the computer (and any machine its start
+/// created) and keeps the chat, its messages and its transcript, archived.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retire {
+    Delete,
+    /// Archive of a computer with nothing to capture (its storage never
+    /// committed): no backup is possible or needed, so the machine is
+    /// deleted exactly like Delete does and the chat ends archived.
+    Archive,
+}
+/// Whether this deletion job retires the computer of an archive rather than
+/// deleting the workspace. Both the job and the workspace must say so.
+pub(super) fn archive_retirement(row: &Value, job: &jobs::Job) -> bool {
+    let operation = &row["request_config"]["rustDeleteOperation"];
+    job.payload["archive"] == true
+        && operation["archive"] == true
+        && operation["id"] == job.payload["operationId"]
+        && row["desired_state"] == "archived"
+}
+/// The workspace a deletion job may still act on.
+pub(super) fn retiring(row: &Value, job: &jobs::Job) -> bool {
+    row["desired_state"] == "deleted" || archive_retirement(row, job)
+}
 impl RuntimeControl {
     pub async fn delete_workspace(
         &self,
@@ -81,6 +108,17 @@ impl RuntimeControl {
         access: &crate::access::Access,
         command: Option<&str>,
         now: i64,
+    ) -> Result<Value, ApiError> {
+        self.retire_workspace(id, access, command, now, Retire::Delete)
+            .await
+    }
+    pub(super) async fn retire_workspace(
+        &self,
+        id: &str,
+        access: &crate::access::Access,
+        command: Option<&str>,
+        now: i64,
+        mode: Retire,
     ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 128 || s.chars().any(char::is_control))
         {
@@ -133,10 +171,19 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("cloud_delete_runtime_update_required"));
         }
-        if !self
-            .transcript_objects
-            .as_ref()
-            .is_some_and(|o| o.supports_purge())
+        // Archive retires a machine only while it still has nothing to
+        // capture. Its storage can commit after the archive check released
+        // its lock and before this one was taken; deleting it then would lose
+        // that state, so refuse and let the normal archive path capture it.
+        if mode == Retire::Archive && !super::lifecycle::nothing_to_capture(&row) {
+            return Err(ApiError::conflict(ARCHIVE_STATE_CHANGED));
+        }
+        // An archive keeps every object: only Delete purges them.
+        if mode == Retire::Delete
+            && !self
+                .transcript_objects
+                .as_ref()
+                .is_some_and(|o| o.supports_purge())
         {
             return Err(ApiError::unavailable("cloud_object_purge_unsupported"));
         }
@@ -150,11 +197,18 @@ impl RuntimeControl {
         let command = command
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let digest = self
-            .master
-            .digest_api(&format!("delete-workspace:{id}"), &command);
+        let archive = mode == Retire::Archive;
+        let digest = self.master.digest_api(
+            &format!(
+                "{}-workspace:{id}",
+                if archive { "archive" } else { "delete" }
+            ),
+            &command,
+        );
+        // The creation idempotency key is released only by a real deletion.
         let idempotency = row["idempotency_key"]
             .as_str()
+            .filter(|_| !archive)
             .map(|key| self.delete_idempotency(&access.owner_id, key));
         sqlx::query("INSERT INTO zuse_rust_deletions(workspace_id,account_id,operation_id,command_digest,idempotency_digest,generation,phase,requested_at) VALUES($1,$2,$3,$4,$5,$6,'providers',$7)").bind(id).bind(&access.owner_id).bind(&operation).bind(digest).bind(idempotency).bind(next).bind(now).execute(&mut *tx).await?;
         sqlx::query("UPDATE zuse_rust_control_owners SET generation=$2,updated_at=$3 WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust'").bind(id).bind(next).bind(now).execute(&mut *tx).await?;
@@ -162,10 +216,27 @@ impl RuntimeControl {
         config["runtimeGeneration"] = json!(next);
         config["gatewayEpoch"] = json!(next_epoch);
         config["destructionFence"] = json!(fence);
-        config["rustDeleteOperation"] = json!({"id":operation,"phase":"providers"});
-        config["cloudMailboxLifecyclePending"] =
-            json!({"action":"delete","destructionFence":fence});
-        sqlx::query("UPDATE api_cloud_workspaces SET state='deleting',desired_state='deleted',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='delete-pending',revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
+        if archive {
+            config["rustDeleteOperation"] =
+                json!({"id":operation,"phase":"providers","archive":true});
+            // Nothing will run its turns again: settle them for review,
+            // as archiving a failed setup does.
+            if crate::db::schema::present_in(
+                &mut *tx,
+                "SELECT to_regclass('zuse_rust_task_command_execution') IS NOT NULL AND to_regclass('zuse_rust_account_event_outbox') IS NOT NULL",
+            )
+            .await?
+            {
+                lifecycle::backstop::settle_lost_turns_tx(&mut tx, &row, now).await?;
+            }
+            sqlx::query("UPDATE api_cloud_workspaces SET state='archiving',desired_state='archived',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='archive-retiring-computer',archive_requested_at=$3,archive_delete_at=$4,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
+                .bind(id).bind(config).bind(now).bind(now.saturating_add(zuse_protocol::cloud::ARCHIVE_RETENTION_MS)).execute(&mut *tx).await?;
+        } else {
+            config["rustDeleteOperation"] = json!({"id":operation,"phase":"providers"});
+            config["cloudMailboxLifecyclePending"] =
+                json!({"action":"delete","destructionFence":fence});
+            sqlx::query("UPDATE api_cloud_workspaces SET state='deleting',desired_state='deleted',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='delete-pending',revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
+        }
         sqlx::query("DELETE FROM zuse_rust_gateway_leases WHERE workspace_id=$1")
             .bind(id)
             .execute(&mut *tx)
@@ -177,7 +248,11 @@ impl RuntimeControl {
             JOB_KIND,
             id,
             next,
-            &json!({"operationId":operation}),
+            &if archive {
+                json!({"operationId":operation,"archive":true})
+            } else {
+                json!({"operationId":operation})
+            },
             now,
         )
         .await?;
@@ -235,7 +310,7 @@ impl RuntimeControl {
                 error.code,
             )
             .await?;
-            sqlx::query("UPDATE api_cloud_workspaces SET status_code=$3,revision=revision+1 WHERE workspace_id=$1 AND desired_state='deleted' AND state='deleting' AND EXISTS(SELECT 1 FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' AND generation=$2)").bind(&job.resource_id).bind(job.generation).bind(error.code).execute(&self.pool).await?;
+            sqlx::query("UPDATE api_cloud_workspaces SET status_code=$3,revision=revision+1 WHERE workspace_id=$1 AND (desired_state='deleted' AND state='deleting' OR desired_state='archived' AND state='archiving' AND request_config#>>'{rustDeleteOperation,archive}'='true') AND EXISTS(SELECT 1 FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' AND generation=$2)").bind(&job.resource_id).bind(job.generation).bind(error.code).execute(&self.pool).await?;
         }
         result
     }
@@ -251,7 +326,7 @@ impl RuntimeControl {
                 let mut tx = self.pool.begin().await?;
                 let (row, generation, _) = locked_workspace(&mut tx, &job.resource_id).await?;
                 recovery::active_job(&mut tx, job).await?;
-                if generation != job.generation || row["desired_state"] != "deleted" {
+                if generation != job.generation || !retiring(&row, job) {
                     return Err(fenced());
                 }
                 sqlx::query("UPDATE api_cloud_workspaces SET status_code='delete-waiting-for-execution' WHERE workspace_id=$1").bind(&job.resource_id).execute(&mut *tx).await?;
@@ -264,7 +339,7 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, &job.resource_id).await?;
         recovery::active_job(&mut tx, job).await?;
-        if generation != job.generation || row["desired_state"] != "deleted" {
+        if generation != job.generation || !retiring(&row, job) {
             return Err(fenced());
         }
         if row["provider"] != provider.provider_id() {

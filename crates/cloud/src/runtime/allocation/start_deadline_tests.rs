@@ -115,7 +115,12 @@ impl AllocationProvider for Fake {
         Ok(())
     }
 }
-struct PurgeableObjects;
+/// Records every prefix purged, so a test can see what Delete or Archive
+/// removed from the object store.
+#[derive(Default)]
+struct PurgeableObjects {
+    purged: Mutex<Vec<String>>,
+}
 #[async_trait]
 impl crate::objects::Objects for PurgeableObjects {
     async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, ApiError> {
@@ -127,7 +132,8 @@ impl crate::objects::Objects for PurgeableObjects {
     fn supports_purge(&self) -> bool {
         true
     }
-    async fn purge_prefix(&self, _: &str) -> Result<bool, ApiError> {
+    async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
+        self.purged.lock().unwrap().push(prefix.to_owned());
         Ok(true)
     }
 }
@@ -147,6 +153,7 @@ struct Fixture {
     schema: String,
     pool: PgPool,
     control: RuntimeControl,
+    objects: std::sync::Arc<PurgeableObjects>,
     id: String,
     op: String,
 }
@@ -203,6 +210,7 @@ impl Fixture {
         sqlx::query("INSERT INTO api_cloud_workspace_launch_intents VALUES($1,'user-bob','chat','session','turn','original-cid','original-sealed-intent',$2,$3)").bind(&id).bind(now+3_600_000).bind(now).execute(&pool).await.unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&[61; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([61;32]),"x":B64.encode(key.verifying_key().as_bytes())});
+        let objects = std::sync::Arc::new(PurgeableObjects::default());
         let control = RuntimeControl::from_pool(
             pool.clone(),
             MasterKey::parse(&B64.encode([62; 32])).unwrap(),
@@ -213,7 +221,7 @@ impl Fixture {
         } else {
             vec![]
         })
-        .with_transcript_objects(std::sync::Arc::new(PurgeableObjects));
+        .with_transcript_objects(objects.clone());
         assert_eq!(control.statement_batch_available().await.unwrap(), batched);
         let op = control
             .queue_allocation(&id, "original-base", now)
@@ -224,6 +232,7 @@ impl Fixture {
             schema,
             pool,
             control,
+            objects,
             id,
             op,
         }
@@ -611,7 +620,14 @@ async fn archive_or_delete_cancels_a_stuck_first_start() {
                     .await
             }
             .unwrap_or_else(|e| panic!("{action} stopped={stopped}: {}", e.code));
-            assert_eq!(body["state"], "deleting", "{action}");
+            // Archive keeps the chat (archived); Delete removes it. Either way
+            // the start's machine is removed by the deletion job.
+            let retiring = if action == "archive" {
+                "archiving"
+            } else {
+                "deleting"
+            };
+            assert_eq!(body["state"], retiring, "{action}");
             // The allocation is cancelled: nothing claims it again.
             assert_eq!(f.job_state().await, "completed", "{action}");
             assert!(!f.attempt(&fake).await.unwrap());
@@ -639,9 +655,517 @@ async fn archive_or_delete_cancels_a_stuck_first_start() {
                     )
                     .await
                     .unwrap();
-                assert_eq!(replay["state"], "deleting");
+                assert_eq!(replay["state"], "archiving");
             }
             f.close().await;
         }
     }
+}
+
+/// REGRESSION GUARD for workspace_5a72faaa (2026-12-07): the runtime enrolled
+/// (setup, `runtime-authenticating`, startup binding prepared), its first
+/// gateway upgrade failed and it exited. Nothing relaunches an enrolled
+/// runtime, so the allocation re-inspected the running machine every two
+/// seconds, past attempt 400, with nothing on it.
+///
+/// Invariant: a first start whose runtime enrolled but is not online stops at
+/// `ALLOCATION_START_DEADLINE_MS`: the job fails and, in the same transaction,
+/// the computer sleeps (a quiesced pause of its machine). Before the deadline
+/// it keeps waiting without relaunching. An online runtime is never stopped.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_enrolled_runtime_that_never_comes_online_stops_its_machine_at_the_deadline() {
+    struct Shape {
+        name: &'static str,
+        state: &'static str,
+        runtime_state: &'static str,
+        storage_phase: &'static str,
+        stops: bool,
+    }
+    let shapes = [
+        Shape {
+            name: "binding prepared, gateway never attached (the incident)",
+            state: "setup",
+            runtime_state: "connecting",
+            storage_phase: "prepared",
+            stops: true,
+        },
+        Shape {
+            name: "enrolled while the row still read provisioning",
+            state: "provisioning",
+            runtime_state: "connecting",
+            storage_phase: "prepared",
+            stops: true,
+        },
+        Shape {
+            name: "storage committed, gateway dropped, no preparation hold",
+            state: "setup",
+            runtime_state: "offline",
+            storage_phase: "committed",
+            stops: true,
+        },
+        Shape {
+            name: "runtime online and still setting up",
+            state: "setup",
+            runtime_state: "online",
+            storage_phase: "committed",
+            stops: false,
+        },
+    ];
+    for shape in shapes {
+        let label = shape.name;
+        let f = Fixture::new(false).await;
+        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+            .execute(&f.pool).await.unwrap();
+        let fake = Fake::new(Create::Ok, Find::Works);
+        let name: String = sqlx::query_scalar(
+            "SELECT machine_name FROM zuse_rust_allocations WHERE operation_id=$1",
+        )
+        .bind(&f.op)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        *fake.machine.lock().unwrap() = Some(Machine {
+            id: "machine-1".into(),
+            name,
+            state: MachineState::Running,
+            vcpu: None,
+            memory_bytes: None,
+        });
+        let disk: String = sqlx::query_scalar("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE operation_id=$1 RETURNING storage_incarnation_id")
+            .bind(&f.op).fetch_one(&f.pool).await.unwrap();
+        let enrolled = json!({
+            "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+            "rustFastStartVersion":1,"startupBindingVersion":2,
+            "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+            "runtimeCredentialExpiresAtMs":clock_ms()+15*MIN,
+            "runtimeBootstrapReceipt":{"workspaceId":f.id,"generation":1,"gatewayEpoch":1},
+            "rustStorageEnrollment":{"enrollmentId":"enrollment","phase":shape.storage_phase,"generation":1,
+                "sourceSandboxId":"machine-1","storageIncarnationId":disk,
+                "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key",
+                "capabilities":[zuse_protocol::cloud_lifecycle::CAPABILITY]}
+        });
+        sqlx::query("UPDATE api_cloud_workspaces SET state=$2,runtime_state=$3,status_code='runtime-authenticating',provider_sandbox_id='machine-1',runtime_credential_hash='live',request_config=request_config||$4 WHERE workspace_id=$1")
+            .bind(&f.id).bind(shape.state).bind(shape.runtime_state).bind(enrolled).execute(&f.pool).await.unwrap();
+        // The launch succeeded (attempt 2 in production) long enough ago that
+        // the relaunch delay has passed, while the start is still inside its
+        // deadline: only the runtime's enrollment keeps it from relaunching.
+        let launched = clock_ms() - 5 * super::RELAUNCH_AFTER_MS;
+        f.exec(&format!("UPDATE zuse_rust_jobs SET payload=jsonb_set(payload,'{{launchedAt}}',to_jsonb({launched}::bigint)) WHERE resource_id=$1 AND kind='{JOB_KIND}'")).await;
+        let started = 6 * MIN;
+        assert!(started < super::super::effects::ALLOCATION_START_DEADLINE_MS);
+        assert!(clock_ms() - launched > super::RELAUNCH_AFTER_MS);
+        f.age_start(started).await;
+        let launches = || fake.launches.load(Ordering::SeqCst);
+        // Before the deadline: waits, re-inspecting, without relaunching.
+        for pass in 0..20 {
+            assert!(f.attempt(&fake).await.unwrap(), "{label}: pass {pass}");
+            assert_eq!(f.job_state().await, "pending", "{label}: pass {pass}");
+        }
+        assert_eq!(launches(), 0, "{label}: an enrolled runtime was relaunched");
+        f.age_start(11 * MIN).await;
+        assert!(f.attempt(&fake).await.unwrap(), "{label}");
+        let row = f.row().await;
+        let sleeps: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' AND phase='quiesced' AND source_machine_id='machine-1'",
+        )
+        .bind(&f.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        if !shape.stops {
+            assert_eq!(f.job_state().await, "pending", "{label}");
+            assert_eq!(row["state"], shape.state, "{label}");
+            assert_eq!(sleeps, 0, "{label}");
+            f.close().await;
+            continue;
+        }
+        // At the deadline: the start fails and the machine is slept.
+        let (job_state, code): (String, Option<String>) = sqlx::query_as(
+            "SELECT state,last_error_code FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2",
+        )
+        .bind(&f.id)
+        .bind(JOB_KIND)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(job_state, "failed", "{label}");
+        assert_eq!(code.as_deref(), Some(rejection::START_OVERDUE), "{label}");
+        assert_eq!(row["state"], "pausing", "{label}");
+        assert_eq!(row["desired_state"], "paused", "{label}");
+        assert_eq!(row["runtime_state"], "offline", "{label}");
+        assert_eq!(sleeps, 1, "{label}");
+        let config = &row["request_config"];
+        assert_eq!(
+            config["rustLifecycleOperation"]["action"], "pause",
+            "{label}"
+        );
+        assert_eq!(
+            config["rustLifecycleOperation"]["phase"], "quiesced",
+            "{label}"
+        );
+        assert_eq!(
+            config[rejection::START_OVERDUE_MARKER]["statusCode"],
+            "runtime-authenticating",
+            "{label}"
+        );
+        let lifecycle: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM zuse_rust_jobs WHERE resource_id=$1 AND kind=$2 AND state='pending'",
+        )
+        .bind(&f.id)
+        .bind(super::super::lifecycle::JOB_KIND)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(lifecycle, 1, "{label}: the pause is queued");
+        // Settled: nothing claims the start again, creates or launches.
+        assert!(!f.attempt(&fake).await.unwrap(), "{label}");
+        assert_eq!((fake.creates(), launches()), (0, 0), "{label}");
+        f.close().await;
+    }
+}
+
+/// A machine that is deleted for real, so a test can see it is gone.
+struct Deletable {
+    machine: Mutex<Option<Machine>>,
+    destroyed: AtomicUsize,
+}
+#[async_trait]
+impl crate::runtime::deletion::DeletionProvider for Deletable {
+    async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
+        Ok(self
+            .machine
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|m| m.id == id || m.name == id))
+    }
+    async fn destroy(&self, id: &str) -> Result<(), ProviderError> {
+        let mut machine = self.machine.lock().unwrap();
+        if machine.as_ref().is_some_and(|m| m.id == id) {
+            *machine = None;
+            self.destroyed.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+/// workspace_5a72faaa (2026-12-07): storage enrollment still "prepared"
+/// (the runtime enrolled, never connected), the computer paused by the
+/// backstop. Archive was refused with `cloud_lifecycle_runtime_update_required`
+/// ("This computer needs an update"). There is nothing to capture, so Archive
+/// must succeed: the machine is deleted exactly like Delete does, and the chat
+/// with its messages stays, archived.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_whose_storage_never_committed_archives_and_its_machine_is_deleted() {
+    for (state, desired, status) in [
+        ("paused", "paused", "paused"),
+        ("setup", "ready", "runtime-authenticating"),
+    ] {
+        let label = state;
+        let f = Fixture::new(false).await;
+        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+            .execute(&f.pool).await.unwrap();
+        // Deletion also looks for machines a restore or recovery recorded.
+        for migration in [
+            super::super::recovery::MIGRATION,
+            super::super::restore::MIGRATION,
+            include_str!("../../../migrations/0012_provider_receipts.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&f.pool).await.unwrap();
+        }
+        let name: String = sqlx::query_scalar("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE operation_id=$1 RETURNING machine_name")
+            .bind(&f.op).fetch_one(&f.pool).await.unwrap();
+        let disk: String = sqlx::query_scalar(
+            "SELECT storage_incarnation_id FROM zuse_rust_allocations WHERE operation_id=$1",
+        )
+        .bind(&f.op)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        let provider = Deletable {
+            machine: Mutex::new(Some(Machine {
+                id: "machine-1".into(),
+                name,
+                state: MachineState::Stopped,
+                vcpu: None,
+                memory_bytes: None,
+            })),
+            destroyed: AtomicUsize::new(0),
+        };
+        let prepared = json!({
+            "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+            "rustFastStartVersion":1,"startupBindingVersion":2,
+            "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+            "runtimeBootstrapReceipt":{"workspaceId":f.id,"generation":1,"gatewayEpoch":1},
+            "rustStorageEnrollment":{"enrollmentId":"enrollment","phase":"prepared","generation":1,
+                "sourceSandboxId":"machine-1","storageIncarnationId":disk,
+                "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key"}
+        });
+        sqlx::query("UPDATE api_cloud_workspaces SET state=$2,desired_state=$3,status_code=$4,runtime_state='offline',provider_sandbox_id='machine-1',runtime_credential_hash='live',request_config=request_config||$5 WHERE workspace_id=$1")
+            .bind(&f.id).bind(state).bind(desired).bind(status).bind(prepared).execute(&f.pool).await.unwrap();
+        // The chat's first message, still queued: it must survive the archive.
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,updated_at) VALUES($1,'launch','queued',1)")
+            .bind(&f.id).execute(&f.pool).await.unwrap();
+        // A message the API stored for the chat (the table Delete purges),
+        // with the production schema.
+        sqlx::raw_sql(r#"CREATE TABLE "api_cloud_workspace_api_messages" ("message_id" text PRIMARY KEY NOT NULL,"workspace_id" text NOT NULL,"account_id" text NOT NULL,"seq" bigint NOT NULL,"role" text NOT NULL,"sealed_content" text NOT NULL,"command_id" text,"turn_id" text,"outcome" text,"status" text NOT NULL,"created_at" bigint NOT NULL,"delivery_attempted_at" bigint,"delivered_at" bigint,"expires_at" bigint)"#)
+            .execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_workspace_api_messages(message_id,workspace_id,account_id,seq,role,sealed_content,command_id,status,created_at) VALUES('message-first',$1,'user-bob',1,'user','sealed-first-message','launch','pending',1)")
+            .bind(&f.id).execute(&f.pool).await.unwrap();
+        let access = actor();
+        let archive = |command: &'static str| {
+            f.control.lifecycle_action(
+                &f.id,
+                &access,
+                zuse_protocol::cloud_lifecycle::Action::Archive,
+                Some(command),
+                clock_ms(),
+            )
+        };
+        let body = archive("archive-uncaptured")
+            .await
+            .unwrap_or_else(|e| panic!("{label}: archive refused: {}", e.code));
+        assert_eq!(body["state"], "archiving", "{label}");
+        assert_eq!(
+            f.job_state().await,
+            "completed",
+            "{label}: the start is cancelled"
+        );
+        // The deletion job removes the machine, then the archive completes.
+        for _ in 0..10 {
+            if !f.control.delete_once(&provider, clock_ms()).await.unwrap() {
+                break;
+            }
+            f.exec("UPDATE zuse_rust_jobs SET due_at=0 WHERE resource_id=$1 AND state='pending'")
+                .await;
+        }
+        assert_eq!(provider.destroyed.load(Ordering::SeqCst), 1, "{label}");
+        let row = f.row().await;
+        assert_eq!(row["state"], "archived", "{label}");
+        assert_eq!(row["desired_state"], "archived", "{label}");
+        assert!(row["provider_sandbox_id"].is_null(), "{label}");
+        assert!(row["archive_delete_at"].is_number(), "{label}");
+        let status = crate::archive::status(&row);
+        assert!(status.archived && !status.machine_retained, "{label}");
+        // The chat and its messages are kept, not purged as Delete would.
+        let kept: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1)+(SELECT count(*) FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1)")
+            .bind(&f.id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(kept, 2, "{label}");
+        let message: (String, String, String) = sqlx::query_as("SELECT message_id,role,sealed_content FROM api_cloud_workspace_api_messages WHERE workspace_id=$1")
+            .bind(&f.id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(
+            message,
+            (
+                "message-first".into(),
+                "user".into(),
+                "sealed-first-message".into()
+            ),
+            "{label}: the chat's message survives the archive"
+        );
+        assert_eq!(
+            *f.objects.purged.lock().unwrap(),
+            Vec::<String>::new(),
+            "{label}: Archive purged stored objects"
+        );
+        let deletions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM zuse_rust_deletions WHERE workspace_id=$1")
+                .bind(&f.id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(deletions, 0, "{label}");
+        // Archiving again is a no-op; Unarchive says why there is nothing to
+        // bring back (never "needs an update"); Delete still works.
+        assert_eq!(
+            archive("archive-again").await.unwrap()["state"],
+            "archived",
+            "{label}"
+        );
+        let refused = f
+            .control
+            .lifecycle_action(
+                &f.id,
+                &actor(),
+                zuse_protocol::cloud_lifecycle::Action::Unarchive,
+                Some("unarchive-uncaptured"),
+                clock_ms(),
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, "cloud_archive_without_computer", "{label}");
+        let deleted = f
+            .control
+            .delete_workspace(&f.id, &actor(), Some("delete-archived"), clock_ms())
+            .await
+            .unwrap_or_else(|e| panic!("{label}: delete refused: {}", e.code));
+        assert_eq!(deleted["state"], "deleting", "{label}");
+        // Delete, unlike Archive, purges the objects and the message.
+        for _ in 0..10 {
+            if !f.control.delete_once(&provider, clock_ms()).await.unwrap() {
+                break;
+            }
+            f.exec("UPDATE zuse_rust_jobs SET due_at=0 WHERE resource_id=$1 AND state='pending'")
+                .await;
+        }
+        assert!(
+            !f.objects.purged.lock().unwrap().is_empty(),
+            "{label}: Delete purges"
+        );
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM api_cloud_workspace_api_messages WHERE workspace_id=$1",
+        )
+        .bind(&f.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "{label}: Delete removes the message");
+        f.close().await;
+    }
+}
+
+/// The storage of a computer can commit after Archive found nothing to
+/// capture and released its lock, but before the retirement takes its own.
+/// The retirement re-checks under its lock and refuses, so the machine with
+/// fresh state is never deleted; the same Archive request then takes the
+/// normal capture path.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn archive_never_retires_a_computer_whose_storage_committed_after_the_check() {
+    let f = Fixture::new(false).await;
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,session_id text NOT NULL DEFAULT 'session-bob',error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_account_event_outbox(owner_id text NOT NULL,kind text NOT NULL,resource_id text NOT NULL,workspace_id text,payload jsonb NOT NULL,created_at bigint NOT NULL)")
+        .execute(&f.pool).await.unwrap();
+    f.exec("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE workspace_id=$1 AND operation_id=$2").await;
+    let disk: String = sqlx::query_scalar(
+        "SELECT storage_incarnation_id FROM zuse_rust_allocations WHERE operation_id=$1",
+    )
+    .bind(&f.op)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let prepared = json!({
+        "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+        "rustFastStartVersion":1,"startupBindingVersion":2,
+        "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+        "runtimeBootstrapReceipt":{"workspaceId":f.id,"generation":1,"gatewayEpoch":1},
+        "rustStorageEnrollment":{"enrollmentId":"enrollment","phase":"prepared","generation":1,
+            "sourceSandboxId":"machine-1","storageIncarnationId":disk,
+            "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key",
+            "capabilities":[zuse_protocol::cloud_lifecycle::CAPABILITY]}
+    });
+    sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',status_code='paused',runtime_state='offline',provider_sandbox_id='machine-1',runtime_credential_hash='live',request_config=request_config||$2 WHERE workspace_id=$1")
+        .bind(&f.id).bind(prepared).execute(&f.pool).await.unwrap();
+    // Archive's check under its lock: nothing to capture yet.
+    assert!(super::super::lifecycle::nothing_to_capture(&f.row().await));
+    // In the gap after that lock is released, the runtime's first gateway
+    // upgrade commits its storage (as the commit writer does).
+    f.exec(&format!("UPDATE api_cloud_workspaces SET request_config=jsonb_set(jsonb_set(request_config,'{{rustStorageEnrollment,phase}}','\"committed\"'),'{{rustStorageEnrollment,committedAt}}',to_jsonb({}::bigint)) WHERE workspace_id=$1", clock_ms())).await;
+    let before = f.row().await;
+    // The retirement then takes its lock, re-checks and refuses.
+    let refused = f
+        .control
+        .retire_workspace(
+            &f.id,
+            &actor(),
+            Some("archive-raced"),
+            clock_ms(),
+            super::super::deletion::Retire::Archive,
+        )
+        .await
+        .err()
+        .expect("a computer with committed storage was retired");
+    assert_eq!(refused.code, super::super::deletion::ARCHIVE_STATE_CHANGED);
+    let after = f.row().await;
+    assert_eq!(after["state"], before["state"]);
+    assert_eq!(after["provider_sandbox_id"], "machine-1");
+    assert!(after["request_config"]["rustDeleteOperation"].is_null());
+    let deletions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM zuse_rust_deletions WHERE workspace_id=$1")
+            .bind(&f.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(deletions, 0, "no deletion job was queued");
+    // The Archive request itself now takes the normal capture path rather
+    // than retiring the machine (the internal retry after the refusal
+    // re-enters here).
+    let archived = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Archive,
+            Some("archive-after-commit"),
+            clock_ms(),
+        )
+        .await;
+    // That path captures a paused computer from the pause that left it
+    // paused; this fixture recorded none, so it stops there, but it never
+    // retires the machine.
+    assert_eq!(
+        archived.err().map(|e| e.code),
+        Some("cloud_lifecycle_operation_missing")
+    );
+    let row = f.row().await;
+    assert!(row["request_config"]["rustDeleteOperation"].is_null());
+    assert_eq!(row["provider_sandbox_id"], "machine-1");
+    let deletions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM zuse_rust_deletions WHERE workspace_id=$1")
+            .bind(&f.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(deletions, 0, "Archive retired a computer with state");
+    f.close().await;
+}
+
+/// A computer whose storage committed once is never retired by Archive as
+/// "nothing to capture", and Pause of a never-set-up computer names the real
+/// reason instead of asking for an update.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn lifecycle_refusals_say_what_is_actually_wrong() {
+    let f = Fixture::new(false).await;
+    f.exec("UPDATE zuse_rust_allocations SET phase='launching',machine_id='machine-1' WHERE workspace_id=$1 AND operation_id=$2").await;
+    sqlx::query("UPDATE api_cloud_workspaces SET state='setup',status_code='runtime-authenticating',provider_sandbox_id='machine-1',request_config=request_config||jsonb_build_object('runtimeRpcProtocol',$2::text,'rustStorageEnrollment',jsonb_build_object('phase','prepared')) WHERE workspace_id=$1")
+        .bind(&f.id).bind(zuse_protocol::cloud_gateway::RUST_RPC).execute(&f.pool).await.unwrap();
+    let pause = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Pause,
+            Some("pause-never-set-up"),
+            clock_ms(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(pause.code, "cloud_computer_setup_incomplete");
+    // Once committed (a later generation not yet re-enrolled), the disk may
+    // hold work: Archive must not take the nothing-to-capture path.
+    f.exec("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment}','{\"phase\":\"committed\",\"committedAt\":1,\"generation\":0}'::jsonb) WHERE workspace_id=$1").await;
+    let _ = f
+        .control
+        .lifecycle_action(
+            &f.id,
+            &actor(),
+            zuse_protocol::cloud_lifecycle::Action::Archive,
+            Some("archive-committed-once"),
+            clock_ms(),
+        )
+        .await;
+    let deletions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM zuse_rust_deletions WHERE workspace_id=$1")
+            .bind(&f.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        deletions, 0,
+        "a computer that committed storage was retired without capture"
+    );
+    f.close().await;
 }

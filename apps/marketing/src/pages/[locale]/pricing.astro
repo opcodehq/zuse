@@ -1,0 +1,13 @@
+---
+import Pricing from "@/components/pricing/Pricing.astro";
+import { CHINESE_LOCALES } from "@/lib/chinese-locales";
+
+/** /zh-Hans/pricing and /zh-Hant/pricing. */
+export function getStaticPaths() {
+	return CHINESE_LOCALES.map((locale) => ({ params: { locale }, props: { locale } }));
+}
+
+const { locale } = Astro.props;
+---
+
+<Pricing locale={locale} />

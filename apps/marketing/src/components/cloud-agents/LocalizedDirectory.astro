@@ -1,0 +1,115 @@
+---
+import { AgentsStats } from "@/components/cloud-agents/agents-stats";
+import { AgentsTable } from "@/components/cloud-agents/agents-table";
+import { TABLE_COPY } from "@/components/cloud-agents/table-copy";
+import "@/components/cloud-agents/agents.css";
+import Base from "@/layouts/Base.astro";
+import type { ChineseLocale } from "@/lib/chinese-locales";
+import { AGENT_ROWS, CATEGORIES, CHECKED_ON, CORRECTIONS_EMAIL, REPUTATION_MAX, toTableRow } from "@/lib/cloud-agents";
+import { chineseDate, DIRECTORY_COPY, fill } from "@/lib/copy/directory";
+import { getSEO } from "@/lib/seo";
+import { createAgentsStructuredData } from "@/lib/structured-data/agents-structured-data";
+import { openGraphLocale } from "@/lib/website-localization";
+
+interface Props {
+	locale: ChineseLocale;
+}
+
+const ENGLISH_PATH = "/cloud-coding-agents";
+const { locale } = Astro.props;
+const copy = DIRECTORY_COPY[locale];
+const table = TABLE_COPY[locale];
+const values = { count: AGENT_ROWS.length, date: chineseDate(CHECKED_ON) };
+const path = `/${locale}${ENGLISH_PATH}`;
+
+const seo = getSEO({
+	absoluteTitle: fill(copy.metaTitle, values),
+	description: fill(copy.metaDescription, values),
+	path,
+	alternatesOf: ENGLISH_PATH,
+	ogLocale: openGraphLocale(locale),
+});
+const rows = AGENT_ROWS.map(toTableRow);
+const hand = AGENT_ROWS.filter((r) => r.verification === "hand").length;
+const structuredData = [
+	createAgentsStructuredData({ rows: AGENT_ROWS, path, title: copy.title, description: fill(copy.description, values) }),
+];
+---
+
+<Base seo={seo} lang={locale} structuredData={structuredData}>
+	<main class="agents-page container-page pt-16 pb-28 md:pt-24">
+		<header class="agents-hero">
+			<div>
+				<p class="eyebrow">{fill(copy.eyebrow, values)}</p>
+				<h1 class="mt-4 text-5xl md:text-[72px]">
+					{copy.heading}<span class="text-muted">{copy.headingAccent}</span>
+				</h1>
+				<p class="text-ink-2 mt-5 max-w-[60ch] text-lg">{copy.intro}</p>
+				<p class="agents-stamp">
+					{fill(copy.stampBefore, values)}<a href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}
+						>{CORRECTIONS_EMAIL}</a
+					>{" "}
+					{copy.stampOr}{" "}
+					<a href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction" rel="noopener"
+						>{copy.openIssue}</a
+					>{copy.stampAfter}
+				</p>
+				<p class="text-muted mt-3 max-w-[60ch] text-xs">{copy.rowNote}</p>
+			</div>
+			<AgentsStats copy={table} tools={AGENT_ROWS.length} hand={hand} categories={CATEGORIES.length} checked={values.date} />
+		</header>
+
+		<section class="agents-section mt-14" aria-label={copy.tableAria}>
+			<AgentsTable client:visible rows={rows} locale={locale} />
+		</section>
+
+		<section class="agents-method mt-24" id="method">
+			<h2 class="text-4xl md:text-[48px]">{copy.methodTitle}</h2>
+			<div class="agents-method-grid mt-10">
+				<div>
+					<h3>{copy.levelsTitle}</h3>
+					<p>{fill(copy.levels1, values)}</p>
+					<p>{fill(copy.levels2, values)}</p>
+					<p>{copy.levels3}</p>
+				</div>
+				<div>
+					<h3>{copy.repTitle}</h3>
+					<p>{copy.repIntro}</p>
+					<ul>
+						<li><strong>{copy.repStars}</strong>{copy.repStarsBody}</li>
+						<li>
+							<strong>{copy.repHn}</strong>{copy.repHnBefore}{" "}
+							<a href="https://hn.algolia.com/api" rel="noopener">HN Algolia API</a>{copy.repHnAfter}
+						</li>
+					</ul>
+					<p class="agents-formula">
+						{copy.formula1}
+						<br />
+						{copy.formula2}
+					</p>
+					<p>{fill(copy.repMax, { stars: REPUTATION_MAX.stars.toLocaleString("en-US"), hn: REPUTATION_MAX.hnStories })}</p>
+				</div>
+				<div>
+					<h3>{copy.columnsTitle}</h3>
+					<dl class="agents-defs">
+						{
+							copy.defs.map(([term, definition]) => (
+								<div class="contents">
+									<dt>{term}</dt>
+									<dd>{definition}</dd>
+								</div>
+							))
+						}
+					</dl>
+				</div>
+			</div>
+			<p class="agents-footnote">
+				{fill(copy.footLeftOut, { categories: CATEGORIES.map((c) => table.categories[c]).join("、") })}{" "}
+				<a href="https://orble.tech/sandboxes" rel="noopener">{copy.footOrble}</a>{copy.footMore}<a
+					href="/blog/best-cloud-coding-agents"
+					hreflang="en">{copy.footBest}</a
+				>{copy.footAnd}<a href="/blog/open-source-cloud-agents" hreflang="en">{copy.footOss}</a>{copy.footEnd}
+			</p>
+		</section>
+	</main>
+</Base>
