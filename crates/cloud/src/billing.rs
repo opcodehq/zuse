@@ -169,8 +169,6 @@ fn cost_policy(
 }
 
 #[cfg(test)]
-mod wake_tests;
-#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

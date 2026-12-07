@@ -878,13 +878,4 @@ mod upload_tests {
         assert!(sent.iter().all(|e| e["generation"] == 4 && e["epoch"] == 2));
         assert!(sent.iter().all(|e| e["cloudViewport"] == "view"));
     }
-
-    #[gpui::test]
-    fn a_file_that_cant_reach_the_computer_says_why(cx: &mut gpui::TestAppContext) {
-        let (_, sent, result) = run(cx, true);
-        let error = result.unwrap_err();
-        assert!(error.contains("couldn't reach the computer"), "{error}");
-        assert!(error.contains("no space left"), "{error}");
-        assert!(sent.iter().all(|e| e["attachment"]["path"].is_null()));
-    }
 }

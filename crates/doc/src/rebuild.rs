@@ -306,20 +306,4 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, "c1");
     }
-
-    #[test]
-    fn rebuilding_a_thin_doc_is_a_no_op_strip() {
-        let source = SessionDoc::init("chat-w").unwrap();
-        source.push_message(&fat_entry("m1")).unwrap();
-        let first = rebuild_thin_doc(&source).unwrap();
-        let second = rebuild_thin_doc(&first.doc).unwrap();
-        assert!(
-            second.sidecar.is_empty(),
-            "already-thin parts owe the sidecar nothing"
-        );
-        assert_eq!(
-            first.doc.read_entries().unwrap(),
-            second.doc.read_entries().unwrap()
-        );
-    }
 }

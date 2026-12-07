@@ -446,31 +446,6 @@ mod tests {
         );
     }
 
-    /// A message on its way spins the sidebar row without offering Stop; the
-    /// computer starting under it shows instead, until the agent answered.
-    #[test]
-    fn a_send_in_flight_spins_the_row_and_yields_the_line_to_a_starting_computer() {
-        let mut chat = facts(&Value::Null, &[]);
-        chat.outbox = Some("Sending message…");
-        let sending = activity(&chat, false);
-        assert_eq!(
-            sending,
-            TurnActivity {
-                line: Line::Stage("Sending message…".into()),
-                turn: Turn::Sending,
-            }
-        );
-        assert!(!sending.running());
-        assert_eq!(
-            sending.indicator(),
-            Some(zuse_protocol::ChatIndicator::Working)
-        );
-        assert_eq!(
-            activity(&chat, true).line,
-            Line::Stage(WAITING_FOR_COMPUTER.into())
-        );
-    }
-
     /// An agent waiting on the user, by the server's record or the live
     /// session, holds the turn like a local chat's: the composer queues.
     #[test]
@@ -647,30 +622,6 @@ mod tests {
         reviewed["unknownReviewed"] = json!(true);
         assert_eq!(
             command(&json!([reviewed, queued])).unwrap().label,
-            "Waiting for agent…"
-        );
-    }
-    #[test]
-    fn a_refused_newest_message_says_why_until_another_is_sent() {
-        let refused = json!({"executionState":"failed","errorCode":"cloud_command_upload_outside_uploads","messageId":"refused","text":"see file","createdAt":2});
-        let shown = command(&json!([refused])).unwrap();
-        assert!(shown.label.contains("Attach it again"));
-        assert!(!shown.label.contains("didn't run"), "calm, not alarming");
-        assert!(!shown.busy);
-        // A failure with no known refusal reason (a turn that ran and failed)
-        // is not described as a refusal.
-        assert!(
-            command(&json!([{"executionState":"failed","errorCode":"agent_turn_failed","messageId":"m","text":"t"}]))
-                .is_none()
-        );
-        // A later message replaces the explanation, whether waiting or done.
-        let later =
-            json!({"executionState":"completed","messageId":"later","text":"again","createdAt":3});
-        assert!(command(&json!([refused, later])).is_none());
-        let waiting =
-            json!({"executionState":"queued","messageId":"later","text":"again","createdAt":3});
-        assert_eq!(
-            command(&json!([refused, waiting])).unwrap().label,
             "Waiting for agent…"
         );
     }

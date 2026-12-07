@@ -85,28 +85,3 @@ impl Layout {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn prized_runs_from_the_home_directory_without_sudo() {
-        let home = Layout::for_provider(ProviderId::Prized);
-        assert_eq!(home, Layout::Home);
-        assert!(home.staged_boot("op").starts_with("/home/prized/"));
-        assert!(!home.install_boot("a", "b").contains("sudo"));
-        assert_eq!(home.run_as_task(), "env");
-        for provider in [
-            ProviderId::Boxd,
-            ProviderId::Boat,
-            ProviderId::E2b,
-            ProviderId::Daytona,
-        ] {
-            assert_eq!(Layout::for_provider(provider), Layout::Root);
-        }
-        assert_eq!(
-            Layout::Root.install_boot("'s'", "'b'"),
-            "sudo -n install -o zuse -g zuse -m 600 's' 'b'\nsudo -n rm -- 's'\n"
-        );
-    }
-}

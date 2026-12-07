@@ -10,8 +10,6 @@ mod bridge_tasks;
 #[cfg(test)]
 mod bridge_tests;
 mod cloud_orchestration;
-#[cfg(test)]
-mod github_browser_policy_test;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;

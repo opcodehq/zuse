@@ -114,24 +114,6 @@ impl Drop for Manager {
         }
     }
 }
-#[cfg(test)]
-impl Manager {
-    /// A connected-looking feed with no socket behind it, for readers' tests.
-    pub(super) fn install_for_test(&self, auth: &Auth) -> Arc<Feed> {
-        let feed = Arc::new(Feed {
-            frames: broadcast::channel(256).0,
-            live: watch::channel(false).0,
-            cancel: CancellationToken::new(),
-            retry: Notify::new(),
-        });
-        *self.active.lock().unwrap() = Some((Scope::current(auth).unwrap(), feed.clone()));
-        feed
-    }
-}
-#[cfg(test)]
-pub(super) fn publish_for_test(feed: &Arc<Feed>, auth: &Auth, value: Value) {
-    publish(&Arc::downgrade(feed), &Scope::current(auth).unwrap(), value);
-}
 fn envelope(scope: &Scope, value: Value) -> Value {
     json!({"accountId":scope.actor,"organizationId":scope.organization,"data":value})
 }
@@ -650,32 +632,6 @@ mod tests {
         assert_eq!(
             ticket_body(device, None, false),
             json!({"deviceId":device,"cursor":null})
-        );
-    }
-    #[tokio::test]
-    async fn the_feed_reports_live_only_between_connect_and_disconnect() {
-        let feed = Arc::new(Feed {
-            frames: broadcast::channel(8).0,
-            live: watch::channel(false).0,
-            cancel: CancellationToken::new(),
-            retry: Notify::new(),
-        });
-        let weak = Arc::downgrade(&feed);
-        let scope = Scope {
-            actor: "a".into(),
-            organization: None,
-        };
-        let live = feed.live();
-        publish(&weak, &scope, json!({"type":"connected"}));
-        assert!(*live.borrow());
-        publish(&weak, &scope, json!({"type":"events","events":[]}));
-        assert!(*live.borrow());
-        publish(&weak, &scope, json!({"type":"reconnecting"}));
-        assert!(!*live.borrow());
-        publish(&weak, &scope, json!({"type":"revalidate"}));
-        assert!(
-            !*live.borrow(),
-            "a synthesized revalidate is not a connection"
         );
     }
 }

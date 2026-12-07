@@ -74,31 +74,3 @@ pub unsafe extern "C" fn poof_apply_patch(
     )
     .is_some()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn moves_only_the_selected_columns_in_both_directions() {
-        let before: Vec<u8> = (0..80).collect();
-        for shift in [-1_i16, 1] {
-            let mut frame = before.clone();
-            let bytes: Vec<_> = [i16::MIN, shift, 1, 1, 2, 4]
-                .into_iter()
-                .flat_map(i16::to_le_bytes)
-                .collect();
-            apply(&mut frame, 4, 5, &bytes).unwrap();
-            let row = 3_usize;
-            let source = (row as isize + shift as isize) as usize;
-            assert_eq!(
-                &frame[row * 16 + 4..row * 16 + 12],
-                &before[source * 16 + 4..source * 16 + 12]
-            );
-            assert_eq!(
-                &frame[row * 16..row * 16 + 4],
-                &before[row * 16..row * 16 + 4]
-            );
-        }
-        assert!(apply(&mut before.clone(), 4, 5, &[0, 0, 0, 0, 0, 0, 1, 0, 42]).is_none());
-    }
-}

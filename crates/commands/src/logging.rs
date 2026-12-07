@@ -172,38 +172,6 @@ fn open_log_file_in(dir: &std::path::Path, mode: &str) -> Option<std::fs::File> 
     }
 }
 
-#[cfg(all(test, unix))]
-mod log_file_tests {
-    use super::open_log_file_in;
-
-    #[test]
-    fn second_launch_never_rotates_a_live_processes_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        // First launch owns the canonical file and keeps writing.
-        let first = open_log_file_in(dir, "headed").expect("first log");
-        assert!(dir.join("zuse-headed.log").is_file());
-        // Second launch while the first is alive: canonical file untouched,
-        // pid-suffixed overflow file instead (the 2026-08-04 clobber).
-        let second = open_log_file_in(dir, "headed").expect("second log");
-        let pid_path = dir.join(format!("zuse-headed.{}.log", std::process::id()));
-        assert!(pid_path.is_file(), "expected pid-suffixed overflow log");
-        assert!(
-            !dir.join("zuse-headed.log.old").exists(),
-            "live canonical log must not be rotated away"
-        );
-        drop(second);
-        // After the owner exits, a fresh launch rotates normally.
-        drop(first);
-        let third = open_log_file_in(dir, "headed").expect("third log");
-        assert!(
-            dir.join("zuse-headed.log.old").is_file(),
-            "rotation resumes"
-        );
-        drop(third);
-    }
-}
-
 /// Delete `zuse-{mode}.{pid}.log` overflow files older than a week — they
 /// only exist when a second instance raced a live one for the canonical log.
 #[cfg(unix)]

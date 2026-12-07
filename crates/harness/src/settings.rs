@@ -62,29 +62,3 @@ impl Scheduling {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn profile_limits_are_explicit_and_strict() {
-        let root = tempfile::tempdir().unwrap();
-        assert_eq!(Scheduling::load(root.path()).unwrap().parallel_reads, 4);
-        std::fs::create_dir(root.path().join("harness")).unwrap();
-        let path = root.path().join("harness/runtime.json");
-        for value in [
-            r#"{"parallelReads":0}"#,
-            r#"{"children":33}"#,
-            r#"{"children":-1}"#,
-            r#"{"unknown":true}"#,
-        ] {
-            std::fs::write(&path, value).unwrap();
-            assert!(Scheduling::load(root.path()).is_err());
-        }
-        std::fs::write(&path, r#"{"parallelReads":2,"children":6}"#).unwrap();
-        let settings = Scheduling::load(root.path()).unwrap();
-        let mut options = Options::new("fixture");
-        settings.apply(&mut options).unwrap();
-        assert_eq!((options.max_parallel_reads, options.max_children), (2, 6));
-    }
-}

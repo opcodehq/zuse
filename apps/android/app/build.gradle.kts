@@ -36,7 +36,6 @@ android {
         buildConfigField("String", "API_URL", "\"${profile["apiUrl"]}\"")
         buildConfigField("String", "WORKOS_CLIENT_ID", "\"${profile["workosPublicClientId"]}\"")
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -58,10 +57,6 @@ android {
 }
 
 dependencies {
-    testImplementation("org.robolectric:robolectric:4.15.1")
-    testImplementation(platform("androidx.compose:compose-bom:2025.05.01"))
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("androidx.test:core:1.6.1")
     implementation(project(":core"))
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
@@ -90,14 +85,6 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
-}
-
-tasks.withType<Test>().configureEach {
-    maxHeapSize = "2g"
-    systemProperty(
-        "zuse.screenshots",
-        layout.buildDirectory.dir("screenshots").get().asFile.absolutePath,
-    )
 }
 
 // Reuse the same audited Noise channel on physical devices and the emulator.

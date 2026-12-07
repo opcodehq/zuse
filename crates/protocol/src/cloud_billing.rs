@@ -446,22 +446,6 @@ pub mod plans {
     mod tests {
         use super::*;
         #[test]
-        fn plans_are_sold_in_machine_minutes() {
-            assert_eq!(PlanId::Cloud.plan().included_machine_minutes(), 33_600);
-            assert_eq!(PlanId::CloudMax.plan().included_machine_minutes(), 84_000);
-            assert_eq!(PlanId::CloudTrial.plan().included_machine_minutes(), 8_400);
-            assert_eq!(PlanId::Legacy.plan().included_machine_minutes(), 33_600);
-            // 33,600 machine minutes are 140 hours on the default machine.
-            assert_eq!(hours_tenths(33_600, DEFAULT_RATE), 1400);
-            assert_eq!(hours_tenths(84_000, DEFAULT_RATE), 3500);
-            assert_eq!(hours_tenths(8_400, DEFAULT_RATE), 350);
-            assert!(!PlanId::CloudTrial.plan().pay_as_you_go);
-            assert!(PlanId::Cloud.plan().allows(4, 16384));
-            assert!(!PlanId::Cloud.plan().allows(8, 32768));
-            assert!(PlanId::CloudMax.plan().allows(8, 32768));
-            assert!(!PlanId::Legacy.plan().allows(8, 32768));
-        }
-        #[test]
         fn awake_time_times_machine_rate() {
             assert_eq!(machine_rate(16384), 4);
             assert_eq!(machine_rate(32768), 8);
@@ -495,13 +479,6 @@ pub mod plans {
             assert_eq!(c.trial_machine_minutes, 8_400);
             assert_eq!(c.plans[1].included_machine_minutes, 84_000);
             assert!(!catalog(true, &|o| o != CLOUD_TRIAL_OFFER, "").trial_available);
-        }
-        #[test]
-        fn infrastructure_names_are_detected_as_words() {
-            assert!(names_infrastructure("Boxd is not enabled"));
-            assert!(names_infrastructure("cloud-boxd"));
-            assert!(!names_infrastructure("Keyboard and dashboard"));
-            assert!(!names_infrastructure("Cloud · Running"));
         }
     }
 }

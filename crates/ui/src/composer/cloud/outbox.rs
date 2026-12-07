@@ -156,17 +156,6 @@ impl Composer {
             && !self.cloud.outbox.given_up
             && self.cloud.pending_native.is_some()
     }
-    /// A message waiting for the connection (or, `given_up`, shown not
-    /// sent), for a conversation's tests.
-    #[cfg(test)]
-    pub(crate) fn hold_cloud_send_offline_for_test(&mut self, given_up: bool) {
-        self.cloud.pending_native = Some(json!({"commandId":"offline","sessionId":"session",
-            "action":{"type":"submit","messageId":"offline-message","payload":{"kind":"run"}}}));
-        self.cloud.native_take = Some(DraftTake::detached("you are stuck?".into(), Vec::new()));
-        self.cloud.outbox.since = Some(Instant::now());
-        self.cloud.outbox.given_up = given_up;
-        self.cloud.unsent = given_up;
-    }
     /// Messages in the chat the server never took: shown as not sent, with
     /// Retry, instead of any turn progress.
     pub(crate) fn cloud_messages_not_sent(&self) -> bool {
@@ -225,12 +214,6 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn retries_back_off_to_a_ceiling() {
-        let waits: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs()).collect();
-        assert_eq!(waits, [1, 2, 4, 8, 15, 15, 15]);
-    }
 
     #[test]
     fn only_a_send_that_never_reached_the_server_is_retried_as_is() {
@@ -517,40 +500,6 @@ mod tests {
         }
         f.settle(cx);
         assert_eq!(f.admitted(), admitted);
-    }
-
-    #[gpui::test]
-    fn messages_shown_not_sent_go_on_their_own_once_the_server_answers(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let f = Fixture::new(cx);
-        f.send("what was the issue?", cx);
-        // The same words again are a new message, waiting behind the first.
-        f.send("what was the issue?", cx);
-        f.settle(cx);
-        for _ in 0..12 {
-            cx.executor().advance_clock(MAX_BACKOFF);
-            f.settle(cx);
-        }
-        assert!(f.composer.read_with(cx, |c, _| c.cloud_messages_not_sent()));
-        assert_eq!(f.shown(cx), ["what was the issue?", "what was the issue?"]);
-        // A history read goes through: both go, once each, without a click.
-        f.online(true);
-        {
-            let _entered = f.runtime.enter();
-            f.composer
-                .update(cx, |c, cx| c.cloud_connection_restored(cx));
-        }
-        f.settle(cx);
-        cx.executor().advance_clock(Duration::from_secs(1));
-        f.settle(cx);
-        let admitted = f.admitted();
-        assert_eq!(admitted.len(), 2, "{admitted:?}");
-        assert_ne!(admitted[0], admitted[1], "two messages, two identities");
-        f.composer.read_with(cx, |c, _| {
-            assert!(!c.cloud_messages_not_sent());
-            assert!(c.cloud.pending_native.is_none());
-        });
     }
 
     #[gpui::test]

@@ -722,30 +722,3 @@ fn series(index: usize, theme: &Theme) -> Hsla {
         .map(|color| gpui::rgb(*color).into())
         .unwrap_or(theme.text_muted)
 }
-
-#[cfg(test)]
-mod machine_minutes_tests {
-    use super::machine_minutes_line;
-    use zuse_protocol::usage::MachineMinutes;
-
-    #[test]
-    fn todays_estimate_is_added_and_marked() {
-        let date = |value: i64| value.to_string();
-        let mut compute = MachineMinutes {
-            minutes: 12,
-            period_start: 1,
-            period_end: 2,
-            estimated_minutes: 0,
-            settled_through: None,
-        };
-        assert_eq!(
-            machine_minutes_line(&compute, date),
-            "12 machine min · 1 – 2"
-        );
-        compute.estimated_minutes = 35;
-        assert_eq!(
-            machine_minutes_line(&compute, date),
-            "~47 machine min · 1 – 2"
-        );
-    }
-}

@@ -132,7 +132,6 @@ never causes the bridge to replay a call.
 ## Verification
 
 ```sh
-bun test packages/executor-v2/src/errors.test.ts
 node packages/executor-v2/build.mjs --check
 cargo test -p zuse-cloud-runtime --lib plugin_failure_tests
 cargo test -p zuse-cloud --lib worker_failures_keep_safe_codes

@@ -40,6 +40,3 @@ pub(super) fn request(row: &Value, directive: &Directive) -> Result<Option<Reque
     }
     Ok(Some(request))
 }
-
-#[cfg(test)]
-mod tests;

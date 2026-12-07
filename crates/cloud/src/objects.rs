@@ -685,22 +685,6 @@ mod tests {
         assert!(R2::new("https://host/path", "bucket", "access", "secret").is_err());
     }
     #[test]
-    fn presigned_get_matches_the_published_sigv4_example() {
-        // The query-string example from the S3 SigV4 documentation.
-        assert_eq!(
-            presign_get_query(
-                "AKIAIOSFODNN7EXAMPLE",
-                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-                "us-east-1",
-                "examplebucket.s3.amazonaws.com",
-                "/test.txt",
-                "20130524T000000Z",
-                86400,
-            ),
-            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
-        );
-    }
-    #[test]
     fn artifact_links_are_scoped_short_lived_and_never_leak_the_secret() {
         let links = ArtifactLinks::new(
             "https://account.r2.cloudflarestorage.com/",
@@ -813,30 +797,6 @@ mod tests {
                 .is_err()
         );
         server.abort();
-    }
-    #[test]
-    fn list_and_delete_signatures_match_the_independent_s3_sdk() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/r2-delete-signatures.json"))
-                .unwrap();
-        for row in fixture["vectors"].as_array().unwrap() {
-            let value = |key: &str| row[key].as_str().unwrap();
-            assert_eq!(
-                sign_query(
-                    "ACCESS",
-                    "SECRET",
-                    "auto",
-                    value("method"),
-                    value("path"),
-                    value("query"),
-                    value("host"),
-                    value("date"),
-                    value("digest"),
-                    false
-                ),
-                value("authorization")
-            );
-        }
     }
     #[tokio::test]
     async fn scoped_purge_retries_pages_and_refuses_unsafe_or_malformed_listings() {

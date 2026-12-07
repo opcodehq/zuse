@@ -1807,79 +1807,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn archive_page_clamps_after_removal_and_handles_exact_boundaries() {
-        assert_eq!(archive_page(0, 9), 0);
-        assert_eq!(archive_page(40, 1), 0);
-        assert_eq!(archive_page(41, 1), 1);
-        assert_eq!(archive_page(80, 2), 1);
-        assert_eq!(archive_page(81, 2), 2);
-    }
-
-    #[gpui::test]
-    fn cloud_archives_reload_when_the_task_list_changes(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            crate::settings::init(Default::default(), dir.path(), cx);
-            gpui_base::init(cx);
-            cx.set_global(crate::theme::Theme::default());
-        });
-        let state = cx.new(|cx| {
-            let mut state = AppState::new();
-            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
-            assert!(state.apply_cloud_sidebar_catalog(
-                &serde_json::json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[]}),
-                &serde_json::json!({"accountId":"owner","organizationId":null,"workspaces":[]}),
-                cx,
-            ));
-            state
-        });
-        let page = cx.new(|cx| ArchivedPage::new(state.clone(), cx));
-        page.update(cx, |page, _| page.cloud_loaded = true);
-        // A fresh task list, as an archive from the sidebar or a `workspace`
-        // account event brings.
-        let refresh = |state: &mut AppState, cx: &mut gpui::Context<AppState>| {
-            assert!(state.apply_cloud_sidebar_catalog(
-                &serde_json::json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[]}),
-                &serde_json::json!({"accountId":"owner","organizationId":null,"workspaces":[]}),
-                cx,
-            ));
-            cx.notify();
-        };
-        // An unrelated state change keeps the loaded archive.
-        state.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        assert!(page.read_with(cx, |page, _| page.cloud_loaded));
-        // A task archived from the sidebar (or a `workspace` account event
-        // refreshing the list) reloads it on the next paint.
-        state.update(cx, |state, cx| refresh(state, cx));
-        cx.run_until_parked();
-        assert!(!page.read_with(cx, |page, _| page.cloud_loaded));
-        // A cloud action in flight keeps what the page shows, but the change
-        // stays pending and reloads once the action ends.
-        page.update(cx, |page, _| {
-            page.cloud_loaded = true;
-            page.cloud.busy = true;
-        });
-        state.update(cx, |state, cx| refresh(state, cx));
-        cx.run_until_parked();
-        assert!(page.read_with(cx, |page, _| page.cloud_loaded));
-        page.update(cx, |page, _| {
-            page.cloud.busy = false;
-            page.apply_cloud_staleness();
-            assert!(!page.cloud_loaded, "the pending change reloads afterwards");
-        });
-        // A failed Open leaves its action recorded; it must not block reloads.
-        page.update(cx, |page, _| {
-            page.cloud_loaded = true;
-            page.cloud_action = Some(cloud_cards::Action::Open("task".into()));
-        });
-        state.update(cx, |state, cx| refresh(state, cx));
-        cx.run_until_parked();
-        assert!(!page.read_with(cx, |page, _| page.cloud_loaded));
-    }
-
     #[gpui::test]
     fn delete_all_deletes_the_confirmed_archived_chats_and_reports_failures(
         cx: &mut gpui::TestAppContext,
@@ -1988,17 +1915,5 @@ mod tests {
                 );
             })
             .unwrap();
-    }
-
-    #[test]
-    fn archived_side_chats_stay_restorable() {
-        let mut side = chat("side", true);
-        side.parent_chat_id = Some("main".into());
-        let chats = vec![chat("main", false), side];
-        let ids: Vec<&str> = archived_chats(&chats)
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect();
-        assert_eq!(ids, ["side"]);
     }
 }

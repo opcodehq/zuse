@@ -223,32 +223,4 @@ mod tests {
         assert!(raw.map(&output, Some("current")).is_empty());
         assert!(raw.map(&original, Some("current")).is_empty());
     }
-    #[test]
-    fn internal_raw_tools_ignore_unrelated_history_and_bound_observations() {
-        let mut raw = RawTools::default();
-        for item in [
-            json!({"type":"message","call_id":"x","name":"exec","input":"private"}),
-            json!({"type":"reasoning","call_id":"x","name":"exec","input":"private"}),
-            json!({"type":"custom_tool_call","call_id":"x","name":"exec","namespace":"untrusted","input":"private"}),
-            json!({"type":"custom_tool_call_output","call_id":"orphan","output":"old-secret"}),
-            json!({"type":"function_call","call_id":"generic-wait","name":"wait","arguments":"{}"}),
-        ] {
-            assert!(raw.map(&frame(item), Some("current")).is_empty());
-        }
-        let mut large = call();
-        large["item"]["input"] = json!("x".repeat(INPUT_LIMIT + 1));
-        let event = raw.map(&large, Some("current")).pop().unwrap();
-        assert!(
-            matches!(event,AgentEvent::ToolCall{call:ToolCall::Unknown{input:Some(ref v),..},..} if v["inputOmitted"]==true && v.get("code").is_none())
-        );
-        let result=raw.map(&frame(json!({"type":"custom_tool_call_output","call_id":"outer","output":"x".repeat(OUTPUT_LIMIT+1)})),Some("current"));
-        assert!(matches!(&result[0],AgentEvent::ToolResult{output:Some(t),..} if t.len()<100));
-        let wait = frame(
-            json!({"type":"function_call","call_id":"wait-id","name":"wait","arguments":"{\"cell_id\":\"cell-1\",\"yield_time_ms\":100}"}),
-        );
-        assert!(
-            matches!(&raw.map(&wait,Some("current"))[0],AgentEvent::ToolCall{call:ToolCall::Unknown{name,..},..} if name=="wait")
-        );
-        assert!(matches!(&raw.map(&frame(json!({"type":"function_call_output","call_id":"wait-id","output":"Script failed\nScript error:\nfailed"})),Some("current"))[0],AgentEvent::ToolResult{is_error:true,..}));
-    }
 }

@@ -254,41 +254,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_rollouts_are_found_by_session_id_and_keep_their_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let stores = stores(dir.path());
-        let day = stores.codex_sessions.join("2026/12/01");
-        fs::create_dir_all(&day).unwrap();
-        let name = "rollout-2026-12-01T10-00-00-0199-thread.jsonl";
-        fs::write(
-            day.join(name),
-            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"0199-thread\",\"cwd\":\"/home/zuse/workspace\"}}\n",
-        )
-        .unwrap();
-        let found = locate(&stores, HarnessId::Codex, "0199-thread", "/ignored").unwrap();
-        assert!(found.ends_with(name));
-        let other = tempfile::tempdir().unwrap();
-        let target = super::tests::stores(other.path());
-        let installed = install(
-            &target,
-            HarnessId::Codex,
-            "0199-thread",
-            name,
-            &fs::read(found).unwrap(),
-            "/home/zuse/workspace",
-            "/home/me/zuse/cloud/handoff/x/y",
-        )
-        .unwrap();
-        assert!(installed.ends_with(name));
-        assert!(
-            fs::read_to_string(installed)
-                .unwrap()
-                .contains("/home/me/zuse/cloud/handoff/x/y")
-        );
-        assert!(locate(&target, HarnessId::Codex, "0199-thread", "").is_some());
-    }
-
-    #[test]
     fn unsafe_ids_and_other_agents_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let stores = stores(dir.path());

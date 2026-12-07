@@ -137,9 +137,4 @@ impl AppState {
         }
         this_computer().or_else(own)
     }
-
-    #[cfg(test)]
-    pub(crate) fn set_this_computer_engine_for_test(handle: EngineHandle, cx: &mut App) {
-        cx.set_global(ThisComputerEngine(Some(handle)));
-    }
 }

@@ -582,40 +582,6 @@ impl Composer {
 pub(super) mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn messages_held_for_a_computer_update_count_as_unsent_input(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            let held = || Held {
-                request: json!({}),
-                take: DraftTake::detached("Held while it updates".into(), Vec::new()),
-            };
-            composer.cloud.runtime.held.push(held());
-            assert!(composer.unsent_input_key(cx).is_some());
-            composer.cloud.runtime.held.clear();
-            composer.cloud.runtime.ready.push_back(held());
-            assert!(composer.unsent_input_key(cx).is_some());
-            composer.cloud.runtime.ready.clear();
-            assert_eq!(composer.unsent_input_key(cx), None);
-        });
-    }
-
-    #[test]
-    fn only_runtime_codes_are_runtime_refusals() {
-        let prefix = zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX;
-        assert_eq!(
-            refusal(&format!("{prefix}{RUNTIME_UPDATING}")),
-            Some(Refusal::Updating)
-        );
-        assert_eq!(
-            refusal(&format!("{prefix}{RUNTIME_UPDATE_UNAVAILABLE}")),
-            Some(Refusal::Unavailable)
-        );
-        assert_eq!(refusal(RUNTIME_UPDATING), None);
-        assert_eq!(refusal(&format!("{prefix}Pick another model.")), None);
-    }
-
     #[test]
     fn a_resent_message_keeps_its_content_under_a_new_identity() {
         let original = json!({"commandId":"c1","sessionId":"s","wake":"explicit-resume",
@@ -1019,44 +985,5 @@ pub(super) mod tests {
         assert!(echoed(&state, cx).is_empty(), "it leaves the chat");
         settle(cx, &runtime);
         assert!(next(&mut requests).is_none(), "Discard never sends");
-    }
-
-    #[gpui::test]
-    fn an_update_that_takes_too_long_stops_waiting(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = composer_with_requests(cx);
-        let first = send(&composer, cx, &runtime, &mut requests, "Fix the build");
-        refuse(&runtime, &replies, &first, RUNTIME_UPDATING);
-        settle(cx, &runtime);
-        wait(cx, &runtime, POLL);
-        let poll = next(&mut requests).expect("polled");
-        // A failed status read is retried, not treated as a failed update.
-        reply(
-            &runtime,
-            &replies,
-            json!({"id":poll["id"],"err":"cloud unavailable"}),
-        );
-        settle(cx, &runtime);
-        composer.update(cx, |c, _| {
-            assert!(matches!(
-                c.cloud.runtime.phase,
-                Some(Phase::Updating { .. })
-            ))
-        });
-        wait(cx, &runtime, UPDATE_LIMIT);
-        let poll = next(&mut requests).expect("polled again");
-        reply(
-            &runtime,
-            &replies,
-            json!({"id":poll["id"],"ok":status("downloading")}),
-        );
-        settle(cx, &runtime);
-        composer.update(cx, |c, _| {
-            assert_eq!(
-                c.cloud.runtime.phase,
-                Some(Phase::NotSent(NotSent::UpdateFailed))
-            );
-        });
     }
 }

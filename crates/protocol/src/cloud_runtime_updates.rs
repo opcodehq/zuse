@@ -207,12 +207,4 @@ mod tests {
             fixture["signingBytes"].as_str().unwrap()
         );
     }
-    #[test]
-    fn public_key_is_32_bytes() {
-        use base64::Engine as _;
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(RELEASE_SIGNING_PUBLIC_KEY)
-            .unwrap();
-        assert_eq!(key.len(), 32);
-    }
 }

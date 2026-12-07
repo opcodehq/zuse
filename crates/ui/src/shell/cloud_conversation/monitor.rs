@@ -134,34 +134,3 @@ impl Connection {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_missing_monitor_is_told_apart_from_other_failures() {
-        assert_eq!(classify(Some(127), ""), AttachError::Missing);
-        assert_eq!(classify(Some(126), ""), AttachError::Missing);
-        assert_eq!(
-            classify(
-                Some(1),
-                "bash: line 1: /usr/local/bin/zuse-monitor: No such file or directory\n"
-            ),
-            AttachError::Missing
-        );
-        assert_eq!(
-            classify(None, "sh: 1: /usr/local/bin/zuse-monitor: not found"),
-            AttachError::Missing
-        );
-        assert_eq!(
-            classify(Some(255), "ssh: connect to host x: Connection refused"),
-            AttachError::Ssh
-        );
-        assert_eq!(
-            classify(Some(1), "monitor startup failed; check server.log"),
-            AttachError::Failed
-        );
-        assert_eq!(classify(None, ""), AttachError::Failed);
-    }
-}

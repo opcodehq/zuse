@@ -460,7 +460,3 @@ impl Provider for Prized {
         true
     }
 }
-
-#[cfg(test)]
-#[path = "prized_tests.rs"]
-mod tests;

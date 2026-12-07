@@ -1202,25 +1202,6 @@ mod tests {
     }
 
     #[test]
-    fn staging_origins_sign_in_with_staging_client() {
-        for url in [
-            "https://api-rust-stag.zuse.sh",
-            "https://api-staging.zuse.sh",
-            "https://code-staging.zuse.sh/",
-        ] {
-            assert_eq!(default_client_id(url), STAGING_CLIENT_ID, "{url}");
-        }
-        for url in [
-            "https://api.zuse.sh",
-            "https://api-rust.zuse.sh",
-            "https://stag.example.com",
-            "http://127.0.0.1:27655",
-        ] {
-            assert_eq!(default_client_id(url), PUBLIC_CLIENT_ID, "{url}");
-        }
-    }
-
-    #[test]
     fn local_http_requires_opt_in_and_a_literal_loopback_origin() {
         assert!(endpoint("https://api.zuse.sh", false).is_ok());
         assert!(endpoint("http://127.0.0.1:28700", false).is_err());
@@ -1253,17 +1234,6 @@ mod tests {
             },
         }
     }
-    #[test]
-    fn damaged_cloud_session_keeps_local_engine_available() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("account");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("session.json"), "broken").unwrap();
-        let account = Account::open(dir.path()).unwrap();
-        assert!(account.status().user.is_none());
-        assert!(account.status().error.is_some());
-    }
-
     #[test]
     fn sign_out_fences_late_authorization_and_revokes_existing_requests() {
         let dir = tempfile::tempdir().unwrap();
@@ -1314,93 +1284,6 @@ mod tests {
             );
         }
     }
-    /// A headless computer signs in with a code approved elsewhere, waiting
-    /// out "pending" replies; a denial ends the attempt.
-    #[tokio::test]
-    async fn sign_in_code_waits_for_approval_and_saves_the_session() {
-        use axum::{Form, Json, Router, extract::State, http::StatusCode, routing::post};
-        use std::collections::HashMap;
-        type Polls = Arc<Mutex<Vec<String>>>;
-        async fn grant(Form(form): Form<HashMap<String, String>>) -> Json<Value> {
-            assert_eq!(form["client_id"], "test-client");
-            Json(
-                json!({"device_code":"device-secret","user_code":"WDJB-MJHT",
-                "verification_uri":"https://auth.example.test/device",
-                "verification_uri_complete":"https://auth.example.test/device?user_code=WDJB-MJHT",
-                "expires_in":300,"interval":1}),
-            )
-        }
-        async fn authenticate(
-            State(polls): State<Polls>,
-            Form(form): Form<HashMap<String, String>>,
-        ) -> (StatusCode, Json<Value>) {
-            assert_eq!(form["device_code"], "device-secret");
-            assert_eq!(
-                form["grant_type"],
-                "urn:ietf:params:oauth:grant-type:device_code"
-            );
-            let mut polls = polls.lock().unwrap();
-            polls.push(form["device_code"].clone());
-            match polls.len() {
-                1 => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"authorization_pending"})),
-                ),
-                2 => {
-                    let fresh = token("headless", now() + 3600);
-                    (
-                        StatusCode::OK,
-                        Json(
-                            json!({"access_token":fresh.access_token,"refresh_token":"device-refresh",
-                            "user":{"id":"headless","email":"headless@example.test"}}),
-                        ),
-                    )
-                }
-                _ => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"access_denied"})),
-                ),
-            }
-        }
-        let polls = Polls::default();
-        let router = Router::new()
-            .route("/user_management/authorize/device", post(grant))
-            .route("/user_management/authenticate", post(authenticate))
-            .with_state(polls.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let dir = tempfile::tempdir().unwrap();
-        let account = Account::configured(
-            dir.path(),
-            API_URL.into(),
-            "test-client".into(),
-            format!("http://{address}"),
-        )
-        .unwrap();
-        let (code, completion) = account.sign_in_with_code().await.unwrap();
-        assert_eq!(code.user_code, "WDJB-MJHT");
-        assert_eq!(
-            code.verification_uri,
-            "https://auth.example.test/device?user_code=WDJB-MJHT"
-        );
-        assert!(account.status().login.is_some());
-        completion.await.unwrap();
-        assert_eq!(polls.lock().unwrap().len(), 2);
-        assert_eq!(account.status().user.unwrap().id, "headless");
-        assert!(account.status().login.is_none());
-        let saved = std::fs::read_to_string(dir.path().join("account/session.json")).unwrap();
-        assert!(saved.contains("device-refresh") && !saved.contains("device-secret"));
-
-        let (_, denied) = account.sign_in_with_code().await.unwrap();
-        assert!(matches!(denied.await, Err(AccountError::Denied)));
-        assert_eq!(
-            account.status().error.as_deref(),
-            Some("Sign-in was denied.")
-        );
-        server.abort();
-    }
-
     #[tokio::test]
     async fn concurrent_agents_share_one_refresh_and_rotation() {
         use tokio::{

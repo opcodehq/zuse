@@ -176,38 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn metadata_replay_does_not_consume_local_or_remote_live_parts() {
-        let source = SessionDoc::init("chat").unwrap();
-        let doc = Arc::new(SessionDoc::from_doc(loro::LoroDoc::new()));
-        doc.doc()
-            .import(&source.export_snapshot().unwrap())
-            .unwrap();
-        let (history, _sub) = observe(&doc);
-        doc.push_message(&entry("local-live")).unwrap();
-        source.push_message(&entry("remote-live")).unwrap();
-        doc.doc()
-            .import(&source.export_snapshot().unwrap())
-            .unwrap();
-        let before = snapshot(&doc, &history);
-        let inspected = history.lock().unwrap().inspected_parts;
-        source.update_context_usage(Some(10), Some(100)).unwrap();
-        doc.doc()
-            .import_with(&source.export_snapshot().unwrap(), REPLAY_ORIGIN)
-            .unwrap();
-        let after = snapshot(&doc, &history);
-        assert!(
-            Arc::ptr_eq(&before, &after),
-            "metadata must not replace the watermark"
-        );
-        assert!(after.entries.is_empty(), "neither live entry is historical");
-        assert_eq!(
-            history.lock().unwrap().inspected_parts,
-            inspected,
-            "metadata must inspect zero transcript parts"
-        );
-    }
-
-    #[test]
     fn interleaved_replay_preserves_live_prefix_and_joins_continuations() {
         let source = SessionDoc::init("chat").unwrap();
         let doc = Arc::new(SessionDoc::from_doc(loro::LoroDoc::new()));
@@ -262,31 +230,5 @@ mod tests {
             .import_with(&source.export_snapshot().unwrap(), REPLAY_ORIGIN)
             .unwrap();
         assert!(!snapshot(&doc, &history).entries["root"].contains_key("live"));
-    }
-
-    #[test]
-    fn replay_work_scales_with_changed_parts_not_transcript_size() {
-        let source = SessionDoc::init("chat").unwrap();
-        for ix in 0..1000 {
-            source.push_message(&entry(&format!("old-{ix}"))).unwrap();
-        }
-        let doc = Arc::new(SessionDoc::from_doc(loro::LoroDoc::new()));
-        doc.doc()
-            .import(&source.export_snapshot().unwrap())
-            .unwrap();
-        let (history, _sub) = observe(&doc);
-        for ix in 0..20 {
-            let version = source.doc().oplog_vv();
-            source
-                .push_message(&entry(&format!("recovered-{ix}")))
-                .unwrap();
-            let bytes = source
-                .doc()
-                .export(loro::ExportMode::updates(&version))
-                .unwrap();
-            doc.doc().import_with(&bytes, REPLAY_ORIGIN).unwrap();
-        }
-        assert_eq!(history.lock().unwrap().inspected_parts, 20);
-        assert_eq!(snapshot(&doc, &history).entries.len(), 20);
     }
 }

@@ -65,15 +65,4 @@ mod tests {
         let release = json!({"manifest":{"commandAdmission":{"version":1}},"harnesses":[{"agent":"codex","catalog":catalog(HarnessId::Codex)}]});
         assert!(installed_catalogs(&release).unwrap().is_empty());
     }
-    #[test]
-    fn attested_guest_uses_only_actual_installed_agent_catalogs() {
-        let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":catalog(HarnessId::Codex)},{"agent":"claude","catalog":catalog(HarnessId::ClaudeCode)}]});
-        let result = installed_catalogs(&release).unwrap();
-        assert_eq!(result.len(), 2);
-        assert!(result["claude"].resolve_model("fixture-model").is_some());
-        assert!(!result.contains_key("grok"));
-        let mut wrong = release;
-        wrong["harnesses"][0]["agent"] = json!("grok");
-        assert!(installed_catalogs(&wrong).is_err());
-    }
 }

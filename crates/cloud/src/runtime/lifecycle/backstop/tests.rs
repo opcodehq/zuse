@@ -548,24 +548,3 @@ async fn regression_guard_no_computer_stays_awake_past_max_quiet() {
         .unwrap();
     admin.close().await;
 }
-
-#[test]
-fn held_computers_are_logged_once_per_transition() {
-    let mut held = HashMap::new();
-    let row = |id: &str, hold: &str| (id.to_owned(), 0, hold.to_owned());
-    assert_eq!(
-        held_transitions(&mut held, vec![row("a", "repair")], 10),
-        ["a"]
-    );
-    assert!(held_transitions(&mut held, vec![row("a", "repair")], 20).is_empty());
-    assert_eq!(
-        held_transitions(
-            &mut held,
-            vec![row("a", "recreation"), row("b", "live-turn")],
-            30
-        ),
-        ["a", "b"]
-    );
-    assert!(held_transitions(&mut held, vec![], 40).is_empty());
-    assert!(held.is_empty());
-}

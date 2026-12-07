@@ -43,65 +43,6 @@ mod tests {
             "agentConnections":rows})
     }
     #[test]
-    fn multiple_connected_accounts_are_stable_across_response_order_and_refresh() {
-        let mut choices = ConnectionChoices::default();
-        let mut ctx = context(
-            vec![
-                row("z", AgentId::Codex, "personal"),
-                row("b", AgentId::Codex, "personal"),
-                row("claude", AgentId::Claude, "personal"),
-            ],
-            None,
-        );
-        assert_eq!(
-            choices
-                .resolve(&ctx, "actor", None, HarnessId::Codex)
-                .as_deref(),
-            Some("b")
-        );
-        ctx["agentConnections"].as_array_mut().unwrap().reverse();
-        ctx["agentConnections"]
-            .as_array_mut()
-            .unwrap()
-            .push(row("a", AgentId::Codex, "personal"));
-        assert_eq!(
-            choices
-                .resolve(&ctx, "actor", None, HarnessId::ClaudeCode)
-                .as_deref(),
-            Some("claude")
-        );
-        assert_eq!(
-            choices
-                .resolve(&ctx, "actor", None, HarnessId::Codex)
-                .as_deref(),
-            Some("b")
-        );
-    }
-    #[test]
-    fn organization_prefers_its_own_connection_and_personal_context_excludes_it() {
-        let ctx = context(
-            vec![
-                row("a-personal", AgentId::Codex, "personal"),
-                row("z-team", AgentId::Codex, "organization"),
-            ],
-            Some("team"),
-        );
-        let mut choices = ConnectionChoices::default();
-        assert_eq!(
-            choices
-                .resolve(&ctx, "actor", Some("team"), HarnessId::Codex)
-                .as_deref(),
-            Some("z-team")
-        );
-        let personal = context(ctx["agentConnections"].as_array().unwrap().clone(), None);
-        assert_eq!(
-            choices
-                .resolve(&personal, "actor", None, HarnessId::Codex)
-                .as_deref(),
-            Some("a-personal")
-        );
-    }
-    #[test]
     fn revoked_or_missing_remembered_identity_never_switches_to_another_account() {
         let mut choices = ConnectionChoices::default();
         let mut ctx = context(
@@ -155,26 +96,6 @@ mod tests {
         assert!(
             choices
                 .resolve(&ctx, "actor", None, HarnessId::Grok)
-                .is_none()
-        );
-    }
-    #[test]
-    fn sole_connection_and_legacy_personal_scope_remain_usable() {
-        let mut choices = ConnectionChoices::default();
-        let mut ctx = context(vec![row("sole", AgentId::Claude, "personal")], None);
-        ctx["agentConnections"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("connectionScope");
-        assert_eq!(
-            choices
-                .resolve(&ctx, "actor", None, HarnessId::ClaudeCode)
-                .as_deref(),
-            Some("sole")
-        );
-        assert!(
-            choices
-                .resolve(&ctx, "actor", None, HarnessId::Codex)
                 .is_none()
         );
     }

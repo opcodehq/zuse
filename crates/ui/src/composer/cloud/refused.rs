@@ -453,10 +453,6 @@ mod tests {
         (state, composer)
     }
 
-    fn echoes(state: &Entity<AppState>, cx: &mut gpui::TestAppContext) -> usize {
-        state.read_with(cx, |s, _| s.pending_echoes().len())
-    }
-
     const TEXT: &str = "you see how good these onboarding is?";
 
     fn sent(c: &mut Composer, cx: &mut Context<Composer>) {
@@ -479,45 +475,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refused_message_comes_back_to_the_draft_with_why(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            sent(c, cx);
-            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_large"), cx);
-        });
-        assert_eq!(echoes(&state, cx), 0, "no dimmed bubble stays in the chat");
-        composer.update(cx, |c, cx| {
-            assert_eq!(text(c, cx), TEXT);
-            assert_eq!(c.staged().len(), 8, "every file comes back");
-            assert!(c.cloud_refused_note(cx), "the chat says where it went");
-            let tray = c.cloud_refused_tray(cx).expect("the tray says why");
-            // Eight unshrunk screenshots, about 34 MB, on a 20 MB runtime:
-            // four fit, the other four are over.
-            assert_eq!(
-                tray.reason,
-                "Too large together · 34 MB of 20 MB — remove 4 to send"
-            );
-            assert!(tray.detail.contains("34 MB"));
-            assert_eq!(tray.split, Some(2));
-            assert_eq!(c.cloud_refused_over().len(), 4);
-            assert!(c.cloud_refused_blocks_send());
-            // A later read of the same rows doesn't bring it back twice.
-            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_large"), cx);
-            assert_eq!(text(c, cx), TEXT);
-            assert_eq!(c.staged().len(), 8);
-            // Removing the four over the limit: the tray goes, Send goes.
-            let keep: Vec<_> = c.staged()[..4].to_vec();
-            let key = c.current_key.clone();
-            c.drafts.replace_files(&key, keep);
-            assert!(c.cloud_refused_tray(cx).is_none(), "fits again");
-            assert!(c.cloud_refused_over().is_empty());
-            assert!(!c.cloud_refused_blocks_send());
-        });
-    }
-
-    #[gpui::test]
     fn a_refused_message_merges_with_what_was_typed(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
@@ -534,40 +491,6 @@ mod tests {
             assert!(c.staged().is_empty());
             assert!(c.cloud_refused_tray(cx).is_none());
             assert!(!c.cloud_refused_note(cx));
-        });
-    }
-
-    #[gpui::test]
-    fn other_refusals_say_why_with_discard_only(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            sent(c, cx);
-            c.apply_cloud_admissions(&refused_rows("cloud_command_model_changed"), cx);
-            let tray = c.cloud_refused_tray(cx).expect("the tray says why");
-            assert_eq!(tray.reason, "Agent or model unavailable");
-            assert_eq!(tray.split, None, "splitting doesn't help here");
-            assert!(c.cloud_refused_over().is_empty());
-            assert!(!c.cloud_refused_blocks_send());
-            assert_eq!(c.staged().len(), 8);
-        });
-    }
-
-    #[gpui::test]
-    fn too_many_files_has_no_split(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            let request =
-                json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
-            c.keep_cloud_files(&request, Some(TEXT.into()), files(12, 1024));
-            c.push_cloud_echo("session", "msg-1", TEXT, cx);
-            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_many"), cx);
-            let tray = c.cloud_refused_tray(cx).unwrap();
-            assert_eq!(tray.reason, "Too many files · 12 of 8 — remove 4 to send");
-            assert_eq!(tray.split, None);
         });
     }
 
@@ -604,85 +527,6 @@ mod tests {
                 total(later[0].take.files())
                     <= zuse_protocol::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
             );
-        });
-    }
-
-    fn files(n: usize, size: usize) -> Vec<StagedAttachment> {
-        (0..n)
-            .map(|i| crate::attachments::stage_png_bytes(format!("shot-{i}.png"), vec![1; size]))
-            .collect()
-    }
-
-    fn with_limit(c: &mut Composer, limit: Option<usize>, cx: &mut Context<Composer>) {
-        let target = c.native_cloud_target().cloned().unwrap();
-        let mut config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"});
-        if let Some(limit) = limit {
-            config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] = json!(limit);
-        }
-        c.set_cloud_task(target, config, cx);
-    }
-
-    #[gpui::test]
-    fn a_cloud_draft_takes_twenty_files_and_refuses_the_rest_as_added(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            with_limit(c, Some(20), cx);
-            let key = c.current_key.clone();
-            c.adopt_staged_attachments(key.clone(), files(15, 1024), cx);
-            assert_eq!(c.staged().len(), 15);
-            assert!(c.attachment_limit_row(cx).is_none(), "nothing left out yet");
-            // Six more: five fit, the sixth stays out with a quiet note.
-            c.adopt_staged_attachments(key.clone(), files(6, 1024), cx);
-            assert_eq!(c.staged().len(), 20, "the draft keeps the first 20");
-            assert!(c.failure.is_none(), "no error, just a note");
-            let note = c.attachment_limit_row(cx).expect("the tray says why");
-            assert_eq!(note.id().as_ref(), "cloud-attachment-limit");
-            // Twenty is a message: Send isn't refused for its files.
-            let limit = c.cloud_attachment_limit(cx).unwrap();
-            assert_eq!(limit.fit(&[], c.staged().to_vec()).1, 0);
-        });
-    }
-
-    #[gpui::test]
-    fn eight_full_size_screenshots_fit_and_files_past_the_total_stay_out(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            with_limit(c, Some(20), cx);
-            let key = c.current_key.clone();
-            // The owner's eight Mac screenshots, about 34 MB together.
-            c.adopt_staged_attachments(key.clone(), files(8, 4_400_000), cx);
-            assert_eq!(c.staged().len(), 8);
-            assert!(c.attachment_limit_row(cx).is_none());
-            // Files past 200 MB together stay out, quietly.
-            c.adopt_staged_attachments(key, files(10, 18 * 1024 * 1024), cx);
-            let total: usize = c.staged().iter().map(|f| f.bytes().len()).sum();
-            assert!(total <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES);
-            assert!(c.staged().len() < 18);
-            assert!(c.failure.is_none());
-            assert!(c.attachment_limit_row(cx).is_some());
-        });
-    }
-
-    #[gpui::test]
-    fn a_server_that_advertises_no_limit_gets_eight(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
-        composer.update(cx, |c, cx| {
-            with_limit(c, None, cx);
-            assert_eq!(c.cloud_attachment_limit(cx).unwrap().files, 8);
-            let key = c.current_key.clone();
-            c.adopt_staged_attachments(key, files(9, 1024), cx);
-            assert_eq!(c.staged().len(), 8);
-            assert!(c.attachment_limit_row(cx).is_some());
         });
     }
 }

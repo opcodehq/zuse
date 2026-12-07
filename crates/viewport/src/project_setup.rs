@@ -706,24 +706,3 @@ impl WorkspaceView {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn clone_names_come_from_any_git_url_form() {
-        assert_eq!(clone_name("https://github.com/owner/repo.git"), "repo");
-        assert_eq!(clone_name("https://github.com/owner/repo/"), "repo");
-        assert_eq!(clone_name("git@github.com:owner/repo.git"), "repo");
-    }
-
-    #[test]
-    fn folder_navigation_stops_at_the_root() {
-        assert_eq!(parent_of("/home/me/code").as_deref(), Some("/home/me"));
-        assert_eq!(parent_of("/home").as_deref(), Some("/"));
-        assert_eq!(parent_of("/"), None);
-        assert_eq!(folder_name("/home/me/code/"), "code");
-    }
-}

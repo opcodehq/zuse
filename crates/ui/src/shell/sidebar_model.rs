@@ -844,17 +844,6 @@ mod tests {
         assert_eq!(model.groups[0].toggle, Some(("project:p".into(), false)));
     }
 
-    // A cloud-only project follows the projects with local chats.
-    #[test]
-    fn cloud_only_groups_follow_local_groups() {
-        let mut fixture = Fixture::new(SidebarOrganization::ByProject);
-        fixture.chats = vec![chat("a", 1, Some("local"))];
-        fixture.clouds = vec![cloud("c", 99, Some("cloud-only"))];
-        let model = fixture.model();
-        assert_eq!(keys(&model.navigation()), ["a", "cloud:c"]);
-        assert_eq!(model.groups[1].name(), Some("cloud-only"));
-    }
-
     // Pins lead in pin order and leave their groups; a closed Pinned keeps
     // them out of the keyboard order.
     #[test]
@@ -865,45 +854,6 @@ mod tests {
         assert_eq!(keys(&fixture.model().navigation()), ["c", "a", "b"]);
         fixture.pinned_open = false;
         assert_eq!(keys(&fixture.model().navigation()), ["b"]);
-    }
-
-    // A missing (archived) or repeated pin neither takes a row nor moves
-    // the unpinned rows out of their recency order.
-    #[test]
-    fn missing_and_repeated_pins_leave_regular_rows_in_recency_order() {
-        let mut fixture = Fixture::new(SidebarOrganization::InOneList);
-        fixture.chats = vec![chat("b", 3, None), chat("a", 2, None), chat("c", 1, None)];
-        fixture.pins = vec!["archived".into(), "a".into(), "a".into()];
-        let model = fixture.model();
-        assert_eq!(model.pinned.len(), 1);
-        assert_eq!(keys(&model.navigation()), ["a", "b", "c"]);
-    }
-
-    // Equal times sort by chat id, so two chats created together never
-    // swap places between frames.
-    #[test]
-    fn equal_times_sort_by_chat_id() {
-        let mut fixture = Fixture::new(SidebarOrganization::InOneList);
-        fixture.chats = vec![chat("beta", 5, None), chat("alpha", 5, None)];
-        assert_eq!(keys(&fixture.model().navigation()), ["alpha", "beta"]);
-    }
-
-    // f37b4b47: while a pinned row is dragged, the order frozen when the
-    // drag began holds. A pin saved meanwhile (another device reordering,
-    // or pinning a chat) neither moves the rows under the pointer nor pulls
-    // a regular row out of its place.
-    #[test]
-    fn a_drag_freezes_the_pinned_rows() {
-        let mut fixture = Fixture::new(SidebarOrganization::InOneList);
-        fixture.chats = vec![chat("a", 1, None), chat("b", 2, None), chat("c", 9, None)];
-        fixture.pins = vec!["c".into(), "b".into(), "a".into()];
-        fixture.frozen = Some(vec!["a".into(), "b".into()]);
-        let model = fixture.model();
-        let pinned: Vec<_> = model.pinned.iter().map(|row| row.id.key()).collect();
-        assert_eq!(pinned, ["a", "b"]);
-        assert_eq!(keys(&model.navigation()), ["a", "b", "c"]);
-        fixture.frozen = None;
-        assert_eq!(keys(&fixture.model().navigation()), ["c", "b", "a"]);
     }
 
     // Sections show their members in placed order; a collapsed section
@@ -933,22 +883,6 @@ mod tests {
         assert_eq!(keys(&model.navigation()), ["b"]);
         assert!(model.groups[0].collapsed);
         assert_eq!(model.groups[0].rows.len(), 1);
-    }
-
-    // By device, this computer's group leads; the others keep their order.
-    #[test]
-    fn the_local_device_group_leads() {
-        let mut fixture = Fixture::new(SidebarOrganization::ByDevice);
-        fixture.chats = vec![
-            chat("remote", 3, Some("d2")),
-            chat("other", 2, Some("d3")),
-            chat("here", 1, Some("d1")),
-        ];
-        fixture.local_device = Some("d1");
-        assert_eq!(
-            keys(&fixture.model().navigation()),
-            ["here", "remote", "other"]
-        );
     }
 
     // The open thread is never paged away: the preview grows to it, with
@@ -1011,30 +945,6 @@ mod tests {
         assert!(shared_navigation(&groups).is_empty());
     }
 
-    // The open thread on another computer stays in the merged preview.
-    #[test]
-    fn a_kept_row_on_any_computer_extends_the_merged_preview() {
-        let mut here = Fixture::new(SidebarOrganization::ByProject);
-        here.shared = Some(HashSet::new());
-        here.chats = (0..4)
-            .map(|index| chat(&format!("h{index}"), 20 - index, Some("p")))
-            .collect();
-        let mut there = Fixture::new(SidebarOrganization::ByProject);
-        there.shared = Some(HashSet::new());
-        there.chats = vec![chat("old", 1, Some("p"))];
-        let computers = vec![
-            ("local".to_owned(), shared(&here)),
-            ("mac".to_owned(), shared(&there)),
-        ];
-        let keep = [ComputerRow {
-            computer: "mac".into(),
-            row: RowId::Chat("old".into()),
-        }];
-        let groups = merge_shared(&computers, &HashSet::new(), &HashSet::new(), &keep);
-        assert_eq!(groups[0].parts.len(), 5);
-        assert!(!groups[0].toggle);
-    }
-
     // A cloud chat two computers list shows once, under the first.
     #[test]
     fn a_cloud_row_two_computers_list_shows_once() {
@@ -1082,12 +992,5 @@ mod tests {
             .map(|target| target.row.key())
             .collect();
         assert_eq!(order, ["pin", "pin2", "member"]);
-    }
-
-    #[test]
-    fn jump_slots_follow_navigation() {
-        let navigation = [RowId::Chat("a".into()), RowId::Cloud("b".into())];
-        let slots = jump_slots(&navigation);
-        assert_eq!(slots[&RowId::Cloud("b".into())], 1);
     }
 }

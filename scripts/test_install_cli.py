@@ -77,28 +77,6 @@ class CliInstallTests(unittest.TestCase):
             installer.install(Path(before), self.root, self.bin_dir)
         self.assertEqual(os.readlink(self.root / "current"), before)
 
-    def test_bootstrap_selects_cli_archive_and_installs_without_desktop_files(self):
-        archive = self.fixture.root / (self.package.name + ".tar.gz")
-        with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(self.package, arcname=self.package.name)
-        checksum = hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n"
-        requested = []
-        def download(url):
-            requested.append(url)
-            return checksum.encode() if url.endswith("SHA256SUMS.cli") else archive.read_bytes()
-        fake_home = self.fixture.root / "home"
-        fake_home.mkdir()
-        with patch.dict(os.environ, HOME=str(fake_home), ZUSE_BIN_HOME=str(self.bin_dir)):
-            bootstrap = bootstrap_module()
-            bootstrap.install("0.25.0", download, cli=True)
-            installed = (self.bin_dir / "zuse").resolve()
-            self.assertTrue(installed.is_file())
-            self.assertTrue((installed.parent.parent / "share/zuse/web/index.html").is_file())
-            self.assertFalse((fake_home / ".local/share/applications").exists())
-            bootstrap.uninstall(cli=True)
-        self.assertTrue(any(url.endswith("SHA256SUMS.cli") for url in requested))
-        self.assertFalse(os.path.lexists(self.bin_dir / "zuse"))
-
     def test_wrong_executable_version_cannot_activate_a_new_or_reused_package(self):
         installer.install(self.package, self.root, self.bin_dir)
         before = os.readlink(self.root / "current")

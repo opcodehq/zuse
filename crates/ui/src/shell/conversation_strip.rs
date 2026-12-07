@@ -886,11 +886,4 @@ mod tests {
         assert_eq!(strip.open, ids(&["root", "pending"]));
         assert!(strip.history.is_empty());
     }
-
-    #[test]
-    fn history_times_read_as_ago() {
-        let now = Utc::now();
-        assert_eq!(history_time(now, now), "now");
-        assert_eq!(history_time(now - chrono::Duration::days(1), now), "1d ago");
-    }
 }

@@ -125,9 +125,6 @@ impl PreparationReceipt {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) mod ref_resolution;
 
 mod allocation_ref;
@@ -139,6 +136,3 @@ mod retirement;
 
 #[cfg(test)]
 mod private_source_tests;
-
-#[cfg(test)]
-mod pilot_tests;

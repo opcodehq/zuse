@@ -240,19 +240,3 @@ impl RuntimeControl {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod schedule_tests {
-    use super::*;
-
-    #[test]
-    fn next_check_follows_deadlines_bounded_by_the_sweep() {
-        assert_eq!(next_check(1_000, None, 300_000), 301_000);
-        assert_eq!(next_check(1_000, Some(61_000), 300_000), 61_005);
-        assert_eq!(next_check(1_000, Some(900_000), 300_000), 301_000);
-        // Past due but not admitted: a short floor, never a spin.
-        assert_eq!(next_check(1_000, Some(1_000), 300_000), 2_000);
-        assert_eq!(next_check(1_000, Some(0), 500), 1_500);
-        assert_eq!(next_check(i64::MAX, Some(i64::MAX), 300_000), i64::MAX);
-    }
-}

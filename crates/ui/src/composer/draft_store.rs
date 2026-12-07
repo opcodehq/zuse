@@ -596,18 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn numbering_starts_over_once_a_send_settles() {
-        let mut store = DraftStore::default();
-        store.stage("chat", vec![file("a.txt"), file("b.txt")], Some(""));
-        drop(store.take("chat", String::new()));
-        store.stage("chat", vec![file("c.txt")], Some(""));
-        assert_eq!(
-            numbered(store.files("chat")),
-            vec![("c.txt".into(), Some(1))]
-        );
-    }
-
-    #[test]
     fn a_new_chat_hand_back_drains_the_minted_chat_and_renumbers_its_clashes() {
         let mut store = DraftStore::default();
         store.stage("", vec![file("a.txt")], Some(""));

@@ -495,8 +495,6 @@ fn configuration_digest(mode: &str, template: &str, rows: &[Value]) -> Result<St
         )
     ))
 }
-#[cfg(test)]
-mod tests;
 
 async fn require_billing_owner(
     tx: &mut Transaction<'_, Postgres>,

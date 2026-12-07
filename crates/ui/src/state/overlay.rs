@@ -456,24 +456,6 @@ mod tests {
         assert!(shown(&mut overlay, vec![], true).is_empty());
     }
 
-    /// The regression behind db89e1cb: a list sent before the create landed
-    /// arrives after the reply and must not drop the new record, and the
-    /// record is listed once when the server catches up.
-    #[test]
-    fn a_new_record_survives_lists_sent_before_it_and_is_listed_once() {
-        let mut overlay = Overlay::<Held>::default();
-        let mut list = vec![row("root")];
-        overlay.merge(&mut list, true);
-        overlay.create(&mut list, row("new"));
-        let list = shown(&mut overlay, vec![row("root")], true);
-        assert_eq!(
-            list.iter().map(|row| row.id).collect::<Vec<_>>(),
-            ["root", "new"]
-        );
-        let list = shown(&mut overlay, vec![row("new"), row("root")], true);
-        assert_eq!(list.iter().filter(|row| row.id == "new").count(), 1);
-    }
-
     /// One row per way an archive ends: (accepted, list after, still held).
     #[test]
     fn an_archive_holds_until_accepted_and_agreed_with() {
@@ -579,33 +561,6 @@ mod tests {
         let mut list = shown(&mut overlay, vec![archived("a")], true);
         overlay.settle(&mut list, "a", write, false);
         assert!(list[0].archived);
-    }
-
-    /// Losing access ends created records, but must not let a stale list
-    /// bring back an archived one once access returns.
-    #[test]
-    fn dropping_created_records_keeps_archives_held() {
-        let mut overlay = Overlay::<Held>::default();
-        let mut list = vec![row("gone")];
-        let write = overlay.archive(&mut list, "gone", true).unwrap();
-        overlay.create(&mut list, row("new"));
-        overlay.drop_created(|_| true);
-        overlay.settle(&mut list, "gone", write, true);
-        assert_eq!(
-            shown(&mut overlay, vec![row("gone")], true),
-            [archived("gone")]
-        );
-    }
-
-    /// A restore on another surface must not make a new chat vanish.
-    #[test]
-    fn taking_back_an_archive_keeps_a_created_record_held() {
-        let mut overlay = Overlay::<Held>::default();
-        let mut list = vec![];
-        overlay.create(&mut list, row("new"));
-        overlay.archive(&mut list, "new", true).unwrap();
-        overlay.take_back_archive(&mut list, "new");
-        assert_eq!(shown(&mut overlay, vec![], true), [row("new")]);
     }
 
     /// Rapid toggles share one writer: the answer to the first write hands

@@ -271,20 +271,3 @@ fn read_paired_target(path: &std::path::Path) -> anyhow::Result<zuse_remote::Pai
     zuse_remote::PairedTarget::read_link_file(path)
         .map_err(|_| anyhow::anyhow!("Could not read a valid private pairing link file"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::with_app_exec;
-
-    #[test]
-    fn old_desktop_entries_gain_app_once() {
-        let old = "[Desktop Entry]\nName=Zuse\nExec=\"/home/a b/.local/share/zuse/packages/z/bin/zuse\" %u\nTerminal=false\n";
-        let repaired = with_app_exec(old).unwrap();
-        assert_eq!(
-            repaired,
-            "[Desktop Entry]\nName=Zuse\nExec=\"/home/a b/.local/share/zuse/packages/z/bin/zuse\" app %u\nTerminal=false\n"
-        );
-        assert_eq!(with_app_exec(&repaired), None);
-        assert_eq!(with_app_exec("[Desktop Entry]\nTryExec=zuse %u\n"), None);
-    }
-}

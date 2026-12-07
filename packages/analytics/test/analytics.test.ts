@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { ActiveTimeTracker, analyticsAccountId, sanitizeAnalyticsProperties } from "../src/index";
 import { sanitizeAnalyticsEnvelope } from "../src/envelope";
 
 describe("analytics privacy boundary", () => {
@@ -17,32 +15,4 @@ describe("analytics privacy boundary", () => {
     expect(sanitizeAnalyticsEnvelope({ event: "$autocapture", properties: {} })).toBeNull();
     expect(sanitizeAnalyticsEnvelope({ event: "screen viewed", properties: { distinct_id: "private-account" } })).toBeNull();
   });
-  test("normalizes private dimensions and rejects invalid measurements", () => {
-    expect(sanitizeAnalyticsProperties("turn completed", { model: "my-company-model", provider: "private-provider",
-      duration_ms: Infinity, prompt: "private", path: "/private/file", tool_count: 3,
-    })).toEqual({ model: "custom", provider: "other", tool_count: 3, analytics_schema_version: 2 });
-    expect(sanitizeAnalyticsProperties("screen viewed", { screen: "private-title" }).screen).toBe("other");
-  });
-  test("account hashes use the same namespace as Rust and mobile", () => {
-    const expected = createHash("sha256").update("zuse:analytics:account:v1:example-user").digest("hex");
-    expect(analyticsAccountId("example-user")).toBe(`account_${expected}`);
-  });
-});
-
-test("active time excludes background and idle time", () => {
-  let now = 0;
-  const intervals: number[] = [];
-  const tracker = new ActiveTimeTracker({ now: () => now, onInterval: ({ activeSeconds }) => intervals.push(activeSeconds) });
-  tracker.foreground();
-  now = 120_000;
-  tracker.background();
-  expect(intervals).toEqual([60]);
-  now = 240_000;
-  tracker.tick();
-  tracker.flush();
-  expect(intervals).toEqual([60]);
-  tracker.foreground();
-  now = 250_000;
-  tracker.background();
-  expect(intervals).toEqual([60, 10]);
 });

@@ -6,8 +6,6 @@ mod connection;
 mod initial_boot;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod wake_tests;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

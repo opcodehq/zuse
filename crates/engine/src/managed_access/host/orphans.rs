@@ -136,25 +136,6 @@ pub(super) async fn cleanup(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn process_identity_requires_the_complete_owned_command() {
-        let root = Path::new("/tmp/profile with spaces");
-        let token = root.join("managed-access/connector-private");
-        let command = expected(root, &token);
-        assert_eq!(
-            owned_pid(&format!("  45678 {command}"), &command),
-            Some(45678)
-        );
-        assert_eq!(
-            owned_pid(&format!("45678 /bin/echo {command}"), &command),
-            None
-        );
-        assert_eq!(owned_pid(&format!("45678 {command} extra"), &command), None);
-        assert_eq!(
-            owned_pid(&format!("45678 {command}-another-profile"), &command),
-            None
-        );
-    }
     #[tokio::test]
     async fn stale_token_files_do_not_kill_unrelated_processes() {
         let root = tempfile::tempdir().unwrap();

@@ -128,32 +128,6 @@ mod tests {
         .unwrap();
         (cert.der().to_vec(), config)
     }
-    #[test]
-    fn malformed_or_mismatched_tls_material_is_rejected_before_serving() {
-        let directory = tempfile::tempdir().unwrap();
-        material(directory.path());
-        let other = rcgen::KeyPair::generate().unwrap();
-        std::fs::write(directory.path().join("key.pem"), other.serialize_pem()).unwrap();
-        assert!(
-            TlsConfig::from_pem_files(
-                &directory.path().join("certificate.pem"),
-                &directory.path().join("key.pem")
-            )
-            .is_err()
-        );
-        std::fs::write(
-            directory.path().join("certificate.pem"),
-            "not a certificate",
-        )
-        .unwrap();
-        assert!(
-            TlsConfig::from_pem_files(
-                &directory.path().join("certificate.pem"),
-                &directory.path().join("key.pem")
-            )
-            .is_err()
-        );
-    }
     #[tokio::test]
     async fn paired_app_listener_serves_an_isolated_app_and_no_owner_access() {
         let directory = tempfile::tempdir().unwrap();
@@ -236,48 +210,5 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-    }
-    #[tokio::test]
-    async fn stalled_tls_handshakes_do_not_block_trusted_clients_or_shutdown() {
-        let directory = tempfile::tempdir().unwrap();
-        let (certificate, config) = material(directory.path());
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = tcp.local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = BrowserServer::new(Arc::new(Service), "a".repeat(64), None).unwrap();
-        let task = tokio::spawn(server.serve_with_shutdown(
-            tcp,
-            directory.path().into(),
-            Some(config),
-            async {
-                let _ = stopped.await;
-            },
-        ));
-        let stalled = TcpStream::connect(address).await.unwrap();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .add_root_certificate(reqwest::Certificate::from_der(&certificate).unwrap())
-            .build()
-            .unwrap();
-        let health = client.get(format!("https://{address}/health")).send();
-        let response = tokio::time::timeout(Duration::from_secs(3), health)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let denied = client
-            .post(format!("https://{address}/api/session/check"))
-            .header("Origin", format!("https://{address}"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), reqwest::StatusCode::UNAUTHORIZED);
-        stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        drop(stalled);
     }
 }

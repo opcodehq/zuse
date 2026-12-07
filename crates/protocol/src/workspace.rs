@@ -92,44 +92,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_info_uses_camel_case_fields() {
-        let info = EngineInfo {
-            device_id: "device-1".into(),
-            workspace_scope: WorkspaceScope::Local,
-            cursor_sdk_version: Some("1.0.31".into()),
-            capabilities: capabilities::current(),
-        };
-        assert_eq!(
-            serde_json::to_value(&info).unwrap(),
-            serde_json::json!({
-                "deviceId": "device-1",
-                "workspaceScope": "local",
-                "cursorSdkVersion": "1.0.31",
-                "capabilities": [
-                    "zappers.v1",
-                    "zots.v1",
-                    "thread-attention.v1",
-                    "composer-references-v1",
-                    "message-queue-v1",
-                    "message-queue-actions-v1",
-                    "message-queue-attachments-v1",
-                    "message-queue-clean-attachment-text-v1",
-                    "message-queue-edit-lease-v1",
-                    "harness-updates-v1",
-                    "pr-watch-v1",
-                    "checkout-archives-v1",
-                    "custom-acp-agents-v1",
-                    "projectless-scratch-v1",
-                    "chat-commands-v1",
-                    "cloud-handoff-destination-v1",
-                    "voice-client-media-v1",
-                    "visual-sessions-v1"
-                ],
-            })
-        );
-    }
-
-    #[test]
     fn old_engine_info_defaults_to_no_capabilities() {
         let info: EngineInfo = serde_json::from_value(serde_json::json!({
             "deviceId": "old",

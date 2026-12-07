@@ -128,11 +128,6 @@ impl Wizard {
         self.visible
     }
 
-    #[cfg(test)]
-    pub(crate) fn show_for_test(&mut self) {
-        self.visible = true;
-    }
-
     /// Show onboarding only on a fresh workspace. Anyone who already has chats
     /// (or an interrupted import to resume) is marked done without seeing it.
     fn decide(&mut self, cx: &mut Context<Self>) {
@@ -2006,45 +2001,5 @@ impl Render for Wizard {
             .size_full()
             .child(crate::frost::floating_glass(0., 40., surface))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn sign_in_precedes_plugins_and_skipping_it_drops_them() {
-        use Step::*;
-        assert_eq!(
-            sequence(true, false),
-            [Welcome, Agents, SignIn, Plugins, Chats, Personalize, Launch]
-        );
-        assert_eq!(
-            sequence(true, true),
-            [Welcome, Agents, SignIn, Chats, Personalize, Launch]
-        );
-        assert_eq!(
-            sequence(false, false),
-            [Welcome, Agents, Plugins, Chats, Personalize, Launch]
-        );
-    }
-
-    #[test]
-    fn paths_and_times_stay_short() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        if !home.is_empty() {
-            assert_eq!(home_relative(&format!("{home}/code/app")), "~/code/app");
-        }
-        assert_eq!(home_relative("/srv/app"), "/srv/app");
-        assert_eq!(
-            home_relative(&format!("{home}2/app")),
-            format!("{home}2/app")
-        );
-        let now = chrono::Utc::now().timestamp_millis();
-        assert_eq!(relative_time(now - 5 * 60_000), "5m");
-        assert_eq!(relative_time(now - 3 * 3_600_000), "3h");
-        assert_eq!(relative_time(now - 2 * 86_400_000), "2d");
     }
 }

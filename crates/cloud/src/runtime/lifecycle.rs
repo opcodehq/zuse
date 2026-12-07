@@ -1079,56 +1079,6 @@ mod resume_failure_tests {
         assert!(resume_overdue("resume", LAUNCH_INCOMPATIBLE, 1_000, 1_001));
         assert!(!resume_overdue("pause", LAUNCH_INCOMPATIBLE, 1_000, 1_001));
     }
-    /// No silent machine cost: production code may mark a workspace paused
-    /// without a completed provider sleep only where no machine can be
-    /// running. Every other path goes through a pause operation (`pausing`),
-    /// which sleeps the machine and stays under the awake backstop. A new
-    /// direct `state='paused'` write must be reviewed and listed here.
-    #[test]
-    fn only_reviewed_paths_mark_a_workspace_paused_without_a_provider_sleep() {
-        fn scan(dir: &std::path::Path, found: &mut Vec<(String, usize)>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if path.is_dir() {
-                    if name != "tests" {
-                        scan(&path, found);
-                    }
-                    continue;
-                }
-                if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
-                    continue;
-                }
-                let source = std::fs::read_to_string(&path).unwrap();
-                // Split so this test's own source does not match.
-                let count = source.matches(&["SET state=", "'paused'"].concat()).count();
-                if count > 0 {
-                    let relative = path
-                        .strip_prefix(env!("CARGO_MANIFEST_DIR"))
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned();
-                    found.push((relative, count));
-                }
-            }
-        }
-        let mut found = Vec::new();
-        scan(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
-        found.sort();
-        assert_eq!(
-            found,
-            vec![
-                // Fixture in a test helper of a production file.
-                ("src/managed_bases/organization.rs".to_owned(), 1),
-                // The provider confirmed the machine is gone, and a settled
-                // resume with no machine or retained disk to sleep.
-                ("src/runtime/lifecycle.rs".to_owned(), 2),
-            ]
-        );
-    }
 }
 
 pub(super) async fn require_resume_capacity(

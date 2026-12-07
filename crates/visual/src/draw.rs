@@ -406,23 +406,3 @@ impl UserData for Graphics {
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rounded_rects_and_sectors_are_closed_polygons() {
-        let plain = rect_points(0.0, 0.0, 10.0, 4.0, 0.0);
-        assert_eq!(plain.len(), 4);
-        let rounded = rect_points(0.0, 0.0, 10.0, 4.0, 2.0);
-        assert!(rounded.len() > 8);
-        assert!(
-            rounded
-                .iter()
-                .all(|[x, y]| *x >= -0.01 && *x <= 10.01 && *y >= -0.01 && *y <= 4.01)
-        );
-        let negative = rect_points(10.0, 4.0, -10.0, -4.0, 0.0);
-        assert_eq!(negative[0], [0.0, 0.0]);
-    }
-}

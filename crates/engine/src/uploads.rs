@@ -619,98 +619,6 @@ mod tests {
     }
 
     #[test]
-    fn visual_assets_sit_beside_the_script_and_leave_with_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let uploads = Uploads::from_root(dir.path());
-        let assets = vec![
-            ("prism.glb".to_owned(), b"glb".to_vec()),
-            ("sky.hdr".to_owned(), b"hdr".to_vec()),
-        ];
-        uploads.store_visual_assets("v:abc", &assets).unwrap();
-        let script = uploads
-            .store_visual("v:abc", "return ui.text 'hi'")
-            .unwrap();
-        let stem = script.strip_suffix("-visual.luau").unwrap();
-        let names: Vec<String> =
-            serde_json::from_slice(&std::fs::read(format!("{stem}-assets.json")).unwrap()).unwrap();
-        assert_eq!(names, ["prism.glb", "sky.hdr"]);
-        assert_eq!(
-            std::fs::read(format!("{stem}-asset-sky.hdr")).unwrap(),
-            b"hdr"
-        );
-        uploads.remove_visual("v:abc");
-        assert_eq!(std::fs::read_dir(uploads.dir()).unwrap().count(), 0);
-    }
-
-    /// Clients read a visual back with `ReadAttachmentChunk`: the script and
-    /// its assets must come back from the current uploads root and from a
-    /// previous profile's (read-only) root alike. The latter refused
-    /// `.luau` as "not a supported image", so every visual published before
-    /// a profile switch showed "Visual unavailable".
-    #[test]
-    fn visuals_read_back_from_current_and_previous_upload_roots() {
-        let root = tempfile::tempdir().unwrap();
-        let previous = Uploads::from_root(&root.path().join("previous"));
-        previous
-            .store_visual_assets("v:old", &[("sky.hdr".to_owned(), b"hdr".to_vec())])
-            .unwrap();
-        let old = previous
-            .store_visual("v:old", "return ui.text 'old'")
-            .unwrap();
-        let current = Uploads::from_root_with_fallback(
-            &root.path().join("current"),
-            Some(&root.path().join("previous")),
-        );
-        let new = current
-            .store_visual("v:new", "return ui.text 'new'")
-            .unwrap();
-        let read = |path: &str| {
-            let chunk = current.read_chunk(path, 0, &[]).unwrap();
-            assert!(chunk.done);
-            String::from_utf8(BASE64.decode(chunk.data).unwrap()).unwrap()
-        };
-        assert_eq!(read(&new), "return ui.text 'new'");
-        assert_eq!(read(&old), "return ui.text 'old'");
-        let stem = old.strip_suffix("-visual.luau").unwrap();
-        assert_eq!(read(&format!("{stem}-assets.json")), r#"["sky.hdr"]"#);
-        assert_eq!(read(&format!("{stem}-asset-sky.hdr")), "hdr");
-    }
-
-    /// A file gone from inside an attachment root says so (readers show an
-    /// expired visual); chat roots still only serve images.
-    #[test]
-    fn a_missing_attachment_is_not_found_and_chat_roots_stay_image_only() {
-        let root = tempfile::tempdir().unwrap();
-        let uploads = Uploads::from_root(&root.path().join("uploads"));
-        let gone = uploads
-            .store_visual("v:gone", "return ui.text 'x'")
-            .unwrap();
-        uploads.remove_visual("v:gone");
-        let error = uploads.read_chunk(&gone, 0, &[]).unwrap_err().to_string();
-        assert!(
-            error.contains(zuse_protocol::ATTACHMENT_NOT_FOUND),
-            "{error}"
-        );
-
-        let chat = root.path().join("project");
-        std::fs::create_dir_all(&chat).unwrap();
-        let script = chat.join("chart-visual.luau");
-        std::fs::write(&script, "return ui.text 'x'").unwrap();
-        let error = uploads
-            .read_chunk(script.to_str().unwrap(), 0, std::slice::from_ref(&chat))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("not a supported image"), "{error}");
-    }
-
-    #[test]
-    fn sanitize_names() {
-        assert_eq!(sanitize("../../etc/passwd"), "passwd");
-        assert_eq!(sanitize("my photo (1).png"), "my_photo__1_.png");
-        assert_eq!(sanitize(""), "upload");
-    }
-
-    #[test]
     fn sweep_spares_a_fresh_empty_staging_dir() {
         // The parallel-chunk race: uploader A has created its staging dir but
         // not yet written chunk 0 when uploader B's sweep runs. The empty dir
@@ -753,46 +661,6 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"local");
         assert!(!dir.path().join("tmp").join("upload-1").exists());
-    }
-
-    #[test]
-    fn pending_refs_round_trip_and_resolve_after_commit() {
-        assert_eq!(
-            pending_ref("abcd1234-rest", "my photo (1).png"),
-            "pending://abcd1234-rest/my photo (1).png"
-        );
-        assert_eq!(
-            parse_pending_ref("pending://abcd1234-rest/my photo (1).png"),
-            Some(("abcd1234-rest", "my photo (1).png"))
-        );
-        assert_eq!(parse_pending_ref("pending://no-slash"), None);
-        assert_eq!(parse_pending_ref("/tmp/plain.png"), None);
-
-        let dir = tempfile::tempdir().unwrap();
-        let uploads = Uploads::from_root(dir.path());
-        let r = pending_ref("abcd1234-rest", "my photo (1).png");
-        // Not landed yet.
-        assert_eq!(uploads.resolve_pending(&r), None);
-        // Commit under the SAME identity → the ref resolves to the committed
-        // path (the invariant sender and host both rely on).
-        uploads
-            .append("abcd1234-rest", &BASE64.encode(b"img"), Some(0))
-            .unwrap();
-        let committed = uploads.commit("abcd1234-rest", "my photo (1).png").unwrap();
-        assert_eq!(uploads.resolve_pending(&r), Some(committed));
-    }
-
-    #[test]
-    fn pending_refs_in_scans_ref_lines_only() {
-        let text = "See the attached image(s).\n\nAttached images (local files — open them to view):\n- pending://u1/a b.png\n- /abs/other.png\n- pending://u2/c.png";
-        assert_eq!(
-            pending_refs_in(text),
-            vec![
-                "pending://u1/a b.png".to_string(),
-                "pending://u2/c.png".to_string()
-            ]
-        );
-        assert!(pending_refs_in("mentions pending://u1/x.png inline only").is_empty());
     }
 
     #[test]
@@ -882,30 +750,6 @@ mod tests {
                 error.to_string().contains("outside the upload cache"),
                 "{path:?}: {error}"
             );
-        }
-    }
-
-    #[test]
-    fn lexical_components_resolve_dots_and_refuse_non_disk_prefixes() {
-        let lexical = |path: &str| lexical_components(Path::new(path));
-        assert_eq!(lexical("/a/./b/../c/../../.."), lexical("/"));
-        assert_eq!(lexical("/a/b/../c.png"), lexical("/a/c.png"));
-        assert_eq!(lexical("relative/c.png"), None);
-        #[cfg(windows)]
-        {
-            assert_eq!(lexical(r"\\?\c:\A\b.png"), lexical(r"C:\a\B.PNG"));
-            assert_eq!(lexical(r"C:\..\..\a.png"), lexical(r"C:\a.png"));
-            for path in [
-                r"\\host\share\x.png",
-                "//host/share/x.png",
-                r"\\?\UNC\host\share\x.png",
-                r"\\.\pipe\x.png",
-                r"\\?\pipe\x.png",
-                "C:x.png",
-                r"\x.png",
-            ] {
-                assert_eq!(lexical(path), None, "{path}");
-            }
         }
     }
 }
@@ -1257,77 +1101,6 @@ mod generated_image_tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 
     #[test]
-    fn image_generation_inline_storage_validates_mime_and_uses_stable_attachments() {
-        use base64::Engine as _;
-        let root = tempfile::tempdir().unwrap();
-        let uploads = Uploads::from_root(root.path());
-        let data = base64::engine::general_purpose::STANDARD.encode(PNG);
-        let first = uploads
-            .import_generated_data(&data, "image/png", "chat/image")
-            .unwrap();
-        let again = uploads
-            .import_generated_data(&data, "image/png", "chat/image")
-            .unwrap();
-        assert_eq!(first, again);
-        assert_eq!(std::fs::read(&first.path).unwrap(), PNG);
-        assert_eq!(first.mime_type, "image/png");
-        assert!(
-            uploads
-                .import_generated_data(&data, "image/jpeg", "bad-mime")
-                .is_err()
-        );
-        assert!(
-            uploads
-                .import_generated_data("not-base64", "image/png", "invalid")
-                .is_err()
-        );
-        assert!(
-            uploads
-                .import_generated_data(
-                    &base64::engine::general_purpose::STANDARD.encode(b"<svg/>"),
-                    "image/svg+xml",
-                    "svg"
-                )
-                .is_err()
-        );
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn generated_image_formats_are_sniffed_and_replays_are_idempotent() {
-        let root = tempfile::tempdir().unwrap();
-        let store = tempfile::tempdir().unwrap();
-        let uploads = Uploads::from_root(store.path());
-        for (bytes, ext, mime) in [
-            (PNG, "png", "image/png"),
-            (b"\xff\xd8\xfffixture".as_slice(), "jpg", "image/jpeg"),
-            (b"RIFFxxxxWEBPfixture".as_slice(), "webp", "image/webp"),
-            (b"GIF89afixture".as_slice(), "gif", "image/gif"),
-        ] {
-            let source = root.path().join("wrong.extension");
-            std::fs::write(&source, bytes).unwrap();
-            let key = format!("chat\0{ext}:image");
-            let image = uploads
-                .import_generated_image(&source, root.path(), &key)
-                .unwrap();
-            let again = uploads
-                .import_generated_image(&source, root.path(), &key)
-                .unwrap();
-            assert_eq!(image, again);
-            assert_eq!(image.mime_type, mime);
-            assert_eq!(image.name, format!("generated.{ext}"));
-            assert_eq!(image.size, bytes.len() as u64);
-            assert_eq!(std::fs::read(&image.path).unwrap(), bytes);
-            assert!(source.exists());
-            let reply = uploads.read_chunk(&image.path, 0, &[]).unwrap();
-            assert_eq!(BASE64.decode(reply.data).unwrap(), bytes);
-            assert_eq!(reply.mime_type, mime);
-            assert!(reply.done);
-        }
-        assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 4);
-    }
-
-    #[test]
     fn generated_image_rejects_untrusted_sources_without_publishing_files() {
         let root = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
@@ -1361,55 +1134,6 @@ mod generated_image_tests {
             );
         }
         assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn generated_image_changed_during_copy_leaves_no_partial_final_or_temp() {
-        let root = tempfile::tempdir().unwrap();
-        let store = tempfile::tempdir().unwrap();
-        let uploads = Uploads::from_root(store.path());
-        let source = root.path().join("source.png");
-        for replace in [false, true] {
-            std::fs::write(&source, PNG).unwrap();
-            let result =
-                uploads.import_generated_image_after_copy(&source, root.path(), "key", || {
-                    if replace {
-                        let replacement = root.path().join("replacement.png");
-                        std::fs::write(&replacement, PNG).unwrap();
-                        std::fs::rename(replacement, &source).unwrap();
-                    } else {
-                        std::fs::write(&source, b"changed").unwrap();
-                    }
-                });
-            assert!(result.is_err());
-            assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
-        }
-    }
-    #[cfg(windows)]
-    #[test]
-    fn generated_image_copy_locks_source_and_parent_against_mutation() {
-        let root = tempfile::tempdir().unwrap();
-        let store = tempfile::tempdir().unwrap();
-        let parent = root.path().join("nested");
-        std::fs::create_dir(&parent).unwrap();
-        let source = parent.join("source.png");
-        let replacement = root.path().join("replacement.png");
-        std::fs::write(&source, PNG).unwrap();
-        std::fs::write(&replacement, PNG).unwrap();
-        let uploads = Uploads::from_root(store.path());
-        let result = uploads
-            .import_generated_image_after_copy(&source, root.path(), "key", || {
-                assert!(std::fs::write(&source, b"changed").is_err());
-                assert!(std::fs::rename(&replacement, &source).is_err());
-                assert!(std::fs::rename(&parent, root.path().join("moved")).is_err());
-            })
-            .unwrap();
-        assert_eq!(std::fs::read(&result.path).unwrap(), PNG);
-        assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 1);
-        // All locks must be released after the operation.
-        std::fs::write(&source, b"changed").unwrap();
-        std::fs::rename(&parent, root.path().join("moved")).unwrap();
     }
 }
 

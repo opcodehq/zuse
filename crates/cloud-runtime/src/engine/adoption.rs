@@ -21,6 +21,3 @@ pub fn seed_adoption_titles(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

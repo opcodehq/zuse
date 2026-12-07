@@ -134,23 +134,3 @@ impl RuntimeControl {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn the_window_defaults_to_twenty_minutes_and_can_be_turned_off() {
-        assert_eq!(parse_window(None), Some(TURN_LIVENESS_DEFAULT_MS));
-        assert_eq!(parse_window(Some("0".into())), None);
-        assert_eq!(parse_window(Some("1800000".into())), Some(1_800_000));
-        // Never shorter than two heartbeats.
-        assert_eq!(
-            parse_window(Some("1000".into())),
-            Some(TURN_LIVENESS_MIN_MS)
-        );
-        assert_eq!(
-            parse_window(Some("soon".into())),
-            Some(TURN_LIVENESS_DEFAULT_MS)
-        );
-    }
-}

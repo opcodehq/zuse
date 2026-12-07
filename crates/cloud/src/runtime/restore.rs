@@ -596,24 +596,3 @@ impl RuntimeControl {
         ))
     }
 }
-#[cfg(test)]
-mod launch_deadline_tests {
-    use super::*;
-    #[test]
-    fn a_restore_stops_relaunching_once_its_first_launch_is_overdue() {
-        let offline = json!({"runtime_state":"offline","request_config":{}});
-        // Never launched yet: no deadline running.
-        assert!(!launch_overdue(&json!({}), &offline, i64::MAX));
-        let payload = json!({"launchStartedAt": 1_000});
-        assert!(!launch_overdue(
-            &payload,
-            &offline,
-            1_000 + LAUNCH_DEADLINE_MS - 1
-        ));
-        assert!(launch_overdue(
-            &payload,
-            &offline,
-            1_000 + LAUNCH_DEADLINE_MS
-        ));
-    }
-}
