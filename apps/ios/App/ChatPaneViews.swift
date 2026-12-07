@@ -182,8 +182,9 @@ struct PaneSelectionView: View {
         .buttonStyle(PaneTileButtonStyle())
         .accessibilityIdentifier("pane-tile-\(tile.kind.rawValue)")
       }
-      // Like desktop's "+ New tab": start a fresh thread off this chat.
-      if context.connected || context.preview {
+      // Like desktop's "+ New tab": start a fresh thread off this chat. A cloud computer refuses
+      // chats made directly on it.
+      if context.preview || (context.connected && !context.workspace.isCloudActive) {
         PaneTile(symbol: "plus", title: "New thread", accent: true) { context.newThread() }
           .accessibilityIdentifier("pane-new-thread")
       }

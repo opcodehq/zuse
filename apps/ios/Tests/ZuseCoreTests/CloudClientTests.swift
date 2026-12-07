@@ -288,3 +288,32 @@ private final class Counter: @unchecked Sendable {
     return value - 1
   }
 }
+
+@Test func launchFilesUploadInChunksUnderTheCreateKey() async throws {
+  let probe = RequestProbe()
+  let (client, session, host) = fixture { request in
+    probe.record(request)
+    return (200, .object(["asset": .object(["assetId": .string("asset_1")])]))
+  }
+  defer {
+    session.invalidateAndCancel()
+    MockHTTP.configure(host, handler: nil)
+  }
+  let data = Data(repeating: 7, count: CloudLaunchFiles.chunkBytes + 5)
+  let asset = try await client.uploadLaunchFile(
+    data, name: "shot.png", uploadID: "file", idempotencyKey: "launch")
+  #expect(asset["assetId"].string == "asset_1")
+  let requests = probe.snapshot()
+  #expect(
+    requests.map(\.url?.lastPathComponent) == ["chunk", "chunk", "commit"]
+      && requests.allSatisfy { $0.httpMethod == "POST" })
+  let bodies = try requests.map(body)
+  #expect(
+    bodies.allSatisfy {
+      $0["idempotencyKey"].string == "launch" && $0["uploadId"].string == "file"
+    })
+  #expect(bodies[1]["seq"].int == 1 && bodies[1]["bytes"].string == "BwcHBwc")
+  #expect(bodies[2]["sizeBytes"].int == data.count)
+  #expect(bodies[2]["mimeType"].string == "image/png")
+  #expect(bodies[2]["sha256"].string?.count == 43)
+}

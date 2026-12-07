@@ -201,6 +201,8 @@ public struct CloudContext: Decodable, Sendable {
   public let agentConnections: [CloudAgentConnection]?
   public let commandAdmissionVersion: Int?
   public let launchAttachmentHoldVersion: Int?
+  /// How many files a new chat's first message may carry.
+  public let launchAttachmentLimit: Int?
   public let accountEvents: Bool?
 }
 
@@ -225,6 +227,8 @@ public struct CloudWorkspaceCreateRequest: Equatable, Sendable {
   public var firstMessage: String?
   public var initialMessageDelivery: String?
   public var runtimeMode = "approval-required"
+  /// Uploaded files, as their commits returned them.
+  public var attachments: [JSONValue] = []
   public init(
     projectId: String, providerId: String, baseRef: String, agent: String, model: String,
     agentConnectionId: String? = nil, sizeId: String? = nil, reasoning: String? = nil,
@@ -255,6 +259,7 @@ public struct CloudWorkspaceCreateRequest: Equatable, Sendable {
       reasoning: body["reasoning"].string, firstMessage: body["firstMessage"].string,
       initialMessageDelivery: body["initialMessageDelivery"].string)
     runtimeMode = body["runtimeMode"].string ?? runtimeMode
+    attachments = body["attachments"].array
   }
   public var body: JSONValue {
     var fields: [String: JSONValue] = [
@@ -269,6 +274,7 @@ public struct CloudWorkspaceCreateRequest: Equatable, Sendable {
     if let initialMessageDelivery {
       fields["initialMessageDelivery"] = .string(initialMessageDelivery)
     }
+    if !attachments.isEmpty { fields["attachments"] = .array(attachments) }
     return .object(fields)
   }
   /// `refs/heads/<branch>` for a branch name, as the desktop app sends it.
@@ -416,6 +422,13 @@ public enum CloudErrorText {
       return "Starting cloud chats isn't available for this account yet."
     case "cloud_provider_unavailable", "cloud_size_unavailable":
       return "Cloud computers aren't available right now. Try again shortly."
+    case "cloud_launch_attachments_limited", "too_many_launch_assets",
+      "cloud_task_assets_too_large":
+      return "That’s more files than one cloud message takes. Remove some and send again."
+    case "cloud_launch_attachments_runtime_update_required":
+      return "This repository’s cloud computer needs an update before new chats can take files."
+    case "cloud_launch_upload_expired", "launch_asset_unavailable", "launch_asset_released":
+      return "The files couldn’t be uploaded. Send again."
     case "runtime_agent_unsupported": return "This agent can't run in the cloud yet."
     case "organization_workspaces_disabled":
       return "Cloud isn't enabled for this organization."

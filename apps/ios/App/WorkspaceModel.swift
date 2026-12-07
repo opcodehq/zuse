@@ -186,6 +186,18 @@ private struct CloudLaunch {
   private var heartbeatTask: Task<Void, Never>?
   /// Cloud workspaces whose runtime only takes server-admitted commands.
   private var admittedWorkspaces = Set<String>()
+  /// The model and permissions picked in cloud chats, for their next message.
+  @ObservationIgnored private var cloudChoices =
+    UserDefaults.standard.data(forKey: "cloudChat.choices").flatMap {
+      try? JSONDecoder().decode(CloudChatChoices.self, from: $0)
+    } ?? CloudChatChoices()
+  {
+    didSet {
+      guard cloudChoices != oldValue else { return }
+      UserDefaults.standard.set(
+        try? JSONEncoder().encode(cloudChoices), forKey: "cloudChat.choices")
+    }
+  }
   /// Starts new chats on a computer that works when the one in focus doesn't.
   func preferReachableComputer() {
     guard source?.isCloud != true, rpc == nil,
@@ -201,6 +213,10 @@ private struct CloudLaunch {
     else { return false }
     if computer !== focused { focus(on: computer.source) }
     selectedProject = project
+    NewChatMemory.shared.choices.cloud = false
+    NewChatMemory.shared.choices.pick(
+      project: id, repository: project.remoteRepository ?? project.repositoryId,
+      place: operationScope ?? "")
     return true
   }
   /// The computers whose chats the list shows: the one in focus first, then every saved one.
@@ -1203,11 +1219,17 @@ private struct CloudLaunch {
   func listsChanged(_ place: ComputerConnection, chats: [JSONValue]) {
     guard place === focused else { return }
     if let open = selectedSession,
-      let row = chats.first(where: { $0["id"].string == open.id }).flatMap(
-        CanonicalWorkspace.session), row != open, !row.title.isEmpty
+      let chat = chats.first(where: { $0["id"].string == open.id }),
+      let saved = CanonicalWorkspace.session(chat)
     {
+      if source?.isCloud == true { cloudChoices.settle(chat: open.id, config: chat["config"]) }
+      let row = withCloudChoice(saved)
+      guard row != open, !row.title.isEmpty else { return followProject() }
       selectedSession = row
     }
+    followProject()
+  }
+  private func followProject() {
     if let project = selectedProject {
       let fresh = projects.first { $0.id == project.id }
       if fresh != project { selectedProject = fresh }
@@ -1338,7 +1360,7 @@ private struct CloudLaunch {
     sessionActivity.restart()
     let generation = sessionGeneration
     let sameSession = selectedSession?.id == session.id
-    selectedSession = session
+    selectedSession = withCloudChoice(session)
     selectedProject = projects.first { $0.id == session.projectId } ?? selectedProject
     if !sameSession {
       transcript = Transcript()
@@ -1607,11 +1629,7 @@ private struct CloudLaunch {
       let input: JSONValue? =
         submittedAttachments.isEmpty
         ? nil
-        : .object([
-          "text": .string(text), "attachments": .array(submittedAttachments),
-          "fileRefs": .array([]),
-          "skillRefs": .array([]), "annotations": .array([]),
-        ])
+        : PendingMessage.input(text: text, attachments: submittedAttachments)
       let pending = PendingMessage(
         sessionID: session.id, text: text, input: input, modelOptions: selectedModelOptions)
       // Shown before it is saved or sent, so sending feels immediate.
@@ -1686,7 +1704,9 @@ private struct CloudLaunch {
         if await rpc.canonical {
           let workspace = CanonicalWorkspace(rpc)
           try await deliver(
-            try await workspace.runCommand(attempt), chatID: session.id,
+            try await workspace.runCommand(
+              attempt, choices: source?.isCloud == true ? cloudChoices : nil),
+            chatID: session.id,
             commandID: "send-" + attempt.messageID, via: workspace)
         } else {
           _ = try await rpc.call("messages.send", attempt.payload)
@@ -1755,12 +1775,11 @@ private struct CloudLaunch {
     let session: SessionRow
     if await rpc.canonical {
       session = try await CanonicalWorkspace(rpc).create(creation)
-      if let prompt = creation.initialPrompt, !prompt.isEmpty, let archive {
+      if let message = creation.initialMessage(sessionID: session.id), let archive {
         let key = "initial:" + creation.operationID
         let record = try await archive.load(session.id)
         if record.responses?[key] == nil {
-          try await archive.enqueue(
-            PendingMessage(sessionID: session.id, text: prompt), responseTo: key)
+          try await archive.enqueue(message, responseTo: key)
         }
       }
     } else {
@@ -1771,6 +1790,8 @@ private struct CloudLaunch {
     selectedProject = projects.first { $0.id == session.projectId }
     try? await focused?.refreshLists()
     guard generation == selection, !Task.isCancelled else { throw CancellationError() }
+    // The new chat goes on screen even when its page closes before this selection is seen.
+    requestedSessionID = session.id
     selectSession(session)
   }
   /// Starts a new thread parented to a chat and returns its row, like desktop's "+ New tab".
@@ -1787,6 +1808,16 @@ private struct CloudLaunch {
     let generation = sessionGeneration
     do {
       if await rpc.canonical {
+        if source?.isCloud == true {
+          let config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+          guard generation == sessionGeneration else { return }
+          cloudChoices.pick(
+            .model, model, chat: session.id, saved: config["model"].string ?? "")
+          selectedSession = SessionRow(
+            id: session.id, projectId: session.projectId, title: session.title,
+            providerId: session.providerId, model: model, worktreeId: session.worktreeId)
+          return
+        }
         let updated = try await CanonicalWorkspace(rpc).setModel(chatID: session.id, model: model)
         guard generation == sessionGeneration else { return }
         selectedSession = updated
@@ -1807,7 +1838,8 @@ private struct CloudLaunch {
   func currentAccess(for session: SessionRow) async -> String? {
     guard let rpc, await rpc.canonical else { return nil }
     do {
-      let config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+      var config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+      if source?.isCloud == true { config = cloudChoices.applied(to: config, chat: session.id) }
       return AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)
     } catch { return nil }
   }
@@ -1815,8 +1847,24 @@ private struct CloudLaunch {
   func setAccess(_ level: String, for session: SessionRow) async {
     guard let rpc, await rpc.canonical, connectionState == "Connected" else { return }
     do {
+      if source?.isCloud == true {
+        let config = try await CanonicalWorkspace(rpc).chatConfig(chatID: session.id)
+        cloudChoices.pick(
+          .sandbox, AccessLevel.sandbox(level), chat: session.id,
+          saved: config["sandbox"].string ?? "")
+        return
+      }
       try await CanonicalWorkspace(rpc).setAccess(chatID: session.id, level: level)
     } catch { self.error = error.localizedDescription }
+  }
+  /// A cloud chat, with the model picked for its next message.
+  private func withCloudChoice(_ session: SessionRow) -> SessionRow {
+    guard source?.isCloud == true else { return session }
+    return SessionRow(
+      id: session.id, projectId: session.projectId, title: session.title,
+      providerId: session.providerId,
+      model: cloudChoices.value(.model, chat: session.id, saved: session.model),
+      worktreeId: session.worktreeId)
   }
   func addProject(path: String) async throws {
     guard let rpc else { throw ClientError("Connect to a computer first.") }
@@ -2006,6 +2054,8 @@ private struct CloudLaunch {
     draft = ""
     outbox = []
     sent = []
+    NewChatDraft.shared.erase()
+    cloudChoices = CloudChatChoices()
     do {
       try account.signOut()
       for store in retiredArchives { try await store.erase() }

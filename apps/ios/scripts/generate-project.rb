@@ -145,7 +145,7 @@ ios_info = {
   'CFBundleVersion' => '$(CURRENT_PROJECT_VERSION)',
   'LSRequiresIPhoneOS' => true,
   'UILaunchScreen' => {},
-  'NSCameraUsageDescription' => 'Scan a pairing QR code to connect to your computer.',
+  'NSCameraUsageDescription' => 'Take photos to add to a chat, and scan a pairing QR code to connect to your computer.',
   'NSLocalNetworkUsageDescription' => 'Connect to your Zuse computer on the local network.',
   # A tailnet address (*.ts.net) carries only end-to-end encrypted pairing records, so plain
   # HTTP to it is allowed, as on the local network.

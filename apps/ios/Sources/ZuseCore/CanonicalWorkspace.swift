@@ -259,8 +259,8 @@ public struct CanonicalWorkspace: Sendable {
     return chat["config"]
   }
 
-  /// Changes the chat's access level. The cloud runtime admits a new, valid mode from the next
-  /// message on, so `send` carrying the updated `config["sandbox"]` is all that is needed.
+  /// Changes the access level of a computer's chat. A cloud chat's is picked with
+  /// `CloudChatChoices`.
   public func setAccess(chatID: String, level: String) async throws {
     guard let chat = try await rpc.chats.row(chatID),
       case .object(var config) = chat["config"]
@@ -305,8 +305,11 @@ public struct CanonicalWorkspace: Sendable {
   public func queue(chatID: String, command: JSONValue) async throws {
     _ = try await rpc.call("QueueCommand", ["chatId": .string(chatID), "command": command])
   }
-  /// The run a message starts, from the chat's resolved agent and folder.
-  public func runCommand(_ message: PendingMessage) async throws -> JSONValue {
+  /// The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
+  /// carries the model and permissions picked for it.
+  public func runCommand(_ message: PendingMessage, choices: CloudChatChoices? = nil) async throws
+    -> JSONValue
+  {
     guard let chat = try await rpc.chats.row(message.sessionID),
       let cwd = chat["cwd"].string, let harness = chat["config"]["harness"].string
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
@@ -324,7 +327,8 @@ public struct CanonicalWorkspace: Sendable {
       : (text.isEmpty ? "Please review the attached files." : text)
         + "\n\nAttached images (local files — open them to view):\n"
         + paths.map { "- " + $0 }.joined(separator: "\n")
-    let config = chat["config"]
+    let config =
+      choices?.applied(to: chat["config"], chat: message.sessionID) ?? chat["config"]
     let options: JSONValue =
       if case .object = config["modelOptions"] { config["modelOptions"] } else { .object([:]) }
     let sandbox = AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)

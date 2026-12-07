@@ -29,6 +29,13 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
     createdAt = Date()
     delivery = .queued
   }
+  /// A message's input when it carries uploaded files.
+  public static func input(text: String, attachments: [JSONValue]) -> JSONValue {
+    .object([
+      "text": .string(text), "attachments": .array(attachments), "fileRefs": .array([]),
+      "skillRefs": .array([]), "annotations": .array([]),
+    ])
+  }
   /// This message as its chat will show it, under the identity the host gives it, so the real one
   /// takes its place unnoticed. Nothing for one that is only attachments.
   public var preview: ChatMessage? {
