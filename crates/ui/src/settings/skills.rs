@@ -116,6 +116,10 @@ pub(crate) struct SkillsPage {
     stars: BTreeMap<String, u64>,
     fetched_stars: Option<Instant>,
     stars_task: Option<Task<()>>,
+    workspace_recipe: Option<zuse_protocol::cloud_computers::MachineVersion>,
+    workspace_scope: Option<(String, String)>,
+    workspace_install: Option<Task<()>>,
+    workspace_error: Option<String>,
     browse_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     _search: Subscription,
@@ -163,6 +167,10 @@ impl SkillsPage {
                 stars: BTreeMap::new(),
                 fetched_stars: None,
                 stars_task: None,
+                workspace_recipe: None,
+                workspace_scope: None,
+                workspace_install: None,
+                workspace_error: None,
                 browse_scroll: ScrollHandle::new(),
                 detail_scroll: ScrollHandle::new(),
             }
@@ -181,6 +189,10 @@ impl SkillsPage {
         self.snapshot = None;
         self.request = None;
         self.error = None;
+        self.workspace_scope = None;
+        self.workspace_recipe = None;
+        self.workspace_install = None;
+        self.workspace_error = None;
         self.browse_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.refresh_stars(false, cx);
         cx.notify();
@@ -298,6 +310,111 @@ impl SkillsPage {
             .installations
             .get(&entry.package.id)
             .copied()
+    }
+
+    fn sync_workspace_recipe(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let scope = state.engine().and_then(|_| {
+            state.cloud_user_id().zip(state.cloud_organization_id())
+                .map(|(account, organization)| (account.to_owned(), organization.to_owned()))
+        });
+        if self.workspace_scope == scope {
+            return;
+        }
+        self.workspace_scope = scope;
+        self.workspace_recipe = None;
+        self.workspace_install = None;
+        self.workspace_error = None;
+        self.workspace_recipe_request(None, cx);
+    }
+
+    fn workspace_recipe_request(&mut self, entry: Option<CatalogEntry>, cx: &mut Context<Self>) {
+        let Some((account, organization)) = self.workspace_scope.clone() else { return };
+        let Some(engine) = self.state.read(cx).engine().map(|engine| engine.controller()) else { return };
+        if self.workspace_install.is_some() {
+            return;
+        }
+        self.workspace_error = None;
+        let scope = (account.clone(), organization.clone());
+        self.workspace_install = Some(cx.spawn(async move |this, cx| {
+            use zuse_protocol::cloud_computers::{MachineScope, MachineVersion, SaveMachine};
+            let mut params = serde_json::json!({"expectedAccountId":account,"expectedOrganizationId":organization});
+            let result = async {
+                let read = engine.client().call_scoped(methods::CLOUD_MACHINE, params.clone()).await
+                    .map_err(|error| error.to_string())?;
+                let mut view: MachineVersion = serde_json::from_value(read["data"].clone())
+                    .map_err(|_| "The workspace returned an invalid recipe.".to_owned())?;
+                if let Some(entry) = entry {
+                    if !view.can_edit {
+                        return Err("Only owners, admins and developers can install workspace skills.".into());
+                    }
+                    let name = entry.package.name.as_str();
+                    if view.recipe.skills.iter().any(|skill| skill.name == name) {
+                        return Err("This skill name is already in the workspace recipe.".into());
+                    }
+                    let download = gpui_tokio::Tokio::spawn(cx, async move {
+                        zuse_engine::github_skills::add_to_workspace_recipe(entry, &mut view.recipe).await?;
+                        Ok::<_, String>(view)
+                    });
+                    let view = download.await.map_err(|error| error.to_string())??;
+                    let save = SaveMachine {
+                        expected_revision: view.revision,
+                        recipe: view.recipe,
+                        scope: MachineScope::Workspace,
+                        restore_revision: None,
+                    };
+                    params.as_object_mut().unwrap().extend(
+                        serde_json::to_value(save).unwrap().as_object().unwrap().clone(),
+                    );
+                    let saved = engine.client().call_scoped(methods::CLOUD_MACHINE_SAVE, params).await
+                        .map_err(|error| error.to_string())?;
+                    return serde_json::from_value(saved["data"].clone())
+                        .map_err(|_| "The workspace returned an invalid recipe.".to_owned());
+                }
+                Ok(view)
+            }.await;
+            let _ = this.update(cx, |page, cx| {
+                if page.workspace_scope.as_ref() != Some(&scope) {
+                    return;
+                }
+                page.workspace_install = None;
+                match result {
+                    Ok(view) => page.workspace_recipe = Some(view),
+                    Err(error) if entry.is_some() => page.workspace_error = Some(error),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn workspace_install_control(&self, entry: CatalogEntry, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use zuse_viewport::cloud_settings::kit;
+        self.workspace_scope.as_ref()?;
+        let editable = self.workspace_recipe.as_ref().is_some_and(|view| view.can_edit);
+        let installed = self.workspace_recipe.as_ref().is_some_and(|view| {
+            view.recipe.skills.iter().any(|skill| skill.name == entry.package.name)
+        });
+        let supported = zuse_engine::github_skills::workspace_recipe_supports(entry);
+        let ready = editable && supported && !installed && self.workspace_install.is_none();
+        let label = if installed { "In workspace recipe" } else { "Install for workspace" };
+        let mut button = kit::quiet_button("workspace-skill-install", label);
+        if ready {
+            button = button.on_click(cx.listener(move |page, _, _, cx| page.workspace_recipe_request(Some(entry), cx)));
+        } else {
+            button = button.opacity(0.5).cursor_default().tab_index(-1);
+        }
+        let tip = if !editable {
+            Some("Owners, admins and developers can install workspace skills.")
+        } else if !supported {
+            Some("This package needs executable files or exceeds the workspace recipe’s file limits.")
+        } else {
+            None
+        };
+        Some(div().flex().items_center().gap(px(4.)).child(button)
+            .when_some(tip, |row, tip| row.child(kit::info_tip("Workspace skill installation", tip)))
+            .into_any_element())
     }
 
     fn open_file(&mut self, entry: CatalogEntry, file: &'static SkillFile, cx: &mut Context<Self>) {
@@ -711,7 +828,8 @@ impl SkillsPage {
                         .items_center()
                         .gap(px(8.))
                         .child(picker)
-                        .child(button),
+                        .child(button)
+                        .children(self.workspace_install_control(entry, cx)),
                 ),
         );
         div()
@@ -1016,6 +1134,11 @@ impl SkillsPage {
                     .as_ref()
                     .map(|error| widgets::inline_error(theme, error.clone())),
             )
+            .children(
+                self.workspace_error
+                    .as_ref()
+                    .map(|error| widgets::inline_error(theme, error.clone())),
+            )
             .child(
                 div()
                     .w_full()
@@ -1049,6 +1172,7 @@ impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         self.refresh_stars(false, cx);
+        self.sync_workspace_recipe(cx);
         let choices = destinations(self.state.read(cx));
         let selected = choices
             .iter()
