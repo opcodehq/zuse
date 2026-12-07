@@ -71,6 +71,8 @@ public struct TimelineUser: Equatable, Sendable {
   public let attachments: [TimelineAttachment]
   public let messages: [ChatMessage]
   public var sessionID: String { messages.first?.sessionId ?? "" }
+  /// On its way; the host doesn't have it in the chat yet.
+  public var sending: Bool { messages.first?.content["_sending"].bool ?? false }
 }
 
 /// One step of a turn's work, shown when its activity line is expanded.
@@ -84,6 +86,18 @@ public struct TimelineStep: Identifiable, Equatable, Sendable {
   public let live: Bool
   public var id: String { message.id }
   private var content: JSONValue { message.content }
+
+  /// Only what names this step is here; the rest is read when it is opened.
+  public var summarized: Bool { content["_summarized"].bool }
+  /// This step with everything its host has on it.
+  public func detailed(_ part: JSONValue) -> TimelineStep {
+    guard case .object(var content) = content else { return self }
+    content.merge(CanonicalTranscript.toolContent(part)) { $1 }
+    content["_summarized"] = nil
+    var message = message
+    message.content = .object(content)
+    return TimelineStep(kind: kind, message: message, result: result, live: live)
+  }
 
   /// Reasoning or narration text.
   public var text: String { content["text"].string ?? content["reasoning"].string ?? "" }
@@ -367,15 +381,29 @@ public enum ChatTimeline {
     }
   }
 
-  /// Where to start rendering so at least the newest `count` messages show. The start moves back
-  /// to the beginning of its turn: a turn cut in half would render half a reply (and tools
+  /// Where to start showing so that about `size` characters come before `end`. The start moves
+  /// back to the beginning of its turn: a turn cut in half would render half a reply (and tools
   /// without their results), and its rows would change identity once the rest of it is shown.
-  public static func windowStart(_ messages: [ChatMessage], keeping count: Int) -> Int {
-    var start = max(0, messages.count - count)
-    while start > 0, !(startsTurn(messages[start]) && !startsTurn(messages[start - 1])) {
+  /// Only a very long turn is cut.
+  public static func pageStart(_ messages: [ChatMessage], before end: Int, size: Int) -> Int {
+    var start = min(end, messages.count)
+    var shown = 0
+    while start > 0 {
+      let atTurn =
+        start < messages.count && startsTurn(messages[start]) && !startsTurn(messages[start - 1])
+      if start < end, shown >= size * 3 || (shown >= size && atTurn) { break }
       start -= 1
+      shown += weight(messages[start])
     }
     return start
+  }
+  /// Roughly the space a message takes, in characters. Tools and reasoning fold into a line.
+  private static func weight(_ message: ChatMessage) -> Int {
+    switch message.kind {
+    case "text", "user", "user_rich", "assistant": 100 + message.text.utf8.count
+    case "image": 400
+    default: 20
+    }
   }
 
   private static func startsTurn(_ message: ChatMessage) -> Bool {
@@ -388,7 +416,14 @@ public enum ChatTimeline {
 
   /// Turns a transcript into display items, interleaving Markdown prose and contiguous groups
   /// of reasoning and tools in their original order.
-  /// `running` says the host reports a turn in progress.
+  /// `running` says the host reports a turn in progress. `sending` has your messages the host
+  /// hasn't shown yet; they follow without ending the turn it is still working on.
+  public static func project(
+    _ messages: [ChatMessage], running: Bool = false, sending: [ChatMessage]
+  ) -> [TimelineItem] {
+    let items = project(messages, running: running)
+    return sending.isEmpty ? items : items + project(sending)
+  }
   public static func project(_ messages: [ChatMessage], running: Bool = false) -> [TimelineItem] {
     let parts = normalize(messages)
     var items: [TimelineItem] = []

@@ -100,6 +100,28 @@ struct ArchiveTests {
     try await store.saveMessages([message], sessionID: "session")
     #expect(try await store.load("session").pending.isEmpty)
   }
+  @Test func savingAnUnchangedChatWritesNothing() async throws {
+    let directory = directory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try ArchiveStore(directory: directory, key: key)
+    func message(_ text: String) -> ChatMessage {
+      ChatMessage(
+        id: "a", sessionId: "session", role: "assistant",
+        content: .object(["_tag": .string("text"), "text": .string(text)]), createdAt: "now")
+    }
+    func written() throws -> [Data] {
+      try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        .sorted { $0.path < $1.path }.map { try Data(contentsOf: $0) }
+    }
+    try await store.saveMessages([message("One")], sessionID: "session")
+    let first = try written()
+    try await store.saveMessages([message("One")], sessionID: "session")
+    #expect(try written() == first)
+    try await store.saveMessages([message("Two")], sessionID: "session")
+    #expect(try written() != first)
+    let reopened = try ArchiveStore(directory: directory, key: key)
+    #expect(try await reopened.load("session").messages.map(\.text) == ["Two"])
+  }
   @Test func checkpointConfirmationDoesNotBlockTheRemainingOfflineQueue() async throws {
     let directory = directory()
     defer { try? FileManager.default.removeItem(at: directory) }

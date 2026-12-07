@@ -109,6 +109,19 @@ struct CloudStartupStatus: Equatable {
   }
   func endAttachmentImport(_ lease: SessionActivity.Lease) { sessionActivity.end(lease) }
   var outbox: [PendingMessage] = []
+  /// Sent from the open chat and not in its transcript yet.
+  private var sent: [PendingMessage] = []
+  /// Sent messages shown at the end of the chat until the transcript catches up.
+  var sendingMessages: [ChatMessage] {
+    sent.filter { message in
+      connectionState == "Connected" || !outbox.contains { $0.id == message.id }
+    }.compactMap(\.preview)
+  }
+  /// Messages waiting for a connection or a retry.
+  var waitingMessages: [PendingMessage] {
+    connectionState == "Connected"
+      ? outbox.filter { message in !sent.contains { $0.id == message.id } } : outbox
+  }
   /// A just-created cloud chat shown immediately while its computer boots in the background, so the
   /// launch drops straight into the conversation instead of a blocking setup screen.
   private var provisionalCloudSession: SessionRow?
@@ -119,6 +132,8 @@ struct CloudStartupStatus: Equatable {
   private var hydratedCatalog: String?
   private var draftTask: Task<Void, Never>?
   private var checkpointTask: Task<Void, Never>?
+  /// The checkpoint that owns `checkpointTask`; one that was cancelled no longer does.
+  private var checkpointID = UUID()
   private var checkpointRevision = UUID()
   private var heartbeatTask: Task<Void, Never>?
   /// Cloud workspaces whose runtime only takes server-admitted commands.
@@ -930,8 +945,7 @@ struct CloudStartupStatus: Equatable {
     sessionActivity.restart()
     stopFollowingRuns()
     hydrationTask?.cancel()
-    checkpointTask?.cancel()
-    checkpointTask = nil
+    finishCheckpoint()
     timelineTask?.cancel()
     transcriptCoalesceTask?.cancel()
     transcriptCoalesceTask = nil
@@ -942,6 +956,7 @@ struct CloudStartupStatus: Equatable {
     if let archive { Task { await archive.releaseMemory() } }
     attachments = []
     outbox = []
+    sent = []
     restoringChats = []
     selectedSession = nil
     selectedProject = nil
@@ -1159,8 +1174,7 @@ struct CloudStartupStatus: Equatable {
     if let old = selectedSession { drafts[old.id] = draft }
     timelineTask?.cancel()
     hydrationTask?.cancel()
-    checkpointTask?.cancel()
-    checkpointTask = nil
+    finishCheckpoint()
     heartbeatTask?.cancel()
     runtimeExpiryTask?.cancel()
     sessionActivity.restart()
@@ -1172,6 +1186,7 @@ struct CloudStartupStatus: Equatable {
       transcript = Transcript()
       draft = drafts[session.id] ?? ""
       outbox = []
+      sent = []
       attachments = []
     }
     holdTranscript(for: session.id)
@@ -1188,6 +1203,8 @@ struct CloudStartupStatus: Equatable {
           draft = record.draft
         }
         outbox = record.pending
+        // What didn't get through before waits where it can be retried.
+        sent.removeAll { message in record.pending.contains { $0.id == message.id } }
         attachments = record.attachments ?? []
         sessionActivity.restored(generation: generation)
         subscribe(session.id)
@@ -1246,7 +1263,15 @@ struct CloudStartupStatus: Equatable {
     }
     transcript.replaceCanonical(
       liveCanonical.messages(sessionID: sessionID), interactions: liveCanonical.interactions)
+    settleSent()
     checkpointTranscript()
+  }
+  /// A sent message the transcript has caught up with is the transcript's to show.
+  private func settleSent() {
+    guard !sent.isEmpty else { return }
+    let arrived = Set(
+      transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
+    sent.removeAll { arrived.contains($0.messageID) }
   }
   /// Brings in the stretch of the open chat before what is loaded.
   func loadEarlierMessages() {
@@ -1292,6 +1317,7 @@ struct CloudStartupStatus: Equatable {
           try Task.checkCancellation()
           guard generation == sessionGeneration, selectedSession?.id == sessionID else { return }
           try transcript.apply(frame, sessionID: sessionID)
+          settleSent()
           checkpointTranscript()
           if frame["kind"].string == "synchronized" {
             connectionState = "Connected"
@@ -1422,14 +1448,31 @@ struct CloudStartupStatus: Equatable {
         ])
       let pending = PendingMessage(
         sessionID: session.id, text: text, input: input, modelOptions: selectedModelOptions)
-      try await archive.enqueue(pending)
+      // Shown before it is saved or sent, so sending feels immediate.
+      draft = ""
+      attachments = []
+      sent.append(pending)
+      do { try await archive.enqueue(pending) } catch {
+        // Back in this chat's composer, ahead of anything typed since, even if another chat is
+        // open by now.
+        func restored(_ typed: String) -> String {
+          typed.isEmpty || typed == originalDraft ? originalDraft : originalDraft + "\n\n" + typed
+        }
+        if selectedSession?.id == session.id, self.archive === archive {
+          sent.removeAll { $0.id == pending.id }
+          draft = restored(draft)
+          attachments =
+            submittedAttachments + attachments.filter { !submittedAttachments.contains($0) }
+          try? await archive.saveComposer(draft, attachments: attachments, sessionID: session.id)
+        } else if let saved = try? await archive.load(session.id) {
+          let added = (saved.attachments ?? []).filter { !submittedAttachments.contains($0) }
+          try? await archive.saveComposer(
+            restored(saved.draft), attachments: submittedAttachments + added,
+            sessionID: session.id)
+        }
+        throw error
+      }
       guard generation == sessionGeneration else { return }
-      if draft == originalDraft { draft = "" }
-      attachments.removeAll { submittedAttachments.contains($0) }
-      let remainingDraft = draft
-      let remainingAttachments = attachments
-      try await archive.saveComposer(
-        remainingDraft, attachments: remainingAttachments, sessionID: session.id)
       let pendingMessages = try await archive.load(session.id).pending
       guard generation == sessionGeneration else { return }
       outbox = pendingMessages
@@ -1481,7 +1524,11 @@ struct CloudStartupStatus: Equatable {
     }
     if generation == sessionGeneration {
       let pendingMessages = try? await archive.load(session.id).pending
-      if generation == sessionGeneration, let pendingMessages { outbox = pendingMessages }
+      if generation == sessionGeneration, let pendingMessages {
+        outbox = pendingMessages
+        // What didn't go through waits where it can be retried or removed.
+        sent.removeAll { message in pendingMessages.contains { $0.id == message.id } }
+      }
     }
   }
   func removePending(_ message: PendingMessage) async {
@@ -1490,7 +1537,10 @@ struct CloudStartupStatus: Equatable {
     do {
       try await archive.remove(message.id, sessionID: message.sessionID)
       let pending = try await archive.load(message.sessionID).pending
-      if generation == sessionGeneration { outbox = pending }
+      if generation == sessionGeneration {
+        sent.removeAll { $0.id == message.id }
+        outbox = pending
+      }
     } catch { self.error = error.localizedDescription }
   }
   func stop() async {
@@ -1775,6 +1825,7 @@ struct CloudStartupStatus: Equatable {
     drafts = [:]
     draft = ""
     outbox = []
+    sent = []
     do {
       try account.signOut()
       for store in retiredArchives { try await store.erase() }
@@ -1848,15 +1899,33 @@ struct CloudStartupStatus: Equatable {
     // Leaving a chat saves what was typed whatever opens next.
     if !immediate { draftTask = save }
   }
+  /// Saves what a waiting checkpoint hasn't yet, before the chat or the app goes away.
+  private func finishCheckpoint() {
+    guard checkpointTask != nil else { return }
+    checkpointTask?.cancel()
+    checkpointTask = nil
+    guard let session = selectedSession, let archive, !transcript.messages.isEmpty else { return }
+    let messages = transcript.messages
+    Task {
+      do { try await archive.saveMessages(messages, sessionID: session.id) } catch {
+        ZuseTrace.log("cache", "saving the chat failed: \(error)")
+      }
+    }
+  }
   private func checkpointTranscript() {
     checkpointRevision = UUID()
     guard checkpointTask == nil, let session = selectedSession, let archive else { return }
     let generation = sessionGeneration
+    let id = UUID()
+    checkpointID = id
     checkpointTask = Task {
-      defer { if generation == sessionGeneration { checkpointTask = nil } }
+      defer { if checkpointID == id { checkpointTask = nil } }
       do {
         while !Task.isCancelled, generation == sessionGeneration {
-          try await Task.sleep(for: .milliseconds(500))
+          // Each save writes the whole chat, so a reply being written is saved now and then
+          // rather than as it grows; leaving the chat or the app saves the rest.
+          try await Task.sleep(
+            for: transcript.activeTurnID == nil ? .milliseconds(500) : .seconds(5))
           guard generation == sessionGeneration else { return }
           let revision = checkpointRevision
           let messages = transcript.messages
@@ -1977,6 +2046,7 @@ struct CloudStartupStatus: Equatable {
       Task { await refreshCloud(reportErrors: false) }
     } else {
       persistDraft(immediate: true)
+      finishCheckpoint()
       // The open chat's streams stay: the connection may well outlive a glance at another app.
       for place in places.values {
         place.cancelCheck()

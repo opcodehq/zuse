@@ -586,11 +586,6 @@ private struct ModelSettingsSheet: View {
   }
 #endif
 
-struct ComposerHeightKey: PreferenceKey {
-  static let defaultValue: CGFloat = 80
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 #if os(iOS)
   import UniformTypeIdentifiers
 

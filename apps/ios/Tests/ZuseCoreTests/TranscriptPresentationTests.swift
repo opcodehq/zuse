@@ -59,15 +59,16 @@ private func users(_ items: [TimelineItem]) -> [TimelineUser] {
     legacy("call", "tool_use", item: "x"), legacy("out", "tool_result", item: "x"),
     legacy("b", "assistant", text: "Two."), legacy("c", "assistant", text: "Three."),
   ]
-  // The newest two messages are mid-turn; the window reaches back to that turn's question.
-  let start = ChatTimeline.windowStart(messages, keeping: 2)
+  // The newest messages are mid-turn; the page reaches back to that turn's question.
+  let start = ChatTimeline.pageStart(messages, before: messages.count, size: 150)
   #expect(start == 2)
   let windowed = ChatTimeline.project(Array(messages[start...]))
   let full = ChatTimeline.project(messages)
   #expect(windowed.map(\.id) == Array(full.map(\.id).suffix(windowed.count)))
   #expect(activity(windowed)?.steps.first?.result?.id == "out")
-  #expect(ChatTimeline.windowStart(messages, keeping: 99) == 0)
-  #expect(ChatTimeline.windowStart(messages, keeping: 5) == 2)
+  // The page before it, and everything when it all fits.
+  #expect(ChatTimeline.pageStart(messages, before: start, size: 150) == 0)
+  #expect(ChatTimeline.pageStart(messages, before: messages.count, size: 10_000) == 0)
 }
 
 @Test func legacyOutputScopedToAnotherParentStaysUnpaired() {
@@ -537,4 +538,73 @@ private func project(_ entries: [JSONValue], running: Bool = false) throws -> [T
   #expect(groups[0].steps[0].running == false)
   #expect(groups[0].steps[0].result?.id == "first-result")
   #expect(groups[1].steps[0].running == true)
+}
+
+@Test func stepsLoadedInShortReadTheSameAndOpenInFull() throws {
+  var transcript = CanonicalTranscript()
+  let parameters = transcript.watch("chat")
+  #expect(parameters["summarizeSteps"]?.bool == true)
+  func tool(_ extra: String) -> String {
+    #"{"kind":"tool","id":"run","resolved":true,"isError":false,"call":{"kind":"exec","command":"make"}\#(extra)}"#
+  }
+  func frame(_ flag: String) throws -> JSONValue {
+    try JSONDecoder().decode(
+      JSONValue.self,
+      from: Data(
+        #"{"reset":[{"id":"u","role":"user","createdAt":1,"parts":[{"kind":"text","id":"t0","text":"Build"}]},{"id":"a","role":"assistant","createdAt":2,"status":"complete","parts":[\#(tool("")),{"kind":"tool","id":"edit","resolved":true,"diffRef":"chat/edit.diff","diffStats":[{"path":"/a.rs","additions":2,"deletions":1}],"call":{"kind":"editFile","path":"/a.rs"}},{"kind":"text","id":"t","text":"Built."}]}]\#(flag)}"#
+          .utf8))
+  }
+  try transcript.apply(frame(#","stepsSummarized":true"#))
+  let items = ChatTimeline.project(transcript.messages(sessionID: "chat"))
+  let work = try #require(activity(items))
+  #expect(work.title == "Ran 1 command · edited a.rs")
+  #expect(footer(items)?.additions == 2)
+  let step = work.steps[0]
+  #expect(step.summarized && step.output == nil)
+  let part = try JSONDecoder().decode(
+    JSONValue.self, from: Data(tool(#","output":"ok","outputRef":"chat/run""#).utf8))
+  let full = step.detailed(part)
+  #expect(!full.summarized && full.id == step.id)
+  #expect(full.output?.string == "ok" && full.outputRef == "chat/run")
+  #expect(full.invocation == "make")
+
+  // A host that sends steps whole has nothing more to read.
+  _ = transcript.watch("chat")
+  try transcript.apply(frame(""))
+  let whole = activity(ChatTimeline.project(transcript.messages(sessionID: "chat")))
+  #expect(whole?.steps.contains(where: \.summarized) == false)
+}
+
+@Test func aMessageBeingSentShowsWithoutEndingTheTurnAndThenBecomesTheRealOne() throws {
+  let ask = legacy("ask", "user", role: "user", text: "Check it")
+  let working = legacy("read", "tool_use", item: "a")
+  let pending = PendingMessage(sessionID: "session", text: "Also this")
+  let preview = try #require(pending.preview)
+  let items = ChatTimeline.project([ask, working], running: true, sending: [preview])
+  #expect(activity(items)?.live == true)
+  #expect(footer(items) == nil)
+  #expect(users(items).map(\.text) == ["Check it", "Also this"])
+
+  var transcript = CanonicalTranscript()
+  _ = transcript.watch("session")
+  try transcript.apply(
+    JSONDecoder().decode(
+      JSONValue.self,
+      from: Data(
+        #"{"reset":[{"id":"\#(pending.messageID)","role":"user","createdAt":1,"parts":[{"kind":"text","id":"t0","text":"Also this"}]}]}"#
+          .utf8)))
+  let arrived = users(ChatTimeline.project(transcript.messages(sessionID: "session")))
+  #expect(arrived.map(\.id) == [preview.id])
+  #expect(arrived.map(\.sending) == [false] && users(items).map(\.sending) == [false, true])
+  #expect(PendingMessage(sessionID: "session", text: "").preview == nil)
+}
+
+@Test func aVeryLongTurnIsShownInPages() {
+  let long = String(repeating: "word ", count: 40)
+  let messages =
+    [legacy("ask", "user", role: "user", text: "Go")]
+    + (0..<50).map { legacy("part-\($0)", "assistant", text: long) }
+  let start = ChatTimeline.pageStart(messages, before: messages.count, size: 900)
+  #expect(start > 0 && messages.count - start < 12)
+  #expect(ChatTimeline.pageStart(messages, before: start, size: 900) < start)
 }

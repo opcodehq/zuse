@@ -1,6 +1,28 @@
 import SwiftUI
 import ZuseCore
 
+extension EnvironmentValues {
+  /// How far a chat page may draw past its top and bottom, under the navigation bar and the home
+  /// indicator, so the conversation scrolls to the edges of the screen.
+  @Entry var pageBleed = EdgeInsets()
+}
+
+/// A page's outline: its card, or full screen with the space above and below it as well.
+private struct PageOutline: Shape {
+  var radius: CGFloat
+  var top: CGFloat
+  var bottom: CGFloat
+  var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+    get { .init(radius, .init(top, bottom)) }
+    set { (radius, top, bottom) = (newValue.first, newValue.second.first, newValue.second.second) }
+  }
+  func path(in rect: CGRect) -> Path {
+    let outline = CGRect(
+      x: rect.minX, y: rect.minY - top, width: rect.width, height: rect.height + top + bottom)
+    return RoundedRectangle(cornerRadius: max(0, radius), style: .continuous).path(in: outline)
+  }
+}
+
 /// A chat's pages side by side: swipe between them full screen, or pinch (or press the header
 /// button) to zoom out to cards. In the overview a card swipes up to close and a tap brings it
 /// back; the chat and the picker can't be closed.
@@ -33,11 +55,15 @@ struct ChatPanePager<Page: View>: View {
       let small = Self.overviewScale(size)
       let scale = Self.scale(magnification, overview: overview, small: small)
       let progress = min(1, max(0, (1 - scale) / (1 - small)))
+      let bleed = Self.bleed(proxy.safeAreaInsets)
       ScrollView(.horizontal) {
         HStack(spacing: 18 * progress) {
           ForEach(deck.pages) { page in
-            card(page, size: size, scale: scale, progress: progress, overview: overview)
-              .id(page.id)
+            card(
+              page, size: size, bleed: bleed, scale: scale, progress: progress, overview: overview
+            )
+            .environment(\.pageBleed, bleed)
+            .id(page.id)
           }
         }
         .scrollTargetLayout()
@@ -127,48 +153,63 @@ struct ChatPanePager<Page: View>: View {
     return min(0.74, max(0.42, 460 / size.width))
   }
 
+  /// The bars around the pages, without the keyboard, which the bottom inset includes.
+  private static func bleed(_ insets: EdgeInsets) -> EdgeInsets {
+    #if os(iOS)
+      return EdgeInsets(top: insets.top, leading: 0, bottom: min(insets.bottom, 34), trailing: 0)
+    #else
+      return EdgeInsets()
+    #endif
+  }
+
   // MARK: Cards
 
   private func card(
-    _ page: ChatPanePage, size: CGSize, scale: CGFloat, progress: CGFloat, overview: Bool
+    _ page: ChatPanePage, size: CGSize, bleed: EdgeInsets, scale: CGFloat, progress: CGFloat,
+    overview: Bool
   ) -> some View {
     let lifted: CGFloat = lift?.id == page.id ? lift?.offset ?? 0 : 0
-    return face(page, size: size, scale: scale, progress: progress, overview: overview)
-      .overlay {
-        cardLabel(page, size: size, scale: scale, progress: progress, lifted: lifted)
-      }
-      .offset(y: -24 * progress + lifted)
-      .opacity(leaving == page.id ? 0 : 1)
-      .contentShape(Rectangle())
-      .gesture(
-        TapGesture().onEnded { bringForward(page.id) },
-        including: overview && page != .selection ? .all : .subviews
-      )
-      .modifier(
-        CardLift(
-          enabled: overview && page.isClosable,
-          changed: { offset in lift = (page.id, offset) },
-          ended: { offset, velocity in endLift(page.id, offset, velocity, height: size.height) })
-      )
-      .overlay(alignment: .topLeading) {
-        closeButton(page, size: size, scale: scale, progress: progress, overview: overview)
-      }
-      .modifier(
-        CardAccessibility(
-          // The picker's tiles stay their own buttons in the overview.
-          overview: overview && page != .selection, closable: page.isClosable,
-          // Full screen, only the page in front is read; the others are off screen.
-          hidden: !overview && page.id != store.deck(chatID).focus,
-          title: label(page)?.title ?? "Pane picker", id: page.id,
-          open: { bringForward(page.id) }, close: { close(page.id) }))
+    return face(
+      page, size: size, bleed: bleed, scale: scale, progress: progress, overview: overview
+    )
+    .overlay {
+      cardLabel(page, size: size, scale: scale, progress: progress, lifted: lifted)
+    }
+    .offset(y: -24 * progress + lifted)
+    .opacity(leaving == page.id ? 0 : 1)
+    .contentShape(Rectangle())
+    .gesture(
+      TapGesture().onEnded { bringForward(page.id) },
+      including: overview && page != .selection ? .all : .subviews
+    )
+    .modifier(
+      CardLift(
+        enabled: overview && page.isClosable,
+        changed: { offset in lift = (page.id, offset) },
+        ended: { offset, velocity in endLift(page.id, offset, velocity, height: size.height) })
+    )
+    .overlay(alignment: .topLeading) {
+      closeButton(page, size: size, scale: scale, progress: progress, overview: overview)
+    }
+    .modifier(
+      CardAccessibility(
+        // The picker's tiles stay their own buttons in the overview.
+        overview: overview && page != .selection, closable: page.isClosable,
+        // Full screen, only the page in front is read; the others are off screen.
+        hidden: !overview && page.id != store.deck(chatID).focus,
+        title: label(page)?.title ?? "Pane picker", id: page.id,
+        open: { bringForward(page.id) }, close: { close(page.id) }))
   }
 
   /// The page itself, drawn at full size and scaled down to a card.
   private func face(
-    _ page: ChatPanePage, size: CGSize, scale: CGFloat, progress: CGFloat, overview: Bool
+    _ page: ChatPanePage, size: CGSize, bleed: EdgeInsets, scale: CGFloat, progress: CGFloat,
+    overview: Bool
   ) -> some View {
     let picker = page == .selection
-    let shape = RoundedRectangle(cornerRadius: 22 * progress / scale, style: .continuous)
+    let shape = PageOutline(
+      radius: 22 * progress / scale, top: bleed.top * (1 - progress),
+      bottom: bleed.bottom * (1 - progress))
     let fill: AnyShapeStyle = picker ? AnyShapeStyle(.clear) : AnyShapeStyle(AppTheme.surface)
     let shadow = Color.black.opacity(picker ? 0 : 0.22 * progress)
     // As a card, the page draws a little inside its edges so its content gets a margin.

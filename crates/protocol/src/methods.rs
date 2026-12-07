@@ -265,6 +265,9 @@ pub const PUBLISH_UI_BLOCK: &str = "PublishUiBlock";
 /// Lazy full-tool-output fetch from the R2 sidecar by doc-resident ref
 /// (chat2-sync A3). Edge-direct from any device — never relay-forwarded.
 pub const FETCH_TOOL_BLOB: &str = "FetchToolBlob";
+/// One part of a message in full, for a viewer whose `WatchDocMessages` asked for finished tool
+/// calls in short (`summarizeSteps`).
+pub const READ_MESSAGE_PART: &str = "ReadMessagePart";
 // Updates (ControlRpc, relay-forwardable — a device reports/applies its own
 // binary's update). Stream: current UpdateStatus, then every change.
 pub const UPDATE_STATUS: &str = "UpdateStatus";
@@ -440,6 +443,7 @@ pub fn retryable_read(method: &str, params: &serde_json::Value) -> bool {
         | GET_CHECKOUT_DIFF
         | GET_CHECKOUT_FILE_DIFF_TEXT
         | FETCH_TOOL_BLOB
+        | READ_MESSAGE_PART
         | SUBSCRIBE_TERMINAL
         | INSPECT_RECOVERY
         | GET_CUSTOM_ACP_AGENTS
