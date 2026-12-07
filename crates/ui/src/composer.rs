@@ -2227,6 +2227,7 @@ pub struct ComposerInput {
     configured_line_height: f32,
     single_line: bool,
     enter_inserts_newline: bool,
+    overflow_fade: bool,
     scroll_left: f32,
     // -- measured state (written during layout/paint) --
     last_lines: Vec<WrappedLine>,
@@ -2351,6 +2352,7 @@ impl ComposerInput {
             configured_line_height: INPUT_LINE_HEIGHT,
             single_line: false,
             enter_inserts_newline: false,
+            overflow_fade: true,
             scroll_left: 0.0,
             last_lines: Vec::new(),
             line_starts: vec![0],
@@ -2415,6 +2417,12 @@ impl ComposerInput {
 
     pub fn with_single_line(mut self) -> Self {
         self.single_line = true;
+        self
+    }
+
+    /// Compact forms keep their text fully opaque, including while scrolling.
+    pub(crate) fn without_overflow_fade(mut self) -> Self {
+        self.overflow_fade = false;
         self
     }
 
@@ -5957,35 +5965,36 @@ impl Render for ComposerInput {
             .child({
                 let input = cx.entity();
                 let ascent = self.max_ascent;
-                crate::edge_fade::edge_faded(
-                    INPUT_FADE_BAND,
-                    true,
-                    true,
-                    ComposerTextElement {
-                        input: input.clone(),
-                        max_content_height: self
-                            .viewport_height
-                            .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
-                    },
-                )
-                // Fade through the existing top padding, like the transcript
-                // scrolling under its chrome. Account for GPUI's baseline
-                // sampling without consuming another inset inside the text box.
-                .inset_top(ascent - self.overflow_top_padding)
-                .fade_overflow_y_with(move |cx| {
-                    let input = input.read(cx);
-                    let visible_height = input
-                        .last_bounds
-                        .map_or(0.0, |bounds| f32::from(bounds.size.height));
-                    input_overflow_edges(
-                        input.content_height,
-                        input
-                            .settled_viewport_height
-                            .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
-                        visible_height,
-                        input.scroll_top,
-                    )
-                })
+                let content = ComposerTextElement {
+                    input: input.clone(),
+                    max_content_height: self
+                        .viewport_height
+                        .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
+                };
+                if !self.overflow_fade {
+                    content.into_any_element()
+                } else {
+                    crate::edge_fade::edge_faded(INPUT_FADE_BAND, true, true, content)
+                        // Fade through the existing top padding, like the transcript
+                        // scrolling under its chrome. Account for GPUI's baseline
+                        // sampling without consuming another inset inside the text box.
+                        .inset_top(ascent - self.overflow_top_padding)
+                        .fade_overflow_y_with(move |cx| {
+                            let input = input.read(cx);
+                            let visible_height = input
+                                .last_bounds
+                                .map_or(0.0, |bounds| f32::from(bounds.size.height));
+                            input_overflow_edges(
+                                input.content_height,
+                                input
+                                    .settled_viewport_height
+                                    .unwrap_or(TEXTAREA_MAX - TEXTAREA_PAD_V),
+                                visible_height,
+                                input.scroll_top,
+                            )
+                        })
+                        .into_any_element()
+                }
             })
     }
 }
@@ -10874,9 +10883,16 @@ impl Composer {
         if self.pickers.read(cx).preparing_source(cx) {
             return false;
         }
-        if self.send_cloud_task_as(text.clone(), queue, steer, cx)
-            || self.send_cloud(text.clone(), cx)
-        {
+        let cloud_handled = if keep_draft {
+            self.keeping_draft(cx, |this, cx| {
+                this.send_cloud_task_as(text.clone(), queue, steer, cx)
+                    || this.send_cloud(text.clone(), cx)
+            })
+        } else {
+            self.send_cloud_task_as(text.clone(), queue, steer, cx)
+                || self.send_cloud(text.clone(), cx)
+        };
+        if cloud_handled {
             return true;
         }
         if self

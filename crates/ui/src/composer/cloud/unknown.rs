@@ -533,8 +533,7 @@ impl Composer {
         if let Some(text) = unknown.text.as_deref().filter(|_| restore)
             && self.input.read(cx).text().is_empty()
         {
-            self.input
-                .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+            self.restore_cloud_prompt(text.to_owned(), cx);
         }
         if let (Some(message), Some(task)) = (unknown.message.as_deref(), &self.cloud.native) {
             let session = task.target.initial_session.clone();

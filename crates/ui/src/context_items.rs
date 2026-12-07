@@ -308,6 +308,22 @@ fn take_block(text: &str) -> Option<(String, String, &str)> {
     ))
 }
 
+/// Rebuild staged context from a retained prompt when a cloud send is returned for editing.
+/// Fresh identities let restored notes coexist with any newer staged notes.
+pub(crate) fn extract_contexts(text: &str) -> Option<(String, Vec<ContextItem>)> {
+    let mut rest = text;
+    let mut contexts = Vec::new();
+    while let Some((label, body, after)) = take_block(rest) {
+        contexts.push(ContextItem::new(
+            format!("restored-context:{}", uuid::Uuid::new_v4()),
+            label,
+            body,
+        ));
+        rest = after;
+    }
+    (!contexts.is_empty()).then(|| (rest.to_owned(), contexts))
+}
+
 /// [`crate::badges::Extractor`] for context blocks: every block at the very
 /// start of the message, one pill each. A block quoted later in a prompt is
 /// left alone.

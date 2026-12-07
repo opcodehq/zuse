@@ -28,6 +28,8 @@ pub(in crate::composer) struct Restored {
     text: String,
     /// Ids of the files that came back.
     files: Vec<String>,
+    /// Staged context restored with this message, removed with it on discard.
+    contexts: Vec<String>,
     /// What the refusing computer takes, for refusals about the files.
     limit: Option<AttachmentLimit>,
 }
@@ -212,6 +214,21 @@ impl Composer {
             .or(row["text"].as_str().map(str::to_owned))
             .map(|text| zuse_protocol::message_attachments::parse(&text).text)
             .unwrap_or_default();
+        let (text, contexts) =
+            crate::context_items::extract_contexts(&text).unwrap_or((text, Vec::new()));
+        let key = self.current_key.clone();
+        let context_ids = self.state.update(cx, |state, cx| {
+            let mut ids = Vec::new();
+            for (ix, mut context) in contexts.into_iter().enumerate() {
+                context.source_key = format!("refused-context:{message}:{ix}");
+                ids.push(context.id.clone());
+                state.add_context_item(&key, context);
+            }
+            if !ids.is_empty() {
+                cx.notify();
+            }
+            ids
+        });
         let current = self.input.read(cx).text().to_string();
         // Already there (a draft kept across a restart): not twice.
         let text = if text.trim().is_empty() || current.contains(text.trim()) {
@@ -247,6 +264,7 @@ impl Composer {
             code,
             text,
             files: ids,
+            contexts: context_ids,
         });
         // The status line said the same; the tray says it now.
         self.failure = None;
@@ -254,7 +272,9 @@ impl Composer {
         cx.notify();
     }
     fn draft_has_content(&self, cx: &App) -> bool {
-        !self.input.read(cx).text().trim().is_empty() || !self.staged().is_empty()
+        !self.input.read(cx).text().trim().is_empty()
+            || !self.staged().is_empty()
+            || self.staged_note_count(cx) > 0
     }
     fn refused_limit(&self) -> Option<AttachmentLimit> {
         self.cloud.refused.restored.as_ref()?.limit
@@ -368,6 +388,13 @@ impl Composer {
         if let Some(files) = self.attachments.get_mut(&self.current_key) {
             files.retain(|file| !restored.files.contains(&file.id));
         }
+        let key = self.current_key.clone();
+        self.state.update(cx, |state, cx| {
+            for id in restored.contexts {
+                state.remove_context_item(&key, &id);
+            }
+            cx.notify();
+        });
         self.sync_attachment_chips(cx);
         cx.notify();
     }
@@ -430,6 +457,7 @@ impl Composer {
             code: code.to_owned(),
             text: text.to_owned(),
             files: ids,
+            contexts: Vec::new(),
             limit: refusal_limit(code),
         });
         cx.notify();
@@ -480,6 +508,32 @@ mod tests {
 
     fn text(c: &Composer, cx: &App) -> String {
         c.input.read(cx).text().to_string()
+    }
+
+    #[gpui::test]
+    fn refused_annotation_only_messages_restore_and_discard_only_their_own_notes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (state, composer) = composer(cx);
+        composer.update(cx, |c, cx| {
+            let note = crate::context_items::chat_annotation("session", "Selected answer", "Fix this part");
+            let prompt = crate::context_items::with_contexts("", &[note.clone()]);
+            let row = json!({"messageId":"note-message", "text":prompt, "errorCode":"cloud_command_assets_missing"});
+            c.restore_cloud_refused(&row, cx);
+            let key = c.current_key.clone();
+            assert_eq!(text(c, cx), "");
+            assert_eq!(state.read(cx).context_items(&key).len(), 1);
+            assert_eq!(state.read(cx).context_items(&key)[0].body, note.body);
+            assert!(c.cloud_refused_note(cx));
+            c.restore_cloud_refused(&row, cx);
+            assert_eq!(state.read(cx).context_items(&key).len(), 1);
+            let newer = crate::context_items::chat_annotation("session", "Another answer", "Keep this note");
+            state.update(cx, |state, _| state.add_context_item(&key, newer.clone()));
+            c.discard_cloud_refused(cx);
+            assert_eq!(state.read(cx).context_items(&key), &[newer]);
+        });
     }
 
     #[gpui::test]
