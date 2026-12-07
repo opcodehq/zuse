@@ -143,6 +143,8 @@ required-features = ["image-links-fixture"]
 
 [dependencies]
 tempfile.workspace = true
+# Names this computer in Hand off when its device row has no name.
+gethostname.workspace = true
 hayro = "0.9"
 # Pairing codes shown in Remote access, the same encoder `zuse pair` uses.
 qrcode = { version = "0.14", default-features = false }

@@ -15519,6 +15519,7 @@ dependencies = [
  "fontdb",
  "foreign-types",
  "futures",
+ "gethostname",
  "gpui",
  "gpui-base",
  "gpui_platform",

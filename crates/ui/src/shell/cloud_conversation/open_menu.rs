@@ -170,8 +170,9 @@ pub(super) fn ssh_items(targets: &[SshTarget]) -> Vec<Item> {
 }
 
 /// The hand-off devices: this computer first, then the user's other
-/// devices. A row is the device's name alone; an offline device says so at
-/// the row's end, and one that can't take the chat says why on hover.
+/// devices. A row is the device's own name; this computer says so quietly
+/// at the row's end ("This Mac"), an offline device says "Offline", and one
+/// that can't take the chat says why on hover.
 pub(super) fn handoff_items(destinations: Vec<Destination>) -> Vec<Item> {
     numbered(
         destinations
@@ -179,29 +180,23 @@ pub(super) fn handoff_items(destinations: Vec<Destination>) -> Vec<Item> {
             .enumerate()
             .map(|(index, destination)| {
                 let local = destination.device_id.is_none();
-                let label = if local {
-                    "This computer".to_owned()
-                } else {
-                    destination.name.clone()
-                };
-                let tip: Option<SharedString> = if !destination.supported {
-                    Some(if local {
+                let tip: Option<SharedString> = (!destination.supported).then(|| {
+                    if local {
                         "Hand off to macOS or Linux".into()
                     } else {
                         "Update Zuse on this device to hand off".into()
-                    })
-                } else if destination.name != label {
-                    // This computer's own name, when it has one.
-                    Some(destination.name.clone().into())
-                } else {
-                    None
-                };
+                    }
+                });
                 let mut item = Item::new(
                     format!("handoff-device-{index}"),
-                    label,
+                    destination.name.clone(),
                     Pick::Handoff(destination.clone()),
                 );
-                item.meta = (!destination.online).then_some("Offline");
+                item.meta = if destination.online {
+                    destination.here
+                } else {
+                    Some("Offline")
+                };
                 item.disabled = !(destination.online && destination.supported);
                 item.tip = tip;
                 item
@@ -335,14 +330,7 @@ impl CloudConversation {
         match kind {
             Kind::Folder => folder_items(&self.computer.open_targets, self.checkout_deletable()),
             Kind::Ssh => ssh_items(&self.computer.ssh_targets),
-            Kind::Handoff => {
-                let state = self.state.read(cx);
-                handoff_items(super::handoff::destinations(
-                    &state.devices,
-                    state.local_device_id.as_deref(),
-                    chrono::Utc::now(),
-                ))
-            }
+            Kind::Handoff => handoff_items(self.handoff_destinations(cx)),
         }
     }
 

@@ -238,6 +238,10 @@ pub(super) struct State {
     pub(super) open_targets: Vec<crate::shell::open_in::OpenTarget>,
     /// The apps this computer can open the cloud computer in over SSH.
     pub(super) ssh_targets: Vec<crate::shell::ssh_open::SshTarget>,
+    /// The app's account state: this computer's id and the account's
+    /// devices, for Hand off. This view's own state is scoped to the cloud
+    /// computer and never hears of the user's devices.
+    pub(super) account: Option<gpui::WeakEntity<AppState>>,
     /// The machine's last CPU, memory and disk snapshot, and the poll that
     /// keeps it current while the summary shows it.
     pub(super) resources: Value,
@@ -822,6 +826,11 @@ impl CloudConversation {
     ) {
         self.computer.open_targets = targets;
         self.computer.ssh_targets = ssh_targets;
+    }
+    /// The app's account state, where Hand off finds this computer and the
+    /// user's other devices.
+    pub(in crate::shell) fn set_account_state(&mut self, state: &Entity<AppState>) {
+        self.computer.account = Some(state.downgrade());
     }
     /// The last machine snapshot, when one arrived.
     pub(in crate::shell) fn resources(&self) -> &Value {

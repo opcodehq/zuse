@@ -14,7 +14,11 @@ use zuse_protocol::handoff::{self as wire, MoveProgress, MoveStage};
 pub(super) struct Destination {
     /// `None`: this computer.
     pub device_id: Option<String>,
+    /// The device's own name: the one it registered with, else (for this
+    /// computer) its hostname, else its OS.
     pub name: String,
+    /// What this computer is called at the end of its row ("This Mac").
+    pub here: Option<&'static str>,
     pub online: bool,
     /// Its engine can receive a chat.
     pub supported: bool,
@@ -34,18 +38,46 @@ pub(super) struct Handoff {
     read_for: Option<String>,
 }
 
-/// This computer first, then the user's other macOS and Linux devices.
+/// What a device without a usable name is called: its OS.
+fn platform_name(platform: &str) -> &'static str {
+    match platform {
+        "macos" | "darwin" => "Mac",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        _ => "Computer",
+    }
+}
+
+/// A device's registered name, unless it is blank or a placeholder
+/// (the engine's old "unknown-device", or the "Local" a local-only
+/// workspace shows for it).
+fn registered_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && name != "unknown-device" && name != "Local").then(|| name.to_owned())
+}
+
+/// This computer first, then the user's other macOS and Linux devices,
+/// online before offline. Every row carries the device's own name;
+/// `hostname` names this computer when its row is missing or unnamed.
 pub(super) fn destinations(
     devices: &[zuse_protocol::Device],
     local: Option<&str>,
+    hostname: Option<&str>,
     now: DateTime<Utc>,
 ) -> Vec<Destination> {
     let local_name = local
         .and_then(|id| devices.iter().find(|d| d.id == id))
-        .map(|d| d.name.clone());
+        .and_then(|d| registered_name(&d.name))
+        .or_else(|| hostname.and_then(registered_name))
+        .unwrap_or_else(|| platform_name(std::env::consts::OS).to_owned());
     let mut out = vec![Destination {
         device_id: None,
-        name: local_name.unwrap_or_else(|| "This computer".into()),
+        name: local_name,
+        here: Some(if cfg!(target_os = "macos") {
+            "This Mac"
+        } else {
+            "This device"
+        }),
         online: true,
         supported: cfg!(unix),
     }];
@@ -55,7 +87,8 @@ pub(super) fn destinations(
         .filter(|d| matches!(d.platform.as_str(), "macos" | "darwin" | "linux"))
         .map(|d| Destination {
             device_id: Some(d.id.clone()),
-            name: d.name.clone(),
+            name: registered_name(&d.name).unwrap_or_else(|| platform_name(&d.platform).to_owned()),
+            here: None,
             online: crate::settings::devices::device_online(d.last_seen_at, now),
             supported: d.supports(zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1),
         })
@@ -135,6 +168,25 @@ impl CloudConversation {
                 cx.notify();
             });
         }));
+    }
+
+    /// Where this chat can move: this computer and the account's other
+    /// devices, from the app's account state (this view's own state is the
+    /// cloud computer's and lists no devices).
+    pub(super) fn handoff_destinations(&self, cx: &App) -> Vec<Destination> {
+        let hostname = gethostname::gethostname().into_string().ok();
+        let account = self
+            .computer
+            .account
+            .as_ref()
+            .and_then(|state| state.upgrade());
+        let state = account.as_ref().unwrap_or(&self.state).read(cx);
+        destinations(
+            &state.devices,
+            state.local_device_id.as_deref(),
+            hostname.as_deref(),
+            Utc::now(),
+        )
     }
 
     /// Whether a move is underway.
