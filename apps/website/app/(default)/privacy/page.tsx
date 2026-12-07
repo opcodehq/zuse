@@ -447,10 +447,10 @@ export default function PrivacyPage() {
 						channel. Account deletion is available in the mobile app. For
 						private support and account-specific privacy requests, email{" "}
 						<a
-							href="mailto:hi@zuse.sh"
+							href="mailto:support@zuse.sh"
 							className="text-primary hover:underline"
 						>
-							hi@zuse.sh
+							support@zuse.sh
 						</a>
 						.
 					</p>
