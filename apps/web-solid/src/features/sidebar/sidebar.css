@@ -164,12 +164,6 @@
 .sb-row-archive:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .sb-row:hover .sb-row-archive, .sb-row:focus-within .sb-row-archive { opacity: 1; }
 .sb-row:hover .sb-row-trail > :not(.sb-row-archive), .sb-row:focus-within .sb-row-trail > :not(.sb-row-archive) { visibility: hidden; }
-/* Touch: the selected row swaps its time for the archive button. Other rows ignore taps on the hidden button. */
-@media (hover: none), (pointer: coarse) {
-  .sb-row:not([data-selected="true"]) .sb-row-archive { pointer-events: none; }
-  .sb-row[data-selected="true"] .sb-row-archive { opacity: 1; }
-  .sb-row[data-selected="true"] .sb-row-trail > :not(.sb-row-archive) { visibility: hidden; }
-}
 .sb-diff { display: inline-flex; gap: 4px; white-space: nowrap; flex: none; }
 .sb-diff > .add { color: var(--success); }
 .sb-diff > .del { color: var(--danger); }
@@ -252,6 +246,11 @@
 .sb-activity-controls .sb-activity-actions > button { width: 18px; height: 18px; }
 .sb-activity-row:hover .sb-activity-controls, .sb-activity-row:focus-within .sb-activity-controls { visibility: visible; pointer-events: auto; }
 .sb-activity-row:has(.sb-activity-controls):hover .sb-activity-rest, .sb-activity-row:has(.sb-activity-controls):focus-within .sb-activity-rest { visibility: hidden; }
+/* Touch has no hover: the selected activity row keeps its actions in place of the age. */
+@media (hover: none), (pointer: coarse) {
+  .sb-activity-row[data-selected="true"] .sb-activity-controls { visibility: visible; pointer-events: auto; }
+  .sb-activity-row[data-selected="true"]:has(.sb-activity-controls) .sb-activity-rest { visibility: hidden; }
+}
 .sb-activity-row[data-shelf="snoozed"], .sb-activity-row[data-shelf="settled"] { height: 28px; }
 .sb-activity-row[data-shelf="snoozed"] .sb-activity-meta, .sb-activity-row[data-shelf="settled"] .sb-activity-meta { display: none; }
 .sb-activity-row[data-shelf="snoozed"] .sb-row-title, .sb-activity-row[data-shelf="settled"] .sb-row-title { font-size: var(--text-sm); }

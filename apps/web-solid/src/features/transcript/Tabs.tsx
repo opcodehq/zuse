@@ -7,7 +7,7 @@ import { chatProvider, harnessTint } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
-import { createMemo, For, onCleanup, Show } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { addConversation, closeConversation, conversationTabs, restoreConversation } from "./actions";
 import { harnessIcon } from "./model";
 
@@ -24,7 +24,7 @@ function timeAgo(iso: string | null | undefined) {
 /** Desktop's title for chats without one: the last message, then a generic name. */
 const fallbackTitle = (chat: Chat, generic: string) => chat.title?.trim() || chat.lastMessagePreview?.trim() || generic;
 
-/** Marks which edges of a scrolling strip hide more content (`data-fade`), so the CSS can fade them. */
+/** Marks which edges of a scrolling strip hide more content (`data-fade`), so the CSS can fade them. Returns its cleanup. */
 function fadeEdges(el: HTMLElement) {
   const update = () => {
     const more = el.scrollWidth - el.clientWidth > 1;
@@ -39,11 +39,42 @@ function fadeEdges(el: HTMLElement) {
   const mutate = new MutationObserver(update);
   mutate.observe(el, { childList: true });
   update();
-  onCleanup(() => {
+  return () => {
     el.removeEventListener("scroll", update);
     resize.disconnect();
     mutate.disconnect();
-  });
+  };
+}
+
+/** The scrolling row of tabs. A component, so its observers are cleaned up with the row. */
+function TabStrip(props: { tabs: () => NonNullable<ReturnType<typeof conversationTabs>> }) {
+  let strip: HTMLDivElement | undefined;
+  onSettled(() => (strip ? fadeEdges(strip) : undefined));
+  return (
+    <div class="t-tab-strip" role="tablist" aria-label="Conversations" ref={(el) => (strip = el)}>
+      <For each={props.tabs().open}>
+        {(chat, ix) => (
+          <Tab
+            chat={chat}
+            title={chat.title?.trim() || `Chat ${ix() + 1}`}
+            active={chat.id === props.tabs().selected.id}
+            closable={props.tabs().open.length > 1}
+            onSelect={() => openChat(chat.id)}
+          />
+        )}
+      </For>
+      <For each={props.tabs().side}>
+        {(chat) => (
+          <Tab chat={chat} title={fallbackTitle(chat, "Side chat")} active={chat.id === props.tabs().selected.id} closable={false} onSelect={() => openChat(chat.id)} side />
+        )}
+      </For>
+      <Show when={!props.tabs().anchor.archived}>
+        <button type="button" class="t-strip-btn" aria-label="New chat in this thread" title="New chat in this thread" onClick={() => void addConversation()}>
+          <Icon name="plus" size={14} />
+        </button>
+      </Show>
+    </div>
+  );
 }
 
 export function ConversationTabs() {
@@ -52,29 +83,7 @@ export function ConversationTabs() {
     <Show when={tabs()}>
       {(t) => (
         <div class="t-tabs">
-          <div class="t-tab-strip" role="tablist" aria-label="Conversations" ref={fadeEdges}>
-            <For each={t().open}>
-              {(chat, ix) => (
-                <Tab
-                  chat={chat}
-                  title={chat.title?.trim() || `Chat ${ix() + 1}`}
-                  active={chat.id === t().selected.id}
-                  closable={t().open.length > 1}
-                  onSelect={() => openChat(chat.id)}
-                />
-              )}
-            </For>
-            <For each={t().side}>
-              {(chat) => (
-                <Tab chat={chat} title={fallbackTitle(chat, "Side chat")} active={chat.id === t().selected.id} closable={false} onSelect={() => openChat(chat.id)} side />
-              )}
-            </For>
-            <Show when={!t().anchor.archived}>
-              <button type="button" class="t-strip-btn" aria-label="New chat in this thread" title="New chat in this thread" onClick={() => void addConversation()}>
-                <Icon name="plus" size={14} />
-              </button>
-            </Show>
-          </div>
+          <TabStrip tabs={t} />
           <History chats={t().hidden} />
         </div>
       )}
