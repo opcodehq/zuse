@@ -150,7 +150,7 @@ engine profile, never client owner fields. Archive/upsert mutations and snapshot
 exports retain the binding. Existing unbound or mismatched organization rows are
 quarantined: create/claim collisions cannot assign them a new owner, and document
 opening propagates the failure before accessing cached handles or retained files.
-Historical unscoped local/development profiles do not invent WorkOS memberships.
+Existing unscoped local and development profiles open without a WorkOS membership.
 
 Native composer drafts are retained in membership-qualified profile bins,
 including the empty canvas, text, attachment numbering and appshots. Browser
@@ -340,7 +340,7 @@ No live payment, membership mutation, deployment, enrollment, or balance migrati
 is performed by these source changes.
 
 Detailed operator commands and financial handoff invariants are in
-[workspace billing](workspace-billing.md). No wallet/customer is copied by cutover.
+[workspace billing](workspace-billing.md). Cutover reuses the wallet and customer records.
 
 ## Native profile switching
 

@@ -165,7 +165,7 @@ Events run without waiting for the worker:
   account gets at most one such task. A restarted API process only loses
   latency: the worker's next pass does the same work.
 - Each settlement pass recomputes the period's usage hold and the settled
-  member's monthly limit hold (migration 0070) in the same transaction.
+  member's monthly limit hold (migration 0073) in the same transaction.
 
 **Why caps stay exact.** Spending only changes on events: a closed day's
 provider usage is settled, a storage interval is settled, a payment

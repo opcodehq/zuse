@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 /// Read a chat's sharing policy.
 pub const SHARING: &str = zuse_protocol::methods::CLOUD_CHAT_SHARING;
-/// Replace a chat's sharing policy (creator only).
+/// The chat creator can replace its sharing policy.
 pub const SHARING_UPDATE: &str = zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE;
 const REVISION_CONFLICT: &str = "chat_sharing_revision_conflict";
 /// Width the header reserves for the Share button.
@@ -93,7 +93,7 @@ pub fn row_sharing(row: &Value) -> Option<RowSharing> {
     };
     let view_only_note = (sharing["yourPermission"] == "view" && !yours).then(|| {
         format!(
-            "View only — {} shared this chat with read access",
+            "View only. {} shared this chat with you.",
             creator.unwrap_or("The creator")
         )
     });
@@ -450,9 +450,8 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Shown to the creator whenever someone else has Write access. Warning only:
-/// sending runs on the creator's computer, with the creator's personal
-/// secrets and connections.
+/// Warn the creator that editors can send messages to this computer.
+/// Those turns use the creator's personal secrets and connections.
 pub(crate) const WRITE_WARNING: &str =
     "People with Write access can use your personal secrets and connections on this computer.";
 
@@ -1085,7 +1084,7 @@ mod tests {
         assert_eq!(shared.tooltip, "Shared by Bruno Silva");
         assert_eq!(
             shared.view_only_note.as_deref(),
-            Some("View only — Bruno Silva shared this chat with read access")
+            Some("View only. Bruno Silva shared this chat with you.")
         );
         let edit = row_sharing(&json!({"sharing":{"shared":true,"yourPermission":"edit",
             "creatorDisplayName":"Bruno Silva"}}))

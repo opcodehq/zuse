@@ -380,7 +380,7 @@ impl TeamCard {
             panel = panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.external.clone())));
         }
         if matches!(self.automation.trigger, "slack" | "linear") {
-            panel=panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.channel.clone()))).child("Requires an operator-configured signed webhook and external workspace mapping. No outbound messages are sent.");
+            panel=panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.channel.clone()))).child("An operator must configure a signed webhook and link the external workspace. Zuse only receives events.");
         }
         panel
             .child(

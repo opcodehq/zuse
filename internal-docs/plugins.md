@@ -21,7 +21,9 @@ The connection row moves with its sign-in: its sealed Executor reference stays b
 
 ### When a sharer leaves
 
-`zuse_cloud::plugins::member_departed(conn, owner, membership_id, user_id, at)` runs in the membership change's transaction (removal, or a role change to billing). Plugins they shared stay. A shared-account plugin that used their sign-in (shared from Personal, or connected/reconnected by them in the workspace) becomes `needs-auth` ("Needs connection") and can no longer be made personal; any member reconnects it with `connect` + `workspacePluginId`, and the new sign-in replaces the old one (which is revoked) while keeping the name and sharer. Their own sign-ins for "each member" plugins stop serving and are revoked by the plugin sweep. The function changes nothing when the plugin tables are not migrated.
+The membership change and recovery paths call `zuse_cloud::plugins::member_departed` when a member leaves or becomes billing only. The plugins they shared stay in the workspace. A shared-account plugin that used their sign-in shows "Needs connection" and can no longer be made personal. A member can reconnect it with `connect` and `workspacePluginId`. Reconnecting preserves the plugin's name and sharer and revokes the old sign-in.
+
+The plugin sweep revokes the departing member's sign-ins for plugins that require each member to sign in. Cleanup skips deployments without the plugin tables.
 
 ### Which plugins a chat uses
 

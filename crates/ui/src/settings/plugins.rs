@@ -2014,7 +2014,7 @@ impl PluginsCard {
                             "connected" | "" => connection.description.clone(),
                             "needs-auth" => "Needs authorization".into(),
                             "connecting" => "Connecting…".into(),
-                            "error" => "Connection failed — reconnect from the catalog".into(),
+                            "error" => "Connection failed. Reconnect from the catalog.".into(),
                             other => other.to_owned(),
                         },
                     };

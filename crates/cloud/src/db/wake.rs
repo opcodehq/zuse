@@ -50,7 +50,7 @@ pub enum Work {
     /// started, or a refresh result went stale (migration 0045).
     Auth,
     /// A plan usage hold or a member's monthly limit turned on; the held
-    /// online computers should be paused (migrations 0054 and 0062).
+    /// online computers should be paused (migrations 0054 and 0073).
     IdleSleep,
     /// A plugin connection or custom server row changed (migration
     /// `0046_plugin_wakeups.sql`); cached plugin views must be re-read.

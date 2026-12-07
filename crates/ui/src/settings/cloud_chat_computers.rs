@@ -518,7 +518,7 @@ impl CloudChatComputers {
         trailing.push(switch);
         let description = if self.state.read(cx).cloud_organization_id().is_some() {
             // A workspace: computers stay personal.
-            "Cloud chats can run commands here while this is on. Each command asks you first in the chat, unless you allowed that chat or this computer. Your computers are personal: in this workspace's chats they only run commands from messages you send."
+            "In this workspace, your computers only run commands from messages you send. Approve each command in the chat or set a standing approval."
         } else {
             "Cloud chats can run commands here while this is on. Each command asks you first in the chat, unless you allowed that chat or this computer."
         };

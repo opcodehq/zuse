@@ -3,7 +3,7 @@
 Automations persist project-scoped definitions and durable occurrence receipts.
 They invoke `RuntimeControl.create_workspace` with the existing mailbox delivery,
 repository/credential admission, resource limits, shared wallet and recovery.
-They do not introduce another execution engine. Each admitted occurrence creates
+Each admitted occurrence creates
 its own creator-private task; receipt reporting exposes state and opaque IDs,
 not that task's prompt/transcript.
 
