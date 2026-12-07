@@ -9,6 +9,7 @@ import { compactDeadline } from "@/core/attention-model";
 import type { Chat } from "@/core/protocol";
 import { chatAttentionState, quietLabel } from "./attention";
 import { state } from "@/core/store";
+import { createAvatar } from "@/core/avatar";
 import { narrowLayout, navigate, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
@@ -22,7 +23,7 @@ import { chatEntries, MenuEntries } from "./menus";
 import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type Item, type RowItem } from "./model";
 import { dialog, dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
 import { option } from "./prefs";
-import { compactCount, githubAvatar, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
+import { compactCount, githubAvatarAccount, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
 
 const LABELS: Record<Indicator, string | null> = { working: "Working", awaitingInput: "Input", errored: "Failed", completed: "Done", idle: null };
 
@@ -88,7 +89,7 @@ export function DiffStat(props: { additions: number; deletions: number }) {
 /** Repository artwork: the GitHub owner's avatar over a monogram tile. */
 export function ProjectAvatar(props: { name: string; remotes: (string | null | undefined)[]; title?: string }) {
   const [failed, setFailed] = createSignal<string | null>(null);
-  const url = () => githubAvatar(props.remotes);
+  const url = createAvatar(() => githubAvatarAccount(props.remotes));
   return (
     <span class="sb-avatar" title={props.title} aria-hidden="true">
       <span class="sb-mono">{initials(props.name)}</span>

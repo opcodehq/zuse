@@ -6452,6 +6452,21 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&history)
             }
+            methods::RESOLVE_AVATAR => {
+                #[derive(Deserialize)]
+                struct P {
+                    host: String,
+                    login: String,
+                }
+                let p: P = parse_params(params)?;
+                let image = self.repos.avatar_image(&p.host, &p.login).await;
+                RpcReply::value(&image.map(|(mime_type, bytes)| {
+                    serde_json::json!({
+                        "mimeType": mime_type,
+                        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    })
+                }))
+            }
             methods::RESOLVE_GIT_AVATARS => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]

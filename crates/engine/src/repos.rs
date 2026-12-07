@@ -222,6 +222,8 @@ struct ReposInner {
     http: reqwest::Client,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
+    /// Lowercase login → the image URL GitHub's API gave for it.
+    github_avatar_urls: std::sync::Mutex<HashMap<String, String>>,
     /// The engine's one workspace search index set (`@`, file tree, cmd+K).
     workspace_search: WorkspaceSearch,
     /// HEAD commit → its trunk's root commit. History behind a commit never
@@ -306,6 +308,7 @@ impl Repos {
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
+                github_avatar_urls: std::sync::Mutex::new(HashMap::new()),
                 workspace_search: WorkspaceSearch::new(),
             }),
         }
@@ -1291,15 +1294,7 @@ impl Repos {
                 ("per_page", per_page.to_string()),
                 ("page", page.to_string()),
             ]);
-            if let Some(token) = std::env::var("GITHUB_TOKEN")
-                .ok()
-                .filter(|token| !token.is_empty())
-                .or_else(|| {
-                    std::env::var("GH_TOKEN")
-                        .ok()
-                        .filter(|token| !token.is_empty())
-                })
-            {
+            if let Some(token) = github_token() {
                 request = request.bearer_auth(token);
             }
 
@@ -1413,6 +1408,58 @@ impl Repos {
             }
         }
         Some(path.to_string_lossy().into_owned())
+    }
+
+    /// The profile image of one account on a hosted git service, as bytes the
+    /// browser can show without loading anything from a third-party origin.
+    /// Only GitHub is supported; any other host has no image to give.
+    /// The URL comes from the documented `avatar_url` field of `GET /users/{login}`.
+    pub async fn avatar_image(&self, host: &str, login: &str) -> Option<(&'static str, Vec<u8>)> {
+        if !host.eq_ignore_ascii_case("github.com") || !valid_github_login(login) {
+            return None;
+        }
+        let key = login.to_ascii_lowercase();
+        let known = self
+            .inner
+            .github_avatar_urls
+            .lock()
+            .ok()
+            .and_then(|urls| urls.get(&key).cloned());
+        let url = match known {
+            Some(url) => url,
+            None => {
+                let mut request = self
+                    .inner
+                    .http
+                    .get(format!("https://api.github.com/users/{login}"));
+                if let Some(token) = github_token() {
+                    request = request.bearer_auth(token);
+                }
+                let response = request.send().await.ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                let user = response.json::<serde_json::Value>().await.ok()?;
+                let url = user["avatar_url"].as_str()?;
+                // The field is data from the network: only GitHub's own image host is fetched.
+                if !url.starts_with("https://avatars.githubusercontent.com/") {
+                    return None;
+                }
+                let url = if url.contains('?') {
+                    format!("{url}&s=80")
+                } else {
+                    format!("{url}?s=80")
+                };
+                if let Ok(mut urls) = self.inner.github_avatar_urls.lock() {
+                    urls.insert(key, url.clone());
+                }
+                url
+            }
+        };
+        let path = self.cache_github_avatar(&url).await?;
+        let bytes = tokio::fs::read(path).await.ok()?;
+        let mime = image_mime(&bytes)?;
+        Some((mime, bytes))
     }
 
     /// Every checkout of the repository at `repo_path`, main one first.
@@ -2952,6 +2999,25 @@ fn windows_git_worktree_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn avatar_logins_are_account_names_and_nothing_that_changes_the_request_path() {
+        use super::valid_github_login as valid;
+        assert!(valid("octocat") && valid("dependabot[bot]") && valid("a_b-c"));
+        assert!(!valid("") && !valid("../orgs") && !valid("a/b") && !valid("a?b") && !valid("a b"));
+        assert!(!valid(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn avatar_bytes_are_served_only_as_raster_images() {
+        use super::image_mime as mime;
+        assert_eq!(mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(mime(b"GIF89a"), Some("image/gif"));
+        assert_eq!(mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(mime(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), None);
+        assert_eq!(mime(b"<html></html>"), None);
+    }
+
+    #[test]
     fn git_worktree_paths_strip_only_drive_and_unc_verbatim_prefixes() {
         for (native, expected) in [
             (
@@ -3754,5 +3820,35 @@ tmpfs /run tmpfs rw 0 0
 
         assert_eq!(alpha.unwrap()[0].path, "alpha.rs");
         assert_eq!(beta.unwrap()[0].path, "beta.rs");
+    }
+}
+
+fn github_token() -> Option<String> {
+    ["GITHUB_TOKEN", "GH_TOKEN"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|token| !token.is_empty()))
+}
+
+/// A GitHub login or app name, such as `octocat` or `dependabot[bot]`.
+fn valid_github_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 64
+        && login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '[' | ']'))
+}
+
+/// Raster formats only: a cached file is never served under a type it does not carry.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
 }

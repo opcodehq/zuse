@@ -17,6 +17,7 @@ import { providerMarkdownHtml } from "@/ui/markdown";
 import { Button, IconButton, Menu, Spinner, Tabs, toast, type MenuItem } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createAvatar } from "@/core/avatar";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
 import { DiffView } from "./DiffView";
@@ -926,16 +927,14 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
   );
 }
 
-/** A GitHub avatar over the login's initial, which stays when the image cannot load. */
+/** The login's avatar over its initial, which stays when there is no image. */
 function Avatar(props: { login: string }) {
-  const [failed, setFailed] = createSignal(false);
   const owner = () => props.login.replace(/\[bot\]$/, "");
+  const src = createAvatar(() => (owner() ? { host: "github.com", login: props.login } : null));
   return (
     <span class="ws-avatar" aria-hidden="true">
       {(owner()[0] ?? "?").toUpperCase()}
-      <Show when={owner() && !failed()}>
-        <img src={`https://github.com/${encodeURIComponent(owner())}.png?size=40`} alt="" loading="lazy" onError={() => setFailed(true)} />
-      </Show>
+      <Show when={src()}>{(url) => <img src={url()} alt="" />}</Show>
     </span>
   );
 }
