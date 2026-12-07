@@ -123,6 +123,11 @@ public struct CloudClient: Sendable {
     if data.isEmpty { return .null }
     return try JSONDecoder().decode(JSONValue.self, from: data)
   }
+  /// Asks for the signed-in account and everything in it to be permanently deleted. Returning
+  /// means the server accepted; clearing the account's computers carries on there.
+  public func deleteAccount() async throws {
+    _ = try await request("/v1/account", method: "DELETE")
+  }
   /// The account's cloud chats. `/v1/cloud/workspaces` rows only carry a `projectId`, so the
   /// projects list is fetched alongside to name each chat's repository; when that fails the
   /// chats still load, under a generic name rather than the raw id.

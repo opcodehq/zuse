@@ -311,7 +311,7 @@ impl Composer {
         };
         self.cloud.unknown.superseded = None;
         self.cloud.pending_native = Some(request);
-        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         if let Some(old) = lost.message.as_deref() {
             self.state.update(cx, |state, cx| {
@@ -387,7 +387,7 @@ impl Composer {
             .insert(failed.command.clone());
         self.cloud.unknown.failed = None;
         self.cloud.pending_native = Some(request);
-        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         self.push_cloud_echo(
             &session,
@@ -484,7 +484,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(request);
-        self.cloud.native_take = Some(DraftTake::detached(text.clone(), Vec::new()));
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         self.state.update(cx, |state, cx| {
             if let Some(old) = unknown.message.as_deref() {
@@ -513,8 +513,9 @@ impl Composer {
         if let Some(text) = unknown.text.as_deref().filter(|_| restore)
             && self.input.read(cx).text().is_empty()
         {
-            self.input
-                .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+            let take = DraftTake::from_prompt(text, Vec::new(), &unknown.command);
+            let key = self.current_key.clone();
+            self.return_draft(take, &key, &[], None, cx);
         }
         if let (Some(message), Some(task)) = (unknown.message.as_deref(), &self.cloud.native) {
             let session = task.target.initial_session.clone();
@@ -621,12 +622,20 @@ impl Composer {
                         }
                         this.cloud.pending_native = None;
                         this.cloud.native_take = None;
-                    } else if unknown
-                        .text
-                        .as_deref()
-                        .is_some_and(|text| this.input.read(cx).text() == text)
-                    {
-                        this.input.update(cx, |input, cx| input.set_text("", cx));
+                    } else if let Some(text) = unknown.text.as_deref() {
+                        // It keeps its Discard, so what went back to the
+                        // draft comes out again.
+                        let take = DraftTake::from_prompt(text, Vec::new(), &unknown.command);
+                        if this.input.read(cx).text() == take.text() {
+                            this.input.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                        let key = this.current_key.clone();
+                        this.state.update(cx, |state, cx| {
+                            for context in &take.contexts {
+                                state.remove_context_source(&key, &context.source_key);
+                            }
+                            cx.notify();
+                        });
                     }
                     if review != Review::Supersede {
                         this.failure = Some(failure);
@@ -1116,6 +1125,48 @@ mod tests {
         );
         assert!(next(&mut requests).is_none());
         composer.update(cx, |c, _| c.cloud.unknown.review = None);
+    }
+
+    /// Discard puts the lost message's annotation back on the draft. When the
+    /// server doesn't confirm it, the message keeps its own copy instead.
+    #[gpui::test]
+    fn a_discarded_message_restages_its_annotation_once(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (composer, _state, mut requests, replies) = composer_with_requests(cx);
+        let note = crate::context_items::chat_annotation("session", "Quoted", "Fix this part");
+        let mut rows = unknown_rows();
+        rows[0]["text"] = json!(crate::context_items::with_contexts(
+            "Fix the build",
+            &[note.clone()]
+        ));
+        for confirmed in [false, true] {
+            composer.update(cx, |c, cx| {
+                c.observe_cloud_unknown(&rows, cx);
+                c.discard_cloud_unknown(cx);
+                assert_eq!(c.input.read(cx).text(), "Fix the build");
+                assert_eq!(c.staged_contexts(cx).len(), 1);
+            });
+            settle(cx, &runtime);
+            let review = next(&mut requests).expect("review request sent");
+            let error = if confirmed {
+                format!("capability error: {TASK_UNKNOWN_OUTCOME_PREFIX}not-found")
+            } else {
+                "The server is busy.".into()
+            };
+            reply(&runtime, &replies, json!({"id":review["id"],"err":error}));
+            settle(cx, &runtime);
+            composer.update(cx, |c, cx| {
+                let staged = c.staged_contexts(cx);
+                assert_eq!(c.cloud.unknown.current.is_none(), confirmed);
+                assert_eq!(staged.len(), usize::from(confirmed));
+                if confirmed {
+                    assert_eq!(staged[0].body, note.body);
+                } else {
+                    assert_eq!(c.input.read(cx).text(), "");
+                }
+            });
+        }
     }
 
     /// A cloud turn that is running (as the server's command record says)

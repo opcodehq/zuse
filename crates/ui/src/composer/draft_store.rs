@@ -92,6 +92,38 @@ impl DraftTake {
         }
     }
 
+    /// A message out of the prompt it was sent as: the context items ahead of
+    /// its text are items again. `source` names the message, so one handed
+    /// back twice is staged once.
+    pub(crate) fn from_prompt(prompt: &str, files: Vec<StagedAttachment>, source: &str) -> Self {
+        let mut take = Self::detached(prompt.to_owned(), files);
+        take.unfold(source);
+        take
+    }
+
+    /// Turn context items folded into the text back into items.
+    pub(crate) fn unfold(&mut self, source: &str) {
+        if let Some((text, contexts)) = crate::context_items::extract_contexts(&self.text) {
+            self.text = text;
+            for (ix, mut context) in contexts.into_iter().enumerate() {
+                context.source_key = format!("sent-context:{source}:{ix}");
+                self.contexts.push(context);
+            }
+        }
+    }
+
+    /// The prompt as sent: the context items, then the text.
+    pub(crate) fn prompt(&self) -> String {
+        crate::context_items::with_contexts(&self.text, &self.contexts)
+    }
+
+    /// Keep a sent message (it may be sent or returned later) without
+    /// holding its chip numbers.
+    pub(crate) fn settled(mut self) -> Self {
+        self._hold = None;
+        self
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.text
     }

@@ -1367,7 +1367,7 @@ impl Shell {
                     this.select_palette_tab(*tab, cx);
                 }
             }))
-            .on_key_down(
+            .capture_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     match event.keystroke.key.as_str() {
                         "up" | "down" => {
@@ -3231,6 +3231,24 @@ mod tests {
         window
             .read_with(cx, |shell, cx| shell.state.read(cx).selected_chat.clone())
             .unwrap()
+    }
+
+    #[gpui::test]
+    fn enter_opens_the_selected_search_result(cx: &mut TestAppContext) {
+        let (window, _dir) = keyed_palette_window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.toggle_command_palette(window, cx);
+                let search = shell.command_palette.as_ref().unwrap().search.clone();
+                search.update(cx, |input, cx| input.set_text("second", cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "enter");
+        assert!(palette_tab(window, cx).is_none());
+        assert_eq!(selected_chat(window, cx).as_deref(), Some("second"));
     }
 
     #[gpui::test]

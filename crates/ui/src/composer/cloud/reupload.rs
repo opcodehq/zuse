@@ -42,13 +42,8 @@ pub(in crate::composer) struct State {
 
 impl Composer {
     /// Keep an admitted message's files until its computer takes it.
-    pub(super) fn keep_cloud_files(
-        &mut self,
-        request: &Value,
-        text: Option<String>,
-        staged: Vec<StagedAttachment>,
-    ) {
-        if staged.is_empty() {
+    pub(super) fn keep_cloud_files(&mut self, request: &Value, take: DraftTake) {
+        if take.files().is_empty() {
             return;
         }
         let Some(id) = message_id(request) else {
@@ -62,7 +57,7 @@ impl Composer {
         state.kept.push(Kept {
             held: Held {
                 request: request.clone(),
-                take: DraftTake::detached(text.unwrap_or_default(), staged),
+                take: take.settled(),
             },
             resent,
         });

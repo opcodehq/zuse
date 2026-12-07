@@ -1021,6 +1021,41 @@ pub(super) mod tests {
         assert!(next(&mut requests).is_none(), "Discard never sends");
     }
 
+    /// A message held for an update keeps its annotation: it is sent again
+    /// with the message, or comes back with it, never both.
+    #[gpui::test]
+    fn a_held_message_keeps_its_annotation(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        for resend in [true, false] {
+            let (composer, _state, _requests, _replies) = composer_with_requests(cx);
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation("session", "Quoted", "Fix it");
+                let prompt = crate::context_items::with_contexts("Fix the build", &[note.clone()]);
+                c.stage_context(note.clone(), cx);
+                assert!(c.send_cloud_task("Fix the build".into(), false, cx));
+                c.cloud.task = None;
+                c.hold_cloud_refusal(Refusal::Unavailable, cx);
+                assert!(c.staged_contexts(cx).is_empty());
+                if resend {
+                    c.send_held_cloud_messages(false, cx);
+                    let request = c.cloud.pending_native.as_ref().unwrap();
+                    assert_eq!(
+                        request["action"]["payload"]["request"]["prompt"],
+                        json!(prompt)
+                    );
+                    assert!(c.staged_contexts(cx).is_empty());
+                } else {
+                    c.input
+                        .update(cx, |input, cx| input.set_text("Typed since", cx));
+                    c.discard_held_cloud_messages(cx);
+                    assert_eq!(c.input.read(cx).text(), "Typed since\n\nFix the build");
+                    assert_eq!(c.staged_contexts(cx), [note]);
+                }
+            });
+        }
+    }
+
     #[gpui::test]
     fn an_update_that_takes_too_long_stops_waiting(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();

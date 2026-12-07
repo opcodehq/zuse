@@ -1646,8 +1646,33 @@ impl AppState {
         }
     }
 
+    /// Unstage the item `source` staged on `key`'s draft.
+    pub(crate) fn remove_context_source(&mut self, key: &str, source: &str) {
+        let staged = self.context_items(key);
+        if let Some(id) = staged
+            .iter()
+            .find(|item| item.source_key == source)
+            .map(|item| item.id.clone())
+        {
+            self.remove_context_item(key, &id);
+        }
+    }
+
     pub fn take_context_items(&mut self, key: &str) -> Vec<crate::context_items::ContextItem> {
         self.context_items.remove(key).unwrap_or_default()
+    }
+
+    /// The draft under `from` moved to `to`: its notes go with it.
+    pub(crate) fn rekey_draft_items(&mut self, from: &str, to: &str) {
+        if let Some(comments) = self.review_comments.remove(from) {
+            self.review_comments
+                .entry(to.to_owned())
+                .or_default()
+                .extend(comments);
+        }
+        for item in self.take_context_items(from) {
+            self.add_context_item(to, item);
+        }
     }
 
     pub fn purge_review_comments(&mut self, key: &str) {

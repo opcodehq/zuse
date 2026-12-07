@@ -28,6 +28,8 @@ pub(in crate::composer) struct Restored {
     text: String,
     /// Ids of the files that came back.
     files: Vec<String>,
+    /// Staged context restored with this message, removed with it on discard.
+    contexts: Vec<String>,
     /// What the refusing computer takes, for refusals about the files.
     limit: Option<AttachmentLimit>,
 }
@@ -206,13 +208,13 @@ impl Composer {
             .iter()
             .position(|held| message_id(&held.request) == Some(message.as_str()))
             .and_then(|ix| files.remove(ix));
-        let text = held
-            .as_ref()
-            .map(|held| held.take.text().to_owned())
-            .filter(|text| !text.is_empty())
-            .or(row["text"].as_str().map(str::to_owned))
-            .map(|text| zuse_protocol::message_attachments::parse(&text).text)
-            .unwrap_or_default();
+        let mut take = held.map(|held| held.take).unwrap_or_default();
+        if take.text().is_empty() && take.contexts.is_empty() {
+            let text = row["text"].as_str().unwrap_or_default();
+            let text = zuse_protocol::message_attachments::parse(text).text;
+            take = DraftTake::from_prompt(&text, take.files().to_vec(), &message);
+        }
+        let text = take.text().to_owned();
         let current = self.input.read(cx).text().to_string();
         // Already there (a draft kept across a restart): not twice.
         let text = if text.trim().is_empty() || current.contains(text.trim()) {
@@ -229,23 +231,26 @@ impl Composer {
             self.input
                 .update(cx, |input, cx| input.set_text(merged, cx));
         }
-        let mut ids = Vec::new();
-        if let Some(Held { take, .. }) = held {
-            ids = take
-                .files()
-                .iter()
-                .map(|file| file.id.clone())
-                .filter(|id| !self.staged().iter().any(|file| file.id == *id))
-                .collect();
-            // Its text is placed above; only its files come back here.
-            let key = self.current_key.clone();
-            self.hand_back_draft(take, &key, &[], cx);
-        }
+        let files = take
+            .files()
+            .iter()
+            .map(|file| file.id.clone())
+            .filter(|id| !self.staged().iter().any(|file| file.id == *id))
+            .collect();
+        let contexts = take
+            .contexts
+            .iter()
+            .map(|context| context.id.clone())
+            .collect();
+        // Its text is placed above; its files and context come back here.
+        let key = self.current_key.clone();
+        self.hand_back_draft(take, &key, &[], cx);
         self.cloud.refused.restored = Some(Restored {
             limit: refusal_limit(&code),
             code,
             text,
-            files: ids,
+            files,
+            contexts,
         });
         // The status line said the same; the tray says it now.
         self.failure = None;
@@ -253,7 +258,9 @@ impl Composer {
         cx.notify();
     }
     fn draft_has_content(&self, cx: &App) -> bool {
-        !self.input.read(cx).text().trim().is_empty() || !self.staged().is_empty()
+        !self.input.read(cx).text().trim().is_empty()
+            || !self.staged().is_empty()
+            || self.staged_note_count(cx) > 0
     }
     fn refused_limit(&self) -> Option<AttachmentLimit> {
         self.cloud.refused.restored.as_ref()?.limit
@@ -366,6 +373,13 @@ impl Composer {
         }
         self.drafts
             .retain_files(&self.current_key, |file| !restored.files.contains(&file.id));
+        let key = self.current_key.clone();
+        self.state.update(cx, |state, cx| {
+            for id in restored.contexts {
+                state.remove_context_item(&key, &id);
+            }
+            cx.notify();
+        });
         self.sync_attachment_chips(cx);
         cx.notify();
     }
@@ -426,6 +440,7 @@ impl Composer {
             code: code.to_owned(),
             text: text.to_owned(),
             files: ids,
+            contexts: Vec::new(),
             limit: refusal_limit(code),
         });
         cx.notify();
@@ -463,8 +478,10 @@ mod tests {
         let request = json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
         c.keep_cloud_files(
             &request,
-            Some(TEXT.into()),
-            (0..8).map(|i| png(&format!("shot-{i}.png"))).collect(),
+            DraftTake::detached(
+                TEXT.into(),
+                (0..8).map(|i| png(&format!("shot-{i}.png"))).collect(),
+            ),
         );
         c.push_cloud_echo("session", "msg-1", TEXT, cx);
     }
@@ -537,6 +554,43 @@ mod tests {
         });
     }
 
+    /// A refused message's annotation comes back as a chip, once, whether
+    /// this app still holds the message or only the server's row does.
+    #[gpui::test]
+    fn a_refused_message_brings_its_annotation_back(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        for held in [true, false] {
+            let (_state, composer) = composer(cx);
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation("session", "Quoted", "Fix it");
+                let newer = crate::context_items::chat_annotation("session", "Other", "Later");
+                let prompt = crate::context_items::with_contexts(TEXT, &[note.clone()]);
+                if held {
+                    let mut take = DraftTake::detached(TEXT.into(), files(2, 1024));
+                    take.contexts.push(note.clone());
+                    let request =
+                        json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
+                    c.keep_cloud_files(&request, take);
+                }
+                c.push_cloud_echo("session", "msg-1", &prompt, cx);
+                c.stage_context(newer.clone(), cx);
+                let mut rows = refused_rows("cloud_command_model_changed");
+                rows[0]["text"] = json!(prompt);
+                for _ in 0..2 {
+                    c.apply_cloud_admissions(&rows, cx);
+                }
+                assert_eq!(text(c, cx), TEXT);
+                let staged = c.staged_contexts(cx);
+                let bodies: Vec<_> = staged.iter().map(|context| &context.body).collect();
+                assert_eq!(bodies, [&newer.body, &note.body]);
+                c.discard_cloud_refused(cx);
+                assert_eq!(text(c, cx), "");
+                assert_eq!(c.staged_contexts(cx), [newer]);
+            });
+        }
+    }
+
     #[gpui::test]
     fn other_refusals_say_why_with_discard_only(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
@@ -562,7 +616,7 @@ mod tests {
         composer.update(cx, |c, cx| {
             let request =
                 json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
-            c.keep_cloud_files(&request, Some(TEXT.into()), files(12, 1024));
+            c.keep_cloud_files(&request, DraftTake::detached(TEXT.into(), files(12, 1024)));
             c.push_cloud_echo("session", "msg-1", TEXT, cx);
             c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_many"), cx);
             let tray = c.cloud_refused_tray(cx).unwrap();

@@ -2466,21 +2466,29 @@ fn read_only_access(request: &RunRequest) -> bool {
     request.plan || request.model_options.get("agent").and_then(Value::as_str) == Some("plan")
 }
 fn session_access_rules(request: &RunRequest, protocol: Protocol) -> Value {
-    let default = if read_only_access(request) {
-        "deny"
+    let readonly = read_only_access(request);
+    let unrestricted = !readonly && request.auto_approves_tools();
+    let entries: &[(&str, &str, &str)] = if unrestricted {
+        &[
+            ("*", "*", "allow"),
+            ("read", "*", "allow"),
+            ("glob", "*", "allow"),
+            ("grep", "*", "allow"),
+            ("question", "*", "allow"),
+        ]
     } else {
-        "ask"
+        let default = if readonly { "deny" } else { "ask" };
+        &[
+            ("*", "*", default),
+            ("read", "*", "allow"),
+            ("glob", "*", "allow"),
+            ("grep", "*", "allow"),
+            ("question", "*", "allow"),
+            ("read", "*.env", "deny"),
+            ("read", "*.env.*", "deny"),
+            ("read", "*.env.example", "allow"),
+        ]
     };
-    let entries = [
-        ("*", "*", default),
-        ("read", "*", "allow"),
-        ("glob", "*", "allow"),
-        ("grep", "*", "allow"),
-        ("question", "*", "allow"),
-        ("read", "*.env", "deny"),
-        ("read", "*.env.*", "deny"),
-        ("read", "*.env.example", "allow"),
-    ];
     Value::Array(
         entries
             .into_iter()

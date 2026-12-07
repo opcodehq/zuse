@@ -7,6 +7,7 @@ mod aaa_sql_census;
 pub(crate) static STAGING_SCHEMA_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub mod access;
 pub mod access_policy;
+pub mod account_deletion;
 #[cfg(test)]
 mod zzz_sql_census {
     #[test]

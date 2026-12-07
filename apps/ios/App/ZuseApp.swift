@@ -363,7 +363,7 @@ struct WorkspaceView: View {
         zapperPath.append(.document(zapper: first.id, path: "NOTES.md"))
       }
     }
-    /// `--more=<issues|archived|computers|appearance|account|help>` opens a More page,
+    /// `--more=<issues|archived|computers|appearance|account|privacy|help>` opens a More page,
     /// `--issue-detail-preview` the issue waiting on you and `--search=<text>` a search.
     private func openMorePreview(_ arguments: [String]) {
       if let value = arguments.first(where: { $0.hasPrefix("--more=") })?.dropFirst(7) {
@@ -374,6 +374,7 @@ struct WorkspaceView: View {
         case "computers": morePath.append(MoreRoute.computers)
         case "appearance": morePath.append(MoreRoute.appearance)
         case "account": morePath.append(MoreRoute.account)
+        case "privacy": morePath.append(MoreRoute.privacy)
         case "help": morePath.append(MoreRoute.help)
         default: break
         }
@@ -383,6 +384,7 @@ struct WorkspaceView: View {
         case "account": settingsPage = .account
         case "appearance": settingsPage = .appearance
         case "archived": settingsPage = .archived
+        case "privacy": settingsPage = .privacy
         case "help": settingsPage = .help
         default: section = .settings
         }
@@ -582,6 +584,7 @@ struct WorkspaceView: View {
         try? await Task.sleep(for: .milliseconds(500))
         chatActions = .chat(session)
       }
+      if arguments.contains("--ai-consent-preview") { _ = await AIConsent.shared.request() }
       openMorePreview(arguments)
       await openZapperPreview(arguments)
       openPullRequestPreview(arguments)
@@ -957,6 +960,7 @@ struct WorkspaceView: View {
         case .computers: ComputersView(workspace: workspace)
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
+        case .privacy: PrivacySettingsView()
         case .help: HelpSettingsView { morePath.append(MoreRoute.computers) }
         }
       }
@@ -1374,7 +1378,9 @@ struct WorkspaceView: View {
         Spacer(minLength: 4)
         Button("Retry") { workspace.retrySessionRestoration() }
       }.font(.caption).padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
-    } else if workspace.connectionState == "Preview · offline" {
+    } else if workspace.connectionState == "Preview · offline",
+      !ProcessInfo.processInfo.arguments.contains("--store-preview")
+    {
       HStack(spacing: 5) {
         Image(systemName: "wifi.slash")
         Text("Offline preview")

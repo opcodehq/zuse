@@ -350,3 +350,16 @@ onboarding-flow_source_picked =
        *[other] { $picked } of { $count } chats
     }
 onboarding-flow_chats_hint = Apps built on these agents keep their chats in the same place, so those show up here too.
+onboarding-flow_launch_permissions_applying = Applying permissions…
+onboarding-flow_launch_permissions_offline = Unable to update imported chat permissions while offline. Retry once the engine connects.
+onboarding-flow_launch_permissions_conflict =
+    { $count ->
+        [one] 1 imported chat changed after import and kept its newer settings.
+       *[other] { $count } imported chats changed after import and kept their newer settings.
+    }
+onboarding-flow_launch_permissions_failed =
+    { $count ->
+        [one] Couldn't apply permissions to 1 imported chat: { $detail }
+       *[other] Couldn't apply permissions to { $count } imported chats: { $detail }
+    }
+onboarding-flow_launch_permissions_mixed = Couldn't apply permissions to { $failed } imported chat(s) ({ $detail }); { $conflicts } changed after import and kept their newer settings.

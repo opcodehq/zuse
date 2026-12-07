@@ -4,6 +4,8 @@
 
 ### Added
 
+- iPhone: delete your account from More → Account. It ends your subscription and removes your sign-in, cloud chats and cloud computers; projects and chats on your own computers stay.
+- iPhone: Zuse asks before sharing what you write with the AI company behind your agent. Change your answer, or read the privacy policy, in More → Privacy.
 - Add opt-in Slack cloud tasks with threaded status/results, sender/channel attribution, and a workspace/repository connection flow in Cloud settings. Server credentials stay encrypted; enablement requires the Slack migration and a rebuilt compatible runtime image.
 - Link a chat or a Zapper to a Slack channel from its right-click menu. Finished replies post into a Slack thread, your replies in that thread come back to the chat, and Zappers post under their own name and avatar. Their worker threads get their own threads in the same channel. Requires the new Slack migration and re-authorizing the Slack app for its added scopes.
 - Devin Fusion's sidekick shows up as a subagent: each handoff gets a Sidekick chip you can open to watch its commands and edits, instead of its work mixing into the lead's.
