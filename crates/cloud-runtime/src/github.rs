@@ -292,6 +292,9 @@ impl Broker {
     /// never delays another past the helper's deadline.
     async fn fork_credential(&self, fork: &str) -> Result<Arc<Credential>> {
         let key = fork.to_ascii_lowercase();
+        if self.recipient.owner.starts_with("organization:") {
+            return self.grant(Some(&key)).await;
+        }
         {
             let mut forks = self.forks.lock().await;
             forks.retain(|_, credential| fresh(credential));
@@ -863,8 +866,8 @@ mod tests {
                 .as_slice(),
             b"username=actor\npassword=user-token\n\n"
         );
-        // One push makes several helper calls; a fresh grant is reused, and
-        // GitHub names are not case-sensitive.
+        // Workspace fork requests reverify the current sender, including
+        // repeated helper calls that spell the fork differently.
         let before = calls.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             broker
@@ -874,7 +877,7 @@ mod tests {
                 .as_slice(),
             b"username=actor\npassword=user-token\n\n"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
         // The task's repository still gets the narrowed token.
         assert_eq!(
             broker

@@ -633,6 +633,8 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict(code));
         }
+        let shared_edit = crate::access::WorkspaceChat::from_row(row)?
+            .revision().ok().flatten().is_some_and(|revision| revision.has_other_editors());
         let (policy, revision) = self.task_policy_tx(tx, row).await?;
         let run = matches!(payload, SessionCommandPayload::Run { .. });
         if let SessionCommandPayload::Run { request, .. } = payload {
@@ -733,11 +735,11 @@ impl RuntimeControl {
             } else {
                 &policy.agent
             };
-            if requested != initial
-                || crate::access::WorkspaceChat::from_row(row)?.revision().ok().flatten()
-                    .is_some_and(|revision| revision.has_other_editors())
-            {
-                self.bind_task_agent_tx(tx, row, requested).await?;
+            if requested != initial || shared_edit {
+                let binding = self.bind_task_agent_tx(tx, row, requested).await?;
+                if shared_edit && binding.is_none() {
+                    return Err(ApiError::forbidden("workspace_model_connection_required_for_shared_edit"));
+                }
             }
         } else if !assets.is_empty() {
             return Err(ApiError::bad_request(
@@ -894,6 +896,14 @@ impl RuntimeControl {
             }
             SessionCommandPayload::Steer { prompt, .. } => {
                 let selected = self.active_task_run_selection_tx(tx, row, session).await?;
+                if shared_edit {
+                    let missing = || ApiError::forbidden("workspace_model_connection_required_for_shared_edit");
+                    let agent = selected.as_ref().and_then(|selection| agents::agent(&selection.harness))
+                        .ok_or_else(missing)?;
+                    let binding = super::super::grants::agents::selected(&row["request_config"], agent, owner)?
+                        .ok_or_else(missing)?;
+                    self.require_shared_model_tx(tx, row, &binding).await?;
+                }
                 json!({"messageId":message,"text":prompt,"runSelection":selected})
             }
             _ => json!({}),

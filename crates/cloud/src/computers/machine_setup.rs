@@ -213,6 +213,7 @@ impl Store {
     ) -> Result<ProposalView, ApiError> {
         let (_, proposal) = self.proposal_row(owner, id).await?;
         Ok(ProposalView {
+            can_apply: true,
             proposal,
             machine: self.machine(owner).await?,
         })
@@ -266,6 +267,7 @@ impl Store {
         id: &str,
         now: i64,
     ) -> Result<ProposalView, ApiError> {
+        access.require_environment_editor()?;
         let (_, proposal) = self.proposal_row(&access.owner_id, id).await?;
         if proposal.state == "proposed" {
             self.decide(&access.owner_id, id, "discarded", None, now)
@@ -285,6 +287,7 @@ impl Store {
         id: &str,
         now: i64,
     ) -> Result<ProposalView, ApiError> {
+        access.require_environment_editor()?;
         let owner = access.owner_id.as_str();
         let (_, proposal) = self.proposal_row(owner, id).await?;
         match proposal.state.as_str() {
@@ -317,6 +320,7 @@ impl Store {
             .iter()
             .filter(|r| !proposal.repositories.contains(&r.identity))
             .collect();
+        let repositories_changed = !added.is_empty() || !removed.is_empty();
         // Resolve every new repository before changing anything.
         let mut connects = Vec::new();
         if !added.is_empty() {
@@ -357,7 +361,7 @@ impl Store {
                 .await?;
         }
         let mut revision = machine.revision;
-        if !saved {
+        if !saved || repositories_changed {
             let mut recipe = machine.recipe.clone();
             recipe.setup_script = proposal.setup_script.clone();
             revision = self

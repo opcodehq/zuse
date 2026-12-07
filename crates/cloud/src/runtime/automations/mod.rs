@@ -8,6 +8,7 @@ mod ingress;
 #[cfg(test)]
 mod tests;
 mod worker;
+pub(crate) mod workspace;
 pub const MIGRATION: &str = include_str!("../../../migrations/0062_automations.sql");
 pub const RETENTION: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_RECORDS: i64 = 2000;
@@ -105,6 +106,17 @@ async fn capacity(
     }
     Ok(())
 }
+struct NewEvent<'a> {
+    id: String,
+    workspace: &'a str,
+    automation: &'a str,
+    owner: &'a str,
+    revision: i64,
+    key: String,
+    payload: String,
+    digest: Option<String>,
+}
+
 impl RuntimeControl {
     pub fn with_automations(mut self, settings: Settings) -> Self {
         self.automations = Some(Arc::new(settings));
@@ -264,35 +276,59 @@ impl RuntimeControl {
         zuse_automations::validate_event(event).map_err(|_| invalid())?;
         let id = required(workspace, "workspace_id")?;
         let owner = required(workspace, "account_id")?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("automation-owner:{owner}"))
-            .execute(&mut **tx)
-            .await?;
         let key = self.master.digest_api(
             &format!("rust-automation-event:{id}:{}", registration.id),
             &serde_json::to_string(&(event.source.as_str(), event.event_id.as_str()))
                 .map_err(|_| invalid())?,
         );
-        let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_automation_events WHERE workspace_id=$1 AND automation_id=$2 AND event_key=$3)").bind(id).bind(&registration.id).bind(&key).fetch_one(&mut **tx).await?;
-        if existing {
-            return Ok(false);
+        let (_, inserted) = self.record_event(tx, NewEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            workspace: id,
+            automation: &registration.id,
+            owner,
+            revision: registration.revision as i64,
+            key,
+            payload: serde_json::to_string(event).map_err(|_| invalid())?,
+            digest: None,
+        }, time).await?;
+        Ok(inserted)
+    }
+
+    async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        event: NewEvent<'_>,
+        time: i64,
+    ) -> Result<(String, bool), ApiError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("automation-owner:{}", event.owner))
+            .execute(&mut **tx).await?;
+        let existing: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id,result_digest FROM zuse_rust_automation_events
+             WHERE workspace_id=$1 AND automation_id=$2 AND event_key=$3",
+        )
+        .bind(event.workspace).bind(event.automation).bind(&event.key)
+        .fetch_optional(&mut **tx).await?;
+        if let Some((id, digest)) = existing {
+            if event.digest.is_some() && event.digest != digest {
+                return Err(ApiError::conflict("automation_event_fingerprint_mismatch"));
+            }
+            return Ok((id, false));
         }
-        let eid = uuid::Uuid::new_v4().to_string();
-        let sealed = self
-            .master
-            .seal_api(
-                &format!("rust-automation-event:{id}:{eid}"),
-                &serde_json::to_string(event).map_err(|_| invalid())?,
-            )
-            .map_err(|_| unavailable())?;
-        capacity(tx, owner, time, sealed.len(), false).await?;
-        sqlx::query("INSERT INTO zuse_rust_automation_events(id,workspace_id,automation_id,account_id,revision,event_key,sealed,state,created_at,expires_at,next_attempt_at) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$8) ON CONFLICT(workspace_id,automation_id,event_key) DO NOTHING")
-            .bind(&eid).bind(id).bind(&registration.id).bind(owner).bind(registration.revision as i64).bind(key).bind(sealed).bind(time).bind(time+RETENTION).execute(&mut **tx).await?;
+        let sealed = self.master.seal_api(
+            &format!("rust-automation-event:{}:{}", event.workspace, event.id),
+            &event.payload,
+        ).map_err(|_| unavailable())?;
+        capacity(tx, event.owner, time, sealed.len(), false).await?;
+        sqlx::query("INSERT INTO zuse_rust_automation_events(id,workspace_id,automation_id,account_id,revision,event_key,
+                sealed,state,result_digest,created_at,expires_at,next_attempt_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$9)")
+            .bind(&event.id).bind(event.workspace).bind(event.automation).bind(event.owner).bind(event.revision)
+            .bind(event.key).bind(sealed).bind(event.digest).bind(time).bind(time+RETENTION)
+            .execute(&mut **tx).await?;
         sqlx::query("SELECT pg_notify('zuse_automation_work',$1)")
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-        Ok(true)
+            .bind(event.workspace).execute(&mut **tx).await?;
+        Ok((event.id, true))
     }
 }
 

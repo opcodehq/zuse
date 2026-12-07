@@ -264,7 +264,11 @@ impl ChatRevision {
 
     pub(crate) fn has_other_editors(&self) -> bool {
         (self.0.audience == Audience::Organization && self.0.permission == Permission::Edit)
-            || self.0.grants.iter().any(|grant| grant.permission == Permission::Edit)
+            || self
+                .0
+                .grants
+                .iter()
+                .any(|grant| grant.permission == Permission::Edit)
     }
 
     pub(crate) fn creator_subject(&self) -> &str {
@@ -417,7 +421,7 @@ impl<'a> WorkspaceChat<'a> {
             return Ok(revision);
         };
         match operation {
-            ChatOperation::Share | ChatOperation::DeleteOrArchive => {
+            ChatOperation::Share | ChatOperation::DeleteOrArchive | ChatOperation::Handoff => {
                 let membership = access
                     .personal_membership()?
                     .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
@@ -432,9 +436,7 @@ impl<'a> WorkspaceChat<'a> {
                         ChatOperation::BridgeEdit => {
                             return Err(ApiError::forbidden("bridge_chat_edit_required"));
                         }
-                        ChatOperation::Write
-                        | ChatOperation::WriteAsset
-                        | ChatOperation::Handoff => {
+                        ChatOperation::Write | ChatOperation::WriteAsset => {
                             return Err(ApiError::forbidden("workspace_access_denied"));
                         }
                         _ => {}
@@ -610,7 +612,6 @@ mod sharing_tests {
                     ChatOperation::Write,
                     ChatOperation::BridgeEdit,
                     ChatOperation::WriteAsset,
-                    ChatOperation::Handoff,
                 ] {
                     assert_eq!(
                         chat.authorize_at(&bob, op, Some(&old)).is_ok(),
@@ -621,7 +622,11 @@ mod sharing_tests {
                         "workspace_sharing_changed"
                     );
                 }
-                for op in [ChatOperation::Share, ChatOperation::DeleteOrArchive] {
+                for op in [
+                    ChatOperation::Share,
+                    ChatOperation::DeleteOrArchive,
+                    ChatOperation::Handoff,
+                ] {
                     assert!(chat.authorize(&bob, op).is_err());
                     assert_eq!(
                         chat.authorize(&access(role, "alice", "alice-member"), op)

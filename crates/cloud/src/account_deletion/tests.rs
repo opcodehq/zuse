@@ -335,12 +335,13 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
         get(move || {
             let roster = roster.clone();
             async move {
-                let mut members = vec![json!({"id":"alice-membership","user_id":"user-alice",
-                    "organization_id":"team","status":"active","role":{"slug":"owner"}})];
-                if roster.load(std::sync::atomic::Ordering::SeqCst) {
-                    members.push(json!({"id":"bob-membership","user_id":"user-bob",
-                        "organization_id":"team","status":"active","role":{"slug":"owner"}}));
-                }
+                let role = if roster.load(std::sync::atomic::Ordering::SeqCst) { "owner" } else { "member" };
+                let members = vec![
+                    json!({"id":"alice-membership","user_id":"user-alice",
+                        "organization_id":"team","status":"active","role":{"slug":"owner"}}),
+                    json!({"id":"bob-membership","user_id":"user-bob",
+                        "organization_id":"team","status":"active","role":{"slug":role}}),
+                ];
                 Json(json!({"data":members,"list_metadata":{"after":null}}))
             }
         }),
@@ -371,6 +372,41 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
     assert!(f.people.deleted.lock().unwrap().is_empty());
     server.abort();
     f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn deleting_the_only_members_account_queues_workspace_closure() {
+    use axum::{Json, Router, routing::get};
+    use crate::github::native::organizations::WorkosDirectory;
+
+    let mut fixture = Fixture::new().await;
+    let directory = Router::new().route(
+        "/user_management/organization_memberships",
+        get(|| async {
+            Json(json!({"data":[{"id":"alice-membership","user_id":"user-alice",
+                "organization_id":"team","status":"active","role":{"slug":"owner"}}],
+                "list_metadata":{"after":null}}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, directory).await.unwrap() });
+    fixture.state.organizations_enabled = true;
+    fixture.state.organization_ids = Arc::new(vec!["team".into()]);
+    fixture.state.store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin)));
+
+    let (status, body) = fixture.delete("alice").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        fixture.text("SELECT state FROM zuse_workspace_deletions WHERE organization_id='team'").await.as_deref(),
+        Some("requested"),
+    );
+    assert!(!fixture.state.finish_account_workspace_departures("user-alice").await.unwrap());
+    fixture.run("UPDATE zuse_workspace_deletions SET state='closed' WHERE organization_id='team'").await;
+    assert!(fixture.state.finish_account_workspace_departures("user-alice").await.unwrap());
+    server.abort();
+    fixture.close().await;
 }
 
 #[tokio::test]

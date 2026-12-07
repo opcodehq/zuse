@@ -54,12 +54,13 @@ pub(super) async fn proposal(
     Path(id): Path<String>,
 ) -> Result<Json<ProposalView>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        state
-            .store
-            .machine_setup_proposal(&access.owner_id, &id)
-            .await?,
-    ))
+    if !access.can_edit_environment() {
+        let workspace = state.store.machine_setup_workspace(&access.owner_id, &id).await?;
+        state.store.workspace(&access, &workspace).await?;
+    }
+    let mut view = state.store.machine_setup_proposal(&access.owner_id, &id).await?;
+    view.can_apply = access.can_edit_environment();
+    Ok(Json(view))
 }
 
 pub(super) async fn apply(
@@ -67,7 +68,7 @@ pub(super) async fn apply(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<ProposalView>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let access = state.access(&headers, AccessKind::Environment).await?;
     let now = chrono::Utc::now().timestamp_millis();
     let view = state.store.apply_machine_setup(&access, &id, now).await?;
     sleep_setup_computer(&state, &access, &id, now).await;
@@ -79,7 +80,7 @@ pub(super) async fn discard(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<ProposalView>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
+    let access = state.access(&headers, AccessKind::Environment).await?;
     let now = chrono::Utc::now().timestamp_millis();
     let view = state.store.discard_machine_setup(&access, &id, now).await?;
     sleep_setup_computer(&state, &access, &id, now).await;

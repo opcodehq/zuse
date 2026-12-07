@@ -30,7 +30,7 @@ impl Form {
             schedule: cx.new(|cx| TextInput::new("UTC cron, for example 0 9 * * 1-5", window, cx)),
             external: cx
                 .new(|cx| TextInput::new("External workspace ID or event name", window, cx)),
-            channel: cx.new(|cx| TextInput::new("Slack channel ID or Linear team ID", window, cx)),
+            channel: cx.new(|cx| TextInput::new("Linear team ID", window, cx)),
             project: String::new(),
             provider: String::new(),
             size: String::new(),
@@ -60,9 +60,6 @@ impl Form {
         let trigger = match self.trigger {
             "cron" => json!({"kind":"cron","expression":text(&self.schedule)}),
             "event" => json!({"kind":"event","name":text(&self.external)}),
-            "slack" => {
-                json!({"kind":"slack","team":text(&self.external),"channel":text(&self.channel)})
-            }
             "linear" => {
                 json!({"kind":"linear","organization":text(&self.external),"team":text(&self.channel)})
             }
@@ -82,7 +79,7 @@ impl TeamCard {
     pub(super) fn automation_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         crate::cloud_settings::kit::section(
             "Automations",
-            "Run private project tasks on demand, on a UTC schedule, or from Slack, Linear and named events.",
+            "Run project tasks on demand, on a schedule, or from an event.",
             None,
             self.automation_body(cx),
         )
@@ -106,6 +103,21 @@ impl TeamCard {
                 .enumerate()
             {
                 let id = row["automationId"].as_str().unwrap_or("").to_owned();
+                if row["canEdit"] == false {
+                    let revision = row["revision"].as_i64().unwrap_or_default();
+                    let mut controls = div().flex().gap(px(8.)).items_center()
+                        .child(if row["enabled"] == true { "Workspace automation" } else { "Disabled automation" });
+                    if row["canDisable"] == true {
+                        controls = controls.child(crate::cloud_settings::kit::primary_button(
+                            ("automation-admin-disable", i), "Disable", self.pending.is_none(),
+                        ).on_click(cx.listener(move |view, _, _, cx| {
+                            view.admin_request(methods::CLOUD_WORKSPACE_AUTOMATION_SAVE,
+                                json!({"automationId":id,"expectedRevision":revision,"disable":true}), cx);
+                        })));
+                    }
+                    panel = panel.child(controls);
+                    continue;
+                }
                 let run_id = id.clone();
                 let row_copy = row.clone();
                 panel=panel.child(div().flex().flex_col().gap(px(5.)).child(format!("{} · {} · revision {}",row["definition"]["name"].as_str().unwrap_or("Automation"),if row["enabled"]==true{"Enabled"}else{"Disabled"},row["revision"]))
@@ -353,7 +365,7 @@ impl TeamCard {
             "Runs under your membership. Removing or demoting that membership blocks future runs.",
         );
         panel = panel.child("Trigger");
-        for kind in ["on-demand", "cron", "event", "slack", "linear"] {
+        for kind in ["on-demand", "cron", "event", "linear"] {
             panel = panel.child(
                 button(
                     SharedString::from(format!("automation-trigger-{kind}")),
@@ -376,10 +388,10 @@ impl TeamCard {
         if self.automation.trigger == "cron" {
             panel = panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.schedule.clone())));
         }
-        if matches!(self.automation.trigger, "event" | "slack" | "linear") {
+        if matches!(self.automation.trigger, "event" | "linear") {
             panel = panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.external.clone())));
         }
-        if matches!(self.automation.trigger, "slack" | "linear") {
+        if self.automation.trigger == "linear" {
             panel=panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.channel.clone()))).child("An operator must configure a signed webhook and link the external workspace. Zuse only receives events.");
         }
         panel
@@ -421,13 +433,11 @@ impl TeamCard {
         form.trigger = match trigger["kind"].as_str() {
             Some("cron") => "cron",
             Some("event") => "event",
-            Some("slack") => "slack",
             Some("linear") => "linear",
             _ => "on-demand",
         };
         let external = match form.trigger {
             "event" => &trigger["name"],
-            "slack" => &trigger["team"],
             _ => &trigger["organization"],
         };
         let channel = if form.trigger == "slack" {

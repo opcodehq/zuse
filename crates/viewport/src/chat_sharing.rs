@@ -451,9 +451,9 @@ fn fnv(bytes: &[u8]) -> u64 {
 }
 
 /// Warn the creator that editors can send messages to this computer.
-/// Those turns use the creator's personal secrets and connections.
+/// Those turns use the creator's personal secrets and plugins.
 pub(crate) const WRITE_WARNING: &str =
-    "People with Write access can use your personal secrets and connections on this computer.";
+    "People with Write access can use your personal secrets and plugins on this computer.";
 
 fn access_label(permission: &str) -> &'static str {
     if permission == "edit" {

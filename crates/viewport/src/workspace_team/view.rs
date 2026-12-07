@@ -979,6 +979,8 @@ impl Render for TeamCard {
             if let Some(resources) = self.resources_section(cx) {
                 page = page.child(resources);
             }
+        }
+        if matches!(role.as_str(), "owner" | "admin" | "developer" | "member") {
             page = page.child(self.automation_controls(cx));
         }
         if role == "owner" {

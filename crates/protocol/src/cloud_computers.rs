@@ -1005,3 +1005,6 @@ mod machine_recipe_tests {
         assert!(MachineRecipe::default().is_empty());
     }
 }
+
+/// The guest requests a fresh fork credential for each workspace command.
+pub const WORKSPACE_FORK_SENDER_CAPABILITY: &str = "workspace-fork-sender-v1";

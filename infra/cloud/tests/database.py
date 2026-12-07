@@ -352,6 +352,19 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
         self.assertTrue(database.manifest_matches("staging", applied))
         self.assertTrue(historical <= {item["name"] for item in applied})
 
+    def test_workspace_automation_install_uses_main_receipts(self):
+        database.execute(self.url, database.render("staging"))
+        database.execute(self.url, database.render_brokeboy("staging", ("0071_workspace_automations.sql",)))
+        result = database.execute(self.url, """
+            SET search_path TO zuse_staging, pg_catalog;
+            SELECT json_build_object(
+                'definitions', to_regclass('zuse_workspace_automations') IS NOT NULL,
+                'events', to_regclass('zuse_rust_automation_events') IS NOT NULL,
+                'registrations', to_regclass('zuse_rust_automation_registrations') IS NOT NULL,
+                'oldRuns', to_regclass('zuse_workspace_automation_runs') IS NOT NULL);
+        """)[-1]
+        self.assertEqual(result, {"definitions": True, "events": True, "registrations": True, "oldRuns": False})
+
     def test_failed_migration_rolls_back_entire_schema(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

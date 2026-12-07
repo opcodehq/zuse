@@ -135,8 +135,15 @@ impl Proposal {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalView {
+    /// Whether this viewer may apply or discard the workspace recipe draft.
+    #[serde(default = "can_apply_legacy")]
+    pub can_apply: bool,
     pub proposal: Proposal,
     pub machine: crate::cloud_computers::MachineVersion,
+}
+
+fn can_apply_legacy() -> bool {
+    true
 }
 
 impl ProposalView {

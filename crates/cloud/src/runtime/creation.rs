@@ -194,7 +194,7 @@ impl RuntimeControl {
         body: CreateWorkspace,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, None)
+        self.create_workspace_impl(access, body, now, false, None, None)
             .await
     }
     /// A Slack task creates a personal workspace for the linked member; Slack
@@ -208,7 +208,7 @@ impl RuntimeControl {
         if access.membership.is_some() || access.owner_id.starts_with("organization:") {
             return Err(ApiError::conflict("slack_organization_runtime_unavailable"));
         }
-        self.create_workspace_impl(access, body, now, true, None)
+        self.create_workspace_impl(access, body, now, true, None, None)
             .await
     }
     pub(super) async fn create_workspace_for_orchestration(
@@ -218,9 +218,19 @@ impl RuntimeControl {
         now: i64,
         fence: super::orchestration_creation::SourceFence<'_>,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, Some(fence))
+        self.create_workspace_impl(access, body, now, false, Some(fence), None)
             .await
     }
+    pub(super) async fn create_workspace_for_automation(
+        &self,
+        access: &Access,
+        body: CreateWorkspace,
+        author: &str,
+        now: i64,
+    ) -> Result<(Value, bool), ApiError> {
+        self.create_workspace_impl(access, body, now, false, None, Some(author)).await
+    }
+
     async fn create_workspace_impl(
         &self,
         access: &Access,
@@ -228,22 +238,15 @@ impl RuntimeControl {
         now: i64,
         slack: bool,
         source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
+        automation_author: Option<&str>,
     ) -> Result<(Value, bool), ApiError> {
         if !creation_actor_allowed(access) || !self.creation_accounts.contains(&access.owner_id) {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
         validate(&body)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
-        // Only someone who may change the account's machine starts a setup
-        // chat: a personal owner or an organization admin.
-        if setup
-            && (slack
-                || access
-                    .membership
-                    .as_ref()
-                    .is_some_and(|m| m.role.slug != "admin"))
-        {
-            return Err(ApiError::forbidden("machine_setup_requires_admin"));
+        if setup && slack {
+            return Err(ApiError::forbidden("machine_setup_requires_chat_access"));
         }
         // An accepted idempotent retry must return its original receipt even if
         // repository access later changed. Default admission preflights access;
@@ -1032,6 +1035,10 @@ impl RuntimeControl {
             .create_transcript_key(owner, &id)
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
         let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":mailbox,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
+        if let Some(author) = automation_author {
+            let name: String = author.chars().filter(|c| !c.is_control()).take(160).collect();
+            config["automationAuthor"] = json!(format!("{name} (automation)"));
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }

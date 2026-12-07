@@ -231,8 +231,6 @@ mod gateway_listener_tests {
 }
 
 pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
-    workspace_automations::spawn(state.clone());
-
     let github_webhook_gate = body_deadline::webhook_gate();
     let origins = Arc::new(origins);
     let gateway_origins = origins.clone();

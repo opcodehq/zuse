@@ -2133,18 +2133,30 @@ async fn chat_sender(
     workspace: &str,
     session: &str,
 ) -> Result<Option<String>, ApiError> {
+    Ok(active_chat_senders(conn, workspace, Some(session)).await?.into_iter().next().flatten())
+}
+
+/// Load the most recent active message receipt per session. Callers without
+/// a session identity may act only if the active sessions agree on a sender.
+async fn active_chat_senders(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: Option<&str>,
+) -> Result<Vec<Option<String>>, ApiError> {
     Ok(sqlx::query_scalar(
-        "SELECT coalesce(a.actor_id, q.actor_id) FROM zuse_rust_task_command_execution e
-         LEFT JOIN zuse_rust_task_command_actions a ON a.workspace_id=e.workspace_id AND a.command_id=e.command_id
+        "SELECT DISTINCT sender FROM (
+         SELECT DISTINCT ON (e.session_id) coalesce(a.actor_id,q.actor_id) AS sender
+         FROM zuse_rust_task_command_execution e
+         LEFT JOIN zuse_rust_task_command_actions a USING(workspace_id,session_id,command_id)
          LEFT JOIN zuse_rust_task_command_queue q ON q.workspace_id=e.workspace_id AND q.session_id=e.session_id
              AND q.claimed_command_id=e.command_id
-         WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id IS NOT NULL
+         WHERE e.workspace_id=$1 AND ($2::text IS NULL OR e.session_id=$2) AND e.message_id IS NOT NULL
            AND e.state IN ('starting','running','waiting-input')
-         ORDER BY e.created_at DESC, e.command_id DESC LIMIT 1",
+         ORDER BY e.session_id,e.created_at DESC,e.command_id DESC
+        ) active",
     )
     .bind(workspace)
     .bind(session)
-    .fetch_optional(&mut *conn)
-    .await?
-    .flatten())
+    .fetch_all(conn)
+    .await?)
 }
