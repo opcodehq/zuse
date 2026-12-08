@@ -5825,30 +5825,39 @@ impl gpui::Element for ComposerTextElement {
 
 impl Render for ComposerInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.mentions_enabled && self.syntax_source != self.content {
-            self.syntax_source = self.content.clone();
-            self.syntax_spans.clear();
-            let source = self.syntax_source.clone();
-            // Keep grammar loading and parsing off the input/paint thread. A
-            // dropped task and source check prevent stale edits recoloring text.
-            self.syntax_task = Some(cx.spawn(async move |input, cx| {
-                let (source, spans) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let spans = composer_markdown::syntax_spans(&source);
-                        (source, spans)
-                    })
-                    .await;
-                input
-                    .update(cx, |input, cx| {
-                        if input.content == source {
-                            input.syntax_spans = spans;
-                            input.needs_measure = true;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-            }));
+        if self.mentions_enabled {
+            if !self.content.contains("```") && !self.content.contains("~~~") {
+                self.syntax_task = None;
+                self.syntax_source.clear();
+                if !self.syntax_spans.is_empty() {
+                    self.syntax_spans.clear();
+                    self.needs_measure = true;
+                }
+            } else if self.syntax_source != self.content {
+                self.syntax_source = self.content.clone();
+                self.syntax_spans.clear();
+                let source = self.syntax_source.clone();
+                // Keep grammar loading and parsing off the input/paint thread. A
+                // dropped task and source check prevent stale edits recoloring text.
+                self.syntax_task = Some(cx.spawn(async move |input, cx| {
+                    let (source, spans) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let spans = composer_markdown::syntax_spans(&source);
+                            (source, spans)
+                        })
+                        .await;
+                    input
+                        .update(cx, |input, cx| {
+                            if input.content == source && input.syntax_spans != spans {
+                                input.syntax_spans = spans;
+                                input.needs_measure = true;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                }));
+            }
         }
         let theme = Theme::of(cx);
         let popup_theme = theme.for_popup();
@@ -14110,7 +14119,11 @@ impl Render for Composer {
             } else {
                 None
             };
-        // The glass card: a near-opaque tint over the blurred transcript.
+        let use_composer_backdrop_blur = theme.is_frost() || wallpaper_opacity.is_some();
+        // The glass card: backdrop-blurred when frosted or over a wallpaper;
+        // on opaque surfaces without a wallpaper, flatten to an opaque plate
+        // matching the exact composite tone so we avoid allocating/running an
+        // MPSImageGaussianBlur pass on every frame.
         let pill = div()
             .on_mouse_down(
                 MouseButton::Left,
@@ -14130,7 +14143,13 @@ impl Render for Composer {
             .border_1()
             .border_color(pill_border)
             .bg(wallpaper_opacity.map_or_else(
-                || theme.composer_glass_bg(),
+                || {
+                    if use_composer_backdrop_blur {
+                        theme.composer_glass_bg()
+                    } else {
+                        crate::theme::flatten(theme.composer_glass_bg(), theme.bg)
+                    }
+                },
                 |opacity| theme.wallpaper_composer_fill(opacity),
             ));
         // The pill's bottom edge is stationary on screen (the composer sits at
@@ -14388,7 +14407,11 @@ impl Render for Composer {
         let pill_surface = div()
             .relative()
             .id("composer-surface")
-            .child(crate::frost::floating_glass(surface_radius, 20.0, body))
+            .child(if use_composer_backdrop_blur {
+                crate::frost::floating_glass(surface_radius, 20.0, body).into_any_element()
+            } else {
+                body.into_any_element()
+            })
             .child(tray::drop_overlay(&theme, self.side_chat, cx))
             .child({
                 let measured = self.surface_bounds.clone();

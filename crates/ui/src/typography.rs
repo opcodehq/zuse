@@ -200,6 +200,7 @@ pub struct FontAvailability {
     geist_mono: bool,
     choices: Vec<UiFontFamily>,
     fixed_width: Vec<UiFontFamily>,
+    installed_loaded: bool,
 }
 
 impl FontAvailability {
@@ -219,6 +220,7 @@ impl FontAvailability {
                 UiFontFamily::GeistMono,
                 UiFontFamily::Installed("Menlo".into()),
             ],
+            installed_loaded: true,
         }
     }
 
@@ -271,6 +273,7 @@ impl Default for FontAvailability {
             geist_mono: false,
             choices: vec![UiFontFamily::System],
             fixed_width: Vec::new(),
+            installed_loaded: false,
         }
     }
 }
@@ -291,6 +294,8 @@ pub struct TypographyState {
     pub code_effective: UiFontFamily,
     pub code_font_size: f32,
     pub availability: FontAvailability,
+    /// Prevents starting more than one background scan of system fonts.
+    installed_scan_started: bool,
     /// Monotonic signal for layout caches whose measurements depend on
     /// typography. Kept separate from the theme style generation so palette
     /// changes do not force expensive list remeasurement.
@@ -406,38 +411,103 @@ fn installed_families_with_latin_metrics() -> BTreeMap<String, bool> {
 /// Register each family independently so one bad optional asset cannot hide
 /// the rest of the catalog.
 pub fn register_fonts(cx: &App) -> FontAvailability {
-    // Capture device fonts before adding ours so the Installed section only
-    // contains families supplied by the OS/user, not our embedded assets.
-    let families_with_latin_metrics = installed_families_with_latin_metrics();
-    let system_names: BTreeSet<_> = cx
-        .text_system()
-        .all_font_names()
-        .into_iter()
-        .filter(|name| !name.starts_with('.'))
-        .filter(|name| name != "Geist" && name != "Geist Mono")
-        .filter(|name| families_with_latin_metrics.contains_key(name))
-        .collect();
-    zuse_viewport::language_fonts::register(cx);
-    let geist = register_family(cx, &UiFontFamily::Geist, &GEIST);
-    let geist_mono = register_family(cx, &UiFontFamily::GeistMono, &GEIST_MONO);
+    register_fonts_for_startup(cx, true)
+}
+
+/// Register bundled fonts and, when `load_installed` is true, synchronously
+/// scan system font files so an already-configured installed family resolves on
+/// the first frame without a flash. When only bundled/system defaults are
+/// configured, skip the expensive `fontdb::load_system_fonts()` scan at startup
+/// and populate installed choices lazily via [`ensure_installed_fonts_loaded`].
+pub fn register_fonts_for_startup(cx: &App, load_installed: bool) -> FontAvailability {
     let mut choices = vec![
         UiFontFamily::Geist,
         UiFontFamily::GeistMono,
         UiFontFamily::System,
     ];
     let mut fixed_width = vec![UiFontFamily::GeistMono];
-    for name in system_names {
-        if families_with_latin_metrics.get(&name) == Some(&true) {
-            fixed_width.push(UiFontFamily::Installed(name.clone()));
+    if load_installed {
+        // Capture device fonts before adding ours so the Installed section only
+        // contains families supplied by the OS/user, not our embedded assets.
+        let families_with_latin_metrics = installed_families_with_latin_metrics();
+        let system_names: BTreeSet<_> = cx
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|name| !name.starts_with('.'))
+            .filter(|name| name != "Geist" && name != "Geist Mono")
+            .filter(|name| families_with_latin_metrics.contains_key(name))
+            .collect();
+        for name in system_names {
+            if families_with_latin_metrics.get(&name) == Some(&true) {
+                fixed_width.push(UiFontFamily::Installed(name.clone()));
+            }
+            choices.push(UiFontFamily::Installed(name));
         }
-        choices.push(UiFontFamily::Installed(name));
     }
+    zuse_viewport::language_fonts::register(cx);
+    let geist = register_family(cx, &UiFontFamily::Geist, &GEIST);
+    let geist_mono = register_family(cx, &UiFontFamily::GeistMono, &GEIST_MONO);
     FontAvailability {
         geist,
         geist_mono,
         choices,
         fixed_width,
+        installed_loaded: load_installed,
     }
+}
+
+/// Trigger a one-time background scan of OS/user installed font families if
+/// startup deferred it. Safe to call on every render of the Appearance page.
+pub fn ensure_installed_fonts_loaded(cx: &mut App) {
+    let should_start = cx
+        .try_global::<TypographyState>()
+        .is_some_and(|state| !state.installed_scan_started && !state.availability.installed_loaded);
+    if !should_start {
+        return;
+    }
+    cx.global_mut::<TypographyState>().installed_scan_started = true;
+    let all_names: Vec<String> = cx
+        .text_system()
+        .all_font_names()
+        .into_iter()
+        .filter(|name| !name.starts_with('.'))
+        .filter(|name| name != "Geist" && name != "Geist Mono")
+        .collect();
+    let background = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let families_with_latin_metrics = background
+            .spawn(async move { installed_families_with_latin_metrics() })
+            .await;
+        let system_names: BTreeSet<String> = all_names
+            .into_iter()
+            .filter(|name| families_with_latin_metrics.contains_key(name))
+            .collect();
+        let _ = cx.update(|cx| {
+            if !cx.has_global::<TypographyState>() {
+                return;
+            }
+            let state = cx.global_mut::<TypographyState>();
+            if state.availability.installed_loaded {
+                return;
+            }
+            for name in system_names {
+                if families_with_latin_metrics.get(&name) == Some(&true) {
+                    state
+                        .availability
+                        .fixed_width
+                        .push(UiFontFamily::Installed(name.clone()));
+                }
+                state
+                    .availability
+                    .choices
+                    .push(UiFontFamily::Installed(name));
+            }
+            state.availability.installed_loaded = true;
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 fn resolve_effective(requested: &UiFontFamily, availability: &FontAvailability) -> UiFontFamily {
@@ -483,6 +553,7 @@ pub fn init(
     let effective = resolve_effective(&requested, &availability);
     let terminal_effective = resolve_effective_mono(&terminal_requested, &availability, true);
     let code_effective = resolve_effective_mono(&code_requested, &availability, false);
+    let installed_scan_started = availability.installed_loaded;
     cx.set_global(TypographyState {
         requested,
         effective,
@@ -494,6 +565,7 @@ pub fn init(
         code_effective,
         code_font_size: clamp_font_size(code_font_size),
         availability,
+        installed_scan_started,
         generation: 0,
     });
 }

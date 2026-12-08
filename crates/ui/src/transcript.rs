@@ -3808,6 +3808,13 @@ pub struct Transcript {
     /// link-roots revision that resets `file_link_roots`.
     inline_code_links: crate::markdown::inline_code_links::InlineCodeLinkCache,
     rendered_rows: HashSet<SharedString>,
+    /// Recently rendered rows kept warm in `render_cache` / `user_markdown`
+    /// across short back-and-forth scrolls while keeping memory bounded.
+    recent_cache_order: VecDeque<SharedString>,
+    recent_cache_set: HashSet<SharedString>,
+    /// Bumped whenever `row_model` rows splice or the attached chat changes,
+    /// invalidating memoized rail tick positions.
+    rows_generation: u64,
     /// Last UI typography generation reflected in `list` item measurements.
     /// Family and size changes can alter prose wrapping without changing row
     /// identity, so the virtual list must explicitly discard cached heights.
@@ -4440,6 +4447,9 @@ impl Transcript {
             file_link_roots: Default::default(),
             inline_code_links: Default::default(),
             rendered_rows: HashSet::new(),
+            recent_cache_order: VecDeque::new(),
+            recent_cache_set: HashSet::new(),
+            rows_generation: 0,
             typography_generation: crate::typography::generation(cx),
             content_width: crate::settings::transcript_width(cx),
             #[cfg(feature = "browser-fixture")]
@@ -4636,6 +4646,10 @@ impl Transcript {
 
     pub(crate) fn rows(&self) -> &[Row] {
         self.row_model.rows()
+    }
+
+    pub(crate) fn rows_generation(&self) -> u64 {
+        self.rows_generation
     }
 
     pub(crate) fn list_state(&self) -> &ListState {
@@ -5942,6 +5956,10 @@ impl Transcript {
             self.user_folds.clear();
             self.user_heights.clear();
             self.user_markdown.clear();
+            self.recent_cache_order.clear();
+            self.recent_cache_set.clear();
+            self.outline_menu.clear_cache();
+            self.rows_generation = self.rows_generation.wrapping_add(1);
             self.compact_fold_heights.clear();
             self.compact_fold_settle = None;
             self.user_hold_token = self.user_hold_token.wrapping_add(1);
@@ -6081,12 +6099,14 @@ impl Transcript {
         // Runtime scroll handles follow the stable code rows exactly. A live
         // block keeps its handle through completion; deleted/reindexed tail
         // blocks and the previous chat cannot accumulate stale handles.
-        let active_code_fences: HashSet<SharedString> = model
-            .rows()
-            .iter()
-            .flat_map(|row| match &row.kind {
-                RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => {
-                    tree.blocks
+        if !self.code_fences.is_empty() {
+            let active_code_fences: HashSet<SharedString> = model
+                .rows()
+                .iter()
+                .flat_map(|row| match &row.kind {
+                    RowKind::Markdown { tree, block_ix }
+                    | RowKind::LiveMarkdown { tree, block_ix } => tree
+                        .blocks
                         .get(*block_ix)
                         .map(|top| {
                             render::code_block_indices(&top.block, *block_ix)
@@ -6094,13 +6114,13 @@ impl Transcript {
                                 .map(|ix| format!("{}#code{ix}", row.id).into())
                                 .collect()
                         })
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
-        self.code_fences
-            .retain(|key, _| active_code_fences.contains(key));
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            self.code_fences
+                .retain(|key, _| active_code_fences.contains(key));
+        }
         // Diagram source toggles follow the same stable row identity.
         if self.diagrams.borrow().has_source_toggles() {
             let row_ids: HashSet<&str> = model.rows().iter().map(|row| row.id.as_ref()).collect();
@@ -6125,6 +6145,7 @@ impl Transcript {
                 return;
             }
             Some((old_range, count)) => {
+                self.rows_generation = self.rows_generation.wrapping_add(1);
                 // Any replaced row's cached flatten results are stale — and
                 // because live replies splice only the rows whose content hash
                 // changed (the tail), this is O(changed rows) per commit, never
@@ -7691,7 +7712,7 @@ impl Transcript {
             .or_insert_with(|| (text.clone(), Arc::new(parse_full(text))));
         if cached.0 != *text {
             *cached = (text.clone(), Arc::new(parse_full(text)));
-            self.render_cache.borrow_mut().clear();
+            self.render_cache.borrow_mut().invalidate_row(row_id);
         }
         let tree = cached.1.clone();
         let link = self.link_ui(cx);
@@ -13250,11 +13271,31 @@ impl Render for Transcript {
                 "transcript motion state"
             );
         }
+        const RECENT_RENDER_CACHE_ROWS: usize = 96;
+        for id in &self.rendered_rows {
+            if self.recent_cache_set.insert(id.clone()) {
+                self.recent_cache_order.push_back(id.clone());
+            }
+        }
+        let mut rotated = 0usize;
+        while self.recent_cache_order.len() > RECENT_RENDER_CACHE_ROWS
+            && rotated < self.recent_cache_order.len()
+        {
+            if let Some(oldest) = self.recent_cache_order.pop_front() {
+                if self.rendered_rows.contains(&oldest) {
+                    self.recent_cache_order.push_back(oldest);
+                    rotated += 1;
+                } else {
+                    self.recent_cache_set.remove(&oldest);
+                    rotated = 0;
+                }
+            }
+        }
         self.render_cache
             .borrow_mut()
-            .retain_rows(&self.rendered_rows);
+            .retain_rows(&self.recent_cache_set);
         self.user_markdown
-            .retain(|id, _| self.rendered_rows.contains(id));
+            .retain(|id, _| self.recent_cache_set.contains(id));
         // Release embedded browser pages once their rows leave the viewport.
         self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
