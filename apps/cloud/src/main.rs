@@ -317,6 +317,8 @@ async fn main() -> Result<()> {
             },
         )
         .init();
+    #[cfg(feature = "local-acceptance")]
+    zuse_cloud::local_acceptance::validate_environment()?;
     let args = Args::parse();
     match args.command.unwrap_or(Command::Serve) {
         Command::WorkspaceOwnerBootstrap {
@@ -1230,7 +1232,10 @@ async fn main() -> Result<()> {
             poll_interval_ms,
         } => {
             let (runtime, db) = writable_runtime(Role::Worker).await?;
+            #[cfg(not(feature = "local-acceptance"))]
             let registry = Arc::new(zuse_cloud::providers::registry::Registry::from_environment());
+            #[cfg(feature = "local-acceptance")]
+            let registry = Arc::new(zuse_cloud::local_acceptance::registry()?);
             if let Err(error) = runtime.configure_public_project_preparation().await {
                 tracing::warn!(
                     code = error.code,

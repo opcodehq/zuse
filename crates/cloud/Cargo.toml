@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+local-acceptance = []
 hosted-browser = ["dep:zuse-engine", "dep:zuse-serve"]
 runtime-acceptance = ["zuse-cloud-runtime/engine", "dep:zuse-engine", "zuse-engine/test-support", "dep:zuse-rpc"]
 

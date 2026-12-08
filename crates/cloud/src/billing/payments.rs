@@ -179,8 +179,14 @@ impl PaymentProviders {
                     .unwrap_or_else(|_| "https://api-rust.zuse.sh".into());
                 secure_url(&return_url)
                     .map_err(|_| anyhow::anyhow!("Invalid billing return origin"))?;
+                #[cfg(not(feature = "local-acceptance"))]
+                let stripe_origin = "https://api.stripe.com/v1/".to_owned();
+                #[cfg(feature = "local-acceptance")]
+                let stripe_origin = crate::local_acceptance::directory_origin()?
+                    .join("v1/")?
+                    .to_string();
                 providers.push(Arc::new(StripePortal {
-                    http: ProviderHttp::new("https://api.stripe.com/v1/", secret)?,
+                    http: ProviderHttp::new(&stripe_origin, secret)?,
                     return_url,
                     events: events::EventConfig::from_env("STRIPE", "PRICE")?,
                     checkout: checkout::ProviderCheckout::from_env("STRIPE", "PRICE")?,
@@ -236,6 +242,10 @@ fn unavailable() -> ApiError {
 }
 fn secure_url(value: &str) -> Result<Url, ApiError> {
     let url = Url::parse(value).map_err(|_| unavailable())?;
+    #[cfg(feature = "local-acceptance")]
+    if crate::local_acceptance::loopback_http(&url) {
+        return Ok(url);
+    }
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()

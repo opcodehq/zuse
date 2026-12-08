@@ -139,6 +139,10 @@ impl PluginConfig {
         let origin = |name: &str| -> anyhow::Result<Url> {
             let raw = std::env::var(name).map_err(|_| anyhow::anyhow!("Plugins require {name}"))?;
             let url = Url::parse(&raw)?;
+            #[cfg(feature = "local-acceptance")]
+            if crate::local_acceptance::loopback_http(&url) && url.path() == "/" {
+                return Ok(url);
+            }
             anyhow::ensure!(
                 url.scheme() == "https"
                     && url.host_str().is_some()
@@ -153,6 +157,9 @@ impl PluginConfig {
             key,
             public_origin: origin("ZUSE_CLOUD_PUBLIC_ORIGIN")?,
             app_origin: origin("ZUSE_CLOUD_PLUGIN_APP_ORIGIN")?,
+            #[cfg(feature = "local-acceptance")]
+            policy: Policy::Loopback,
+            #[cfg(not(feature = "local-acceptance"))]
             policy: Policy::Public,
         }))
     }

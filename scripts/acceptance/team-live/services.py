@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Loopback substitutes for directory, object storage, models and payments."""
+import base64
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from uuid import uuid4
+
+PEOPLE = {"alice": "owner", "bruno": "member", "chen": "billing",
+          "dana": "developer", "eli": "admin"}
+CLIENT = "client_team_live"
+WORKSPACE = "org_team_live"
+PAYMENT_SECRET = "whsec_team_live"
+
+
+def b64(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def user(person):
+    return {"id": f"user_{person}", "email": f"{person}@example.test",
+            "first_name": person.title(), "last_name": None}
+
+
+def run(*command, **kwargs):
+    return subprocess.check_output(command, **kwargs)
+
+
+class Services:
+    def __init__(self, origin, root, key):
+        self.origin = origin
+        self.root = root
+        self.key = key
+        modulus = run("openssl", "rsa", "-in", str(key), "-noout", "-modulus")
+        self.jwk = {"kty": "RSA", "kid": "team-live", "alg": "RS256",
+                    "n": b64(bytes.fromhex(modulus.decode().split("=")[1])), "e": "AQAB"}
+        self.users = {user(p)["id"]: user(p) for p in PEOPLE}
+        self.orgs = {WORKSPACE: {"id": WORKSPACE, "name": "Team Live"}}
+        self.members = {}
+        for person, role in PEOPLE.items():
+            if person != "bruno":
+                self.add_member(WORKSPACE, user(person)["id"], role)
+        self.invites = {}
+        self.objects = {}
+        self.subscriptions = {}
+        self.checkouts = {}
+        self.customers = {}
+        self.balance_transfers = {}
+        self.plugin_codes = {}
+        self.limited = set()
+        self.tokens = {p: secrets.token_hex(24) for p in PEOPLE}
+        self.lock = threading.Lock()
+        self.snapshot = self.root / "directory-state.json"
+        self.persistent = ("users", "orgs", "members", "invites", "tokens",
+                           "subscriptions", "checkouts", "customers", "balance_transfers")
+        if self.snapshot.exists():
+            for key, value in json.loads(self.snapshot.read_text()).items():
+                if key in self.persistent:
+                    setattr(self, key, value)
+
+    def save(self):
+        temporary = self.snapshot.with_suffix(".tmp")
+        temporary.write_text(json.dumps({key: getattr(self, key) for key in self.persistent}))
+        temporary.replace(self.snapshot)
+
+    def add_member(self, org, actor, role):
+        row = {"id": f"om_{uuid4().hex}", "user_id": actor, "organization_id": org,
+               "status": "active", "directory_managed": False, "role": {"slug": role}}
+        self.members[row["id"]] = row
+        return row
+
+    def sign_in(self, person):
+        profile = self.users.get(f"user_{person}")
+        if profile is None:
+            return None
+        claims = {"sub": profile["id"], "iss": self.origin,
+                  "client_id": CLIENT, "exp": int(time.time()) + 3600}
+        header = {"alg": "RS256", "typ": "JWT", "kid": "team-live"}
+        payload = ".".join(b64(json.dumps(part).encode()) for part in (header, claims))
+        signature = run("openssl", "dgst", "-sha256", "-sign", str(self.key),
+                        input=payload.encode())
+        return {"access_token": f"{payload}.{b64(signature)}",
+                "refresh_token": self.tokens[person], "user": profile}
+
+    def record(self, **row):
+        with (self.root / "services.jsonl").open("a") as log:
+            log.write(json.dumps(row) + "\n")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def answer(self, status, data=None, kind="application/json", **headers):
+        if self.command == "HEAD" or status in (202, 204, 304):
+            data = b""
+        elif kind == "application/json":
+            data = json.dumps(data).encode()
+        elif isinstance(data, str):
+            data = data.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_request(self):
+        server = self.server.services
+        method = self.command
+        parsed = urlsplit(self.path)
+        path = unquote(parsed.path)
+        parts = path.strip("/").split("/")
+        query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        content = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = {}
+        if content and self.headers.get("Content-Type", "").startswith("application/json"):
+            body = json.loads(content)
+        elif content and self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
+            body = {key: values[0] for key, values in parse_qs(content.decode()).items()}
+        with server.lock:
+            self.dispatch(server, method, path, parts, query, body, content)
+            if method in ("POST", "PATCH", "PUT", "DELETE") and parts[0] != "team-live-objects":
+                server.save()
+
+    def dispatch(self, server, method, path, parts, query, body, content):
+        send = self.answer
+        get = method in ("GET", "HEAD")
+        if path == "/health":
+            return send(200, {"ok": True})
+        if path == f"/sso/jwks/{CLIENT}":
+            return send(200, {"keys": [server.jwk]})
+        if path.startswith("/fixture/sign-in/") and get:
+            tokens = server.sign_in(parts[-1])
+            return send(200 if tokens else 404, tokens)
+        if path == "/user_management/authenticate":
+            person = next((p for p, token in server.tokens.items()
+                           if token == body.get("refresh_token")), None)
+            tokens = server.sign_in(person)
+            return send(200 if tokens else 401, tokens)
+        if path == "/fixture/accept" and method == "POST":
+            inv = server.invites.get(body.get("invitationId"))
+            profile = server.users.get(body.get("userId"))
+            if not inv or not profile or inv["state"] != "pending" or inv["email"] != profile["email"]:
+                return send(409, {"error": "invitation_invalid"})
+            inv["state"] = "accepted"
+            return send(200, server.add_member(inv["organization_id"], profile["id"], "member"))
+        if parts[0] in ("organizations", "user_management"):
+            if self.headers.get("Authorization") != "Bearer sk_team_live_directory":
+                return send(401, {"error": "directory_auth_required"})
+            if parts[0] == "organizations":
+                return self.organizations(server, method, parts, body)
+            return self.directory(server, method, parts[1:], query, body)
+        if parts[0] == "team-live-objects":
+            if method == "PUT":
+                if path in server.objects and self.headers.get("If-None-Match") == "*":
+                    return send(412, b"", "application/octet-stream")
+                server.objects[path] = content
+                return send(200, b"", "application/octet-stream")
+            if method == "DELETE":
+                server.objects.pop(path, None)
+                return send(204)
+            return send(200, server.objects[path], "application/octet-stream") if path in server.objects else send(404, {})
+        if path == "/v1/models":
+            return send(200, {"data": [{"id": "claude-sonnet-4-6", "type": "model"}]})
+        if path == "/fixture/model" and method == "POST":
+            prompt = body["prompt"]
+            key = body.get("connection", "")
+            server.record(service="model", prompt=prompt, connection=key)
+            if "live-limit-once" in prompt and key not in server.limited:
+                server.limited.add(key)
+                return send(429, {"resetsAt": int(time.time()) + 10})
+            return send(200, {"reply": "Team Live deterministic reply",
+                              "tool": body.get("tool") if "live-call-tool" in prompt else None})
+        if parts[0] == "plugin" or path.startswith("/.well-known/oauth-"):
+            return self.plugin(server, path, query, body)
+        if path == "/fixture/subscriptions" and method == "POST":
+            server.subscriptions[body["id"]] = body
+            return send(200, {"id": body["id"]})
+        if path == "/v1/prices/price_team_live_minutes":
+            return send(200, {"id": parts[-1], "active": True, "currency": "usd",
+                              "unit_amount": 100, "billing_scheme": "per_unit"})
+        if path == "/v1/refunds":
+            return send(200, {"data": [], "has_more": False})
+        if path == "/v1/customers" and method == "POST":
+            owner = body["metadata[account_id]"]
+            customer_id = "cus_team_live_" + owner.removeprefix("organization:")
+            customer = server.customers.setdefault(customer_id, {
+                "id": customer_id, "metadata": {"account_id": owner}, "currency": "usd", "balance": 0})
+            return send(200, customer)
+        if parts[:2] == ["v1", "customers"]:
+            customer = server.customers.get(parts[2])
+            if customer and parts[-1] == "balance_transactions" and method == "POST":
+                key = self.headers["Idempotency-Key"]
+                if key not in server.balance_transfers:
+                    amount = int(body["amount"])
+                    customer["balance"] = customer.get("balance", 0) + amount
+                    server.balance_transfers[key] = {"id": "cbtxn_" + uuid4().hex, "amount": amount}
+                return send(200, server.balance_transfers[key])
+            return send(200 if customer else 404, customer)
+        if parts[:2] == ["v1", "subscriptions"]:
+            sub = server.subscriptions.get(parts[-1])
+            return send(200 if sub else 404, sub)
+        if path == "/v1/checkout/sessions" and method == "POST":
+            session = "cs_team_live_" + uuid4().hex
+            server.checkouts[session] = {"id": session, "url": f"{server.origin}/fixture/checkout/{session}", "request": body}
+            return send(200, server.checkouts[session])
+        if path.startswith("/fixture/checkout-complete/") and method == "POST":
+            checkout = server.checkouts.get(parts[-1])
+            if not checkout or checkout["request"]["mode"] != "payment":
+                return send(404, {})
+            request = checkout["request"]
+            quantity = int(request["line_items[0][quantity]"])
+            amount = quantity * 100
+            checkout.update(mode="payment", payment_status="paid", currency="usd",
+                            amount_total=amount, customer=request["customer"],
+                            client_reference_id=request["client_reference_id"],
+                            metadata={"purpose": request["metadata[purpose]"],
+                                      "account_id": request["metadata[account_id]"]},
+                            line_items={"has_more": False, "data": [
+                                {"price": {"id": request["line_items[0][price]"]}, "quantity": quantity}]},
+                            payment_intent={"status": "succeeded", "amount_received": amount,
+                                "latest_charge": {"id": "ch_" + checkout["id"], "amount": amount,
+                                    "amount_captured": amount, "currency": "usd", "disputed": False,
+                                    "paid": True, "captured": True}})
+            return send(200, {"id": checkout["id"]})
+        if parts[:3] == ["v1", "checkout", "sessions"] or path.startswith("/fixture/checkout/"):
+            checkout = server.checkouts.get(parts[-1])
+            return send(200 if checkout else 404, checkout)
+        return self.github(server, method, path, parts, query, body, content)
+
+    def organizations(self, server, method, parts, body):
+        send = self.answer
+        if method == "POST" and len(parts) == 1:
+            org = {"id": f"org_{uuid4().hex}", **body}
+            server.orgs[org["id"]] = org
+            return send(201, org)
+        if method == "GET" and len(parts) == 3 and parts[1] == "external_id":
+            org = next((o for o in server.orgs.values() if o.get("external_id") == parts[2]), None)
+        elif method == "DELETE":
+            server.orgs.pop(parts[-1], None)
+            return send(204)
+        else:
+            org = server.orgs.get(parts[-1])
+        return send(200 if org else 404, org)
+
+    def directory(self, server, method, parts, query, body):
+        send = self.answer
+        resource, *rest = parts
+        records = {"users": server.users, "organization_memberships": server.members,
+                   "invitations": server.invites}.get(resource)
+        if records is None:
+            return send(404, {})
+        if method == "GET" and not rest:
+            values = [row for row in records.values()
+                      if all(row.get(key) == val for key, val in query.items()
+                             if key in ("user_id", "organization_id", "email"))]
+            return send(200, {"data": values, "list_metadata": {"after": None}})
+        if method == "GET":
+            value = records.get(rest[0])
+            return send(200 if value else 404, value)
+        if method == "POST" and resource == "organization_memberships" and not rest:
+            return send(201, server.add_member(body["organization_id"], body["user_id"], body["role_slug"]))
+        if method == "POST" and resource == "invitations" and not rest:
+            invitation = {"id": "inv_" + uuid4().hex, "state": "pending", **body,
+                          "expires_at": datetime.now(timezone.utc).isoformat()}
+            records[invitation["id"]] = invitation
+            return send(201, invitation)
+        if rest and rest[0] in records:
+            row = records[rest[0]]
+            if method == "DELETE":
+                records.pop(rest[0])
+                return send(204)
+            if rest[1:] == ["revoke"]:
+                row["state"] = "revoked"
+            elif "role_slug" in body:
+                row["role"] = {"slug": body["role_slug"]}
+            return send(200, row)
+        return send(404, {})
+
+    def plugin(self, server, path, query, body):
+        send = self.answer
+        base = server.origin
+        if path.startswith("/.well-known/oauth-protected-resource"):
+            return send(200, {"resource": base + "/plugin/mcp", "authorization_servers": [base]})
+        if path.startswith("/.well-known/oauth-authorization-server"):
+            return send(200, {"issuer": base, "authorization_endpoint": base + "/plugin/authorize",
+                              "token_endpoint": base + "/plugin/token",
+                              "registration_endpoint": base + "/plugin/register",
+                              "code_challenge_methods_supported": ["S256"],
+                              "response_types_supported": ["code"],
+                              "token_endpoint_auth_methods_supported": ["none"]})
+        if path == "/plugin/register":
+            return send(201, {**body, "client_id": "team-live-plugin"})
+        if path == "/plugin/authorize":
+            if query.get("account") not in ("alice", "bruno"):
+                links = [f'<a href="?{urlencode({**query, "account": p})}">{p.title()}</a>'
+                         for p in ("alice", "bruno")]
+                return send(200, " ".join(links), "text/html")
+            code = uuid4().hex
+            server.plugin_codes[code] = query["account"]
+            callback = query["redirect_uri"]
+            if urlsplit(callback).hostname != "127.0.0.1":
+                return send(400, {})
+            return send(302, {}, Location=callback + "?" + urlencode({"code": code, "state": query["state"]}))
+        if path == "/plugin/token":
+            person = server.plugin_codes.pop(body.get("code"), None)
+            if person is None:
+                return send(400, {"error": "invalid_grant"})
+            return send(200, {"access_token": f"plugin-{person}", "token_type": "Bearer"})
+        if path != "/plugin/mcp":
+            return send(404, {})
+        who = self.headers.get("Authorization", "").removeprefix("Bearer plugin-")
+        if who not in ("alice", "bruno"):
+            return send(401, {}, WWW_Authenticate=f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource"')
+        method = body.get("method")
+        if method == "initialize":
+            result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "Team Live Plugin", "version": "1"}}
+        elif method == "tools/list":
+            result = {"tools": [{"name": "whoami", "description": "Return the plugin account",
+                                 "inputSchema": {"type": "object", "properties": {}}}]}
+        elif method == "tools/call":
+            server.record(service="plugin", account=who, tool=body["params"]["name"])
+            result = {"content": [{"type": "text", "text": f"Plugin account: {who}"}]}
+        else:
+            return send(202, {})
+        return send(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": result})
+
+    def github(self, server, method, path, parts, query, body, content):
+        send = self.answer
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        if path == "/login/oauth/authorize":
+            if query.get("account") not in PEOPLE:
+                links = [f'<a href="?{urlencode({**query, "account": p})}">{p.title()}</a>' for p in PEOPLE]
+                return send(200, " ".join(links), "text/html")
+            callback = query["redirect_uri"]
+            if urlsplit(callback).hostname != "127.0.0.1":
+                return send(400, {})
+            return send(302, {}, Location=callback + "?" + urlencode({
+                "code": query["account"], "state": query["state"]}))
+        if path == "/login/oauth/access_token":
+            person = body.get("code")
+            if person not in PEOPLE:
+                return send(400, {"error": "bad_verification_code"})
+            return send(200, {"access_token": f"github-{person}", "token_type": "bearer"})
+        if path == "/user" and token.startswith("github-"):
+            person = token.removeprefix("github-")
+            return send(200, {"id": list(PEOPLE).index(person) + 101, "login": person})
+        installation = {"id": 9, "account": {"id": 81, "login": "team-live", "type": "Organization"},
+                        "repository_selection": "all", "suspended_at": None, "app_id": 817}
+        repository = {"id": 77, "full_name": "team-live/test", "name": "test",
+                      "permissions": {"push": True, "pull": True, "admin": True}, "private": False,
+                      "default_branch": "main", "owner": {"id": 81, "login": "team-live"}}
+        if path == "/user/installations":
+            return send(200, {"total_count": 1, "installations": [installation]})
+        if path == "/app/installations/9":
+            return send(200, installation)
+        if path == "/user/installations/9/repositories":
+            return send(200, {"total_count": 1, "repositories": [repository]})
+        if path == "/user/memberships/orgs/team-live":
+            return send(200, {"state": "active", "role": "admin"})
+        if path == "/repos/team-live/test":
+            return send(200, repository)
+        if path == "/repos/team-live/test/commits/main":
+            return send(200, {"sha": (server.root / "repo-head").read_text().strip()})
+        if path.startswith("/git/"):
+            route, _, resource = path[len("/git/"):].partition(".git/")
+            if route != "team-live/test" or ".." in resource.split("/"):
+                return send(404, {})
+            receive = resource == "git-receive-pack" or query.get("service") == "git-receive-pack"
+            if receive:
+                server.record(service="fork-push", method=method, path=path,
+                              token=self.headers.get("Authorization", ""))
+            git_backend = Path(run("/usr/bin/git", "--exec-path").decode().strip()) / "git-http-backend"
+            response = run(str(git_backend), input=content, env={
+                "PATH": "/usr/bin:/bin", "GIT_PROJECT_ROOT": str(server.root),
+                "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": "/repo.git/" + resource,
+                "REQUEST_METHOD": method, "QUERY_STRING": urlsplit(self.path).query,
+                "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                "CONTENT_LENGTH": str(len(content)),
+                "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+            })
+            raw_headers, _, payload = response.partition(b"\r\n\r\n")
+            fields = dict(line.decode().split(": ", 1) for line in raw_headers.split(b"\r\n"))
+            status = int(fields.pop("Status", "200").split()[0])
+            return send(status, payload, fields.pop("Content-Type", "application/octet-stream"), **fields)
+        if path == "/applications/team-live/token/scoped":
+            return send(200, {"token": token or "github-observed",
+                              "expires_at": "2035-01-01T00:00:00Z"})
+        if parts[:2] == ["app", "installations"] and parts[-1] == "access_tokens":
+            return send(201, {"token": "github-installation", "expires_at": "2035-01-01T00:00:00Z"})
+        if parts[0] == "repos" and (method in ("PUT", "PATCH") or parts[-1] in ("refs", "forks")):
+            server.record(service="github", method=method, path=path, token=token)
+            return send(201, {"ref": body.get("ref"), "object": {"sha": body.get("sha")}})
+        server.record(service="unhandled", method=method, path=path)
+        return send(404, {"error": "fixture_route_not_found"})
+
+    do_GET = do_HEAD = do_POST = do_PATCH = do_PUT = do_DELETE = do_request
+
+
+if __name__ == "__main__":
+    port, directory = int(sys.argv[1]), Path(sys.argv[2])
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.services = Services(f"http://127.0.0.1:{port}", directory, directory / "directory.pem")
+    server.serve_forever()

@@ -269,11 +269,27 @@ impl Account {
             .unwrap_or_else(|| default_client_id(&api_url).into());
         let allow_local_http =
             std::env::var("ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP").is_ok_and(|value| value == "1");
+        let identity_url = IDENTITY_URL.to_owned();
+        #[cfg(feature = "local-acceptance")]
+        let identity_url = match std::env::var("ZUSE_LOCAL_DIRECTORY_ORIGIN") {
+            Ok(origin) if allow_local_http => {
+                for raw in [&origin, &api_url, &crate::api_origins::from_env().cloud] {
+                    let url =
+                        reqwest::Url::parse(raw).map_err(|_| AccountError::InvalidEndpoint)?;
+                    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
+                        return Err(AccountError::InvalidEndpoint);
+                    }
+                }
+                endpoint(&origin, true)?
+            }
+            Ok(_) => return Err(AccountError::InvalidEndpoint),
+            Err(_) => identity_url,
+        };
         Self::configured(
             root,
             endpoint(&api_url, allow_local_http)?,
             client_id,
-            IDENTITY_URL.into(),
+            identity_url,
         )
     }
 

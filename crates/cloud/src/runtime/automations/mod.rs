@@ -33,8 +33,11 @@ impl Settings {
         let origin =
             std::env::var("API_ISSUER").unwrap_or_else(|_| "https://api-rust.zuse.sh".into());
         let url = reqwest::Url::parse(&origin)?;
+        let secure = url.scheme() == "https";
+        #[cfg(feature = "local-acceptance")]
+        let secure = secure || crate::local_acceptance::loopback_http(&url);
         anyhow::ensure!(
-            url.scheme() == "https"
+            secure
                 && url.origin().ascii_serialization() == origin.trim_end_matches('/'),
             "Automation origin must be an HTTPS origin"
         );

@@ -31,7 +31,17 @@ impl WorkosDirectory {
                 .build()
                 .map_err(|_| ApiError::unavailable("organizations_unavailable"))?,
             key: Zeroizing::new(key),
-            origin: Url::parse("https://api.workos.com/").unwrap(),
+            origin: {
+                #[cfg(feature = "local-acceptance")]
+                {
+                    crate::local_acceptance::directory_origin()
+                        .map_err(|_| ApiError::unavailable("organizations_invalid_origin"))?
+                }
+                #[cfg(not(feature = "local-acceptance"))]
+                {
+                    Url::parse("https://api.workos.com/").unwrap()
+                }
+            },
         })
     }
     pub(crate) async fn request(
