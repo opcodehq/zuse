@@ -112,6 +112,16 @@ impl VerifiedCreateSource {
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;
+
+    #[cfg(feature = "local-acceptance")]
+    async fn launch_local(
+        &self,
+        _machine: &str,
+        _launch: &crate::runtime::allocation::RuntimeLaunch,
+    ) -> Option<Result<(), ProviderError>> {
+        None
+    }
+
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     /// Separate task-runtime readiness from generic running/stop reconciliation.
     /// Providers with a materialization boundary override this without adding
