@@ -679,7 +679,11 @@ impl Shell {
     /// The pane's tabs, drawn in the titlebar band above it like the chat
     /// pane's surface tabs.
     pub(super) fn render_pull_request_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::surface_chrome::{TAB_CHIP_HEIGHT, TAB_CHIP_SLOT, TAB_CHIP_WIDTH};
+        use crate::surface_chrome::{CONTROL_GAP, TAB_CHIP_HEIGHT};
+        // A pull request's tab names it by number: a title's first words say
+        // little at this width. The full title is the tooltip.
+        const TAB_CHIP_WIDTH: f32 = 76.0;
+        const TAB_CHIP_SLOT: f32 = TAB_CHIP_WIDTH + CONTROL_GAP;
         let theme = Theme::of(cx).clone();
         // Heal drag state if the pointer was released outside the strip.
         if self.pull_request_pane.drag.is_some() && !cx.has_active_drag() {
@@ -772,14 +776,20 @@ impl Shell {
                     ix,
                     active: is_active,
                     workspace_style: true,
-                    title: title.into(),
+                    title: match number {
+                        Some(number) => format!("#{number}").into(),
+                        None => title.into(),
+                    },
                     dirty: false,
                     leading,
+                    leading_yields_on_hover: true,
                 },
                 &theme,
                 cx.listener(move |this, _, _, cx| this.close_pull_request_tab(ix, cx)),
                 cx,
             )
+            .w(px(TAB_CHIP_WIDTH))
+            .px(px(8.0))
             .aria_label(label)
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| SurfaceTabTooltip {

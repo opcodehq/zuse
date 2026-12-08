@@ -338,7 +338,9 @@ fn composer_target_width(panel_width: f32, content_width: f32, docked: bool) -> 
 }
 
 fn titlebar_new_session_alpha(route: &Route, has_selected_chat: bool) -> f32 {
-    if matches!(route, Route::PullRequests) || (matches!(route, Route::Chat) && has_selected_chat) {
+    // Pull requests start no session, so their titlebar keeps only the
+    // sidebar toggle and history arrows.
+    if matches!(route, Route::Chat) && has_selected_chat {
         1.0
     } else {
         0.0
@@ -14115,6 +14117,14 @@ impl Shell {
                 self.pull_requests_page =
                     Some(cx.new(|cx| PullRequestsPage::new(self.state.clone(), cx)));
             }
+            // The header clears the titlebar's controls only while the
+            // sidebar is closed and they sit over the page's top edge.
+            let open_limit = self.horizontal_fit().sidebar_limit.max(1.0);
+            let closed = 1.0 - (self.sidebar_now() / open_limit).clamp(0.0, 1.0);
+            let inset = crate::pull_requests::PR_HEADER_TOP * closed;
+            if let Some(page) = self.pull_requests_page.as_ref() {
+                page.update(cx, |page, cx| page.set_header_inset(inset, cx));
+            }
             let outlet = self
                 .pull_requests_page
                 .as_ref()
@@ -15590,6 +15600,7 @@ impl Shell {
                     title,
                     dirty,
                     leading,
+                    leading_yields_on_hover: false,
                 },
                 &theme,
                 cx.listener(move |this, _, window, cx| {

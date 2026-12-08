@@ -518,7 +518,7 @@ fn local_github_avatar(root: &std::path::Path) -> Option<String> {
 /// comes from the remote the owning device stamped (`github.com/owner/repo`),
 /// else a remote-shaped repository identity, else a pull request one of the
 /// project's sessions reported.
-pub(super) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
+pub(crate) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
     let members = state.project_members(space);
     let owner = members
         .iter()

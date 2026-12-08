@@ -387,7 +387,10 @@ impl PullRequestDetailPage {
             .debug_selector(move || id.to_owned())
             .aria_label(format!("{}: add to the chat", kind.label()))
             .aria_description(kind.summary())
-            .pr(px(8.0))
+            .h(px(super::summary::STATUS_CONTROL))
+            .pl(px(10.0))
+            .pr(px(6.0))
+            .text_size(crate::typography::text_xs())
             .tip(kind.summary())
             .child("Fix")
             .child(

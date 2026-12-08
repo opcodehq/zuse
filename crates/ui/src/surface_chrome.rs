@@ -250,6 +250,9 @@ pub(crate) struct TabChip {
     pub dirty: bool,
     /// The leading 18px slot's content, usually [`tab_chip_icon`].
     pub leading: gpui::AnyElement,
+    /// On hover the leading glyph steps aside, giving a short title (a pull
+    /// request's number) its room beside the close button.
+    pub leading_yields_on_hover: bool,
 }
 
 /// A pane tab (reference workspace-panel-tab: 24px tall, `px-1.5`, 11px
@@ -271,6 +274,7 @@ pub(crate) fn tab_chip(
         title,
         dirty,
         leading,
+        leading_yields_on_hover,
     } = chip;
     let group: gpui::SharedString = format!("{id}-{ix}").into();
     let selector = group.clone();
@@ -317,14 +321,27 @@ pub(crate) fn tab_chip(
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(leading_yields_on_hover, |slot| {
+                    // Collapsed with the gap after it, so the title moves
+                    // to the chip's leading edge.
+                    slot.overflow_hidden()
+                        .group_hover(group.clone(), |s| s.w(px(0.0)).mr(px(-6.0)).opacity(0.0))
+                })
                 .child(leading),
         )
         .child(
             div()
-                .flex_1()
-                .min_w_0()
                 .ml(px(2.0))
-                .truncate()
+                .map(|label| {
+                    if leading_yields_on_hover {
+                        // A short title (a pull request's number) is never
+                        // elided: it keeps its own width and the close slot
+                        // pins to the chip's trailing edge.
+                        label.flex_none().whitespace_nowrap()
+                    } else {
+                        label.flex_1().min_w_0().truncate()
+                    }
+                })
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)
@@ -338,6 +355,7 @@ pub(crate) fn tab_chip(
                 .id((close_id, ix))
                 .debug_selector(move || format!("{close_id}-{ix}"))
                 .flex_none()
+                .when(leading_yields_on_hover, |slot| slot.ml_auto())
                 .h(px(16.0))
                 .w(px(if dirty { 16.0 } else { 0.0 }))
                 .overflow_hidden()
