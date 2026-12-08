@@ -35,15 +35,17 @@ use std::{
 use zuse_model::cloud::{Head, Workspace};
 
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
-/// A conflict keeps the server's error code: "busy" is only right when the
-/// server gave no reason.
+/// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
+/// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
+/// when the server gave no reason. Callers that explain refusals themselves read it with
+/// `downcast_ref` (see [`CloudApi::request_unmapped`]).
 #[derive(Debug)]
-struct CloudHttpFailure(reqwest::StatusCode, Option<String>);
+pub(crate) struct CloudHttpFailure(reqwest::StatusCode, Option<String>);
 /// The cloud service could not be reached at all (no connection, a dropped
 /// or timed-out request): the request may never have arrived. Its text is the
 /// one every caller already shows.
 #[derive(Debug)]
-struct CloudUnreachable(&'static str);
+pub(crate) struct CloudUnreachable(&'static str);
 impl std::fmt::Display for CloudUnreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -82,6 +84,12 @@ fn withdraws_access(failure: &CloudHttpFailure) -> bool {
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
 impl CloudHttpFailure {
+    pub(crate) fn status(&self) -> u16 {
+        self.0.as_u16()
+    }
+    pub(crate) fn code(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
     fn from_body(status: reqwest::StatusCode, body: &[u8]) -> Self {
         let code = serde_json::from_slice::<Value>(body)
             .ok()
@@ -485,7 +493,7 @@ impl CloudApi {
         api.task_commands = task_commands::Manager::hosted();
         Ok(api)
     }
-    fn shared() -> Result<Arc<Self>> {
+    pub(crate) fn shared() -> Result<Arc<Self>> {
         static API: OnceLock<Result<Arc<CloudApi>, String>> = OnceLock::new();
         API.get_or_init(|| {
             Self::new(&crate::api_origins::from_env().cloud)
@@ -532,7 +540,14 @@ impl CloudApi {
         self.request_scoped_verb(token, path, body, organization, query, verb)
             .await
     }
-    async fn request_scoped_verb(
+    /// Whether `auth` can call this cloud service: a signed-in account, or any local profile
+    /// on a loopback development service.
+    pub(crate) fn signed_in(&self, auth: &Auth) -> bool {
+        (auth.workos_enabled() || self.loopback) && auth.user_id().is_some()
+    }
+    /// Sends one request and reads its whole body, whatever the status. Not reaching the
+    /// service at all is a `CloudUnreachable`.
+    async fn exchange(
         &self,
         token: &str,
         path: &[&str],
@@ -540,9 +555,7 @@ impl CloudApi {
         organization: Option<&str>,
         query: &[(String, String)],
         verb: reqwest::Method,
-    ) -> Result<Value> {
-        let creating_workspace =
-            verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Cloud service configuration is invalid."))?
@@ -578,6 +591,44 @@ impl CloudApi {
             );
             bytes.extend_from_slice(&chunk);
         }
+        Ok((status, bytes))
+    }
+    /// A request whose refusal the caller explains itself: any non-success answer is a
+    /// [`CloudHttpFailure`] carrying the status and the body's error code, never one of the
+    /// path-specific sentences [`Self::request_scoped_verb`] picks.
+    pub(crate) async fn request_unmapped(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        verb: reqwest::Method,
+    ) -> Result<Value> {
+        let (status, bytes) = self
+            .exchange(token, path, body, organization, &[], verb)
+            .await?;
+        if !status.is_success() {
+            return Err(CloudHttpFailure::from_body(status, &bytes).into());
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    async fn request_scoped_verb(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        query: &[(String, String)],
+        verb: reqwest::Method,
+    ) -> Result<Value> {
+        let creating_workspace =
+            verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+        let (status, bytes) = self
+            .exchange(token, path, body, organization, query, verb)
+            .await?;
         if !status.is_success() {
             #[cfg(not(target_arch = "wasm32"))]
             if !self.hosted
@@ -2304,10 +2355,7 @@ pub(crate) async fn slack_link_request(
     query: &[(String, String)],
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
-    ensure!(
-        (auth.workos_enabled() || api.loopback) && auth.user_id().is_some(),
-        "Sign in to Zuse Cloud to use Slack."
-    );
+    ensure!(api.signed_in(auth), "Sign in to Zuse Cloud to use Slack.");
     let token = auth.access_token().await.map_err(session_error)?;
     api.request_scoped_verb(&token, path, body, None, query, verb)
         .await
@@ -2350,7 +2398,7 @@ pub(crate) async fn pull_request_link_request(
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
     ensure!(
-        (auth.workos_enabled() || api.loopback) && auth.user_id().is_some(),
+        api.signed_in(auth),
         "Sign in to Zuse Cloud to link pull requests."
     );
     let token = auth.access_token().await.map_err(|_| {

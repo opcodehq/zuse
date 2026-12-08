@@ -1,0 +1,111 @@
+// Review runs as the engine reports them. Findings live on GitHub as a pull request review;
+// Zuse only shows the run's state, its live progress and a link to what it posted.
+export type Stage = "queued" | "fetching" | "reviewing" | "verifying" | "posting" | "complete" | "incomplete" | "failed" | "cancelled";
+export type Backend = "codex" | "claude";
+export interface Request {
+  requestId: string;
+  url: string;
+  backend: Backend;
+  accountId: string | null;
+  model: string | null;
+}
+export interface Run {
+  id: string;
+  request: Request;
+  stage: Stage;
+  createdAt: number;
+  updatedAt: number;
+  head: string | null;
+  summary: string | null;
+  findings: number;
+  error: string | null;
+  activity?: string[];
+  reviewUrl?: string | null;
+}
+export interface Choice {
+  backend: Backend;
+  accountId: string | null;
+}
+
+export const active = (stage: Stage) => ["queued", "fetching", "reviewing", "verifying", "posting"].includes(stage);
+
+export const samePr = (a: string, b: string) => a.replace(/\/$/, "").toLowerCase() === b.replace(/\/$/, "").toLowerCase();
+
+const issues = (n: number) => `${n} issue${n === 1 ? "" : "s"} found`;
+
+/** One line under the section title: what happened last, in plain words. */
+export function statusLine(run: Run | undefined, head?: string): string {
+  if (!run) return "Not reviewed yet";
+  switch (run.stage) {
+    case "queued":
+      return "Waiting for another review to finish";
+    case "fetching":
+      return "Getting the latest changes";
+    case "reviewing":
+      return "Reviewing the latest changes";
+    case "verifying":
+      return "Double-checking what it found";
+    case "posting":
+      return "Posting the review to GitHub";
+    case "cancelled":
+      return "Review cancelled";
+    case "failed":
+      return "Review failed";
+    case "incomplete":
+      return "The last review didn't finish";
+    case "complete":
+      if (head && run.head && run.head !== head) return "New commits since the last review";
+      if (!run.findings) return run.reviewUrl ? "No issues found · posted to GitHub" : "No issues found";
+      return run.reviewUrl ? `${issues(run.findings)} · posted to GitHub` : issues(run.findings);
+  }
+}
+
+export const backendName = (backend: Backend) => (backend === "codex" ? "Codex" : "Claude");
+
+// GetCodeReview, as the engine decides it (protocol `ReviewDetail` / `ReviewFinding` in
+// crates/protocol/src/code_review.rs). Clients render these; they never read the raw report.
+export type Severity = "critical" | "high" | "medium" | "low";
+/** `old` is the PR's base (the diff's left side), `new` its head (the right side). */
+export type Side = "old" | "new";
+export interface Finding {
+  id: string;
+  title: string;
+  severity: Severity;
+  path: string;
+  side: Side;
+  startLine: number;
+  endLine: number;
+  /** Posted to GitHub as an inline comment; only these have a thread to resolve. */
+  posted: boolean;
+}
+export interface Detail {
+  run: Run;
+  headline: string;
+  /** Worst first. */
+  findings: Finding[];
+}
+/** A GitHub review thread; the engine names the finding it was posted for. */
+export interface ReviewThread {
+  isResolved: boolean;
+  zuseFinding?: string | null;
+}
+
+export const severityLabel = (s: Severity) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Where a finding points, shown under its title: "retry.ts · Lines 2-3". */
+export function findingLocation(f: Finding): string {
+  const name = f.path.slice(f.path.lastIndexOf("/") + 1);
+  const lines = f.startLine === f.endLine ? `${name} · Line ${f.startLine}` : `${name} · Lines ${f.startLine}-${f.endLine}`;
+  return f.posted ? lines : `${lines} · not posted`;
+}
+
+/** IDs of findings whose GitHub thread is resolved. */
+export const resolvedFindings = (threads: ReviewThread[] | null | undefined) => new Set((threads ?? []).flatMap((t) => (t.isResolved && t.zuseFinding ? [t.zuseFinding] : [])));
+
+/** "N open" or "All resolved" over the posted findings; null when none was posted. */
+export function openLine(findings: Finding[], resolved: ReadonlySet<string>): string | null {
+  const posted = findings.filter((f) => f.posted);
+  if (!posted.length) return null;
+  const open = posted.filter((f) => !resolved.has(f.id)).length;
+  return open ? `${open} open` : "All resolved";
+}

@@ -270,7 +270,9 @@ export interface ChangeRequestDetail {
   deletions: number;
   comments: ChangeRequestComment[];
   reviews: ChangeRequestComment[];
-  reviewThreads?: { id: string; isResolved: boolean; isOutdated: boolean; path: string; line?: number | null; comments: ChangeRequestComment[] }[] | null;
+  /** `diffSide`: `LEFT` when `line` counts in the base file, `RIGHT` in the head. `zuseFinding`: the Zuse Review
+   * finding the thread was posted for, parsed by the engine. */
+  reviewThreads?: { id: string; isResolved: boolean; isOutdated: boolean; path: string; line?: number | null; diffSide?: string; zuseFinding?: string | null; comments: ChangeRequestComment[] }[] | null;
   files: { path: string; additions: number; deletions: number }[];
   statusCheckRollup: ChangeRequestCheck[];
   autoMergeRequest?: { mergeMethod: string } | null;

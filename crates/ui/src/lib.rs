@@ -31,6 +31,7 @@ pub(crate) mod cloud_destination;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;
+pub mod code_reviews;
 mod comment_ui;
 pub mod comments;
 pub mod composer;

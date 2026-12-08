@@ -32,6 +32,8 @@ pub(crate) mod admission_fixture;
 mod catalog_unlink_tests;
 mod pull_requests;
 mod repository_access;
+mod reviews;
+pub use reviews::ReviewPlan;
 mod tests;
 pub use pull_requests::PullRequestWorker;
 pub use pull_requests::worker::wake as wake_pull_request_worker;
@@ -771,13 +773,7 @@ impl NativeGithub {
         }
         let url = value["html_url"]
             .as_str()
-            .and_then(|s| reqwest::Url::parse(s).ok())
-            .filter(|url| {
-                url.scheme() == "https"
-                    && url.host_str() == Some("github.com")
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
+            .and_then(zuse_protocol::github::https_url)
             .ok_or_else(unavailable)?;
         Ok(
             json!({"url":url.as_str(),"number":value["number"].as_u64().ok_or_else(unavailable)?,"draft":value["draft"].as_bool().unwrap_or(false)}),

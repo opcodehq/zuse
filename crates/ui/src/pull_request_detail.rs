@@ -11,6 +11,8 @@ mod handoff;
 mod interactions;
 #[path = "pull_request_mermaid.rs"]
 mod mermaid;
+#[path = "pull_request_placement.rs"]
+mod placement;
 #[path = "pull_request_summary.rs"]
 mod summary;
 #[path = "pull_request_timeline.rs"]
@@ -126,15 +128,7 @@ pub(crate) async fn read_request(
 /// The canonical `https://github.com/owner/repo/pull/N` a link points into,
 /// e.g. from its Files tab or a review comment; `None` for anything else.
 pub(crate) fn pull_request_link(url: &str) -> Option<String> {
-    let url = url::Url::parse(url).ok()?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
+    let url = zuse_protocol::github::https_url(url)?;
     let mut segments = url.path_segments()?;
     let (owner, repository) = (segments.next()?, segments.next()?);
     let number = (segments.next()? == "pull")
@@ -678,6 +672,10 @@ struct CodeReview {
     /// the last files can be too short to reach the top of the viewport.
     jumped: Option<usize>,
     tree_scroll: gpui::ScrollHandle,
+    /// Review threads placed in the stream, so a refresh only rebuilds when they move.
+    anchors: Vec<placement::ThreadAnchor>,
+    /// Lines highlighted after opening a review finding.
+    focus: Option<placement::Focus>,
 }
 
 impl Default for CodeReview {
@@ -692,6 +690,8 @@ impl Default for CodeReview {
             viewed: Default::default(),
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
+            anchors: Vec::new(),
+            focus: None,
         }
     }
 }
@@ -706,6 +706,9 @@ pub struct PullRequestDetailPage {
     /// Shown when the page is opened from a chat: whether this pull request
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
+    zuse_review: Option<Entity<crate::code_reviews::PullRequestReview>>,
+    /// A clicked review finding waiting for the diff to load.
+    pending_finding: bool,
     pub url: String,
     target: Option<String>,
     detail: Option<ChangeRequestDetail>,
@@ -832,6 +835,8 @@ impl PullRequestDetailPage {
             watch_control: None,
             watch_chat: None,
             link_control: None,
+            zuse_review: None,
+            pending_finding: false,
             state,
             url,
             target,
@@ -1728,13 +1733,8 @@ impl PullRequestDetailPage {
             .copied()
             .unwrap_or(!(thread.is_resolved || thread.is_outdated));
         let location = thread_location(thread);
-        let commented = match (
-            thread.start_line.or(thread.original_start_line),
-            thread.line.or(thread.original_line),
-        ) {
-            (Some(start), Some(end)) => end.saturating_sub(start) as usize + 1,
-            _ => 1,
-        };
+        let commented =
+            placement::thread_lines(thread).map_or(1, |(start, end)| (end - start) as usize + 1);
         let header = div()
             .id(SharedString::from(format!("pr-thread-{thread_ix}")))
             .debug_selector(move || format!("pr-thread-{thread_ix}"))
@@ -2096,6 +2096,8 @@ impl PullRequestDetailPage {
             }
             Err(error) => self.error = Some(error),
         }
+        // New or resolved review comments show up inline without reopening the diff.
+        self.sync_review_threads(cx);
         if !self.refresh_from_board(cx) && loaded && self.tab == Tab::Code && self.diff.is_none() {
             self.load_diff(false, cx);
         }
@@ -2434,6 +2436,27 @@ impl PullRequestDetailPage {
         self.diff = Some(diff);
         self.review.jumped = None;
         self.rebuild_stream(cx);
+        if std::mem::take(&mut self.pending_finding) {
+            self.jump_to_focus(cx);
+        }
+    }
+
+    /// A Zuse Review finding was clicked: show the PR's full diff at that line,
+    /// with the flagged lines highlighted on the finding's side (base or head)
+    /// and the review comment under them.
+    fn open_finding(&mut self, finding: &crate::code_reviews::OpenFinding, cx: &mut Context<Self>) {
+        if self.selected_commit.is_some() {
+            self.select_commit(None, cx);
+        }
+        self.review.focus = Some(placement::Focus::new(
+            finding.path.clone(),
+            finding.side,
+            finding.start,
+            finding.end,
+        ));
+        self.select_tab(Tab::Code, cx);
+        // Until the patch loads there's nothing to scroll; installing it jumps.
+        self.pending_finding = !self.jump_to_focus(cx) && self.diff.is_none();
     }
 
     /// Floating pill nav. One raised thumb glides between equal-width segments
@@ -3228,6 +3251,28 @@ impl PullRequestDetailPage {
         self.select_tab(TABS[index.min(TABS.len() - 1)].0, cx);
     }
 
+    /// Click a Zuse Review finding, as its row in the Overview does.
+    pub fn fixture_open_finding(
+        &mut self,
+        path: &str,
+        start: u32,
+        end: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let finding = crate::code_reviews::OpenFinding {
+            path: path.to_owned(),
+            start,
+            end,
+            side: zuse_protocol::code_review::FindingSide::New,
+        };
+        self.open_finding(&finding, cx);
+    }
+
+    pub fn fixture_scroll_summary(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.scroll.scroll.set_offset(gpui::point(px(0.0), px(-y)));
+        cx.notify();
+    }
+
     pub fn fixture_select_file(&mut self, index: usize, cx: &mut Context<Self>) {
         self.select_code_file(index, cx);
     }
@@ -3493,12 +3538,10 @@ fn inline_thread(
 
 /// `path:line`, or `path:first-last` for a comment on several lines.
 fn thread_location(thread: &zuse_protocol::ChangeRequestReviewThread) -> String {
-    let end = thread.line.or(thread.original_line);
-    let start = thread.start_line.or(thread.original_start_line);
-    match (start, end) {
-        (Some(start), Some(end)) if start != end => format!("{}:{start}-{end}", thread.path),
-        (_, Some(end)) => format!("{}:{end}", thread.path),
-        _ => thread.path.clone(),
+    match placement::thread_lines(thread) {
+        Some((start, end)) if start != end => format!("{}:{start}-{end}", thread.path),
+        Some((_, end)) => format!("{}:{end}", thread.path),
+        None => thread.path.clone(),
     }
 }
 
@@ -3692,6 +3735,50 @@ impl Render for PullRequestDetailPage {
                 .detail
                 .as_ref()
                 .is_some_and(|detail| detail.activity_comments().next().is_none());
+        if self.tab == Tab::Summary && self.detail.is_some() {
+            if self.zuse_review.is_none() {
+                let review = cx.new(|cx| {
+                    crate::code_reviews::PullRequestReview::new(
+                        self.state.clone(),
+                        self.url.clone(),
+                        self.target.clone(),
+                        cx,
+                    )
+                });
+                // A posted review lands on GitHub; reload so Feedback and checks show it.
+                cx.subscribe(
+                    &review,
+                    |page, _, _: &crate::code_reviews::ReviewPosted, cx| page.refresh(cx),
+                )
+                .detach();
+                cx.subscribe(
+                    &review,
+                    |page, _, finding: &crate::code_reviews::OpenFinding, cx| {
+                        page.open_finding(finding, cx)
+                    },
+                )
+                .detach();
+                self.zuse_review = Some(review);
+            }
+            if let Some(review) = &self.zuse_review {
+                let head = self.detail.as_ref().map(|d| d.head_ref_oid.clone());
+                // The engine names each thread's finding; resolved threads resolve it here.
+                let resolved: std::collections::HashSet<String> = self
+                    .detail
+                    .iter()
+                    .flat_map(|d| d.review_threads.iter().flatten())
+                    .filter(|t| t.is_resolved)
+                    .filter_map(|t| t.zuse_finding.clone())
+                    .collect();
+                review.update(cx, |review, cx| {
+                    if review.head != head || review.resolved != resolved {
+                        review.head = head;
+                        review.resolved = resolved;
+                        cx.notify();
+                    }
+                });
+            }
+        }
         // Comments can be left from the overview as well as the thread. The
         // composer ends the page and scrolls with it; only the section bar
         // floats.
