@@ -4,7 +4,11 @@
 //! inspecting the original resources on the next tick.
 use super::*;
 use crate::managed_bases::ManagedBaseRelease;
-use crate::providers::{boxd::Boxd, prized::Prized};
+use crate::providers::{
+    boxd::Boxd,
+    plugin::{ConfigError, ProviderConfig},
+    prized::Prized,
+};
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
@@ -840,30 +844,30 @@ impl crate::runtime::RuntimeControl {
             return Ok(false);
         }
         let mut backends: BTreeMap<ProviderId, Arc<dyn UserImageBackend>> = BTreeMap::new();
-        if let Ok(key) = std::env::var("BOXD_API_KEY") {
-            let mut provider = Boxd::new(key, std::env::var("BOXD_ORG").ok())
-                .map_err(|_| ApiError::unavailable("user_image_provider_invalid"))?;
-            if let Ok(base) = std::env::var("BOXD_BASE_URL") {
-                provider = provider
-                    .with_base_url(&base)
-                    .map_err(|_| ApiError::unavailable("user_image_provider_invalid"))?;
-            }
+        let invalid = || ApiError::unavailable("user_image_provider_invalid");
+        // Each builder takes its provider's managed connection when it is set.
+        let managed = |manifest| match ProviderConfig::managed(manifest) {
+            Ok(config) => Ok(Some(config)),
+            Err(ConfigError::Missing(_)) => Ok(None),
+            Err(ConfigError::Empty(_)) => Err(invalid()),
+        };
+        if let Some(config) = managed(&crate::providers::boxd::MANIFEST)? {
+            let provider = Boxd::from_config(&config).map_err(|_| invalid())?;
             backends.insert(
                 ProviderId::Boxd,
                 Arc::new(super::boxd::BoxdUserImages::new(Arc::new(provider))),
             );
         }
-        if let Ok(key) = std::env::var("BOAT_API_KEY") {
-            let provider = crate::providers::boat::Boat::new(key)
-                .map_err(|_| ApiError::unavailable("user_image_provider_invalid"))?;
+        if let Some(config) = managed(&crate::providers::boat::MANIFEST)? {
+            let provider =
+                crate::providers::boat::Boat::from_config(&config).map_err(|_| invalid())?;
             backends.insert(
                 ProviderId::Boat,
                 Arc::new(super::boat::BoatUserImages::new(Arc::new(provider))),
             );
         }
-        if let Ok(key) = std::env::var("PRIZED_API_KEY") {
-            let provider = Prized::new(key)
-                .map_err(|_| ApiError::unavailable("user_image_provider_invalid"))?;
+        if let Some(config) = managed(&crate::providers::prized::MANIFEST)? {
+            let provider = Prized::from_config(&config).map_err(|_| invalid())?;
             backends.insert(
                 ProviderId::Prized,
                 Arc::new(super::prized::PrizedUserImages::new(Arc::new(provider))),

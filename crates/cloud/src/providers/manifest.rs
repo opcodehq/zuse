@@ -42,9 +42,50 @@ pub enum ImageStrategy {
     None,
 }
 
+/// One setting a provider connection takes. The managed connection (our own
+/// provider accounts) reads each field from the worker environment variable
+/// `env`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfigField {
+    pub name: &'static str,
+    pub env: &'static str,
+    /// Credentials: never logged, returned to clients or passed to guests.
+    pub secret: bool,
+    /// Unset or empty means the provider is not configured.
+    pub required: bool,
+    /// Deploy preflight error when the managed connection has its required
+    /// fields but not this one.
+    pub managed_preflight: Option<&'static str>,
+}
+impl ConfigField {
+    pub const fn api_key(env: &'static str) -> Self {
+        Self {
+            name: API_KEY,
+            env,
+            secret: true,
+            required: true,
+            managed_preflight: None,
+        }
+    }
+    pub const fn optional(name: &'static str, env: &'static str) -> Self {
+        Self {
+            name,
+            env,
+            secret: false,
+            required: false,
+            managed_preflight: None,
+        }
+    }
+}
+
+/// The config field every provider has.
+pub const API_KEY: &str = "api_key";
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProviderManifest {
     pub id: ProviderId,
+    /// What a connection to this provider needs.
+    pub config: &'static [ConfigField],
     pub layout: MachineLayout,
     /// Can park a computer with its memory kept (memory sleep).
     pub memory_sleep: bool,
@@ -66,6 +107,9 @@ impl ProviderManifest {
     }
     pub fn home_layout(&self) -> bool {
         matches!(self.layout, MachineLayout::Home { .. })
+    }
+    pub fn field(&self, name: &str) -> Option<&'static ConfigField> {
+        self.config.iter().find(|field| field.name == name)
     }
 }
 

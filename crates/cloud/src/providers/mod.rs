@@ -14,6 +14,7 @@ pub mod contract;
 pub mod daytona;
 pub mod e2b;
 pub mod manifest;
+pub mod plugin;
 pub mod prized;
 pub mod registry;
 mod transport;

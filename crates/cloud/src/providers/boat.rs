@@ -14,6 +14,7 @@ use zuse_protocol::cloud_computers::ProviderId;
 pub(crate) const RUNTIME_ANSWERS: &str = "/usr/local/bin/zuse-cloud-runtime --version";
 
 pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[super::manifest::ConfigField::api_key("BOAT_API_KEY")],
     id: zuse_protocol::cloud_computers::ProviderId::Boat,
     layout: super::manifest::MachineLayout::Root,
     memory_sleep: false,
@@ -55,6 +56,10 @@ impl Boat {
         Ok(Self {
             rest: Rest::new("https://boat.dev/api/v1", api_key, "Authorization", true)?,
         })
+    }
+
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        Self::new(config.api_key_for(MANIFEST.id)?)
     }
     fn machine(value: &Value) -> Result<Machine, ProviderError> {
         let state = text(value, "state")?;
@@ -559,5 +564,19 @@ impl Provider for Boat {
             }
         }
         Err(ProviderError::Unavailable)
+    }
+}
+
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
+    }
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        Ok(std::sync::Arc::new(Boat::from_config(config)?))
     }
 }
