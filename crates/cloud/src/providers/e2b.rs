@@ -32,9 +32,13 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     memory_sleep: true,
     first_start: super::manifest::FirstStart::SnapshotResume,
     initial_bootstrap: None,
-    artifact_binding: super::manifest::ArtifactBinding::Required,
+    artifact_binding: super::manifest::ArtifactBinding::Required {
+        name_prefix: "zuse-e2b-stage-",
+    },
+    project_preparation: None,
     images: super::manifest::ImageStrategy::None,
     running_limit: true,
+    applies_size: false,
     legacy_controller: false,
     archive_recovery: true,
 };
@@ -390,9 +394,6 @@ impl Provider for E2b {
         )
         .await
         .map(|_| ())
-    }
-    fn has_running_limit(&self) -> bool {
-        true
     }
     async fn delete(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
         match self.call(Method::DELETE, &["sandboxes", id], None).await {

@@ -248,7 +248,7 @@ impl AllocationProvider for RuntimeProvider {
             }
         }
         let (staged, command) = launch_command(launch, layout);
-        let size_check = if self.provider.applies_size() {
+        let size_check = if crate::providers::manifest::manifest(self.provider.id()).applies_size {
             guest_size_check(&self.size).unwrap_or_default()
         } else {
             String::new()
@@ -602,7 +602,7 @@ impl RetainedProvider for RuntimeProvider {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let command = super::lifecycle::retained_launch_command(
             layout.run_as_task(),
-            layout.launcher(),
+            &layout.launcher(),
             d,
             workspace,
             api,
@@ -626,7 +626,7 @@ impl RetainedProvider for RuntimeProvider {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let command = super::lifecycle::retained_launch_command(
             layout.run_as_task(),
-            layout.launcher(),
+            &layout.launcher(),
             d,
             workspace,
             api,
@@ -710,7 +710,7 @@ impl super::recovery::RecoveryProvider for RuntimeProvider {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let command = super::recovery::capture_status_command(
             layout.run_as_task(),
-            layout.recovery_status_root(),
+            &layout.recovery_status_root(),
             operation,
         );
         super::recovery::capture_status(&self.provider.execute(id, &command).await?)

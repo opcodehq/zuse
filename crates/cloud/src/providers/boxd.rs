@@ -34,7 +34,11 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     initial_bootstrap: Some("stopped-memory-snapshot-v1"),
     artifact_binding: super::manifest::ArtifactBinding::Forbidden,
     images: super::manifest::ImageStrategy::Snapshot,
+    project_preparation: Some(super::manifest::ProjectPreparation {
+        not_configured: "project_preparation_boxd_not_configured",
+    }),
     running_limit: false,
+    applies_size: true,
     legacy_controller: true,
     archive_recovery: true,
 };
@@ -1034,6 +1038,35 @@ impl super::plugin::ProviderPlugin for Plugin {
         Ok(std::sync::Arc::new(
             Boxd::from_config(config)?.with_sleep_mode(mode),
         ))
+    }
+    fn user_images(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::project_caches::user_images::UserImageBackend>>,
+        ProviderError,
+    > {
+        Ok(Some(std::sync::Arc::new(
+            crate::project_caches::user_images::boxd::BoxdUserImages::on(Boxd::from_config(
+                config,
+            )?),
+        )))
+    }
+    fn project_preparation(
+        &self,
+        config: &super::plugin::ProviderConfig,
+        context: &crate::project_caches::worker::PreparationContext,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::project_caches::worker::PreparationBackend>>,
+        ProviderError,
+    > {
+        Ok(Some(std::sync::Arc::new(
+            crate::project_caches::boxd::BoxdPreparation::new(
+                context.pool.clone(),
+                std::sync::Arc::new(Boxd::from_config(config)?),
+                context.bundles.clone(),
+            ),
+        )))
     }
 }
 

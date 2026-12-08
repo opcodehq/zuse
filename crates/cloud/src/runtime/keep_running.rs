@@ -32,7 +32,7 @@ impl RuntimeControl {
             .resolver(registry)
             .sweep()
             .into_iter()
-            .filter(|swept| swept.adapter.has_running_limit())
+            .filter(|swept| crate::providers::manifest::manifest(swept.provider).running_limit)
             .map(|swept| (swept.provider.as_str(), swept.adapter))
             .collect();
         let limited: Vec<&str> = adapters.keys().copied().collect();

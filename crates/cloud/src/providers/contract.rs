@@ -148,18 +148,15 @@ pub trait Provider: Send + Sync {
         }
     }
     async fn allocate(&self, request: &Allocation<'_>) -> Result<Machine, ProviderError>;
-    /// Whether [`Self::apply_size`] can change an existing machine's size, so
-    /// launch checks the guest's own CPU and memory against its plan.
-    fn applies_size(&self) -> bool {
-        false
-    }
     /// Bring an existing machine to its plan size and confirm the provider
-    /// reports it. Providers that size machines only at create refuse.
+    /// reports it. Providers that size machines only at create (manifest
+    /// `applies_size` false) refuse.
     async fn apply_size(&self, _id: &str, _size: &str) -> Result<(), ProviderError> {
         Err(ProviderError::Rejected)
     }
     async fn sleep(&self, id: &str) -> Result<ProviderOperation, ProviderError>;
-    /// Only an authenticated, checked-flushed in-process park may request RAM preservation.
+    /// Only an authenticated, checked-flushed in-process park may request RAM
+    /// preservation, and only where the manifest states `memory_sleep`.
     async fn sleep_memory(&self, _id: &str) -> Result<ProviderOperation, ProviderError> {
         Err(ProviderError::Rejected)
     }
@@ -180,14 +177,10 @@ pub trait Provider: Send + Sync {
     async fn execute(&self, id: &str, command: &str) -> Result<ExecResult, ProviderError>;
     async fn upload(&self, id: &str, path: &str, contents: &[u8]) -> Result<(), ProviderError>;
     /// Push back a provider-side running limit for a computer that is still in
-    /// use. Providers whose limit already outlasts any run keep this no-op.
+    /// use. The worker calls this only where the manifest states a
+    /// `running_limit`; other providers keep this no-op.
     async fn keep_running(&self, _id: &str) -> Result<(), ProviderError> {
         Ok(())
-    }
-    /// Whether [`Self::keep_running`] does anything, so the worker only visits
-    /// computers whose provider can end them mid-task.
-    fn has_running_limit(&self) -> bool {
-        false
     }
     /// Every machine this provider account can see, asleep ones included, for
     /// the reconciliation pass. `Ok(None)`: this adapter cannot list machines.
