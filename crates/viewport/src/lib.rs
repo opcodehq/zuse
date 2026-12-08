@@ -1750,6 +1750,7 @@ impl WorkspaceView {
                         // response binds the next foreground before reads resume.
                         let actor_changed = self.cloud_account["user"]["id"] != value["user"]["id"];
                         self.retire_runtime_profile(cx);
+                        self.connected = false;
                         if actor_changed {
                             self.provider_logins.clear();
                             self.legacy_import_confirmation = false;
