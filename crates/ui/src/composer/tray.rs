@@ -1915,62 +1915,45 @@ impl Composer {
         let key = key.to_owned();
         let watch_key = key.clone();
         let watched_chat = chat.to_owned();
-        let task =
-            cx.spawn(async move |this, cx| {
-                loop {
-                    if this
-                        .update(cx, |this, cx| {
-                            let active = this.state.read(cx).selected_chat.as_deref()
-                                == Some(watched_chat.as_str());
-                            if !active {
-                                this.tray.usage_recovery = None;
-                            }
-                            active
-                        })
-                        .ok()
-                        != Some(true)
-                    {
-                        return;
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(revision) = this.update(cx, |this, cx| {
+                    if this.state.read(cx).selected_chat.as_deref() != Some(watched_chat.as_str()) {
+                        this.tray.usage_recovery = None;
+                        return None;
                     }
-                    let revision = this
-                        .update(cx, |this, _| {
-                            this.tray
-                                .usage_recovery
-                                .as_ref()
-                                .filter(|r| r.key == watch_key && !r.busy)
-                                .map(|r| r.revision)
-                        })
-                        .ok()
-                        .flatten();
-                    if let Some(revision) = revision {
-                        let reply = engine
-                            .client()
-                            .call(methods::GET_USAGE_RESUME, params.clone())
-                            .await;
-                        if this
-                            .update(cx, |this, cx| {
-                                if let Some(r) = this.tray.usage_recovery.as_mut().filter(|r| {
-                                    r.key == watch_key && r.revision == revision && !r.busy
-                                }) {
-                                    if let Ok(status) = reply.and_then(|v| {
-                                        serde_json::from_value(v)
-                                            .map_err(|e| zuse_rpc::RpcError::Failed(e.to_string()))
-                                    }) {
-                                        if r.status != status {
-                                            r.status = status;
-                                            cx.notify();
-                                        }
-                                    }
-                                }
+                    this.tray
+                        .usage_recovery
+                        .as_ref()
+                        .filter(|r| r.key == watch_key && !r.busy)
+                        .map(|r| r.revision)
+                }) else {
+                    return;
+                };
+                if let Some(revision) = revision
+                    && let Ok(status) = engine
+                        .client()
+                        .call_as::<UsageResumeStatus>(methods::GET_USAGE_RESUME, params.clone())
+                        .await
+                {
+                    this.update(cx, |this, cx| {
+                        let Some(r) =
+                            this.tray.usage_recovery.as_mut().filter(|r| {
+                                r.key == watch_key && r.revision == revision && !r.busy
                             })
-                            .is_err()
-                        {
+                        else {
                             return;
+                        };
+                        if r.status != status {
+                            r.status = status;
+                            cx.notify();
                         }
-                    }
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    })
+                    .ok();
                 }
-            });
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        });
         self.tray.usage_recovery = Some(UsageRecovery {
             key,
             status: Default::default(),
@@ -2001,14 +1984,14 @@ impl Composer {
             methods::RESUME_USAGE_LIMIT
         };
         cx.spawn(async move |this, cx| {
-            let result = engine.client().call(method, params).await;
+            let result = engine
+                .client()
+                .call_as::<UsageResumeStatus>(method, params)
+                .await;
             this.update(cx, |this, cx| {
                 if let Some(r) = this.tray.usage_recovery.as_mut().filter(|r| r.key == key) {
                     r.busy = false;
-                    match result.and_then(|v| {
-                        serde_json::from_value(v)
-                            .map_err(|e| zuse_rpc::RpcError::Failed(e.to_string()))
-                    }) {
+                    match result {
                         Ok(status) => r.status = status,
                         Err(error) => r.error = Some(error.to_string()),
                     }

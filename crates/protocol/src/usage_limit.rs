@@ -17,13 +17,10 @@ impl UsageLimitNotice {
             .split_once("your limit will reset in ")
             .and_then(|(_, rest)| {
                 let sentence = rest.split(['.', '\n']).next()?;
-                let words: Vec<_> = sentence
+                let mut words = sentence
                     .split(|c: char| c.is_whitespace() || c == ',')
-                    .filter(|word| !word.is_empty())
-                    .collect();
+                    .filter(|word| !word.is_empty());
                 let mut seconds = 0i64;
-                let mut count = 0;
-                let mut words = words.iter().copied().peekable();
                 while let Some(word) = words.next() {
                     if word == "and" {
                         continue;
@@ -39,9 +36,8 @@ impl UsageLimitNotice {
                         _ => return None,
                     };
                     seconds = seconds.checked_add(value.checked_mul(unit)?)?;
-                    count += 1;
                 }
-                (count > 0 && seconds > 0)
+                (seconds > 0)
                     .then_some(seconds)
                     .and_then(|seconds| at_ms.checked_add(seconds.checked_mul(1000)?))
             });

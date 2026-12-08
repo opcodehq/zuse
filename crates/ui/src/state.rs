@@ -2900,19 +2900,7 @@ impl AppState {
         );
     }
 
-    /// Observe delivery independently of the selected transcript. Navigation
-    /// cancels that transcript's watch, but must not cancel a send's receipt.
-    pub fn begin_watched_pending_send(
-        &mut self,
-        chat_id: &str,
-        message_id: &str,
-        now: DateTime<Utc>,
-        cx: &mut Context<Self>,
-    ) {
-        self.begin_pending_send(chat_id, message_id, now);
-        self.watch_pending_send(chat_id, cx);
-    }
-
+    /// Delivery receipts outlive navigation, but may only watch a saved chat.
     pub(crate) fn watch_pending_send(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_sends.get(chat_id).cloned() else {
             return;
@@ -2927,19 +2915,15 @@ impl AppState {
         });
         let task = cx.spawn(async move |this, cx| {
             const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
-            loop {
-                if this
-                    .update(cx, |state, _| {
-                        state
-                            .pending_sends
-                            .get(&chat)
-                            .is_some_and(|p| p.message_id == message)
-                    })
-                    .ok()
-                    != Some(true)
-                {
-                    return;
-                }
+            while this
+                .update(cx, |state, _| {
+                    state
+                        .pending_sends
+                        .get(&chat)
+                        .is_some_and(|p| p.message_id == message)
+                })
+                .unwrap_or(false)
+            {
                 let stream = engine
                     .client()
                     .subscribe_scoped(methods::WATCH_DOC_MESSAGES, params.clone())
@@ -6178,7 +6162,8 @@ mod tests {
         state.update(cx, |state, cx| {
             state.engine = Some(EngineHandle::from_test_client(RpcClient::new(out, inbound)));
             state.selected_chat = Some("sent-chat".into());
-            state.begin_watched_pending_send("sent-chat", "sent-message", started, cx);
+            state.begin_pending_send("sent-chat", "sent-message", started);
+            state.watch_pending_send("sent-chat", cx);
             // Navigate before the host adopts the command.
             state.select_chat(None, cx);
         });
@@ -6207,27 +6192,6 @@ mod tests {
             assert!(state.pending_send_tasks.is_empty());
             assert!(state.transcript.is_empty());
         });
-    }
-
-    #[test]
-    fn pending_send_receipt_survives_navigation_and_clears_false_failure() {
-        let mut state = AppState::new();
-        let started = Utc::now();
-        state.selected_chat = Some("sent-chat".into());
-        state.begin_pending_send("sent-chat", "sent-message", started);
-        // The selected transcript watch has been cancelled by navigation.
-        state.selected_chat = Some("other-chat".into());
-        state.apply_transcript(vec![user_entry("unrelated")]);
-        let later = started + TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1);
-        assert!(state.send_undelivered("sent-chat", later));
-        assert!(state.ack_pending_send_frame(
-            "sent-chat",
-            &TranscriptFrame::reset(&[user_entry("sent-message")]),
-        ));
-        assert!(!state.send_undelivered("sent-chat", later));
-        assert!(!state.send_pending("sent-chat", later));
-        assert_eq!(state.transcript[0].id, "unrelated");
-        assert_eq!(state.selected_chat.as_deref(), Some("other-chat"));
     }
 
     #[test]

@@ -2318,7 +2318,8 @@ impl Composer {
         .flatten();
         if let Some(id) = &pending_message {
             self.state.update(cx, |state, cx| {
-                state.begin_watched_pending_send(&chat_id, id, chrono::Utc::now(), cx);
+                state.begin_pending_send(&chat_id, id, chrono::Utc::now());
+                state.watch_pending_send(&chat_id, cx);
                 cx.notify();
             });
         }
