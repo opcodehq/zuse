@@ -47,7 +47,10 @@ struct WorkspaceView: View {
   @State private var showProject = false
   @State private var showComputers = false
   @State private var modelCatalog: [ModelProvider] = []
+  /// The computer can change a chat's agent, and its model mid-turn.
+  @State private var switchesAgents = false
   @State private var branchName: String?
+  @State private var dictation = Dictation()
   #if os(iOS)
     /// Kept out of this view's own state, where the keyboard coming up would redraw the whole app.
     @State private var composerFocus = ComposerFocus()
@@ -465,6 +468,7 @@ struct WorkspaceView: View {
             let models = try await ModelProvider.load(rpc)
             try Task.checkCancellation()
             modelCatalog = models
+            switchesAgents = await rpc.canonical
             if let session = workspace.selectedChat {
               let branch: String?
               if await rpc.canonical {
@@ -497,6 +501,8 @@ struct WorkspaceView: View {
   private var observedWorkspace: some View {
     routedWorkspace
       .onChange(of: workspace.selectedSession?.id) {
+        dictation.end()
+        dictation.reviewing = false
         guard let session = workspace.selectedSession else { return }
         // Zapper conversations stay in the stack that opened them.
         if workspace.zappers.keepsChat(session.id) { return }
@@ -1244,6 +1250,7 @@ struct WorkspaceView: View {
         }
       )
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay {
@@ -1307,8 +1314,12 @@ struct WorkspaceView: View {
       Image(systemName: "plus").font(.system(size: 20)).frame(width: 44, height: 48)
       Text("Ask Zuse").font(.system(size: 17)).foregroundStyle(.tertiary)
       Spacer()
-      modelMenu(session).frame(maxWidth: 128).fixedSize()
-      ComposerSendGlyph(symbol: "arrow.up", enabled: false, busy: false)
+      modelMenu(session).frame(maxWidth: 164).fixedSize()
+      #if os(iOS)
+        DictationButton(dictation: dictation, text: .constant(""))
+      #else
+        ComposerSendGlyph(symbol: "arrow.up", enabled: false, busy: false)
+      #endif
     }
     .foregroundStyle(.secondary).padding(.horizontal, 3)
     .frame(height: 46)
@@ -1324,7 +1335,8 @@ struct WorkspaceView: View {
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {
-    composerFocused || !workspace.attachments.isEmpty
+    composerFocused || !workspace.attachments.isEmpty || dictation.active
+      || (dictation.reviewing && !workspace.draft.isEmpty)
   }
   /// Where a message from the composer will run.
   private var composerContext: String? {
@@ -1333,6 +1345,7 @@ struct WorkspaceView: View {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
   private var composerPlaceholder: String {
+    if dictation.phase == .listening { return "Listening…" }
     if workspace.connectionIssue, !workspace.isCloudActive {
       return "Reconnecting to your computer…"
     }
@@ -1375,9 +1388,14 @@ struct WorkspaceView: View {
           .padding(.top, composerExpanded ? 12 : 12).padding(.bottom, composerExpanded ? 2 : 12)
         if composerExpanded {
           HStack(spacing: 4) {
-            attachmentMenu
-            Spacer(minLength: 4)
-            modelMenu(workspace.selectedSession)
+            if dictation.active {
+              DictationBar(dictation: dictation)
+            } else {
+              attachmentMenu
+              Spacer(minLength: 4)
+              modelMenu(workspace.selectedSession)
+              dictateControl
+            }
             sendControl
           }.padding(.horizontal, 4)
         }
@@ -1386,8 +1404,13 @@ struct WorkspaceView: View {
       .overlay(alignment: .trailing) {
         if !composerExpanded {
           HStack(spacing: 4) {
-            modelMenu(workspace.selectedSession).frame(maxWidth: 128)
-            sendControl
+            modelMenu(workspace.selectedSession).frame(maxWidth: 164)
+            #if os(iOS)
+              // With nothing to send, you can say it instead.
+              if hasDraft || stopsTurn { sendControl } else { dictateControl }
+            #else
+              sendControl
+            #endif
           }.padding(.trailing, 3)
         }
       }
@@ -1398,6 +1421,14 @@ struct WorkspaceView: View {
     }
     .frame(maxWidth: 720).frame(maxWidth: .infinity)
     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 6)
+    .dictationProblem(dictation)
+    .onDisappear { dictation.end() }
+    // From here the keyboard says whether the composer is open.
+    .onChange(of: composerFocused) { if composerFocused { dictation.reviewing = false } }
+  }
+  private var dictateControl: some View {
+    DictationButton(dictation: dictation, text: $workspace.draft)
+      .disabled(!workspace.composerEditable && workspace.connectionState != "Preview · offline")
   }
   private var composerInput: some View {
     // Here rather than on the whole app, which would redraw with every letter.
@@ -1472,17 +1503,21 @@ struct WorkspaceView: View {
     if let session {
       ModelPickerButton(
         catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
-        lockedProvider: isSampleCatalog ? nil : session.providerId, sample: isSampleCatalog,
+        // A Zapper's agent is chosen on its own page.
+        lockedProvider: isSampleCatalog
+          || (switchesAgents && !workspace.zappers.keepsChat(session.id))
+          ? nil : session.providerId,
+        sample: isSampleCatalog,
         modelOptions: Binding(
           get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 })
-      ) { _, model in
+      ) { agent, model in
         #if DEBUG
           if isSampleCatalog {
             workspace.choosePreviewModel(model)
             return
           }
         #endif
-        Task { await workspace.setModel(model) }
+        workspace.setModel(model, agent: agent)
       }.disabled(modelPickerDisabled)
     }
   }
@@ -1500,7 +1535,7 @@ struct WorkspaceView: View {
       }
     #endif
     return !workspace.sessionReady || workspace.connectionState != "Connected"
-      || workspace.transcript.activeTurnID != nil || modelCatalog.isEmpty
+      || (workspace.transcript.activeTurnID != nil && !switchesAgents) || modelCatalog.isEmpty
   }
   private var sendControl: some View {
     Button {
@@ -1508,6 +1543,7 @@ struct WorkspaceView: View {
         if stopsTurn {
           await workspace.stop()
         } else {
+          dictation.end()
           await workspace.send()
         }
       }

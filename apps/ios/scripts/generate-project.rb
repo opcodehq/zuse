@@ -149,6 +149,8 @@ ios_info = {
   'CADisableMinimumFrameDurationOnPhone' => true,
   'NSCameraUsageDescription' => 'Take photos to add to a chat, and scan a pairing QR code to connect to your computer.',
   'NSLocalNetworkUsageDescription' => 'Connect to your Zuse computer on the local network.',
+  'NSMicrophoneUsageDescription' => 'Dictate messages instead of typing them. What you say is turned into text on your device.',
+  'NSSpeechRecognitionUsageDescription' => 'Turn what you say into text for your message, on your device.',
   # A tailnet address (*.ts.net) carries only end-to-end encrypted pairing records, so plain
   # HTTP to it is allowed, as on the local network.
   'NSAppTransportSecurity' => {

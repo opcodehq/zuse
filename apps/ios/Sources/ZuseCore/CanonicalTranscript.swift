@@ -128,7 +128,12 @@ public struct CanonicalTranscript: Sendable {
   /// `tool_use`) plus its entry's identity, status, start and duration under `_entry*` keys, so
   /// `ChatTimeline` can rebuild turns. Questions travel separately as `interactions`.
   public func messages(sessionID: String) -> [ChatMessage] {
-    entries.flatMap { entry in
+    var agent: String?
+    return entries.flatMap { entry in
+      agent =
+        entry["parts"].array.last { $0["kind"].string == "agentContext" }?["agent"]["harness"]
+        .string
+        ?? agent
       let stamp = entry["createdAt"].int.map {
         Date(timeIntervalSince1970: Double($0) / 1000).formatted(.iso8601)
       }
@@ -146,6 +151,7 @@ public struct CanonicalTranscript: Sendable {
         content["_createdAt"] = entry["createdAt"]
         if kind == "tool" {
           content.merge(Self.toolContent(part)) { $1 }
+          content["_agent"] = agent.map(JSONValue.string)
           if stepsSummarized, Self.isSummary(part) {
             content["_summarized"] = .bool(true)
           }

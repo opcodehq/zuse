@@ -435,6 +435,10 @@ public enum CloudErrorText {
       return "The files couldn’t be uploaded. Send again."
     case "server_command_admission_update_required":
       return "This chat’s computer needs an update before it can have more sessions."
+    case "workspace_agent_switch_update_required":
+      return "This chat’s computer needs an update before it can switch agents."
+    case "cloud_task_agent_not_installed", "cloud_task_model_not_installed":
+      return "This chat’s computer doesn’t have that model. Pick another one."
     case "runtime_agent_unsupported": return "This agent can't run in the cloud yet."
     case "organization_workspaces_disabled":
       return "Cloud isn't enabled for this organization."

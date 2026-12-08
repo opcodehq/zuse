@@ -1969,10 +1969,10 @@ private struct CloudLaunch {
     // Its first message runs what it shows: the chat's settings, with what is picked for the next.
     let parent = sessions.first { $0.id == chat.id } ?? chat
     cloudChoices.inherit(from: chat.id, to: id)
-    let session = SessionRow(
-      id: id, projectId: chat.projectId, title: "New chat", providerId: parent.providerId,
-      model: cloudChoices.value(.model, chat: id, saved: parent.model), worktreeId: nil,
-      threadId: chat.id)
+    let session = withCloudChoice(
+      SessionRow(
+        id: id, projectId: chat.projectId, title: "New chat", providerId: parent.providerId,
+        model: parent.model, worktreeId: nil, threadId: chat.id))
     startedSessions.append(session)
     return session
   }
@@ -1998,9 +1998,18 @@ private struct CloudLaunch {
     sessionPages[id] = Transcript(cached: messages).messages
   }
 
-  func setModel(_ model: String) async {
-    guard sessionReady, let session = selectedSession, let rpc, connectionState == "Connected",
-      transcript.activeTurnID == nil
+  /// Changes what the open chat's next message runs on: another model, or another agent. A turn
+  /// under way keeps its own. The picks of a sheet are made one after another.
+  func setModel(_ model: String, agent: String) {
+    let last = modelChange
+    modelChange = Task {
+      await last?.value
+      await changeModel(model, agent: agent)
+    }
+  }
+  @ObservationIgnored private var modelChange: Task<Void, Never>?
+  private func changeModel(_ model: String, agent: String) async {
+    guard sessionReady, let session = selectedSession, let rpc, connectionState == "Connected"
     else { return }
     let generation = sessionGeneration
     do {
@@ -2009,17 +2018,20 @@ private struct CloudLaunch {
           let config = try await chatConfig(session, via: rpc)
           guard generation == sessionGeneration else { return }
           cloudChoices.pick(
+            .harness, agent, chat: session.id, saved: config["harness"].string ?? "")
+          cloudChoices.pick(
             .model, model, chat: session.id, saved: config["model"].string ?? "")
-          selectedSession = session.with(model: model)
+          selectedSession = session.with(providerId: agent, model: model)
           return
         }
-        let updated = try await CanonicalWorkspace(rpc).setModel(chatID: session.id, model: model)
+        let updated = try await CanonicalWorkspace(rpc).setModel(
+          chatID: session.id, harness: agent, model: model)
         guard generation == sessionGeneration else { return }
         selectedSession = updated
         sessions = sessions.map { $0.id == updated.id ? updated : $0 }
         return
       }
-
+      guard agent == session.providerId, transcript.activeTurnID == nil else { return }
       _ = try await rpc.call(
         "session.setModel", ["sessionId": .string(session.id), "model": .string(model)])
       let updated = try await rpc.call("session.get", ["sessionId": .string(session.id)]).decode(
@@ -2055,8 +2067,9 @@ private struct CloudLaunch {
   /// A cloud chat, with the model picked for its next message.
   private func withCloudChoice(_ session: SessionRow) -> SessionRow {
     guard source?.isCloud == true else { return session }
-    return session.with(
-      model: cloudChoices.value(.model, chat: session.id, saved: session.model))
+    let agent = cloudChoices.agent(
+      chat: session.id, harness: session.providerId, model: session.model)
+    return session.with(providerId: agent.harness, model: agent.model)
   }
   func addProject(path: String) async throws {
     guard let rpc else { throw ClientError("Connect to a computer first.") }
