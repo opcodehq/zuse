@@ -387,12 +387,7 @@ impl RuntimeControl {
         if deleted(&row) {
             return Err(ApiError::conflict("cloud_workspace_deleted"));
         }
-        if row["provider"] != "boxd"
-            && !(config["rustProviderControllerVersion"] == 1
-                && zuse_protocol::cloud_computers::ProviderId::ALL
-                    .iter()
-                    .any(|p| row["provider"] == p.as_str()))
-        {
+        if super::resolver::Controller::of(&row).provider().is_none() {
             return Err(ApiError::conflict("cloud_lifecycle_provider_unsupported"));
         }
         if empty_archive(&row) {
