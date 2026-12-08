@@ -308,6 +308,10 @@ class Handler(BaseHTTPRequestHandler):
                 return send(204)
             if rest[1:] == ["revoke"]:
                 row["state"] = "revoked"
+            elif rest[1:] == ["resend"]:
+                if row["state"] != "pending":
+                    return send(409, {"error": "invitation_invalid"})
+                row["resent_at"] = datetime.now(timezone.utc).isoformat()
             elif "role_slug" in body:
                 row["role"] = {"slug": body["role_slug"]}
             return send(200, row)

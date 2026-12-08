@@ -1508,6 +1508,7 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_RUNS
             | zuse_protocol::methods::CLOUD_WORKSPACE_MEMBER_UPDATE
             | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_RESEND
             | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE
             | zuse_protocol::methods::CLOUD_WORKSPACE_CLEANUP
             | zuse_protocol::methods::CLOUD_WORKSPACE_LIST
@@ -1669,6 +1670,10 @@ impl CloudApi {
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_INVITE => {
                         path.push("invitations".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_RESEND => {
+                        path.extend(["invitations".into(), "resend".into()]);
                         body = Some(params);
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE => {

@@ -586,7 +586,7 @@ impl TeamCard {
         select.into_any_element()
     }
 
-    /// A ⋯ button opening a one-item menu with a destructive action.
+    /// A ⋯ button opening row actions.
     fn row_menu(
         &self,
         key: String,
@@ -620,11 +620,17 @@ impl TeamCard {
         trigger.into_any_element()
     }
 
-    /// Runs a ⋯ menu choice: `{"revoke": id}` or `{"cleanup": {...}}`.
+    /// Runs a ⋯ menu choice for an invitation or cloud machine.
     fn row_action(&mut self, action: Value, cx: &mut Context<Self>) {
         if let Some(id) = action["revoke"].as_str() {
             self.mutate(
                 methods::CLOUD_WORKSPACE_INVITE_REVOKE,
+                json!({"invitationId":id}),
+                cx,
+            );
+        } else if let Some(id) = action["resend"].as_str() {
+            self.mutate(
+                methods::CLOUD_WORKSPACE_INVITE_RESEND,
                 json!({"invitationId":id}),
                 cx,
             );
@@ -646,7 +652,12 @@ impl TeamCard {
         let admin = matches!(role, "owner" | "admin");
         let owner = role == "owner";
         let members = self.data["members"].as_array().cloned().unwrap_or_default();
-        let invitations = self.data["invitations"].as_array().cloned().unwrap_or_default();
+        let invitations: Vec<_> = self.data["invitations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|invitation| invitation["state"] == "pending")
+            .collect();
         let mut card = div().flex().flex_col();
         if !admin && members.is_empty() {
             card = card.child(kit::row_item(
@@ -728,9 +739,15 @@ impl TeamCard {
                     SharedString::from(format!("workspace-invite-actions-{index}")),
                     "Invitation actions",
                     vec![(
+                        SharedString::from(format!("workspace-resend-invite-{index}")),
+                        "refresh",
+                        "Resend invitation",
+                        false,
+                        json!({"resend":id}),
+                    ), (
                         SharedString::from(format!("workspace-revoke-invite-{index}")),
                         "close-circle",
-                        "Revoke invitation",
+                        "Cancel invitation",
                         true,
                         json!({"revoke":id}),
                     )],

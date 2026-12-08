@@ -21,7 +21,7 @@ struct Invite {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Revoke {
+struct InvitationAction {
     invitation_id: String,
 }
 fn directory(state: &AppState) -> Result<&WorkosDirectory, ApiError> {
@@ -52,6 +52,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/workspace/members", get(members))
         .route("/v1/workspace/members/update", post(update))
         .route("/v1/workspace/invitations", get(invitations).post(invite))
+        .route("/v1/workspace/invitations/resend", post(resend))
         .route("/v1/workspace/invitations/revoke", post(revoke))
         .layer(DefaultBodyLimit::max(8192))
 }
@@ -193,14 +194,35 @@ async fn invite(
 async fn revoke(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<Revoke>,
+    Json(body): Json<InvitationAction>,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
-    let api = directory(&state)?;
-    let rows: Vec<Value> = api.list("invitations", org(&access)?).await?;
+    change_pending_invitation(&state, &headers, &body.invitation_id, "revoke").await?;
+    Ok(Json(json!({"revoked":true})))
+}
+
+async fn resend(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<InvitationAction>,
+) -> Result<Json<Value>, ApiError> {
+    change_pending_invitation(&state, &headers, &body.invitation_id, "resend").await?;
+    Ok(Json(json!({"resent":true})))
+}
+
+async fn change_pending_invitation(
+    state: &AppState,
+    headers: &HeaderMap,
+    invitation_id: &str,
+    action: &'static str,
+) -> Result<(), ApiError> {
+    let access = state.access(headers, AccessKind::Administration).await?;
+    let api = directory(state)?;
+    let organization = org(&access)?;
+    let rows: Vec<Value> = api.list("invitations", organization).await?;
     if !rows.iter().any(|i| {
-        i["id"] == body.invitation_id
-            && i["organization_id"].as_str() == Some(org(&access).unwrap_or(""))
+        i["id"] == invitation_id
+            && i["organization_id"] == organization
+            && i["state"] == "pending"
     }) {
         return Err(ApiError::not_found("workspace_invitation_not_found"));
     }
@@ -209,21 +231,20 @@ async fn revoke(
         api.endpoint(&[
             "user_management",
             "invitations",
-            &body.invitation_id,
-            "revoke",
+            invitation_id,
+            action,
         ]),
         Some(json!({})),
     )
     .await?;
     super::workspace_administration::audit(
-        &state,
+        state,
         &access,
-        "workspace.invitation.revoke",
-        &body.invitation_id,
-        "Workspace invitation revoked",
+        &format!("workspace.invitation.{action}"),
+        invitation_id,
+        "Pending workspace invitation updated",
     )
-    .await?;
-    Ok(Json(json!({"revoked":true})))
+    .await
 }
 mod transition;
 pub(crate) use transition::require_content_membership;

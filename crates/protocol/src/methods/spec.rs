@@ -718,6 +718,7 @@ pub const METHODS: &[Method] = &[
     m(CLOUD_WORKSPACE_AUTOMATION_RUNS).route(Cloud).read(),
     m(CLOUD_WORKSPACE_MEMBER_UPDATE).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_INVITE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE_RESEND).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_INVITE_REVOKE).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_CLEANUP).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_LIST).route(Cloud).read().hosted(),

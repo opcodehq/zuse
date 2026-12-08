@@ -167,6 +167,7 @@ fn unbound_control(method: &str) -> bool {
             | methods::CLOUD_WORKSPACE_AGREEMENT
             | methods::CLOUD_WORKSPACE_MEMBER_UPDATE
             | methods::CLOUD_WORKSPACE_INVITE
+            | methods::CLOUD_WORKSPACE_INVITE_RESEND
             | methods::CLOUD_WORKSPACE_INVITE_REVOKE
             | methods::CLOUD_WORKSPACE_CLEANUP
             | methods::CLOUD_BILLING_SUMMARY
