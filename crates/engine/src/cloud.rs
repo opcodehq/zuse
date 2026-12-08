@@ -34,6 +34,16 @@ use std::{
 };
 use zuse_model::cloud::{Head, Workspace};
 
+/// A catalog row adds activity relative to the signed-in workspace member.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogWorkspace {
+    #[serde(flatten)]
+    workspace: Workspace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_teammate_message_at: Option<i64>,
+}
+
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
 /// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
 /// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
@@ -2313,7 +2323,7 @@ impl CloudApi {
                     )
                     .await?;
                 // One row this build can't read never hides the others.
-                let mut rows: Vec<Workspace> = value["workspaces"]
+                let mut rows: Vec<CatalogWorkspace> = value["workspaces"]
                     .as_array()
                     .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?
                     .iter()
@@ -2327,10 +2337,10 @@ impl CloudApi {
                     .collect();
                 for row in &mut rows {
                     if organization.is_none() {
-                        self.local_cleanup(&account, row, false);
+                        self.local_cleanup(&account, &mut row.workspace, false);
                     }
                 }
-                rows.retain(|row| row.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
+                rows.retain(|row| row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
@@ -2789,6 +2799,20 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_workspace_preserves_viewer_specific_teammate_activity() {
+        let mut wire = json!({
+            "workspaceId": "workspace", "chatId": "chat", "initialSessionId": "session",
+            "branch": "main", "state": "ready", "desiredState": "ready",
+            "statusCode": "ready", "revision": 1
+        });
+        let older_server: CatalogWorkspace = serde_json::from_value(wire.clone()).unwrap();
+        assert!(older_server.last_teammate_message_at.is_none());
+        wire["lastTeammateMessageAt"] = json!(123);
+        let current: CatalogWorkspace = serde_json::from_value(wire).unwrap();
+        assert_eq!(serde_json::to_value(current).unwrap()["lastTeammateMessageAt"], 123);
+    }
+
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {
         for origin in [

@@ -90,6 +90,7 @@ fn snapshot_without(method: &str, value: &Value, hidden: &dyn Fn(&str) -> bool) 
                 "providerId",
                 "updatedAt",
                 "createdAt",
+                "lastTeammateMessageAt",
                 "rpcProtocol",
                 "statusCode",
                 // The agent id (never its connection) lets a saved row show
@@ -186,10 +187,11 @@ mod tests {
         );
         let v = snapshot(
             LIST,
-            &json!({"workspaces":[{"workspaceId":"w","state":"paused","agent":"codex","agentConnectionId":"connection-secret","bootstrap":{"secret":"hidden"},"messages":["private text"]}]}),
+            &json!({"workspaces":[{"workspaceId":"w","state":"paused","agent":"codex","lastTeammateMessageAt":123,"agentConnectionId":"connection-secret","bootstrap":{"secret":"hidden"},"messages":["private text"]}]}),
         );
         assert_eq!(v["workspaces"][0]["state"], "paused");
         assert_eq!(v["workspaces"][0]["agent"], "codex");
+        assert_eq!(v["workspaces"][0]["lastTeammateMessageAt"], 123);
         assert!(!v.to_string().contains("private text"));
         assert!(!v.to_string().contains("connection-secret"));
     }
