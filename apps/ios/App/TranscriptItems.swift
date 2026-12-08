@@ -32,6 +32,8 @@ private enum TextSize {
 /// One transcript row: a message you sent, the agent's work or reply, or an event between them.
 struct TimelineItemView: View {
   let item: TimelineItem
+  /// Draws only the end of a long reply.
+  var tail: Int?
   let rpc: RPCClient?
   var respond: ((ChatMessage, String) async throws -> Void)?
   var resize: RowResize?
@@ -49,7 +51,7 @@ struct TimelineItemView: View {
   @ViewBuilder private var content: some View {
     switch item {
     case .user(let user): UserMessageView(user: user, rpc: rpc, resize: resize)
-    case .reply(let reply): ReplyView(reply: reply)
+    case .reply(let reply): ReplyView(reply: reply, tail: tail)
     case .activity(let activity): ActivityView(activity: activity, rpc: rpc, resize: resize)
     case .footer(let footer): TurnFooterView(footer: footer, openChanges: openChanges)
     case .notice(let notice): NoticeView(notice: notice)
@@ -224,14 +226,20 @@ private struct WrappingRow: Layout {
 /// The answer itself: plain, well-set prose with no container.
 private struct ReplyView: View {
   let reply: TimelineReply
+  let tail: Int?
   var body: some View {
-    ChatMarkdown(text: reply.text, size: .reply)
+    let text = ChatMarkdown(text: reply.text, size: .reply, tail: tail)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.top, 6).padding(.bottom, 2)
-      .contextMenu {
+    #if os(iOS)
+      // Holding down on the text selects it.
+      text
+    #else
+      text.contextMenu {
         Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(reply.text) }
         ShareLink(item: reply.text)
       }
+    #endif
   }
 }
 

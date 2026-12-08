@@ -11,6 +11,7 @@ import ZuseCore
   var body: some Scene {
     WindowGroup {
       WorkspaceView(workspace: workspace).tint(AppTheme.accent)
+        .background { ChatMarkdownWarmUp() }
         .background(AppTheme.surface.ignoresSafeArea())
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .nativeWindowMinimum()
@@ -48,7 +49,12 @@ struct WorkspaceView: View {
   @State private var modelCatalog: [ModelProvider] = []
   @State private var branchName: String?
   #if os(iOS)
-    @State private var composerFocused = false
+    /// Kept out of this view's own state, where the keyboard coming up would redraw the whole app.
+    @State private var composerFocus = ComposerFocus()
+    private var composerFocused: Bool {
+      get { composerFocus.active }
+      nonmutating set { if composerFocus.active != newValue { composerFocus.active = newValue } }
+    }
   #else
     @FocusState private var composerFocused: Bool
   #endif
@@ -533,7 +539,6 @@ struct WorkspaceView: View {
         showDiff = false
         chatActions = nil
       }
-      .onChange(of: workspace.draft) { workspace.persistDraft() }
       .onChange(of: workspace.connectionState) { _, state in
         if state != "Connected" { showDiff = false }
       }
@@ -993,7 +998,7 @@ struct WorkspaceView: View {
   /// One chat's transcript and composer, shown from the home list or inside a Zapper.
   /// A chat page owns the bottom edge for its composer, so the tab bar steps aside.
   private func chatScreen(_ session: SessionRow) -> some View {
-    chatPage(session).hidesTabBar()
+    Isolated { chatPage(session) }.hidesTabBar()
   }
   @ViewBuilder private func chatPage(_ session: SessionRow) -> some View {
     let deck = panes.deck(session.id)
@@ -1003,13 +1008,18 @@ struct WorkspaceView: View {
       complete: workspace.knowsAllSessions(of: session))
     ChatPaneHost(context: paneContext(session)) { pane in
       let shown = pane.map { self.session($0, of: session) } ?? session
-      chatBody(shown, of: session, drawn: draws(pane?.id ?? ChatPaneDeck.mainID, deck, session.id))
+      let page = pane?.id ?? ChatPaneDeck.mainID
+      Isolated {
+        chatBody(
+          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus)
+      }
     }
     .navigationTitle(front.title.isEmpty ? "Chat" : front.title)
     .compactNavigationTitle()
     .hidesTabBarWhenCompact()
     // Each stack shows its own chat; the one transcript follows whichever is on screen.
     .onAppear { bringForward(session) }
+    .onChange(of: [session.id, deck.focus], initial: true) { panes.drawAround(session.id) }
     // Moving off a conversation puts the keyboard away.
     .onChange(of: deck.focus) {
       composerFocused = false
@@ -1075,10 +1085,10 @@ struct WorkspaceView: View {
     let front = frontSession(chat)
     if workspace.selectedSession?.id != front.id { workspace.selectSession(front) }
   }
-  /// Conversations further than a swipe away wait to be drawn.
+  /// Conversations wait to be drawn until they are about to be swiped to.
   private func draws(_ page: String, _ deck: ChatPaneDeck, _ chat: String) -> Bool {
-    guard let index = deck.pageIDs.firstIndex(of: page) else { return false }
-    return abs(index - deck.focusIndex) <= 1 || panes.isOverview(chat)
+    page == deck.focus || panes.spread == chat
+      || (panes.drawn.chat == chat && panes.drawn.pages.contains(page))
   }
   /// What a chat's panes can reach on this page.
   private func paneContext(_ session: SessionRow) -> ChatPaneContext {
@@ -1120,7 +1130,10 @@ struct WorkspaceView: View {
           }
           .buttonStyle(.plain)
           .accessibilityLabel("\(zapper.config.name) overview")
-          ChatPageDots(count: deck.pageIDs.count, index: deck.focusIndex) {
+          ChatPageDots(
+            count: deck.pageIDs.count, index: deck.focusIndex,
+            position: { panes.swipePosition(session.id) }
+          ) {
             togglePaneOverview(session)
           }
         }
@@ -1155,6 +1168,7 @@ struct WorkspaceView: View {
           pullRequest: chatPullRequest,
           openPullRequest: { openPullRequestLink($0.url) },
           pages: (deck.pageIDs.count, deck.focusIndex),
+          pagePosition: { panes.swipePosition(session.id) },
           openPanes: { togglePaneOverview(session) })
       }
       if !isCompact && !workspace.zappers.keepsChat(session.id) {
@@ -1175,7 +1189,9 @@ struct WorkspaceView: View {
   /// The conversation itself: transcript, pending sends, questions and the composer.
   /// Only the open session is live; the others show what they last had. Unless `drawn`, not even
   /// that.
-  private func chatBody(_ session: SessionRow, of chat: SessionRow, drawn: Bool) -> some View {
+  private func chatBody(_ session: SessionRow, of chat: SessionRow, drawn: Bool, front: Bool)
+    -> some View
+  {
     let live =
       workspace.selectedSession.map { $0.id == session.id } ?? (session.id == chat.id)
     let kept = drawn ? workspace.sessionPages[session.id] ?? [] : []
@@ -1187,7 +1203,7 @@ struct WorkspaceView: View {
       live && !(workspace.transcript.messages.isEmpty && opening)
       ? workspace.transcript.messages : kept
     return ChatColumn {
-      if live { composer } else { restingComposer(session) }
+      Isolated { if live { composer } else { restingComposer(session) } }
     } conversation: { composerHeight in
       if live, workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
@@ -1211,6 +1227,7 @@ struct WorkspaceView: View {
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 44,
         hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
+        front: front,
         loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
@@ -1376,7 +1393,11 @@ struct WorkspaceView: View {
     .frame(maxWidth: 720).frame(maxWidth: .infinity)
     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 6)
   }
-  @ViewBuilder private var composerInput: some View {
+  private var composerInput: some View {
+    // Here rather than on the whole app, which would redraw with every letter.
+    composerField.onChange(of: workspace.draft) { workspace.persistDraft() }
+  }
+  @ViewBuilder private var composerField: some View {
     #if os(iOS)
       ComposerInput(
         text: $workspace.draft,
@@ -1541,6 +1562,7 @@ private struct ChatHeaderTitle: View {
   var openPullRequest: (PullRequestCheckoutSummary) -> Void = { _ in }
   /// How many pages the chat has and which is in front, drawn as dots.
   var pages: (count: Int, index: Int)?
+  var pagePosition: () -> CGFloat? = { nil }
   var openPanes: (() -> Void)?
   var body: some View {
     VStack(spacing: 1) {
@@ -1572,7 +1594,9 @@ private struct ChatHeaderTitle: View {
         }
       }
       if let pages {
-        ChatPageDots(count: pages.count, index: pages.index, action: openPanes).padding(.top, 2)
+        ChatPageDots(
+          count: pages.count, index: pages.index, position: pagePosition, action: openPanes
+        ).padding(.top, 2)
       }
     }
     .animation(.easeOut(duration: 0.25), value: status)

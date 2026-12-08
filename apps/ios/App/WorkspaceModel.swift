@@ -333,7 +333,7 @@ private struct CloudLaunch {
   private var lastTranscriptProjection = ContinuousClock.now
   private var transcriptProjectionPending = false
   private var transcriptCoalesceTask: Task<Void, Never>?
-  private let transcriptCoalesceInterval: Duration = .milliseconds(50)
+  private let transcriptCoalesceInterval: Duration = .milliseconds(100)
   private var sessionGeneration: UUID { sessionActivity.generation }
   private var foreground = true
   private var networkAvailable = true
@@ -1654,7 +1654,7 @@ private struct CloudLaunch {
         if justOpened || !outbox.isEmpty { Task { await flushOutbox() } }
       }
       let now = ContinuousClock.now
-      if now - lastTranscriptProjection >= transcriptCoalesceInterval {
+      if now - lastTranscriptProjection >= transcriptCoalesceInterval, !ScreenMotion.active {
         transcriptCoalesceTask?.cancel()
         transcriptCoalesceTask = nil
         projectLiveTranscript(sessionID: sessionID, generation: generation)
@@ -1666,7 +1666,12 @@ private struct CloudLaunch {
           let delay = transcriptCoalesceInterval - (now - lastTranscriptProjection)
           transcriptCoalesceTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self else { return }
+            // A swipe or scroll comes first, unless it goes on and on.
+            let held = ContinuousClock.now
+            while ScreenMotion.active, ContinuousClock.now - held < .seconds(1) {
+              try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let self, !Task.isCancelled else { return }
             self.transcriptCoalesceTask = nil
             if self.transcriptProjectionPending {
               self.projectLiveTranscript(sessionID: sessionID, generation: generation)

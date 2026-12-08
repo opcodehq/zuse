@@ -355,6 +355,8 @@ struct ProviderMark: View {
   import UniformTypeIdentifiers
 
   /// A plain-text editor whose explicit Paste action routes images to attachments.
+  @MainActor @Observable final class ComposerFocus { var active = false }
+
   struct ComposerInput: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
@@ -382,13 +384,15 @@ struct ProviderMark: View {
       context.coordinator.parent = self
       // Avoid replacing the selection or an in-progress marked-text composition.
       if view.text != text { view.text = text }
-      view.isEditable = editable
-      view.isSelectable = editable
-      view.accessibilityLabel = placeholder
-      view.placeholder.text = placeholder
-      view.placeholder.isHidden = !text.isEmpty
+      // Setting these again, even to what they are, makes the keyboard start over.
+      if view.isEditable != editable { view.isEditable = editable }
+      if view.isSelectable != editable { view.isSelectable = editable }
+      if view.placeholder.text != placeholder {
+        view.accessibilityLabel = placeholder
+        view.placeholder.text = placeholder
+      }
+      if view.placeholder.isHidden == text.isEmpty { view.placeholder.isHidden = !text.isEmpty }
       view.onPasteImages = pasteImages
-      view.setNeedsLayout()
       if view.isFirstResponder != (focused && editable) {
         // Focus callbacks update SwiftUI state, so keep them outside a view update.
         DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
@@ -409,7 +413,8 @@ struct ProviderMark: View {
       let line = uiView.font?.lineHeight ?? 21
       let maximum = ceil(line * (expanded ? 6 : 1))
       let natural = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-      uiView.isScrollEnabled = natural.height > maximum
+      let scrolls = natural.height > maximum
+      if uiView.isScrollEnabled != scrolls { uiView.isScrollEnabled = scrolls }
       return CGSize(width: width, height: min(maximum, max(ceil(line), ceil(natural.height))))
     }
 
@@ -541,3 +546,9 @@ struct ProviderMark: View {
     }
   }
 #endif
+
+/// Part of a view that updates on its own: what it reads doesn't redraw the rest.
+struct Isolated<Content: View>: View {
+  @ViewBuilder let content: () -> Content
+  var body: some View { content() }
+}
