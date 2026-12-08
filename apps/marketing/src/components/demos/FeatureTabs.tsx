@@ -36,13 +36,15 @@ const FEATURES: Feature[] = [
 
 /**
  * The product tour: four short demos behind tabs. Plays through on its own
- * once in view; choosing a tab replays that demo and stops the auto-advance.
+ * once in view; choosing a tab replays that demo and the tour continues from it.
  */
 export default function FeatureTabs({ tabs }: { tabs: { title: string; body: string }[] }) {
 	const [active, setActive] = useState(0);
 	const [run, setRun] = useState(0);
-	const [auto, setAuto] = useState(true);
 	const [visible, setVisible] = useState(false);
+	// A keyboard user on the tabs holds the tour, so the focused tab never changes underneath them
+	const [held, setHeld] = useState(false);
+	const playing = visible && !held;
 	const root = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
@@ -57,16 +59,16 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 	}, []);
 
 	useEffect(() => {
-		if (!auto || !visible) return;
+		if (!playing) return;
 		const timer = window.setTimeout(() => {
 			setActive((i) => (i + 1) % FEATURES.length);
 			setRun((n) => n + 1);
 		}, FEATURES[active].duration);
 		return () => window.clearTimeout(timer);
-	}, [active, auto, visible, run]);
+	}, [active, playing, run]);
 
+	// Choosing a tab replays it and the tour carries on from there
 	const choose = (index: number) => {
-		setAuto(false);
 		setActive(index);
 		setRun((n) => n + 1);
 	};
@@ -76,7 +78,16 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 
 	return (
 		<div ref={root} className="grid gap-10 lg:grid-cols-[320px_1fr] lg:items-center lg:gap-16">
-			<div role="tablist" aria-label="Product features" aria-orientation="vertical" className="flex flex-col">
+			<div
+				role="tablist"
+				aria-label="Product features"
+				aria-orientation="vertical"
+				className="flex flex-col"
+				onFocus={(event) => setHeld(event.target.matches(":focus-visible"))}
+				onBlur={(event) => {
+					if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
+				}}
+			>
 				{FEATURES.map((f, i) => {
 					const selected = i === active;
 					return (
@@ -99,9 +110,6 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 							className="group relative py-4 pr-2 pl-6 text-left"
 						>
 							<span aria-hidden="true" className="bg-line-strong absolute top-0 bottom-0 left-0 w-px" />
-							{selected && (
-								<span aria-hidden="true" className="bg-ink absolute top-0 left-0 w-px" style={{ height: auto ? undefined : "100%" }} />
-							)}
 							<span className={`flex items-center gap-3 text-[17px] transition-colors ${selected ? "text-ink" : "text-muted group-hover:text-ink"}`}>
 								{tabs[i].title}
 							</span>
@@ -114,14 +122,14 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 									<span className="text-muted block pt-2 text-[15px] leading-relaxed">{tabs[i].body}</span>
 								</span>
 							</span>
-							{selected && auto && (
+							{selected && (
 								<span
-									key={`${run}-${visible}`}
+									key={`${run}-${playing}`}
 									aria-hidden="true"
 									className="feature-progress bg-ink absolute top-0 left-0 w-px"
 									style={{
 										animationDuration: `${f.duration}ms`,
-										animationPlayState: visible ? "running" : "paused",
+										animationPlayState: playing ? "running" : "paused",
 									}}
 								/>
 							)}

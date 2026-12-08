@@ -1,7 +1,6 @@
 import type { Act } from "@/components/stageshow/kit/act";
 import { Badge } from "@/components/stageshow/kit/controls/Badge";
 import { Button } from "@/components/stageshow/kit/controls/Button";
-import { Collapse } from "@/components/stageshow/kit/motion/Collapse";
 import { Popover } from "@/components/stageshow/kit/motion/Popover";
 import { States } from "@/components/stageshow/kit/motion/States";
 import { Check } from "@/components/stageshow/kit/parts/Check";
@@ -17,6 +16,7 @@ import {
 	STAGE_TOKENS,
 	useSiteTheme,
 } from "./zuse-ui";
+import { AppSidebar } from "./AppSidebar";
 import "./demos.css";
 
 // Agent handoff: a Claude Code thread hits its usage limit. The cursor opens
@@ -70,14 +70,45 @@ export default function HandoffScene() {
 			cursor={{ at: { wide: { x: 560, y: 360 }, compact: { x: 300, y: 380 } } }}
 			className="zh"
 		>
-			{(s, rect) => (
+			{(s, rect, layout) => (
 				<>
-					<Window title="Fix login redirect loop" className="zh-win">
+					<Window
+						title={layout === "wide" ? "Fix login redirect loop" : undefined}
+						className="zh-win"
+						sidebar={
+							layout === "wide" ? (
+								<AppSidebar
+									threads={[
+										{
+											title: "Fix login redirect loop",
+											agent: s.started ? "codex" : "claude",
+											status: s.started ? "working" : "limit",
+											active: true,
+										},
+										{ title: "Polish the chat landing", agent: "codex", status: "pr", meta: "#248" },
+										{ title: "Add deployment status", agent: "antigravity", status: "ready" },
+										{ title: "Server health checks", agent: "opencode", status: "idle", meta: "2h ago" },
+									]}
+								/>
+							) : undefined
+						}
+						sidebarWidth={206}
+						toolbar={
+							layout === "wide" ? (
+								<span className="zd-chip">
+									<AppIcon name="branch" size={11} />
+									zuse/fix-login
+								</span>
+							) : undefined
+						}
+					>
 						<div className="zh-body">
+							<div className="zh-bubble">Expired sessions loop on /login. Find the cause.</div>
 							<div className="zd-agent">
 								<ProviderLogo provider="claude" size={16} />
 								<span className="zd-agent-name">Claude Code</span>
 								<span className="zd-agent-model">Opus</span>
+								<span className="zh-activity">Read 12 files · ran 4 commands</span>
 							</div>
 							<div className="zd-steps">
 								<Row
@@ -113,28 +144,14 @@ export default function HandoffScene() {
 								</Button>
 							</div>
 
-							<Collapse open={s.picked}>
+							<div className="zh-handoff" data-show={s.picked || undefined}>
 								<div className="zh-card">
 									<div className="zh-card-head">
 										<ProviderLogo provider="codex" size={16} />
 										<span className="zd-agent-name">Continue in Codex</span>
-										<span className="zd-chip">
-											<AppIcon name="branch" size={12} />
-											zuse/fix-login-redirect
-										</span>
-									</div>
-									<div className="zh-context">
-										{CONTEXT.map((item, i) => (
-											<span key={item} className="zh-ctx" data-on={i < s.attached || undefined}>
-												<Check on={i < s.attached} size={14} />
-												{item}
-											</span>
-										))}
-									</div>
-									<div className="zh-card-foot">
 										<States
 											value={s.started ? "started" : "ready"}
-											align="start"
+											align="end"
 											states={{
 												ready: (
 													<Button
@@ -146,12 +163,21 @@ export default function HandoffScene() {
 														Start session
 													</Button>
 												),
-												started: <Badge tone="success">Codex is continuing the work</Badge>,
+												started: <Badge tone="success">Codex is on it</Badge>,
 											}}
 										/>
 									</div>
+									<div className="zh-context">
+										{CONTEXT.map((item, i) => (
+											<span key={item} className="zh-ctx" data-on={i < s.attached || undefined}>
+												<Check on={i < s.attached} size={14} />
+												{item}
+											</span>
+										))}
+									</div>
+									
 								</div>
-							</Collapse>
+							</div>
 						</div>
 					</Window>
 

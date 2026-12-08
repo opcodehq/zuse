@@ -1,4 +1,5 @@
 ---
+import ZuseMark from "./ZuseMark.astro";
 import { catalog } from "@/i18n/catalog";
 import { isWebsiteLocale, languageNames, websiteLocales } from "@/i18n/registry";
 import { getGitHubStars } from "@/lib/github";
@@ -45,7 +46,7 @@ const languages = websiteLocales.map((value) => ({
 <header data-header class="sticky top-0 z-50 border-b border-transparent transition-colors data-[scrolled]:border-line data-[scrolled]:bg-bg/75 data-[scrolled]:backdrop-blur-xl">
 	<div class="container-page flex h-16 items-center gap-8">
 		<a href={localizedHref("/", locale)} class="text-ink flex items-center gap-2 font-semibold tracking-tight">
-			<img src="/app-icon.png" alt="" width="28" height="28" class="size-7 rounded-lg" />
+			<ZuseMark size={22} />
 			<span class="text-lg">Zuse</span>
 		</a>
 		<nav aria-label={t.mainNav} class="hidden items-center gap-1 md:flex">
@@ -89,7 +90,7 @@ const languages = websiteLocales.map((value) => ({
 					<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20"></path><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
 					<span lang={locale}>{SHORT_LANGUAGE_NAMES[locale]}</span>
 				</summary>
-				<ul class="bg-surface ring-line absolute right-0 z-10 mt-2 grid min-w-44 gap-0.5 rounded-xl p-1.5 shadow-lg ring-1">
+				<ul class="bg-surface ring-line absolute right-0 z-10 mt-2 grid w-[248px] grid-cols-2 gap-0.5 rounded-xl p-1 shadow-lg ring-1">
 					{
 						languages.map((language) => (
 							<li>
@@ -100,13 +101,14 @@ const languages = websiteLocales.map((value) => ({
 									data-language={language.value}
 									aria-current={language.value === locale ? "page" : undefined}
 									class:list={[
-										"flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
+										"flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors",
 										language.value === locale ? "bg-bg-subtle text-ink font-medium" : "text-ink-2 hover:bg-bg-subtle hover:text-ink",
 									]}
 								>
-									{language.name}
+									<span class="text-faint w-6 font-mono text-[10.5px] uppercase">{SHORT_LANGUAGE_NAMES[language.value]}</span>
+									<span class="truncate">{language.name}</span>
 									{language.value === locale && (
-										<svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>
+										<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ml-auto flex-none"><path d="m3.5 8.5 3 3 6-7" /></svg>
 									)}
 								</a>
 							</li>
