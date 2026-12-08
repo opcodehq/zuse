@@ -992,7 +992,11 @@ mod tests {
     #[test]
     fn every_method_constant_has_a_row() {
         // Values spelled like methods that are not.
-        const OTHER: [&str; 2] = [crate::cloud_assets::DISCARD, crate::workflow::WORKFLOW_TOOL];
+        const OTHER: [&str; 3] = [
+            crate::cloud_assets::DISCARD,
+            crate::workflow::WORKFLOW_TOOL,
+            crate::cloud_handoff::CLOUD_NAME,
+        ];
         fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
