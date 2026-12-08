@@ -11,7 +11,7 @@ use zuse_protocol::handoff::{self as wire, MoveProgress, MoveStage};
 
 /// A device the chat can move to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Destination {
+pub(in crate::shell) struct Destination {
     /// `None`: this computer.
     pub device_id: Option<String>,
     /// The device's own name: the one it registered with, else (for this
@@ -59,7 +59,7 @@ fn registered_name(name: &str) -> Option<String> {
 /// This computer first, then the user's other macOS and Linux devices,
 /// online before offline. Every row carries the device's own name;
 /// `hostname` names this computer when its row is missing or unnamed.
-pub(super) fn destinations(
+pub(in crate::shell) fn destinations(
     devices: &[zuse_protocol::Device],
     local: Option<&str>,
     hostname: Option<&str>,
@@ -99,7 +99,7 @@ pub(super) fn destinations(
 }
 
 /// What a step of the move reads as.
-pub(super) fn stage_label(stage: MoveStage) -> &'static str {
+pub(in crate::shell) fn stage_label(stage: MoveStage) -> &'static str {
     match stage {
         MoveStage::Preparing => "Preparing…",
         MoveStage::Uploading => "Uploading…",

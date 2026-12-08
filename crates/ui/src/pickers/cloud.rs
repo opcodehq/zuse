@@ -674,6 +674,107 @@ impl Pickers {
             .cloned()
             .collect()
     }
+    /// The new computer a chat of `space` moves to on Hand off → Cloud, as
+    /// `MoveChatToCloud` takes it: the space's cloud project, the chat's
+    /// agent and model when the cloud runs them (else the cloud's first
+    /// connected agent), the plan size. `Err` says why the move can't start.
+    pub(crate) fn cloud_handoff_request(
+        &mut self,
+        space: Option<&zuse_protocol::Space>,
+        config: Option<&ChatConfig>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        self.ensure_cloud(cx);
+        if !crate::cloud_beta() || !zuse_viewport::cloud_gate::enabled() {
+            return Err("Cloud isn't available in this build.".into());
+        }
+        if self.cloud.owner.is_none() {
+            return Err("Sign in to Cloud to hand off this chat.".into());
+        }
+        if self.cloud.rows.is_empty() && self.cloud.task.is_some() {
+            return Err("Loading your cloud repositories…".into());
+        }
+        let wanted = space
+            .and_then(|space| {
+                [
+                    space.remote_repository.as_deref(),
+                    space.repository_id.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find_map(zuse_protocol::presentation::repository_key)
+            })
+            .ok_or_else(|| "This project has no GitHub remote for Cloud.".to_owned())?;
+        let project = self
+            .cloud
+            .rows
+            .iter()
+            .find(|row| {
+                row["canCreate"] != false
+                    && row["repositoryIdentity"]
+                        .as_str()
+                        .and_then(zuse_protocol::presentation::repository_key)
+                        .as_ref()
+                        == Some(&wanted)
+            })
+            .cloned()
+            .ok_or_else(|| "Add this repository to Cloud to hand off this chat.".to_owned())?;
+        let provider = providers::select(&self.cloud.context).unwrap_or_else(|_| {
+            project["providerId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        });
+        if !self.cloud_v2_available(&provider) {
+            return Err("Cloud can't take a handoff from this provider yet.".into());
+        }
+        let catalog = self
+            .cloud
+            .catalog
+            .as_ref()
+            .ok_or_else(|| "Loading your cloud agents…".to_owned())?;
+        let same = config.and_then(|config| {
+            catalog
+                .providers
+                .iter()
+                .find(|provider| provider.id == config.harness)
+                .filter(|provider| self.cloud_connection_for(provider.id).is_some())
+        });
+        let agent = same
+            .or_else(|| {
+                catalog
+                    .providers
+                    .iter()
+                    .find(|provider| self.cloud_connection_for(provider.id).is_some())
+            })
+            .ok_or_else(|| "Connect an agent to Cloud to hand off this chat.".to_owned())?;
+        let picked = same
+            .zip(config)
+            .and_then(|(provider, config)| provider.resolve_model(config.model.as_deref()?));
+        let model = picked
+            .map(|model| model.id.clone())
+            .unwrap_or_else(|| agent.default_model.clone());
+        let connection = self.cloud_connection_for(agent.id);
+        let size = self.cloud_launch_size(&provider, cx)?;
+        let runtime_mode = match config.map(|config| config.sandbox) {
+            Some(SandboxLevel::Auto) => "auto",
+            Some(SandboxLevel::DangerFullAccess) => "full-access",
+            _ => "approval-required",
+        };
+        Ok(json!({
+            "runtimeMode": runtime_mode,
+            "agentConnectionId": connection,
+            "projectId": project["projectId"],
+            "providerId": provider,
+            "sizeId": size,
+            "baseRef": project["defaultBranch"].as_str().unwrap_or("main"),
+            "agent": agent.id,
+            "model": model,
+            "reasoning": picked.and(config.and_then(|config| config.reasoning)),
+            "idempotencyKey": "",
+            "initialMessageDelivery": "server-admitted-v2",
+        }))
+    }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
         self.cloud.connection_choices.borrow_mut().resolve(
             &self.cloud.context,
