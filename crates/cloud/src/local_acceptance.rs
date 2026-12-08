@@ -27,11 +27,18 @@ pub fn directory_origin() -> Result<Url> {
 
 fn validate_database(name: &str, raw: &str) -> Result<()> {
     let database = Url::parse(raw)?;
+    let isolated_name = database.path() == "/zuse_team_live"
+        || database.path().strip_prefix("/zuse_team_live_").is_some_and(|suffix| {
+            suffix.split('_').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            })
+        });
     ensure!(
         database.scheme() == "postgresql"
             && database.host_str() == Some("127.0.0.1")
             && database.port() == Some(55439)
-            && database.path() == "/zuse_team_live"
+            && isolated_name
             && database.query() == Some("sslmode=disable&options=-csearch_path%3Dzuse_team_live"),
         "{name} must use the isolated team acceptance database"
     );

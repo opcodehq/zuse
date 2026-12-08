@@ -40,6 +40,8 @@ The browser driver uses the repository acceptance harness. Pass a JSON file with
 
 Start the same loopback stack with `launch.py --api-only` or use the running team stack. Use a checkout with the native Linux build dependencies in [Development](../../../internal-docs/development.md), Xvfb, ImageMagick and Python Xlib.
 
+For a fresh run alongside an existing stack, set `ZUSE_TEAM_LIVE_DATABASE=zuse_team_live_desktop`, `ZUSE_TEAM_LIVE_STATE=.context/team-live-desktop-stack`, and `ZUSE_TEAM_LIVE_PORT=18740` in the shell for both the stack and the desktop launcher. The fixture keeps the database separate and derives its loopback service ports from that base port.
+
 ```sh
 CARGO_TARGET_DIR="$PWD/.context/native-typecheck-target" \
   cargo build --locked -p zuse --features zuse-engine/local-acceptance

@@ -2,10 +2,7 @@
 # Preserve the fixture repository identity in Git config while keeping its transport local.
 set -euo pipefail
 origin=${ZUSE_LOCAL_DIRECTORY_ORIGIN:?A team-live service origin is required}
-case "$origin" in
-  http://127.0.0.1:18541|http://127.0.0.1:18541/) ;;
-  *) exit 2 ;;
-esac
+[[ "$origin" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/?$ ]] || exit 2
 script_dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # Apply this only to the rewritten HTTP origin. Its helper calls the checkout's
 # existing broker with the original HTTPS identity on stdin.

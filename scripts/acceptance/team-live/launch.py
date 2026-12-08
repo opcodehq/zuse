@@ -16,16 +16,17 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import base
-from database import PG, ROOT, SCHEMA, database_url
+from database import DATABASE, PG, ROOT, SCHEMA, database_url
 from services import CLIENT, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, b64, run
 
 HERE = Path(__file__).resolve().parent
-STATE = ROOT / ".context/live-test-1208"
+STATE = Path(os.environ.get("ZUSE_TEAM_LIVE_STATE", ROOT / ".context/live-test-1208")).resolve()
 TARGET = ROOT / ".context/native-typecheck-target"
 DIST = ROOT / ".context/dist-live"
-API = "http://127.0.0.1:18540"
-DIRECTORY = "http://127.0.0.1:18541"
-DB = database_url("zuse_team_live") + f"&options=-csearch_path%3D{SCHEMA}"
+PORT = int(os.environ.get("ZUSE_TEAM_LIVE_PORT", "18540"))
+API = f"http://127.0.0.1:{PORT}"
+DIRECTORY = f"http://127.0.0.1:{PORT + 1}"
+DB = database_url(DATABASE) + f"&options=-csearch_path%3D{SCHEMA}"
 CLI = TARGET / "debug/zuse-cli"
 CLOUD = TARGET / "debug/zuse-cloud-api"
 GUEST = TARGET / "debug/zuse-cloud-runtime"
@@ -38,12 +39,14 @@ def json_http(url, body=None, headers=None):
         return json.load(response)
 
 
-def build():
+def build(build_browser):
     build_env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
     subprocess.run(["cargo", "build", "--locked", "-p", "zuse-cloud-api",
                     "-p", "zuse-cli", "-p", "zuse-cloud-guest",
                     "--features", "zuse-cloud-api/local-acceptance,zuse-cli/local-acceptance,zuse-cloud-guest/local-acceptance"],
                    env=build_env, cwd=ROOT, check=True)
+    if not build_browser:
+        return
     tools = ROOT / ".context/browser-tools"
     subprocess.run(["flock", str(ROOT / ".context/web-build.lock"), "env",
                     f"PATH={tools}:{os.environ['PATH']}",
@@ -111,7 +114,7 @@ def local_environment():
         "ZUSE_WORKOS_API_BASE": DIRECTORY, "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1",
         "API_ISSUER": API, "ZUSE_API_URL": API, "ZUSE_CLOUD_API_URL": API,
         "CLOUD_PUBLIC_API_URL": API, "ZUSE_CLOUD_PUBLIC_ORIGIN": API,
-        "ZUSE_CLOUD_DATABASE_URL": DB, "ZUSE_CLOUD_LISTEN": "127.0.0.1:18540",
+        "ZUSE_CLOUD_DATABASE_URL": DB, "ZUSE_CLOUD_LISTEN": f"127.0.0.1:{PORT}",
         "ZUSE_CLOUD_RELEASE_DATABASE_URL": DB,
         "ZUSE_CLOUD_ACCESS_POLICY": "entitled", "ZUSE_CLOUD_RUNTIME_WRITES": "true",
         "ZUSE_CLOUD_ACCOUNT_EVENTS": "true",
@@ -201,7 +204,7 @@ def stack(run_clients):
 
     signal.signal(signal.SIGTERM, stop)
     try:
-        start("services", sys.executable, HERE / "services.py", "18541", STATE)
+        start("services", sys.executable, HERE / "services.py", str(PORT + 1), STATE)
         wait_http(f"{DIRECTORY}/health")
         subprocess.run([str(CLOUD), "plugin-migrate"], env=env, check=True)
         base.register(env, CLOUD)
@@ -230,7 +233,7 @@ def stack(run_clients):
                         "id": signed_in["user"]["id"], "email": signed_in["user"]["email"],
                         "name": person.title()}}))
                 client_env = {**env, "ZUSE_DATA_DIR": str(profile)}
-                port = 18550 + index
+                port = PORT + 10 + index
                 token = secrets.token_urlsafe(32)
                 if person in ("alice", "bruno"):
                     # Bridge enrollment is separate from the engine profile lock.
@@ -244,7 +247,7 @@ def stack(run_clients):
                     (STATE / f"{person}-enrollment.log").write_text(enrolled.stdout + enrolled.stderr)
                     if enrolled.returncode == 0:
                         start(f"{person}-bridge", CLI, "bridge", child_env=bridge_env)
-                start(f"{person}-client", CLI, "--ipc-port", str(18560 + index),
+                start(f"{person}-client", CLI, "--ipc-port", str(PORT + 20 + index),
                       "serve", "--listen", f"127.0.0.1:{port}", "--assets", DIST,
                       f"--token={token}", child_env=client_env)
                 clients[person] = {"origin": f"http://127.0.0.1:{port}", "browserToken": token}
@@ -281,5 +284,5 @@ if __name__ == "__main__":
         settle()
         sys.exit(0)
     if not args.no_build:
-        build()
+        build(not args.api_only)
     stack(not args.api_only)
